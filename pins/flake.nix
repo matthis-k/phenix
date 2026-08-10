@@ -11,6 +11,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable";
     nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-24.11";
+    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
 
     home-manager = {
       url = "github:nix-community/home-manager";
@@ -30,7 +31,10 @@
         "x86_64-linux"
         "aarch64-linux"
       ];
-      imports = [ ./modules/package.nix ];
+      imports = [
+        ./modules/package.nix
+        ./modules/development.nix
+      ];
       flake.flakeModules.default = import ./modules/flake-module.nix;
     };
 }

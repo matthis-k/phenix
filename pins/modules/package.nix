@@ -77,19 +77,5 @@ in
     in
     {
       checks.phenix-program-lib = programCheck;
-
-      devShells.default = pkgs.mkShell {
-        name = "phenix-pins-dev";
-        packages = with pkgs; [
-          devenv
-          git
-          nix
-        ];
-        shellHook = ''
-          echo "phenix-pins dev shell"
-          echo "  maintenance: devenv test"
-          echo "  fixes:       devenv tasks run maintenance:fix"
-        '';
-      };
     };
 }
