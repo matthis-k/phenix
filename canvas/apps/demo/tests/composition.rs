@@ -1,7 +1,7 @@
 use canvas_core::{Color, Contributions, Document, Editor, ObjectType, PathCommand, Point, Primitive, Result, Tool};
 use serde_json::{json, Value};
 fn standard() -> Contributions {
-    Contributions::new(vec![Box::new(canvas_ink::InkType),Box::new(canvas_geometry::CircleType)], vec![Box::new(canvas_ink::Pen),Box::new(canvas_geometry::CircleTool)]).unwrap()
+    canvas_standard::contributions().unwrap()
 }
 fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
 #[test] fn core_has_no_tools_or_objects() {
@@ -61,11 +61,35 @@ impl Tool for TriangleTool {
     fn id(&self)-> &'static str { "external.test.stamp" }
     fn apply(&self,doc:&mut Document,layer:u64,input:Value)->Result<u64> { doc.insert(layer,Triangle.id(),1,input) }
 }
+struct External;
+impl phenix_plugin::PluginInstance for External {
+    fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
+        into.add(canvas_core::ObjectContribution(Box::new(Triangle)))?;
+        into.add(canvas_core::ToolContribution(Box::new(TriangleTool)))?;
+        Ok(())
+    }
+}
 #[test] fn external_type_uses_same_contract() {
-    let c=Contributions::new(vec![Box::new(Triangle),Box::new(canvas_geometry::CircleType)],vec![Box::new(TriangleTool),Box::new(canvas_geometry::CircleTool)]).unwrap();
-    let mut e=Editor::new(Document::default(),c).unwrap(); e.apply("external.test.stamp",0,Value::Null).unwrap();
+    let mut catalog = phenix_plugin::PluginCatalog::new();
+    let external = catalog.register("external.test", |()| Ok(External)).unwrap();
+    let geometry = catalog.register("phenix.geometry", |()| Ok(canvas_geometry::GeometryPlugin)).unwrap();
+    let mut set = catalog.instance();
+    set.load(&external, ()).unwrap();
+    set.load(&geometry, ()).unwrap();
+    let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
+    e.apply("external.test.stamp",0,Value::Null).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap(); assert_eq!(e.render().unwrap().groups.len(),2);
+    set.unload(&external).unwrap();
+    // Old editor leases remain valid; new compositions no longer see the plugin.
+    assert_eq!(e.render().unwrap().groups.len(), 2);
+    let without = Editor::new(e.document().clone(), Contributions::resolve(&set).unwrap()).unwrap();
+    assert_eq!(without.render().unwrap().unavailable.len(), 1);
 }
 #[test] fn duplicate_contributions_rejected() {
-    assert!(Contributions::new(vec![Box::new(Triangle),Box::new(Triangle)],vec![]).is_err());
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let a=catalog.register("external.a", |()| Ok(External)).unwrap();
+    let b=catalog.register("external.b", |()| Ok(External)).unwrap();
+    let mut set=catalog.instance();
+    set.load(&a,()).unwrap(); set.load(&b,()).unwrap();
+    assert!(Contributions::resolve(&set).is_err());
 }

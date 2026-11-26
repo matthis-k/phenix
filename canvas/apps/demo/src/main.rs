@@ -1,7 +1,7 @@
-use canvas_core::{Contributions, Document, Editor, Result};
+use canvas_core::{Document, Editor, Result};
 use serde_json::json;
 fn main() -> Result<()> {
-    let contributions = Contributions::new(vec![Box::new(canvas_ink::InkType),Box::new(canvas_geometry::CircleType)], vec![Box::new(canvas_ink::Pen),Box::new(canvas_geometry::CircleTool)])?;
+    let contributions = canvas_standard::contributions()?;
     let mut doc = Document::default();
     let geometry = doc.add_layer("Geometry")?;
     let mut editor = Editor::new(doc, contributions)?;

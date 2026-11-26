@@ -48,3 +48,13 @@ impl canvas_core::GestureTool for Pen {
         InkType.render(1, &self.input(samples)?, out)
     }
 }
+
+pub struct InkPlugin;
+impl phenix_plugin::PluginInstance for InkPlugin {
+    fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
+        into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
+        into.add(canvas_core::ToolContribution(Box::new(Pen)))?;
+        into.add(canvas_core::GestureContribution(Box::new(Pen)))?;
+        Ok(())
+    }
+}

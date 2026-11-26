@@ -1,30 +1,25 @@
 //! Android composition root and C ABI. The platform frontend consumes only
 //! gesture descriptors and render primitives; object behavior stays in plugins.
-use canvas_core::{Contributions, Document, Editor, GestureTool, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
+use canvas_core::{Document, Editor, GestureTool, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
 use serde_json::{json, Value};
 use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
 
 struct Session {
     editor: Editor,
-    gestures: Vec<Box<dyn GestureTool>>,
     file: PathBuf,
 }
 
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
-        let contributions = Contributions::new(
-            vec![Box::new(canvas_ink::InkType), Box::new(canvas_geometry::CircleType)],
-            vec![Box::new(canvas_ink::Pen), Box::new(canvas_geometry::CircleTool)],
-        )?;
+        let contributions = canvas_standard::contributions()?;
         Ok(Self {
             editor: Editor::new(document, contributions)?,
-            gestures: vec![Box::new(canvas_ink::Pen), Box::new(canvas_geometry::CircleTool)],
             file,
         })
     }
     fn gesture(&self, id: &str) -> Result<&dyn GestureTool> {
-        self.gestures.iter().find(|g| g.id() == id).map(|g| g.as_ref()).ok_or_else(|| "unknown gesture tool".into())
+        self.editor.contributions().gesture(id).ok_or_else(|| "unknown gesture tool".into())
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
         let input = self.gesture(id)?.input(samples)?;
@@ -79,7 +74,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 }
 #[no_mangle]
 pub extern "C" fn canvas_tools() -> *mut c_char {
-    result_string(|| session(|s| Ok(Value::Array(s.gestures.iter().map(|g| json!({"id":g.id(),"label":g.label()})).collect()))))
+    result_string(|| session(|s| Ok(Value::Array(s.editor.contributions().gestures().map(|g| json!({"id":g.id(),"label":g.label()})).collect()))))
 }
 #[no_mangle]
 pub extern "C" fn canvas_scene() -> *mut c_char {

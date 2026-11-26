@@ -43,7 +43,7 @@
         JAVA_HOME = "${pkgs.jdk17}";
       };
       src = pkgs.lib.cleanSource ./.;
-      cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+      cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
         pname = "phenix-canvas-android-unsigned";
         version = "0.1.0";

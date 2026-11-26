@@ -104,32 +104,68 @@ pub trait GestureTool: Send + Sync {
     fn preview(&self, samples: &[PointerSample], out: &mut Vec<Primitive>) -> Result<()>;
 }
 
-/// Resolved contribution view, NOT a plugin loader. The production composition
-/// adapter should populate it from standalone Phenix Plugins contracts.
+/// Canvas-specific typed contributions, using the standalone Phenix registry.
+use phenix_plugin::{Contribution, ContributionHandle, PluginSet};
+
+pub struct ObjectContribution(pub Box<dyn ObjectType>);
+impl Contribution for ObjectContribution {
+    const KIND: &'static str = "canvas.object";
+    fn id(&self) -> &str { self.0.id() }
+}
+pub struct ToolContribution(pub Box<dyn Tool>);
+impl Contribution for ToolContribution {
+    const KIND: &'static str = "canvas.tool";
+    fn id(&self) -> &str { self.0.id() }
+}
+pub struct GestureContribution(pub Box<dyn GestureTool>);
+impl Contribution for GestureContribution {
+    const KIND: &'static str = "canvas.gesture";
+    fn id(&self) -> &str { self.0.id() }
+}
+
+/// Resolved domain index over leased contributions. Plugin registration, ownership,
+/// and lifecycle are exclusively handled by phenix-plugin.
 #[derive(Default)]
 pub struct Contributions {
-    objects: BTreeMap<&'static str, Box<dyn ObjectType>>,
-    tools: BTreeMap<&'static str, Box<dyn Tool>>,
+    objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
+    tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
+    gestures: BTreeMap<String, ContributionHandle<GestureContribution>>,
 }
 impl Contributions {
-    pub fn new(objects: Vec<Box<dyn ObjectType>>, tools: Vec<Box<dyn Tool>>) -> Result<Self> {
+    pub fn resolve(set: &PluginSet) -> Result<Self> {
         let mut result = Self::default();
-        for provider in objects {
-            let id = provider.id();
-            if result.objects.insert(id, provider).is_some() { return Err(format!("duplicate object type {id}").into()); }
+        for snapshot in set.snapshots() {
+            for (_, kind, id) in snapshot.keys() {
+                match kind {
+                    ObjectContribution::KIND => {
+                        let handle = snapshot.get::<ObjectContribution>(id).ok_or("invalid object contribution")?;
+                        if result.objects.insert(id.into(), handle).is_some() { return Err(format!("ambiguous object type {id}").into()); }
+                    }
+                    ToolContribution::KIND => {
+                        let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
+                        if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
+                    }
+                    GestureContribution::KIND => {
+                        let handle = snapshot.get::<GestureContribution>(id).ok_or("invalid gesture contribution")?;
+                        if result.gestures.insert(id.into(), handle).is_some() { return Err(format!("ambiguous gesture {id}").into()); }
+                    }
+                    _ => {}
+                }
+            }
         }
-        for tool in tools {
-            let id = tool.id();
-            if result.tools.insert(id, tool).is_some() { return Err(format!("duplicate tool {id}").into()); }
+        for id in result.gestures.keys() {
+            if !result.tools.contains_key(id) { return Err(format!("gesture {id} has no tool").into()); }
         }
         Ok(result)
     }
-    pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().copied() }
-    pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().copied() }
+    pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().map(String::as_str) }
+    pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().map(String::as_str) }
+    pub fn gestures(&self) -> impl Iterator<Item = &dyn GestureTool> { self.gestures.values().map(|g| g.0.as_ref()) }
+    pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.gestures.get(id).map(|g| g.0.as_ref()) }
     fn validate_known(&self, doc: &Document) -> Result<()> {
         doc.validate()?;
         for o in doc.objects() {
-            if let Some(provider) = self.objects.get(o.type_id.as_str()) { provider.validate(o.schema, &o.payload)?; }
+            if let Some(provider) = self.objects.get(o.type_id.as_str()) { provider.0.validate(o.schema, &o.payload)?; }
         }
         Ok(())
     }
@@ -147,7 +183,7 @@ impl Editor {
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<u64> {
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
         let mut next = self.document.clone();
-        let result = tool.apply(&mut next, layer, input)?;
+        let result = tool.0.apply(&mut next, layer, input)?;
         self.contributions.validate_known(&next)?;
         self.undo.push(std::mem::replace(&mut self.document, next));
         self.redo.clear();
@@ -171,7 +207,7 @@ impl Editor {
             for o in self.document.objects().iter().filter(|o| o.layer == layer.id) {
                 if let Some(provider) = self.contributions.objects.get(o.type_id.as_str()) {
                     let mut primitives = vec![];
-                    provider.render(o.schema, &o.payload, &mut primitives)?;
+                    provider.0.render(o.schema, &o.payload, &mut primitives)?;
                     scene.groups.push((o.transform, primitives));
                 } else { scene.unavailable.push(o.id); }
             }
