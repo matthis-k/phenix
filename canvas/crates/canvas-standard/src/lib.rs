@@ -21,4 +21,4 @@ pub fn contributions() -> Result<Contributions> {
 }
 
 /// Initial workspace preference, ordinary configuration rather than special registration.
-pub const DEFAULT_TOOL: &str = canvas_ink::TOOL;
+pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace"];

@@ -26,7 +26,7 @@ The APK targets arm64-v8a and x86_64, Android 8.0/API 26 or newer. SDK 35, NDK r
 
 The development signing key is generated inside the derivation; rebuilding on another builder can produce a different key. Sign unsigned builds outside Nix with a persistent private development key to preserve install identity. Uninstalling deletes the private notebook.
 
-The Android shell forwards gestures to Rust tools and renders their paths. Full-screen canvas, collapsible dock, pen with local smoothing, circles, pan/zoom (choose tool, drag), select/move, undo/redo and one private SQLite notebook are the first experiments.
+The Android shell forwards gestures to Rust tools and renders their paths. Full-screen canvas, movable collapsible dock and composable workspace presets, pen with local smoothing, circles, pan/zoom (choose tool, drag), select/move, undo/redo and one private SQLite notebook are the first experiments.
 
 ## Architecture
 
@@ -47,7 +47,7 @@ Core contains no standard tool or semantic object implementations. Built-in and 
 3. Compare Vello and Skia against the Android platform renderer.
 4. Improve generic selection accuracy and prove cross-plugin snapping and projection.
 5. Replace snapshot history and storage with incremental transactions; add assets and fallback previews.
-6. Movable dock, workspace composition, palm rejection, stylus/finger routing.
+6. Refine dock layout and custom workspace editing; palm rejection, stylus/finger routing.
 7. PDF, media and sandboxed interactive widgets.
 
 The current renderer is a path experiment, not a production GPU backend. Preview serialization and autosaving on the UI thread need profiling. No dynamic plugin loading yet; the document format is experimental. Device testing is pending.

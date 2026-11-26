@@ -108,12 +108,36 @@ impl Contribution for ToolContribution {
     const KIND: &'static str = "canvas.tool";
     fn id(&self) -> &str { self.0.id() }
 }
+/// Workspaces are data, not a tool activation or a document type. Built-in
+/// and user-authored configurations have the same representation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Workspace {
+    pub id: String,
+    pub label: String,
+    pub tools: Vec<String>,
+}
+impl Contribution for Workspace {
+    const KIND: &'static str = "canvas.workspace";
+    fn id(&self) -> &str { &self.id }
+}
+impl Workspace {
+    pub fn new(id: &str, label: &str, tools: &[&str]) -> Self {
+        Self { id: id.into(), label: label.into(), tools: tools.iter().map(|id| (*id).into()).collect() }
+    }
+    /// Ordered, deduplicated union; absent tools are ignored at resolution.
+    pub fn compose<'a>(workspaces: impl IntoIterator<Item = &'a Workspace>) -> Vec<&'a str> {
+        let mut seen = BTreeSet::new();
+        workspaces.into_iter().flat_map(|w| w.tools.iter().map(String::as_str)).filter(|id| seen.insert(*id)).collect()
+    }
+}
+
 /// Resolved domain index over leased contributions. Plugin registration, ownership,
 /// and lifecycle are exclusively handled by phenix-plugin.
 #[derive(Default)]
 pub struct Contributions {
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
+    workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
 }
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
@@ -129,6 +153,10 @@ impl Contributions {
                         let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
                         if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
                     }
+                    Workspace::KIND => {
+                        let handle = snapshot.get::<Workspace>(id).ok_or("invalid workspace contribution")?;
+                        if result.workspaces.insert(id.into(), handle).is_some() { return Err(format!("ambiguous workspace {id}").into()); }
+                    }
                     _ => {}
                 }
             }
@@ -137,6 +165,10 @@ impl Contributions {
     }
     pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().map(String::as_str) }
     pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().map(String::as_str) }
+    pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> { self.workspaces.values().map(|w| &**w) }
+    pub fn workspace_tools<'a>(&self, workspaces: impl IntoIterator<Item = &'a Workspace>) -> Vec<&'a str> {
+        Workspace::compose(workspaces).into_iter().filter(|id| self.tools.contains_key(*id)).collect()
+    }
     pub fn gestures(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()).filter(|t| t.gesture().is_some()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
     fn validate_known(&self, doc: &Document) -> Result<()> {

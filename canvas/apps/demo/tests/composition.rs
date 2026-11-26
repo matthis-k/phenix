@@ -130,3 +130,12 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(&e.document().objects()[1].transform.0[4..],&[20.,30.]);
     assert!(e.undo()); assert_eq!(&e.document().objects()[1].transform.0[4..],&[0.,0.]);
 }
+
+#[test] fn workspace_union_is_data_and_deduplicates() {
+    let c=standard();
+    let built_in=c.workspaces().find(|w|w.id=="phenix.ink.notes").unwrap();
+    let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
+    assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.geometry.circle-tool"]);
+    // Workspace choice doesn't remove any registered tools.
+    assert_eq!(c.tool_ids().count(),5);
+}

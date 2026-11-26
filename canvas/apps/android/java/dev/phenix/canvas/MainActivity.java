@@ -1,6 +1,9 @@
 package dev.phenix.canvas;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -23,6 +26,9 @@ import org.json.JSONException;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.LinkedHashSet;
+import java.util.HashSet;
 
 /** Thin platform shell: input, temporary dock and path rendering. Tools live in Rust plugins. */
 public final class MainActivity extends Activity {
@@ -41,7 +47,11 @@ public final class MainActivity extends Activity {
     private String activeTool;
     private boolean open;
     private boolean ready;
-    private JSONArray tools;
+    private JSONArray tools, workspaces;
+    private final Set<String> enabled = new LinkedHashSet<>();
+    private FrameLayout root;
+    private HorizontalScrollView dockScroll;
+    private float dockX = 0f, dockY = 1f;
     private int dp(float n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private void message(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
     private void immersive() {
@@ -61,30 +71,46 @@ public final class MainActivity extends Activity {
         ready = nativeOpen(new File(getFilesDir(), "notebook.canvas").getAbsolutePath());
         if (!ready) { message("Unable to open notebook; original file retained"); finish(); return; }
         try {
-            tools = new JSONArray(nativeTools());
-            activeTool = tools.length() > 0 ? tools.getJSONObject(0).getString("id") : null;
+            JSONObject config = new JSONObject(nativeTools());
+            tools = config.getJSONArray("tools");
+            workspaces = config.getJSONArray("workspaces");
+            SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+            Set<String> stored = prefs.getStringSet("workspaces", null);
+            if (stored != null) enabled.addAll(stored);
+            else {
+                JSONArray defaults=config.getJSONArray("default_workspaces");
+                for (int i=0;i<defaults.length();i++) enabled.add(defaults.getString(i));
+            }
+            activeTool = prefs.getString("activeTool", null);
+            dockX = clamp(prefs.getFloat("dockX", 0f));
+            dockY = clamp(prefs.getFloat("dockY", 1f));
+            ensureVisibleTool();
         } catch (Exception e) { message("Unable to load tools"); finish(); return; }
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         drawing = new CanvasView();
         root.addView(drawing, new FrameLayout.LayoutParams(-1, -1));
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setFillViewport(false);
+        dockScroll = new HorizontalScrollView(this);
+        dockScroll.setHorizontalScrollBarEnabled(false);
+        dockScroll.setFillViewport(false);
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setPadding(dp(4), dp(4), dp(4), dp(4));
-        scroll.addView(toolbar, new FrameLayout.LayoutParams(-2, -2));
-        FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START);
-        dock.setMargins(dp(12), dp(12), dp(12), dp(18));
-        root.addView(scroll, dock);
-        scroll.setElevation(dp(5));
+        dockScroll.addView(toolbar, new FrameLayout.LayoutParams(-2, -2));
+        FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+        root.addView(dockScroll, dock);
+        dockScroll.setElevation(dp(5));
+        View.OnLayoutChangeListener relayout = new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int oright,int ob) { placeDock(); }
+        };
+        root.addOnLayoutChangeListener(relayout);
+        dockScroll.addOnLayoutChangeListener(relayout);
         setContentView(root);
         rebuildDock();
         drawing.reload();
     }
     @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) immersive(); }
     @Override protected void onPause() { if (ready && !nativeSave()) message("Notebook save failed"); super.onPause(); }
-    private void addButton(String text, String description, Runnable action, boolean selected) {
+    private Button addButton(String text, String description, Runnable action, boolean selected) {
         Button button = new Button(this);
         button.setText(text);
         button.setContentDescription(description);
@@ -96,16 +122,107 @@ public final class MainActivity extends Activity {
         button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xffc9e7da : Color.WHITE));
         button.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
         toolbar.addView(button, new LinearLayout.LayoutParams(-2, dp(52)));
+        return button;
+    }
+    private static float clamp(float n) { return Math.max(0f, Math.min(1f,n)); }
+    private void placeDock() {
+        if (root==null || dockScroll==null) return;
+        float margin=dp(8);
+        float w=Math.max(0,root.getWidth()-dockScroll.getWidth()-2*margin);
+        float h=Math.max(0,root.getHeight()-dockScroll.getHeight()-2*margin);
+        dockScroll.setTranslationX(w*dockX+Math.min(margin,Math.max(0,root.getWidth()-dockScroll.getWidth())));
+        dockScroll.setTranslationY(h*dockY+Math.min(margin,Math.max(0,root.getHeight()-dockScroll.getHeight())));
+    }
+    private void savePreferences() {
+        getPreferences(MODE_PRIVATE).edit().putStringSet("workspaces",new HashSet<>(enabled))
+            .putString("activeTool",activeTool).putFloat("dockX",dockX).putFloat("dockY",dockY).apply();
+    }
+    private List<JSONObject> visibleTools() {
+        Set<String> ids=new LinkedHashSet<>();
+        // Presets are an ordered union. Tools not selected in the current
+        // workspace remain registered and can be revealed at any time.
+        for(int i=0;i<workspaces.length();i++) {
+            JSONObject w=workspaces.optJSONObject(i);
+            if(w==null || !enabled.contains(w.optString("id"))) continue;
+            JSONArray items=w.optJSONArray("tools");
+            if(items!=null) for(int k=0;k<items.length();k++) ids.add(items.optString(k));
+        }
+        List<JSONObject> result=new ArrayList<>();
+        for(String id:ids) for(int i=0;i<tools.length();i++) {
+            JSONObject t=tools.optJSONObject(i);
+            if(t!=null && id.equals(t.optString("id"))) { result.add(t); break; }
+        }
+        // Always expose contributions that did not supply a workspace.
+        Set<String> assigned=new HashSet<>();
+        for(int i=0;i<workspaces.length();i++) {
+            JSONObject w=workspaces.optJSONObject(i);
+            JSONArray items=w==null?null:w.optJSONArray("tools");
+            if(items!=null) for(int k=0;k<items.length();k++) assigned.add(items.optString(k));
+        }
+        for(int i=0;i<tools.length();i++) {
+            JSONObject t=tools.optJSONObject(i);
+            if(t!=null && !assigned.contains(t.optString("id"))) result.add(t);
+        }
+        return result;
+    }
+    private void ensureVisibleTool() {
+        List<JSONObject> visible=visibleTools();
+        for(JSONObject t:visible) if(t.optString("id").equals(activeTool)) return;
+        activeTool=visible.isEmpty()?null:visible.get(0).optString("id");
+    }
+    private void chooseModes() {
+        final int count=workspaces.length();
+        final String[] ids=new String[count];
+        String[] names=new String[count];
+        final boolean[] selected=new boolean[count];
+        for(int i=0;i<count;i++) {
+            JSONObject w=workspaces.optJSONObject(i);
+            ids[i]=w.optString("id"); names[i]=w.optString("label"); selected[i]=enabled.contains(ids[i]);
+        }
+        new AlertDialog.Builder(this).setTitle("Compose workspace")
+            .setMultiChoiceItems(names,selected,new DialogInterface.OnMultiChoiceClickListener() {
+                @Override public void onClick(DialogInterface d,int which,boolean checked) { selected[which]=checked; }
+            })
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply",new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d,int which) {
+                    drawing.cancelGesture(); enabled.clear();
+                    for(int i=0;i<count;i++) if(selected[i]) enabled.add(ids[i]);
+                    ensureVisibleTool(); savePreferences(); rebuildDock(); drawing.reload();
+                }
+            }).show();
     }
     private void rebuildDock() {
         toolbar.removeAllViews();
         addButton(open ? "−" : "+", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
         if (!open) return;
-        for (int i = 0; i < tools.length(); i++) {
-            JSONObject t = tools.optJSONObject(i);
-            if (t == null) continue;
-            String id = t.optString("id"), label = t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool = id; rebuildDock(); drawing.reload(); } }, id.equals(activeTool));
+        Button grip=addButton("⋮⋮","Move dock",new Runnable() { @Override public void run() {} },false);
+        grip.setOnTouchListener(new View.OnTouchListener() {
+            private float startX,startY,baseX,baseY;
+            @Override public boolean onTouch(View v, MotionEvent event) {
+                switch(event.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        v.getParent().requestDisallowInterceptTouchEvent(true);
+                        startX=event.getRawX(); startY=event.getRawY();
+                        baseX=dockScroll.getTranslationX(); baseY=dockScroll.getTranslationY(); return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float margin=dp(8);
+                        float w=Math.max(1,root.getWidth()-dockScroll.getWidth()-2*margin);
+                        float h=Math.max(1,root.getHeight()-dockScroll.getHeight()-2*margin);
+                        dockX=clamp((baseX+event.getRawX()-startX-margin)/w);
+                        dockY=clamp((baseY+event.getRawY()-startY-margin)/h);
+                        placeDock(); return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        v.getParent().requestDisallowInterceptTouchEvent(false); savePreferences(); return true;
+                    default: return true;
+                }
+            }
+        });
+        addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
+        for (JSONObject t : visibleTools()) {
+            final String id=t.optString("id"), label=t.optString("label");
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);

@@ -58,6 +58,7 @@ impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
         into.add(canvas_core::ToolContribution(Box::new(Pen)))?;
+        into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL]))?;
         Ok(())
     }
 }

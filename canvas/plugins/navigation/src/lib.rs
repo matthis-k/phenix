@@ -48,6 +48,7 @@ impl phenix_plugin::PluginInstance for NavigationPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Pan)))?;
         r.add(ToolContribution(Box::new(Zoom)))?;
+        r.add(canvas_core::Workspace::new("phenix.navigation.workspace", "Navigation", &[PAN, ZOOM]))?;
         Ok(())
     }
 }
