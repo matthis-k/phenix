@@ -20,7 +20,8 @@ impl Tool for Pan {
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }
 impl GestureTool for Pan {
-    fn input(&self,samples:&[PointerSample],mut view:Viewport)->Result<Value> {
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {
+        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
         view.offset.x+=b.x-a.x; view.offset.y+=b.y-a.y;
         view.validate()?; Ok(serde_json::to_value(view)?)
@@ -34,7 +35,8 @@ impl Tool for Zoom {
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }
 impl GestureTool for Zoom {
-    fn input(&self,samples:&[PointerSample],mut view:Viewport)->Result<Value> {
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {
+        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
         let anchor=view.to_document(a);
         view.scale=(view.scale*((a.y-b.y)/180.).exp()).clamp(0.01,100.);

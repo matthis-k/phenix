@@ -30,7 +30,7 @@ pub trait Tool: Send + Sync {
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
 }
 pub trait GestureTool: Send + Sync {
-    fn input(&self, samples: &[PointerSample], view: Viewport) -> Result<Value>;
+    fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
 }
 pub struct ToolContext<'a> {

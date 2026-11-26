@@ -33,7 +33,8 @@ impl Tool for Select {
     }
 }
 impl GestureTool for Select {
-    fn input(&self,samples:&[PointerSample],view:Viewport)->Result<Value> {
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {
+        let view=ctx.view;
         let a=view.to_document(samples.first().ok_or("empty gesture")?.position);
         let b=view.to_document(samples.last().ok_or("empty gesture")?.position);
         Ok(json!({"start":a,"end":b}))

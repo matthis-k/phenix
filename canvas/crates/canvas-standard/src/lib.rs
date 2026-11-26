@@ -8,11 +8,13 @@ pub fn plugins() -> Result<PluginSet> {
     let geometry = catalog.register("phenix.geometry", |()| Ok(canvas_geometry::GeometryPlugin))?;
     let navigation = catalog.register("phenix.navigation", |()| Ok(canvas_navigation::NavigationPlugin))?;
     let selection = catalog.register("phenix.selection", |()| Ok(canvas_selection::SelectionPlugin))?;
+    let paths = catalog.register("phenix.paths", |()| Ok(canvas_paths::PathsPlugin))?;
     let mut set = catalog.instance();
     set.load(&ink, ())?;
     set.load(&geometry, ())?;
     set.load(&navigation, ())?;
     set.load(&selection, ())?;
+    set.load(&paths, ())?;
     Ok(set)
 }
 

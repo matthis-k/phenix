@@ -13,6 +13,7 @@ fn decode(schema: u32, value: &Value) -> Result<Circle> {
 }
 pub struct CircleType;
 impl ObjectType for CircleType {
+    fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
     fn id(&self) -> &'static str { TYPE }
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
@@ -36,9 +37,10 @@ impl Tool for CircleTool {
 }
 
 impl canvas_core::GestureTool for CircleTool {
-    fn input(&self, samples: &[canvas_core::PointerSample], view: canvas_core::Viewport) -> Result<Value> {
-        let center = view.to_document(samples.first().ok_or("empty gesture")?.position);
-        let end = view.to_document(samples.last().ok_or("empty gesture")?.position);
+    fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
+        let view=ctx.view;
+        let center = ctx.snap(view.to_document(samples.first().ok_or("empty gesture")?.position),8./view.scale)?;
+        let end = ctx.snap(view.to_document(samples.last().ok_or("empty gesture")?.position),8./view.scale)?;
         let radius = (end.x - center.x).hypot(end.y - center.y);
         let value = serde_json::to_value(Circle { center, radius })?;
         decode(1, &value)?;
@@ -59,4 +61,31 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL]))?;
         Ok(())
     }
+}
+
+impl canvas_core::Curve for Circle {
+    fn point_at(&self,t:f64)->Point {
+        let angle=t*std::f64::consts::TAU;
+        Point::new(self.center.x+self.radius*angle.cos(),self.center.y+self.radius*angle.sin())
+    }
+    fn project(&self,query:Point,transform:canvas_core::Transform)->Option<canvas_core::Projection> {
+        let [a,b,c,d,_,_]=transform.0;
+        let u=a.hypot(b); let v=c.hypot(d);
+        // Exact for translation/rotation/reflection/uniform scaling.
+        if u>0. && (u-v).abs()<=1e-10*u.max(v) && (a*c+b*d).abs()<=1e-10*u*v {
+            let center=transform.apply(self.center);
+            let dx=query.x-center.x; let dy=query.y-center.y;
+            let length=dx.hypot(dy);
+            let r=self.radius*u;
+            let p=if length>0. { Point::new(center.x+dx/length*r,center.y+dy/length*r) } else { Point::new(center.x+r,center.y) };
+            Some(canvas_core::Projection::new(p,query))
+        } else { canvas_core::sampled_projection(self,query,transform) }
+    }
+}
+impl canvas_core::GeometryProvider for CircleType {
+    fn anchors(&self,schema:u32,payload:&Value)->Result<Vec<Point>> {
+        let c=decode(schema,payload)?;
+        Ok(vec![c.center,Point::new(c.center.x+c.radius,c.center.y),Point::new(c.center.x-c.radius,c.center.y),Point::new(c.center.x,c.center.y+c.radius),Point::new(c.center.x,c.center.y-c.radius)])
+    }
+    fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn canvas_core::Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }

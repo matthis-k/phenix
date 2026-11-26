@@ -91,9 +91,12 @@ pub trait ObjectType: Send + Sync {
     fn id(&self) -> &'static str;
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
+    fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
 }
 mod interaction;
 pub use interaction::*;
+mod geometry;
+pub use geometry::*;
 
 /// Canvas-specific typed contributions, using the standalone Phenix registry.
 use phenix_plugin::{Contribution, ContributionHandle, PluginSet};
@@ -211,12 +214,12 @@ impl Editor {
         Ok(changed)
     }
     pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
-        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, self.view)?;
+        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read())?;
         self.apply(id, layer, input)
     }
     pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
         let gesture = self.contributions.gesture(id).ok_or("unknown gesture tool")?;
-        let input = gesture.input(samples, self.view)?;
+        let input = gesture.input(samples, &self.read())?;
         let result = gesture.preview(&self.read(), &input)?;
         result.view.validate()?;
         Ok(result)

@@ -137,5 +137,29 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),5);
+    assert_eq!(c.tool_ids().count(),7);
+}
+
+#[test] fn technical_tools_snap_across_independent_plugins() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((43.,51.),(100.,80.))).unwrap();
+    let path=&e.document().objects()[1].payload;
+    assert_eq!(path["points"][0],json!({"x":40.,"y":50.}));
+    // Trace a circle using the ink plugin without a dependency on geometry.
+    let samples=gesture((30.,61.),(18.,50.));
+    e.apply_gesture("phenix.ink.guide-pen",0,&samples).unwrap();
+    let stroke=&e.document().objects()[2].payload;
+    for sample in stroke["samples"].as_array().unwrap() {
+        let p=&sample["position"];
+        let r=(p["x"].as_f64().unwrap()-30.).hypot(p["y"].as_f64().unwrap()-50.);
+        assert!((r-10.).abs()<1e-9);
+    }
+}
+#[test] fn guide_pen_accepts_a_plugin_defined_bezier() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply("phenix.paths.cubic-tool",0,json!({"points":[{"x":0.,"y":0.},{"x":33.333333333333,"y":0.},{"x":66.666666666667,"y":0.},{"x":100.,"y":0.}]})).unwrap();
+    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,5.),(80.,-4.))).unwrap();
+    let stroke=&e.document().objects()[1].payload;
+    assert!(stroke["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }

@@ -11,3 +11,4 @@ canvas-geometry.workspace = true
 phenix-plugin.workspace = true
 canvas-navigation.workspace = true
 canvas-selection.workspace = true
+canvas-paths.workspace = true

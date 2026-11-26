@@ -40,7 +40,8 @@ impl Tool for Pen {
 }
 
 impl canvas_core::GestureTool for Pen {
-    fn input(&self, samples: &[canvas_core::PointerSample], view: canvas_core::Viewport) -> Result<Value> {
+    fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
+        let view=ctx.view;
         let samples = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
         let value = serde_json::to_value(Ink { samples, width: 4., smoothing: 0.35 })?;
         decode(1, &value)?;
@@ -58,7 +59,9 @@ impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
         into.add(canvas_core::ToolContribution(Box::new(Pen)))?;
+        into.add(canvas_core::ToolContribution(Box::new(GuidePen)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL]))?;
+        into.add(canvas_core::Workspace::new("phenix.ink.guides", "Guide drawing", &[GUIDE]))?;
         Ok(())
     }
 }
@@ -85,5 +88,35 @@ mod tests {
         assert_eq!(smoothed[2].position,samples[2].position);
         assert_eq!(smoothed[1].position,Point::new(1.,2.5));
         assert_eq!(smoothed[1].pressure,0.9);
+    }
+}
+
+pub const GUIDE:&str="phenix.ink.guide-pen";
+pub struct GuidePen;
+impl Tool for GuidePen {
+    fn id(&self)-> &'static str { GUIDE }
+    fn label(&self)-> &'static str { "Guide pen" }
+    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
+        Pen.apply(ctx,input)
+    }
+}
+impl canvas_core::GestureTool for GuidePen {
+    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
+        let first=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
+        let guide=ctx.nearest_curve(first,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?;
+        let mut projected=Vec::with_capacity(samples.len());
+        for sample in samples {
+            let p=guide.project(ctx.view.to_document(sample.position)).ok_or("curve projection failed")?;
+            projected.push(Sample { position:p.point,pressure:sample.pressure });
+        }
+        let value=serde_json::to_value(Ink { samples:projected,width:4.,smoothing:0. })?;
+        decode(1,&value)?;
+        Ok(value)
+    }
+    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
+        let mut preview=canvas_core::GesturePreview::new(ctx.view);
+        InkType.render(1,input,&mut preview.paths)?;
+        Ok(preview)
     }
 }
