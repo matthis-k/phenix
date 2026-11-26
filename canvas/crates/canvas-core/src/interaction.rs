@@ -1,0 +1,149 @@
+//! Screen-space input, document-space geometry and transactional editor state.
+use super::*;
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Viewport { pub offset: Point, pub scale: f64 }
+impl Default for Viewport {
+    fn default() -> Self { Self { offset: Point::new(0.,0.), scale: 1. } }
+}
+impl Viewport {
+    pub fn to_document(self, p: Point) -> Point {
+        Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
+    }
+    pub fn validate(self) -> Result<()> {
+        if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
+    }
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct PointerSample { pub position: Point, pub pressure: f64 }
+pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive> }
+impl GesturePreview {
+    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![] } }
+}
+
+/// Every tool has one contribution and may optionally support pointer gestures.
+/// The context provides mechanisms; tools decide how to change the document or view.
+pub trait Tool: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn label(&self) -> &'static str;
+    fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
+    fn gesture(&self) -> Option<&dyn GestureTool> { None }
+    fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
+}
+pub trait GestureTool: Send + Sync {
+    fn input(&self, samples: &[PointerSample], view: Viewport) -> Result<Value>;
+    fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
+}
+pub struct ToolContext<'a> {
+    pub document: &'a mut Document,
+    pub layer: u64,
+    pub view: &'a mut Viewport,
+    pub selection: &'a mut BTreeSet<u64>,
+    pub(crate) contributions: &'a Contributions,
+}
+impl ToolContext<'_> {
+    pub fn read(&self) -> ToolRead<'_> {
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions }
+    }
+}
+pub struct ToolRead<'a> {
+    pub document: &'a Document,
+    pub view: Viewport,
+    pub selection: &'a BTreeSet<u64>,
+    pub(crate) contributions: &'a Contributions,
+}
+impl ToolRead<'_> {
+    /// Visible, unlocked objects in front-to-back paint order. The fallback
+    /// operates on rendered primitives, never on a concrete semantic object.
+    pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
+        for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
+            for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
+                let Some(paths) = self.paths(object)? else { continue };
+                if paths.iter().any(|p| primitive_hit(p, object.transform, point, tolerance)) { return Ok(Some(object.id)); }
+            }
+        }
+        Ok(None)
+    }
+    pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
+        let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
+        let Some(paths) = self.paths(object)? else { return Ok(None); };
+        let mut bounds: Option<[f64;4]> = None;
+        for primitive in paths {
+            let Primitive::Path { commands, stroke, .. } = primitive;
+            let pad = stroke.as_ref().map_or(0., |s| s.width*scale(object.transform)/2.);
+            for path in flatten(&commands, object.transform) {
+                for p in path {
+                    bounds = Some(match bounds {
+                        None => [p.x-pad,p.y-pad,p.x+pad,p.y+pad],
+                        Some([x,y,max_x,max_y]) => [x.min(p.x-pad),y.min(p.y-pad),max_x.max(p.x+pad),max_y.max(p.y+pad)],
+                    });
+                }
+            }
+        }
+        Ok(bounds)
+    }
+    fn paths(&self, object: &Object) -> Result<Option<Vec<Primitive>>> {
+        let Some(provider) = self.contributions.objects.get(object.type_id.as_str()) else { return Ok(None); };
+        let mut out = vec![];
+        provider.0.render(object.schema, &object.payload, &mut out)?;
+        Ok(Some(out))
+    }
+}
+fn transform(t: Transform, p: Point) -> Point {
+    let [a,b,c,d,e,f] = t.0;
+    Point::new(a*p.x+c*p.y+e,b*p.x+d*p.y+f)
+}
+fn scale(t: Transform) -> f64 {
+    let [a,b,c,d,_,_] = t.0;
+    // Largest singular value (conservative stroke extent).
+    let sum = a*a+b*b+c*c+d*d;
+    let det = a*d-b*c;
+    ((sum+(sum*sum-4.*det*det).max(0.).sqrt())/2.).sqrt()
+}
+fn flatten(commands: &[PathCommand], t: Transform) -> Vec<Vec<Point>> {
+    let mut result = vec![];
+    let mut path = vec![];
+    for cmd in commands {
+        match *cmd {
+            PathCommand::Move(p) => { if !path.is_empty() { result.push(std::mem::take(&mut path)); } path.push(transform(t,p)); }
+            PathCommand::Line(p) => path.push(transform(t,p)),
+            PathCommand::Cubic(a,b,c) => {
+                let a=transform(t,a); let b=transform(t,b); let c=transform(t,c);
+                let start=path.last().copied().unwrap_or(c);
+                for n in 1..=32 {
+                    let u=n as f64/32.; let v=1.-u;
+                    path.push(Point::new(v*v*v*start.x+3.*v*v*u*a.x+3.*v*u*u*b.x+u*u*u*c.x,v*v*v*start.y+3.*v*v*u*a.y+3.*v*u*u*b.y+u*u*u*c.y));
+                }
+            }
+            PathCommand::Close => if let Some(first)=path.first().copied() { path.push(first); },
+        }
+    }
+    if !path.is_empty() { result.push(path); }
+    result
+}
+fn distance(p: Point, a: Point, b: Point) -> f64 {
+    let dx=b.x-a.x; let dy=b.y-a.y; let length=dx*dx+dy*dy;
+    let t=if length>0. { ((p.x-a.x)*dx+(p.y-a.y)*dy)/length } else { 0. }.clamp(0.,1.);
+    (p.x-a.x-t*dx).hypot(p.y-a.y-t*dy)
+}
+fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tolerance: f64) -> bool {
+    let Primitive::Path { commands, fill, stroke } = primitive;
+    let paths=flatten(commands, transform);
+    if let Some(s)=stroke {
+        let threshold=tolerance+s.width*scale(transform)/2.;
+        if paths.iter().any(|path| path.windows(2).any(|p| distance(point,p[0],p[1])<=threshold)) { return true; }
+    }
+    if fill.is_some() {
+        // Non-zero winding across contours, including implicit closing segments.
+        let mut winding=0i32;
+        for path in &paths {
+            if path.len()<2 { continue; }
+            for (a,b) in path.iter().zip(path.iter().cycle().skip(1)).take(path.len()) {
+                let cross=(b.x-a.x)*(point.y-a.y)-(b.y-a.y)*(point.x-a.x);
+                if a.y<=point.y && b.y>point.y && cross>0. { winding+=1; }
+                if a.y>point.y && b.y<=point.y && cross<0. { winding-=1; }
+            }
+        }
+        if winding!=0 { return true; }
+    }
+    false
+}

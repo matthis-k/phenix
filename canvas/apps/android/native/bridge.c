@@ -3,7 +3,7 @@
 
 extern bool canvas_open(const char *path);
 extern char *canvas_tools(void);
-extern char *canvas_scene(void);
+extern char *canvas_scene(const char *id);
 extern char *canvas_preview(const char *id, const char *samples);
 extern bool canvas_commit(const char *id, const char *samples);
 extern bool canvas_undo(void);
@@ -26,7 +26,14 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeOpen(JNIEnv
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeTools(JNIEnv *env, jclass cls) { (void)cls; return to_java(env, canvas_tools()); }
-JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeScene(JNIEnv *env, jclass cls) { (void)cls; return to_java(env, canvas_scene()); }
+JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeScene(JNIEnv *env, jclass cls, jstring id) {
+    (void)cls;
+    const char *i=(*env)->GetStringUTFChars(env,id,NULL);
+    if (!i) return NULL;
+    jstring result=to_java(env,canvas_scene(i));
+    (*env)->ReleaseStringUTFChars(env,id,i);
+    return result;
+}
 JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativePreview(JNIEnv *env, jclass cls, jstring id, jstring samples) {
     (void)cls;
     const char *i = (*env)->GetStringUTFChars(env, id, NULL);

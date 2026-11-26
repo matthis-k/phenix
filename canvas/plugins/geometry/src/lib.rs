@@ -1,4 +1,4 @@
-use canvas_core::{Color, Document, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
+use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub const TYPE: &str = "phenix.geometry.circle";
@@ -26,25 +26,28 @@ impl ObjectType for CircleType {
 pub struct CircleTool;
 impl Tool for CircleTool {
     fn id(&self) -> &'static str { TOOL }
-    fn apply(&self, document: &mut Document, layer: u64, input: Value) -> Result<u64> {
+    fn label(&self) -> &'static str { "Circle" }
+    fn gesture(&self) -> Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn apply(&self, ctx: &mut canvas_core::ToolContext<'_>, input: Value) -> Result<()> {
         decode(1, &input)?;
-        document.insert(layer, TYPE, 1, input)
+        ctx.document.insert(ctx.layer, TYPE, 1, input)?;
+        Ok(())
     }
 }
 
 impl canvas_core::GestureTool for CircleTool {
-    fn id(&self) -> &'static str { TOOL }
-    fn label(&self) -> &'static str { "Circle" }
-    fn input(&self, samples: &[canvas_core::PointerSample]) -> Result<Value> {
-        let center = samples.first().ok_or("empty gesture")?.position;
-        let end = samples.last().ok_or("empty gesture")?.position;
+    fn input(&self, samples: &[canvas_core::PointerSample], view: canvas_core::Viewport) -> Result<Value> {
+        let center = view.to_document(samples.first().ok_or("empty gesture")?.position);
+        let end = view.to_document(samples.last().ok_or("empty gesture")?.position);
         let radius = (end.x - center.x).hypot(end.y - center.y);
         let value = serde_json::to_value(Circle { center, radius })?;
         decode(1, &value)?;
         Ok(value)
     }
-    fn preview(&self, samples: &[canvas_core::PointerSample], out: &mut Vec<Primitive>) -> Result<()> {
-        CircleType.render(1, &self.input(samples)?, out)
+    fn preview(&self, ctx: &canvas_core::ToolRead<'_>, input: &Value) -> Result<canvas_core::GesturePreview> {
+        let mut preview = canvas_core::GesturePreview::new(ctx.view);
+        CircleType.render(1, input, &mut preview.paths)?;
+        Ok(preview)
     }
 }
 
@@ -53,7 +56,6 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
         into.add(canvas_core::ToolContribution(Box::new(CircleTool)))?;
-        into.add(canvas_core::GestureContribution(Box::new(CircleTool)))?;
         Ok(())
     }
 }

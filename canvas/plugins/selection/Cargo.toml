@@ -1,0 +1,10 @@
+[package]
+name = "canvas-selection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+canvas-core.workspace = true
+phenix-plugin.workspace = true
+serde_json.workspace = true

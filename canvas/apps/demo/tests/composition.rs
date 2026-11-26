@@ -24,9 +24,10 @@ fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
 }
 #[test] fn undo_does_not_reuse_object_identity() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let id=e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    let id=e.document().objects()[0].id;
     assert!(e.undo()); assert!(e.redo()); assert!(e.undo());
-    assert_ne!(id,e.apply(canvas_geometry::TOOL,0,circle()).unwrap()); assert!(!e.redo());
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap(); assert_ne!(id,e.document().objects()[0].id); assert!(!e.redo());
 }
 #[test] fn missing_plugin_round_trips_through_sqlite() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
@@ -59,7 +60,8 @@ impl ObjectType for Triangle {
 struct TriangleTool;
 impl Tool for TriangleTool {
     fn id(&self)-> &'static str { "external.test.stamp" }
-    fn apply(&self,doc:&mut Document,layer:u64,input:Value)->Result<u64> { doc.insert(layer,Triangle.id(),1,input) }
+    fn label(&self)-> &'static str { "Triangle" }
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> { ctx.document.insert(ctx.layer,Triangle.id(),1,input)?; Ok(()) }
 }
 struct External;
 impl phenix_plugin::PluginInstance for External {
@@ -92,4 +94,39 @@ impl phenix_plugin::PluginInstance for External {
     let mut set=catalog.instance();
     set.load(&a,()).unwrap(); set.load(&b,()).unwrap();
     assert!(Contributions::resolve(&set).is_err());
+}
+
+fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
+    [canvas_core::PointerSample{position:Point::new(a.0,a.1),pressure:0.5},canvas_core::PointerSample{position:Point::new(b.0,b.1),pressure:0.5}]
+}
+#[test] fn viewport_tools_do_not_modify_document_or_history() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let before=e.document().clone();
+    assert!(!e.apply_gesture("phenix.navigation.pan",0,&gesture((0.,0.),(40.,60.))).unwrap());
+    assert_eq!(e.view().offset,Point::new(40.,60.));
+    let anchor=Point::new(100.,120.); let world=e.view().to_document(anchor);
+    let samples=gesture((100.,120.),(100.,30.));
+    let preview=e.preview("phenix.navigation.zoom",&samples).unwrap();
+    assert!(!e.apply_gesture("phenix.navigation.zoom",0,&samples).unwrap());
+    assert_eq!(preview.view,e.view());
+    let after=e.view().to_document(anchor);
+    assert!((world.x-after.x).abs()<1e-10 && (world.y-after.y).abs()<1e-10);
+    assert_eq!(&before,e.document()); assert!(!e.undo());
+    e.apply_gesture(canvas_geometry::TOOL,0,&gesture((100.,120.),(120.,120.))).unwrap();
+    let payload=&e.document().objects()[0].payload;
+    assert!((payload["center"]["x"].as_f64().unwrap()-world.x).abs()<1e-10);
+}
+#[test] fn selection_and_move_work_across_plugins() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    e.apply(canvas_ink::TOOL,0,json!({"width":2,"samples":[{"position":{"x":100,"y":100},"pressure":1.},{"position":{"x":150,"y":100},"pressure":1.}]})).unwrap();
+    let circle_id=e.document().objects()[0].id;
+    let ink_id=e.document().objects()[1].id;
+    assert!(!e.apply_gesture("phenix.selection.select",0,&gesture((40.,50.),(40.,50.))).unwrap());
+    assert!(e.selection().contains(&circle_id));
+    assert!(!e.overlay("phenix.selection.select").unwrap().is_empty());
+    assert!(e.apply_gesture("phenix.selection.select",0,&gesture((120.,100.),(140.,130.))).unwrap());
+    assert!(e.selection().contains(&ink_id));
+    assert_eq!(&e.document().objects()[1].transform.0[4..],&[20.,30.]);
+    assert!(e.undo()); assert_eq!(&e.document().objects()[1].transform.0[4..],&[0.,0.]);
 }

@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     static { System.loadLibrary("phenix_canvas"); }
     private static native boolean nativeOpen(String path);
     private static native String nativeTools();
-    private static native String nativeScene();
+    private static native String nativeScene(String tool);
     private static native String nativePreview(String tool, String samples);
     private static native boolean nativeCommit(String tool, String samples);
     private static native boolean nativeUndo();
@@ -105,7 +105,7 @@ public final class MainActivity extends Activity {
             JSONObject t = tools.optJSONObject(i);
             if (t == null) continue;
             String id = t.optString("id"), label = t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool = id; rebuildDock(); } }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool = id; rebuildDock(); drawing.reload(); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
@@ -153,17 +153,23 @@ public final class MainActivity extends Activity {
     private final class CanvasView extends View {
         private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>();
         private JSONArray samples = new JSONArray();
+        private Matrix view = new Matrix(), previewView = null;
         private int pointer = -1;
         private String gestureTool;
         private final float density = getResources().getDisplayMetrics().density;
         CanvasView() { super(MainActivity.this); setBackgroundColor(0xfffaf9f4); }
-        void reload() { try { String text = nativeScene(); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { pointer = -1; samples = new JSONArray(); preview.clear(); invalidate(); }
+        private Matrix decodeView(String text) throws JSONException {
+            JSONObject v = new JSONObject(text).getJSONObject("view"), o = v.getJSONObject("offset");
+            float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
+            Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
+        }
+        void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
+        void cancelGesture() { pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {
             for (DrawPath d : paths) { canvas.save(); canvas.concat(d.transform); if (d.fill != null) canvas.drawPath(d.path, d.fill); if (d.stroke != null) canvas.drawPath(d.path, d.stroke); canvas.restore(); }
         }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); drawPaths(canvas, committed); drawPaths(canvas, preview); canvas.restore();
+            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed); drawPaths(canvas, preview); canvas.restore();
         }
         private void sample(float x, float y, float pressure) {
             if (samples.length() >= 20000) return;
@@ -172,8 +178,8 @@ public final class MainActivity extends Activity {
             catch (JSONException e) { cancelGesture(); }
         }
         private void updatePreview() {
-            try { preview = decodeScene(nativePreview(gestureTool, samples.toString())); }
-            catch (JSONException e) { preview.clear(); }
+            try { String text=nativePreview(gestureTool, samples.toString()); if(text==null) { preview.clear(); previewView=null; } else { preview=decodeScene(text); previewView=decodeView(text); } }
+            catch (JSONException e) { preview.clear(); previewView=null; }
             invalidate();
         }
         @Override public boolean onTouchEvent(MotionEvent event) {

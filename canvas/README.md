@@ -26,12 +26,13 @@ The APK targets arm64-v8a and x86_64, Android 8.0/API 26 or newer. SDK 35, NDK r
 
 The development signing key is generated inside the derivation; rebuilding on another builder can produce a different key. Sign unsigned builds outside Nix with a persistent private development key to preserve install identity. Uninstalling deletes the private notebook.
 
-The Android shell forwards gestures to Rust tools and renders their paths. Full-screen canvas, collapsible dock, pen, circles, undo/redo and one private SQLite notebook are the first experiments.
+The Android shell forwards gestures to Rust tools and renders their paths. Full-screen canvas, collapsible dock, pen with local smoothing, circles, pan/zoom (choose tool, drag), select/move, undo/redo and one private SQLite notebook are the first experiments.
 
 ## Architecture
 
 - crates/canvas-core: document envelopes, layers, validation, snapshot transactions, history, contribution interfaces, render scene, persistence and SVG.
 - plugins/ink and plugins/geometry: independent semantic types and tools.
+- plugins/navigation and plugins/selection: viewport and generic selection tools using the same plugin registration.
 - crates/canvas-standard: default plugin composition using the same catalog as external extensions.
 - apps/demo: headless composition root and cross-plugin tests.
 - apps/android: Android composition root and native platform adapter.
@@ -44,7 +45,7 @@ Core contains no standard tool or semantic object implementations. Built-in and 
 1. Verify host tests and APK build in CI.
 2. Exercise runtime recomposition using Phenix plugin lifecycle; currently editors pin their resolved composition.
 3. Compare Vello and Skia against the Android platform renderer.
-4. Prove cross-plugin selection, snapping and projection.
+4. Improve generic selection accuracy and prove cross-plugin snapping and projection.
 5. Replace snapshot history and storage with incremental transactions; add assets and fallback previews.
 6. Movable dock, workspace composition, palm rejection, stylus/finger routing.
 7. PDF, media and sandboxed interactive widgets.

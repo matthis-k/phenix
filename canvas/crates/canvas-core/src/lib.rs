@@ -58,6 +58,13 @@ impl Document {
         self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload });
         Ok(id)
     }
+    pub fn translate(&mut self, id: u64, delta: Point) -> Result<()> {
+        let object = self.objects.iter_mut().find(|o| o.id == id).ok_or("unknown object")?;
+        if self.layers.iter().any(|l| l.id == object.layer && l.locked) { return Err("layer locked".into()); }
+        object.transform.0[4] += delta.x;
+        object.transform.0[5] += delta.y;
+        Ok(())
+    }
     pub fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
         if self.layers.is_empty() { return Err("missing layers".into()); }
@@ -85,24 +92,8 @@ pub trait ObjectType: Send + Sync {
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
 }
-/// A tool is behavior, not an object variant. The experiment uses completed gestures.
-pub trait Tool: Send + Sync {
-    fn id(&self) -> &'static str;
-    fn apply(&self, document: &mut Document, layer: u64, input: Value) -> Result<u64>;
-}
-
-/// Device-neutral completed gesture. Tool implementations own interpretation.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct PointerSample { pub position: Point, pub pressure: f64 }
-
-/// Optional tool contribution for pointer-driven frontends. Neither the input
-/// router nor the renderer needs to know the tool's semantic object type.
-pub trait GestureTool: Send + Sync {
-    fn id(&self) -> &'static str;
-    fn label(&self) -> &'static str;
-    fn input(&self, samples: &[PointerSample]) -> Result<Value>;
-    fn preview(&self, samples: &[PointerSample], out: &mut Vec<Primitive>) -> Result<()>;
-}
+mod interaction;
+pub use interaction::*;
 
 /// Canvas-specific typed contributions, using the standalone Phenix registry.
 use phenix_plugin::{Contribution, ContributionHandle, PluginSet};
@@ -117,19 +108,12 @@ impl Contribution for ToolContribution {
     const KIND: &'static str = "canvas.tool";
     fn id(&self) -> &str { self.0.id() }
 }
-pub struct GestureContribution(pub Box<dyn GestureTool>);
-impl Contribution for GestureContribution {
-    const KIND: &'static str = "canvas.gesture";
-    fn id(&self) -> &str { self.0.id() }
-}
-
 /// Resolved domain index over leased contributions. Plugin registration, ownership,
 /// and lifecycle are exclusively handled by phenix-plugin.
 #[derive(Default)]
 pub struct Contributions {
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
-    gestures: BTreeMap<String, ContributionHandle<GestureContribution>>,
 }
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
@@ -145,23 +129,16 @@ impl Contributions {
                         let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
                         if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
                     }
-                    GestureContribution::KIND => {
-                        let handle = snapshot.get::<GestureContribution>(id).ok_or("invalid gesture contribution")?;
-                        if result.gestures.insert(id.into(), handle).is_some() { return Err(format!("ambiguous gesture {id}").into()); }
-                    }
                     _ => {}
                 }
             }
-        }
-        for id in result.gestures.keys() {
-            if !result.tools.contains_key(id) { return Err(format!("gesture {id} has no tool").into()); }
         }
         Ok(result)
     }
     pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().map(String::as_str) }
     pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().map(String::as_str) }
-    pub fn gestures(&self) -> impl Iterator<Item = &dyn GestureTool> { self.gestures.values().map(|g| g.0.as_ref()) }
-    pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.gestures.get(id).map(|g| g.0.as_ref()) }
+    pub fn gestures(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()).filter(|t| t.gesture().is_some()) }
+    pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
     fn validate_known(&self, doc: &Document) -> Result<()> {
         doc.validate()?;
         for o in doc.objects() {
@@ -172,33 +149,63 @@ impl Contributions {
 }
 
 /// Snapshot transactions are intentionally a small experimental implementation.
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document> }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![] })
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new() })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
-    pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<u64> {
+    pub fn view(&self) -> Viewport { self.view }
+    pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
+    fn read(&self) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection } }
+    pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
         let mut next = self.document.clone();
-        let result = tool.0.apply(&mut next, layer, input)?;
+        let mut view = self.view;
+        let mut selection = self.selection.clone();
+        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection }, input)?;
         self.contributions.validate_known(&next)?;
-        self.undo.push(std::mem::replace(&mut self.document, next));
-        self.redo.clear();
+        view.validate()?;
+        selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
+        let changed = next != self.document;
+        if changed {
+            self.undo.push(std::mem::replace(&mut self.document, next));
+            self.redo.clear();
+        }
+        self.view = view;
+        self.selection = selection;
+        Ok(changed)
+    }
+    pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
+        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, self.view)?;
+        self.apply(id, layer, input)
+    }
+    pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
+        let gesture = self.contributions.gesture(id).ok_or("unknown gesture tool")?;
+        let input = gesture.input(samples, self.view)?;
+        let result = gesture.preview(&self.read(), &input)?;
+        result.view.validate()?;
         Ok(result)
+    }
+    pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
+        let mut out = vec![];
+        if let Some(tool) = self.contributions.tools.get(id) {
+            tool.0.overlay(&self.read(), &mut out)?;
+        }
+        Ok(out)
     }
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); true
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); true
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {

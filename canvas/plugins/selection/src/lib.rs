@@ -1,0 +1,53 @@
+use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, PointerSample, Primitive, Result, Stroke, Tool, ToolContext, ToolContribution, ToolRead, Viewport};
+use serde_json::{Value,json};
+pub const SELECT:&str="phenix.selection.select";
+pub struct Select;
+fn decode(input:&Value)->Result<(Point,Point)> {
+    Ok((serde_json::from_value(input["start"].clone())?,serde_json::from_value(input["end"].clone())?))
+}
+fn outline(bounds:[f64;4],delta:Point,view:Viewport)->Primitive {
+    let [x,y,max_x,max_y]=bounds; let pad=4./view.scale;
+    let p=|a,b|Point::new(a+delta.x,b+delta.y);
+    Primitive::Path { commands:vec![PathCommand::Move(p(x-pad,y-pad)),PathCommand::Line(p(max_x+pad,y-pad)),PathCommand::Line(p(max_x+pad,max_y+pad)),PathCommand::Line(p(x-pad,max_y+pad)),PathCommand::Close],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale}) }
+}
+impl Tool for Select {
+    fn id(&self)-> &'static str { SELECT }
+    fn label(&self)-> &'static str { "Select" }
+    fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
+        let (a,b)=decode(&input)?;
+        let hit=ctx.read().hit_test(a,8./ctx.view.scale)?;
+        ctx.selection.clear();
+        if let Some(id)=hit {
+            ctx.selection.insert(id);
+            let delta=Point::new(b.x-a.x,b.y-a.y);
+            if delta.x.hypot(delta.y)*ctx.view.scale>3. { ctx.document.translate(id,delta)?; }
+        }
+        Ok(())
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
+        for id in ctx.selection {
+            if let Some(bounds)=ctx.bounds(*id)? { out.push(outline(bounds,Point::new(0.,0.),ctx.view)); }
+        }
+        Ok(())
+    }
+}
+impl GestureTool for Select {
+    fn input(&self,samples:&[PointerSample],view:Viewport)->Result<Value> {
+        let a=view.to_document(samples.first().ok_or("empty gesture")?.position);
+        let b=view.to_document(samples.last().ok_or("empty gesture")?.position);
+        Ok(json!({"start":a,"end":b}))
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
+        let (a,b)=decode(input)?;
+        let mut preview=GesturePreview::new(ctx.view);
+        if let Some(id)=ctx.hit_test(a,8./ctx.view.scale)? {
+            if let Some(bounds)=ctx.bounds(id)? { preview.paths.push(outline(bounds,Point::new(b.x-a.x,b.y-a.y),ctx.view)); }
+        }
+        Ok(preview)
+    }
+}
+pub struct SelectionPlugin;
+impl phenix_plugin::PluginInstance for SelectionPlugin {
+    fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> { r.add(ToolContribution(Box::new(Select))) }
+}

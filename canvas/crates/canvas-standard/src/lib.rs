@@ -6,12 +6,19 @@ pub fn plugins() -> Result<PluginSet> {
     let mut catalog = PluginCatalog::new();
     let ink = catalog.register("phenix.ink", |()| Ok(canvas_ink::InkPlugin))?;
     let geometry = catalog.register("phenix.geometry", |()| Ok(canvas_geometry::GeometryPlugin))?;
+    let navigation = catalog.register("phenix.navigation", |()| Ok(canvas_navigation::NavigationPlugin))?;
+    let selection = catalog.register("phenix.selection", |()| Ok(canvas_selection::SelectionPlugin))?;
     let mut set = catalog.instance();
     set.load(&ink, ())?;
     set.load(&geometry, ())?;
+    set.load(&navigation, ())?;
+    set.load(&selection, ())?;
     Ok(set)
 }
 
 pub fn contributions() -> Result<Contributions> {
     Contributions::resolve(&plugins()?)
 }
+
+/// Initial workspace preference, ordinary configuration rather than special registration.
+pub const DEFAULT_TOOL: &str = canvas_ink::TOOL;

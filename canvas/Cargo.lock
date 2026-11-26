@@ -294,6 +294,8 @@ dependencies = [
 name = "canvas-standard"
 version = "0.1.0"
 dependencies = [
+ "canvas-navigation",
+ "canvas-selection",
  "canvas-core",
  "canvas-geometry",
  "canvas-ink",
@@ -304,3 +306,21 @@ dependencies = [
 name = "phenix-plugin"
 version = "0.1.0"
 source = "git+https://github.com/matthis-k/phenix-ai.git?rev=24f718a1dfe8926199baec3913d000bb8426f8e6#24f718a1dfe8926199baec3913d000bb8426f8e6"
+
+[[package]]
+name = "canvas-navigation"
+version = "0.1.0"
+dependencies = [
+ "canvas-core",
+ "phenix-plugin",
+ "serde_json",
+]
+
+[[package]]
+name = "canvas-selection"
+version = "0.1.0"
+dependencies = [
+ "canvas-core",
+ "phenix-plugin",
+ "serde_json",
+]
