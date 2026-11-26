@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "apps/android"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+canvas-core = { path = "crates/canvas-core" }
+canvas-ink = { path = "plugins/ink" }
+canvas-geometry = { path = "plugins/geometry" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }

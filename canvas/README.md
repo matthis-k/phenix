@@ -1,0 +1,53 @@
+# Phenix Canvas
+
+Pen-first spatial document editor: handwriting, diagrams, technical construction, vector graphics, annotations, and interactive objects. The canvas stays fullscreen; a composable dock exposes only the tools required for the current task.
+
+## Experiment 0: extension symmetry
+
+This workspace began as a headless Rust experiment; an Android application target now exercises the same core. Core has no built-in tools or semantic object types. Two independent plugins contribute an ink type and a circle type, plus their respective tools. Both lower to the same small render vocabulary. An external-style triangle in an integration test uses exactly the same contracts.
+
+    cargo test --workspace --locked
+    cargo run -p canvas-demo
+
+The demo produces demo.canvas (SQLite document) and demo.svg (rendered view) when built. Unsupported payloads survive a save/reopen. Missing objects currently report IDs rather than render fallback previews.
+
+## Android APK experiment
+
+On an x86_64 Linux Nix host:
+
+    nix build .#apk
+    adb install result/phenix-canvas.apk
+
+The APK targets arm64-v8a and x86_64, Android 8.0/API 26 or newer. SDK 35, NDK r28c, Rust 1.89.0. Nix fetches SDK, NDK and Cargo dependencies; APK compilation itself is offline and does not require Gradle.
+
+    nix flake check
+    nix build .#apk-unsigned
+    nix develop
+
+The development signing key is generated inside the derivation; rebuilding on another builder can produce a different key. Sign unsigned builds outside Nix with a persistent private development key to preserve install identity. Uninstalling deletes the private notebook.
+
+The Android shell forwards gestures to Rust tools and renders their paths. Full-screen canvas, collapsible dock, pen, circles, undo/redo and one private SQLite notebook are the first experiments.
+
+## Architecture
+
+- crates/canvas-core: document envelopes, layers, validation, snapshot transactions, history, contribution interfaces, render scene, persistence and SVG.
+- plugins/ink and plugins/geometry: independent semantic types and tools.
+- apps/demo: headless composition root and cross-plugin tests.
+- apps/android: Android composition root and native platform adapter.
+- flake.nix and nix/build-apk.sh: build and packaging.
+
+Core contains no standard tool or semantic object implementations. Built-in and external contributions use the same contracts. Workspaces are configuration data. Contributions is a resolved typed view, not a competing plugin manager. Integrate standalone Phenix Plugins when its independent API is verified; no FBP or agent dependencies. Semantic payloads must remain intact even when a provider is absent.
+
+## Next experiments
+
+1. Verify host tests and APK build in CI.
+2. Integrate standalone Phenix Plugins lifecycle and composition.
+3. Compare Vello and Skia against the Android platform renderer.
+4. Prove cross-plugin selection, snapping and projection.
+5. Replace snapshot history and storage with incremental transactions; add assets and fallback previews.
+6. Movable dock, workspace composition, palm rejection, stylus/finger routing.
+7. PDF, media and sandboxed interactive widgets.
+
+The current renderer is a path experiment, not a production GPU backend. Preview serialization and autosaving on the UI thread need profiling. No dynamic plugin loading yet; the document format is experimental. Device testing is pending.
+
+MIT licensed.

@@ -1,0 +1,96 @@
+{
+  description = "Phenix Canvas — standalone Rust canvas, Android APK and developer shell";
+
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
+    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, rust-overlay, ... }:
+    let
+      system = "x86_64-linux";
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = [ rust-overlay.overlays.default ];
+        config = { allowUnfree = true; android_sdk.accept_license = true; };
+      };
+      rust = pkgs.rust-bin.stable."1.89.0".default.override {
+        extensions = [ "rust-src" "rustfmt" "clippy" ];
+        targets = [ "aarch64-linux-android" "x86_64-linux-android" ];
+      };
+      compileSdk = "35";
+      buildTools = "35.0.0";
+      ndkVersion = "28.2.13676358";
+      android = pkgs.androidenv.composeAndroidPackages {
+        platformVersions = [ compileSdk ];
+        buildToolsVersions = [ buildTools ];
+        includeNDK = true;
+        ndkVersions = [ ndkVersion ];
+        includeEmulator = false;
+        includeSystemImages = false;
+      };
+      sdk = "${android.androidsdk}/libexec/android-sdk";
+      ndk = "${sdk}/ndk/${ndkVersion}";
+      tools = [ rust pkgs.jdk17 pkgs.zip pkgs.unzip pkgs.android-tools ];
+      env = {
+        ANDROID_HOME = sdk;
+        ANDROID_SDK_ROOT = sdk;
+        ANDROID_NDK_HOME = ndk;
+        ANDROID_BUILD_TOOLS_VERSION = buildTools;
+        ANDROID_COMPILE_SDK = compileSdk;
+        ANDROID_MIN_SDK = "26";
+        JAVA_HOME = "${pkgs.jdk17}";
+      };
+      src = pkgs.lib.cleanSource ./.;
+      cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
+      apkUnsigned = pkgs.stdenv.mkDerivation (env // {
+        pname = "phenix-canvas-android-unsigned";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = tools ++ [ pkgs.rustPlatform.cargoSetupHook ];
+        dontConfigure = true;
+        dontFixup = true;
+        buildPhase = ''
+          runHook preBuild
+          bash nix/build-apk.sh "$PWD/apk-output"
+          runHook postBuild
+        '';
+        installPhase = ''
+          mkdir -p "$out"
+          cp apk-output/phenix-canvas-unsigned.apk "$out/"
+        '';
+      });
+      # Production signing must happen outside the Nix store with a private key.
+      apk = pkgs.runCommand "phenix-canvas-android-debug-0.1.0" {
+        nativeBuildInputs = [ pkgs.jdk17 ];
+        JAVA_HOME = "${pkgs.jdk17}";
+      } ''
+        export HOME="$TMPDIR"
+        mkdir -p "$out"
+        keytool -genkeypair -keystore "$TMPDIR/debug.jks" -storepass android \
+          -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
+          -validity 3650 -dname "CN=Phenix Canvas Development" -noprompt
+        ${sdk}/build-tools/${buildTools}/apksigner sign \
+          --ks "$TMPDIR/debug.jks" --ks-key-alias androiddebugkey \
+          --ks-pass pass:android --key-pass pass:android \
+          --out "$out/phenix-canvas.apk" ${apkUnsigned}/phenix-canvas-unsigned.apk
+        ${sdk}/build-tools/${buildTools}/apksigner verify --verbose "$out/phenix-canvas.apk"
+      '';
+      tests = pkgs.stdenv.mkDerivation {
+        pname = "phenix-canvas-tests";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook ];
+        dontConfigure = true;
+        buildPhase = "cargo test --workspace --locked --offline";
+        installPhase = "touch $out";
+      };
+    in {
+      packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; default = apk; };
+      checks.${system} = { inherit tests apk; };
+      devShells.${system}.default = pkgs.mkShell (env // {
+        packages = tools;
+      });
+    };
+}

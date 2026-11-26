@@ -1,0 +1,8 @@
+/target
+/result
+/result-*
+/demo.canvas
+/demo.svg
+*.canvas-journal
+*.canvas-wal
+*.canvas-shm

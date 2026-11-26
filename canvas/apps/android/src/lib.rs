@@ -1,0 +1,145 @@
+//! Android composition root and C ABI. The platform frontend consumes only
+//! gesture descriptors and render primitives; object behavior stays in plugins.
+use canvas_core::{Contributions, Document, Editor, GestureTool, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
+use serde_json::{json, Value};
+use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
+
+struct Session {
+    editor: Editor,
+    gestures: Vec<Box<dyn GestureTool>>,
+    file: PathBuf,
+}
+
+impl Session {
+    fn open(file: PathBuf) -> Result<Self> {
+        let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
+        let contributions = Contributions::new(
+            vec![Box::new(canvas_ink::InkType), Box::new(canvas_geometry::CircleType)],
+            vec![Box::new(canvas_ink::Pen), Box::new(canvas_geometry::CircleTool)],
+        )?;
+        Ok(Self {
+            editor: Editor::new(document, contributions)?,
+            gestures: vec![Box::new(canvas_ink::Pen), Box::new(canvas_geometry::CircleTool)],
+            file,
+        })
+    }
+    fn gesture(&self, id: &str) -> Result<&dyn GestureTool> {
+        self.gestures.iter().find(|g| g.id() == id).map(|g| g.as_ref()).ok_or_else(|| "unknown gesture tool".into())
+    }
+    fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
+        let input = self.gesture(id)?.input(samples)?;
+        self.editor.apply(id, 0, input)?;
+        Ok(())
+    }
+    fn save(&self) -> Result<()> { canvas_core::save(&self.file, self.editor.document()) }
+}
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
+    f(guard.as_mut().ok_or("no open document")?)
+}
+fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T>) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) { Ok(Ok(v)) => v, _ => fallback }
+}
+/// SAFETY: the caller supplies a valid NUL-terminated string for this call.
+unsafe fn string(ptr: *const c_char) -> Result<String> {
+    if ptr.is_null() { return Err("null input".into()); }
+    Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
+}
+fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
+    guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
+}
+fn scene_json(scene: Scene) -> Value {
+    let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives)| {
+        let paths: Vec<_> = primitives.into_iter().map(|p| match p {
+            Primitive::Path { commands, fill, stroke } => {
+                let commands: Vec<_> = commands.into_iter().map(|c| match c {
+                    PathCommand::Move(p) => json!(["M",p.x,p.y]),
+                    PathCommand::Line(p) => json!(["L",p.x,p.y]),
+                    PathCommand::Cubic(a,b,c) => json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
+                    PathCommand::Close => json!(["Z"]),
+                }).collect();
+                json!({"commands":commands,"fill":fill.map(|c| [c.0,c.1,c.2]),
+                    "stroke":stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width}))})
+            }
+        }).collect();
+        json!({"transform":transform.0,"paths":paths})
+    }).collect();
+    json!({"groups":groups,"unavailable":scene.unavailable})
+}
+/// # Safety
+/// path must be a valid NUL-terminated UTF-8 string for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
+    guard(false, || {
+        let opened = Session::open(PathBuf::from(unsafe { string(path) }?))?;
+        *SESSION.lock().map_err(|_| "session poisoned")? = Some(opened);
+        Ok(true)
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_tools() -> *mut c_char {
+    result_string(|| session(|s| Ok(Value::Array(s.gestures.iter().map(|g| json!({"id":g.id(),"label":g.label()})).collect()))))
+}
+#[no_mangle]
+pub extern "C" fn canvas_scene() -> *mut c_char {
+    result_string(|| session(|s| Ok(scene_json(s.editor.render()?))))
+}
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_char) -> *mut c_char {
+    result_string(|| {
+        let id = unsafe { string(id) }?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        session(|s| {
+            let mut paths = vec![];
+            s.gesture(&id)?.preview(&samples, &mut paths)?;
+            Ok(scene_json(Scene { groups: vec![(Transform::default(), paths)], unavailable: vec![] }))
+        })
+    })
+}
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_commit(id: *const c_char, samples: *const c_char) -> bool {
+    guard(false, || {
+        let id = unsafe { string(id) }?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        session(|s| { s.commit(&id, &samples)?; Ok(true) })
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| Ok(s.editor.undo()))) }
+#[no_mangle]
+pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| Ok(s.editor.redo()))) }
+#[no_mangle]
+pub extern "C" fn canvas_save() -> bool { guard(false, || session(|s| { s.save()?; Ok(true) })) }
+/// # Safety
+/// ptr must have been returned by one of the string functions above and not freed yet.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() { drop(unsafe { CString::from_raw(ptr) }); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canvas_core::Point;
+    #[test]
+    fn composed_gestures_use_same_scene() -> Result<()> {
+        let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;
+        let samples = [PointerSample { position: Point::new(10., 20.), pressure: 0.4 }, PointerSample { position: Point::new(30., 40.), pressure: 0.8 }];
+        for id in [canvas_ink::TOOL, canvas_geometry::TOOL] {
+            let mut preview = vec![];
+            s.gesture(id)?.preview(&samples, &mut preview)?;
+            assert!(!preview.is_empty());
+            s.commit(id, &samples)?;
+        }
+        assert_eq!(s.editor.document().objects().len(), 2);
+        assert_eq!(scene_json(s.editor.render()?) ["groups"].as_array().unwrap().len(), 2);
+        assert!(s.editor.undo());
+        assert!(s.editor.redo());
+        Ok(())
+    }
+}
