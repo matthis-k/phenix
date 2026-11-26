@@ -94,21 +94,21 @@ public final class MainActivity extends Activity {
         button.setMinimumWidth(dp(48));
         button.setPadding(dp(10), 0, dp(10), 0);
         button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xffc9e7da : Color.WHITE));
-        button.setOnClickListener(v -> action.run());
+        button.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
         toolbar.addView(button, new LinearLayout.LayoutParams(-2, dp(52)));
     }
     private void rebuildDock() {
         toolbar.removeAllViews();
-        addButton(open ? "−" : "+", open ? "Collapse tools" : "Expand tools", () -> { open = !open; rebuildDock(); }, false);
+        addButton(open ? "−" : "+", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
         if (!open) return;
         for (int i = 0; i < tools.length(); i++) {
             JSONObject t = tools.optJSONObject(i);
             if (t == null) continue;
             String id = t.optString("id"), label = t.optString("label");
-            addButton(label, label, () -> { drawing.cancelGesture(); activeTool = id; rebuildDock(); }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool = id; rebuildDock(); } }, id.equals(activeTool));
         }
-        addButton("Undo", "Undo", () -> { drawing.cancelGesture(); if (nativeUndo()) changed(); }, false);
-        addButton("Redo", "Redo", () -> { drawing.cancelGesture(); if (nativeRedo()) changed(); }, false);
+        addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
+        addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
     }
     private void changed() {
         drawing.reload();
