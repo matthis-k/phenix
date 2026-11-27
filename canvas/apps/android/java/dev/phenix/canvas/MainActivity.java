@@ -647,7 +647,12 @@ public final class MainActivity extends Activity {
         ensureVisibleTool();savePreferences();rebuildDock();
     }
     private void showToolOptions(View anchor,JSONObject tool,String group){
-        LinearLayout body=popoverBody();String id=tool.optString("id");
+        String id=tool.optString("id");
+        try{
+            JSONObject menu=new JSONObject(nativeMenu(id));
+            if(menu.optJSONObject("panel")!=null){showToolEditor(anchor,tool,group);return;}
+        }catch(Exception ignored){}
+        LinearLayout body=popoverBody();
         popLabel(body,tool.optString("label"));
         popAction(body,pinnedTools.contains(id)?"Unpin shortcut":"Pin shortcut",()->{closePopover(body);togglePinned(id);});
         if(tool.optBoolean("menu"))popAction(body,"Settings",()->{closePopover(body);showToolMenu(id);});
@@ -1209,12 +1214,37 @@ public final class MainActivity extends Activity {
         JSONArray actions=panel.getJSONArray("actions");
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.END);body.addView(header);
         for(int i=0;i<actions.length();i++)rowAction(header,id,actions.getJSONObject(i),next);
-        JSONArray rows=panel.getJSONArray("rows");
+        JSONArray rows=panel.getJSONArray("rows");JSONObject reorder=panel.optJSONObject("reorder");
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.getJSONObject(i);
             LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
             row.setBackgroundColor(item.optBoolean("selected")?0xffd8e8e1:0xfff3f3f3);
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(52));lp.bottomMargin=dp(3);body.addView(row,lp);
+            if(reorder!=null){
+                final Object rowKey=item.get("key");
+                int normal=item.optBoolean("selected")?0xffd8e8e1:0xfff3f3f3;
+                Button grip=addIcon(row,"M 9 5 L 9.01 5 M 15 5 L 15.01 5 M 9 12 L 9.01 12 M 15 12 L 15.01 12 M 9 19 L 9.01 19 M 15 19 L 15.01 19","Hold and drag to reorder",()->{},false,false,null,null);
+                grip.setLayoutParams(new LinearLayout.LayoutParams(dp(34),dp(48)));
+                grip.setOnLongClickListener(v->v.startDragAndDrop(android.content.ClipData.newPlainText("row",""),new View.DragShadowBuilder(row),rowKey,0));
+                row.setOnDragListener((v,event)->{
+                    Object source=event.getLocalState();
+                    if(source==null)return false;
+                    switch(event.getAction()){
+                        case android.view.DragEvent.ACTION_DRAG_STARTED:return true;
+                        case android.view.DragEvent.ACTION_DRAG_ENTERED:row.setBackgroundColor(0xffb7d7eb);return true;
+                        case android.view.DragEvent.ACTION_DRAG_EXITED:case android.view.DragEvent.ACTION_DRAG_ENDED:row.setBackgroundColor(normal);return true;
+                        case android.view.DragEvent.ACTION_DROP:
+                            row.setBackgroundColor(normal);
+                            if(source.equals(rowKey))return true;
+                            try{
+                                JSONObject input=new JSONObject(reorder.getJSONObject("input").toString()).put(reorder.getString("source_key"),source).put(reorder.getString("target_key"),rowKey);
+                                if(nativeAction(id,input.toString()))body.post(next);else message("Unable to reorder");
+                            }catch(Exception e){message("Unable to reorder");}
+                            return true;
+                        default:return true;
+                    }
+                });
+            }
             android.widget.TextView name=new android.widget.TextView(this);name.setText(item.getString("label"));name.setTextColor(0xff292e34);
             name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);name.setPadding(dp(8),0,dp(4),0);
             row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
@@ -1246,85 +1276,147 @@ public final class MainActivity extends Activity {
         return String.format(java.util.Locale.ROOT,"#%02X%02X%02X",rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));
     }
     private void showParameterPanel(final String id,JSONObject menu)throws JSONException{
-        drawing.cancelGesture();
-        JSONObject panel=menu.getJSONObject("panel");
-        JSONArray parameters=panel.getJSONArray("parameters");JSONObject values=panel.getJSONObject("values");
-        LinearLayout body=popoverBody();popLabel(body,menu.getString("title"));
+        JSONObject tool=registeredTool(id);if(tool==null)return;
+        JSONObject group=tool.optJSONObject("group");
         View anchor=id.equals(activeTool)&&settingsAnchor!=null?settingsAnchor:toolAnchors.get(id);
-        if(anchor==null)anchor=floatingDock;
-        final java.util.Map<String,android.widget.EditText> fields=new java.util.LinkedHashMap<>();
-        final java.util.Map<String,android.widget.Spinner> selectors=new java.util.LinkedHashMap<>();
-        final java.util.Map<String,JSONArray> options=new java.util.HashMap<>();
-        final java.util.Map<String,JSONObject> kinds=new java.util.HashMap<>();
+        showToolEditor(anchor==null?floatingDock:anchor,tool,group==null?"tool:"+id:"group:"+group.optString("id"));
+    }
+    /** One anchored editor: choose the variant on the left, edit contributed
+     * parameters immediately on the right. No apply/cancel workflow. */
+    private void showToolEditor(View anchor,JSONObject initial,String group){
+        drawing.cancelGesture();
+        List<JSONObject> variants=new ArrayList<>();JSONObject family=initial.optJSONObject("group");
+        if(family!=null)for(int i=0;i<tools.length();i++){
+            JSONObject t=tools.optJSONObject(i),g=t==null?null:t.optJSONObject("group");
+            if(g!=null&&family.optString("id").equals(g.optString("id")))variants.add(t);
+        }
+        if(variants.isEmpty())variants.add(initial);
+        int[] rootPos=new int[2],dockPos=new int[2],anchorPos=new int[2];
+        root.getLocationOnScreen(rootPos);floatingDock.getLocationOnScreen(dockPos);anchor.getLocationOnScreen(anchorPos);
+        int above=dockPos[1]-rootPos[1]-dp(8),below=rootPos[1]+root.getHeight()-dockPos[1]-floatingDock.getHeight()-dp(8);
+        boolean preferAbove=above>=below;
+        int width=Math.max(dp(180),Math.min(root.getWidth()-dp(16),dp(490)));
+        int height=Math.max(dp(100),Math.min(Math.max(above,below),dp(700)));
+        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(Color.WHITE);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xffdddddd);
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(shell,width,-2,true);
+        popup.setBackgroundDrawable(bg);popup.setElevation(dp(8));popup.setOutsideTouchable(true);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.TextView title=new android.widget.TextView(this);title.setTextColor(0xff30353d);title.setTextSize(16);title.setPadding(dp(12),0,0,0);
+        header.addView(title,new LinearLayout.LayoutParams(0,dp(42),1));
+        Button close=new Button(this);close.setText("×");close.setContentDescription("Close tool settings");close.setOnClickListener(v->popup.dismiss());header.addView(close,new LinearLayout.LayoutParams(dp(44),dp(42)));shell.addView(header);
+        LinearLayout columns=new LinearLayout(this);columns.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout left=popoverBody(),right=popoverBody();left.setPadding(dp(4),dp(4),dp(4),dp(4));
+        android.widget.ScrollView leftScroll=new android.widget.ScrollView(this),rightScroll=new android.widget.ScrollView(this);
+        leftScroll.addView(left);rightScroll.addView(right);
+        columns.addView(leftScroll,new LinearLayout.LayoutParams(dp(104),-1));
+        View divider=new View(this);divider.setBackgroundColor(0xffdddddd);columns.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));
+        columns.addView(rightScroll,new LinearLayout.LayoutParams(0,-1,1));shell.addView(columns,new LinearLayout.LayoutParams(-1,height-dp(42)));
+        final JSONObject[] selected={initial};
+        Runnable[] refresh={null};
+        refresh[0]=()->{
+            left.removeAllViews();right.removeAllViews();
+            JSONObject t=selected[0];String id=t.optString("id");title.setText(t.optString("label"));
+            for(JSONObject candidate:variants){
+                String key=candidate.optString("id");boolean chosen=key.equals(id);
+                Button v=addIcon(left,candidate.optString("icon",null),candidate.optString("label"),()->{
+                    selected[0]=candidate;
+                    if(candidate.optBoolean("gesture")){
+                        activeTool=key;temporaryTool=null;lastVariant.put(group,key);savePreferences();drawing.reload();
+                    }
+                    refresh[0].run();
+                },chosen,false,null,candidate.optString("label"));
+                v.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(48)));
+            }
+            popAction(left,pinnedTools.contains(id)?"Unpin":"Pin",()->{
+                if(!pinnedTools.remove(id))pinnedTools.add(id);savePreferences();refresh[0].run();
+            });
+            try{
+                JSONObject menu=new JSONObject(nativeMenu(id));JSONObject panel=menu.optJSONObject("panel");
+                if(panel!=null)populateLiveParameters(right,id,panel);
+                JSONArray choices=menu.optJSONArray("choices");
+                if(choices!=null)for(int i=0;i<choices.length();i++){
+                    JSONObject choice=choices.getJSONObject(i);JSONObject input=choice.optJSONObject("input");
+                    if(input!=null&&input.has("settings"))continue;
+                    final String payload=choice.get("input").toString();
+                    popAction(right,choice.getString("label"),()->{if(nativeAction(id,payload)){changed();refresh[0].run();}else message("Action failed");});
+                }
+            }catch(Exception e){popLabel(right,"No adjustable parameters");}
+            rightScroll.scrollTo(0,0);
+            // Measure content and scroll only when it exceeds available height.
+            left.measure(View.MeasureSpec.makeMeasureSpec(dp(104),View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+            right.measure(View.MeasureSpec.makeMeasureSpec(Math.max(dp(60),width-dp(105)),View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+            int content=Math.min(height-dp(42),Math.max(left.getMeasuredHeight(),right.getMeasuredHeight()));
+            columns.setLayoutParams(new LinearLayout.LayoutParams(-1,Math.max(dp(48),content)));
+            popup.setHeight(Math.max(dp(90),content+dp(42)));
+            if(popup.isShowing()){
+                int y=preferAbove?dockPos[1]-popup.getHeight()-dp(6):dockPos[1]+floatingDock.getHeight()+dp(6);
+                popup.update(Math.max(rootPos[0],Math.min(anchorPos[0]-dp(52),rootPos[0]+root.getWidth()-width)),Math.max(rootPos[1],y),width,popup.getHeight());
+            }
+        };
+        refresh[0].run();popup.setOnDismissListener(()->{savePreferences();rebuildDock();drawing.reload();});
+        int y=preferAbove?dockPos[1]-popup.getHeight()-dp(6):dockPos[1]+floatingDock.getHeight()+dp(6);
+        popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,Math.max(rootPos[0],Math.min(anchorPos[0]-dp(52),rootPos[0]+root.getWidth()-width)),Math.max(rootPos[1],y));
+    }
+    private void populateLiveParameters(LinearLayout body,String id,JSONObject panel)throws JSONException{
+        JSONArray parameters=panel.getJSONArray("parameters");JSONObject values=panel.getJSONObject("values");
         for(int i=0;i<parameters.length();i++){
             JSONObject parameter=parameters.getJSONObject(i),kind=parameter.getJSONObject("kind");
-            String key=parameter.getString("key"),type=kind.getString("type");
-            kinds.put(key,kind);popLabel(body,parameter.getString("label"));
+            String key=parameter.getString("key"),type=kind.getString("type"),label=parameter.getString("label");
             if(type.equals("choice")){
-                JSONArray choices=kind.getJSONArray("choices");String[] names=new String[choices.length()];int selected=0;
-                for(int j=0;j<choices.length();j++){JSONArray choice=choices.getJSONArray(j);names[j]=choice.getString(0);if(choice.get(1).toString().equals(values.get(key).toString()))selected=j;}
-                android.widget.Spinner spinner=new android.widget.Spinner(this);
-                spinner.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,names));
-                spinner.setSelection(selected);body.addView(spinner,new LinearLayout.LayoutParams(-1,dp(48)));selectors.put(key,spinner);options.put(key,choices);
+                JSONArray options=kind.getJSONArray("choices");
+                if(values.opt(key) instanceof Boolean&&options.length()==2){
+                    android.widget.CheckBox check=new android.widget.CheckBox(this);check.setText(label);check.setChecked(values.getBoolean(key));
+                    check.setOnCheckedChangeListener((v,on)->{if(!setParameter(id,key,on))message("Invalid setting");});
+                    body.addView(check,new LinearLayout.LayoutParams(-1,dp(44)));continue;
+                }
+                popLabel(body,label);String[] names=new String[options.length()];int current=0;
+                for(int j=0;j<options.length();j++){JSONArray item=options.getJSONArray(j);names[j]=item.getString(0);if(item.get(1).toString().equals(values.get(key).toString()))current=j;}
+                android.widget.Spinner spinner=new android.widget.Spinner(this);spinner.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,names));spinner.setSelection(current);
+                final int[] last={current};
+                spinner.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                    public void onNothingSelected(android.widget.AdapterView<?> parent){}
+                    public void onItemSelected(android.widget.AdapterView<?> parent,View v,int pos,long row){
+                        if(last[0]==pos)return;
+                        try{if(setParameter(id,key,options.getJSONArray(pos).get(1)))last[0]=pos;}catch(Exception e){message("Invalid setting");}
+                    }
+                });
+                body.addView(spinner,new LinearLayout.LayoutParams(-1,dp(44)));
             }else if(type.equals("number")){
-                android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(numberText(values.getDouble(key)));
-                field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);fields.put(key,field);
-                double min=kind.getDouble("min"),max=kind.getDouble("max");
-                boolean log=parameter.optBoolean("logarithmic")&&min>0&&max>min;
+                LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
+                android.widget.TextView title=new android.widget.TextView(this);title.setText(label);title.setTextColor(0xff444a52);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+                android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(numberText(values.getDouble(key)));field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);line.addView(field,new LinearLayout.LayoutParams(dp(82),dp(42)));body.addView(line);
+                double min=kind.getDouble("min"),max=kind.getDouble("max");boolean log=parameter.optBoolean("logarithmic")&&min>0&&max>min;
                 java.util.function.DoubleUnaryOperator from=t->log?min*Math.pow(max/min,t):min+(max-min)*t;
                 java.util.function.DoubleUnaryOperator to=v->max<=min?0:log?Math.log(Math.max(min,v)/min)/Math.log(max/min):(v-min)/(max-min);
-                LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
-                android.widget.SeekBar slider=new android.widget.SeekBar(this);slider.setMax(1000);slider.setProgress((int)Math.round(to.applyAsDouble(values.getDouble(key))*1000));
-                slider.setContentDescription(parameter.getString("label"));slider.setEnabled(max>min);line.addView(slider,new LinearLayout.LayoutParams(0,dp(48),1));
-                line.addView(field,new LinearLayout.LayoutParams(dp(76),dp(48)));body.addView(line);
+                android.widget.SeekBar slider=new android.widget.SeekBar(this);slider.setMax(1000);slider.setProgress((int)Math.round(to.applyAsDouble(values.getDouble(key))*1000));slider.setEnabled(max>min);slider.setContentDescription(label);body.addView(slider,new LinearLayout.LayoutParams(-1,dp(32)));
+                final boolean[] changing={false};
+                Runnable commit=()->{
+                    try{double value=Double.parseDouble(field.getText().toString().trim());
+                        if(!Double.isFinite(value)||value<min||value>max){field.setError("Outside range");return;}
+                        if(setParameter(id,key,value))slider.setProgress((int)Math.round(to.applyAsDouble(value)*1000));
+                    }catch(Exception e){field.setError("Invalid value");}
+                };
+                field.setOnFocusChangeListener((v,focused)->{if(!focused&&!changing[0])commit.run();});
+                field.setOnEditorActionListener((v,action,event)->{commit.run();field.clearFocus();return true;});
                 slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
-                    public void onStartTrackingTouch(android.widget.SeekBar b){b.getParent().requestDisallowInterceptTouchEvent(true);}
-                    public void onStopTrackingTouch(android.widget.SeekBar b){b.getParent().requestDisallowInterceptTouchEvent(false);}
-                    public void onProgressChanged(android.widget.SeekBar b,int progress,boolean user){
-                        if(user)field.setText(numberText(Math.max(min,Math.min(max,from.applyAsDouble(progress/1000.)))));
-                    }
-                });
-                field.addTextChangedListener(new android.text.TextWatcher(){
-                    public void beforeTextChanged(CharSequence t,int start,int count,int after){}
-                    public void onTextChanged(CharSequence t,int start,int before,int count){
-                        try{double n=Double.parseDouble(t.toString());if(Double.isFinite(n)&&n>=min&&n<=max)slider.setProgress((int)Math.round(to.applyAsDouble(n)*1000));}catch(NumberFormatException ignored){}
-                    }
-                    public void afterTextChanged(android.text.Editable t){}
+                    public void onStartTrackingTouch(android.widget.SeekBar b){changing[0]=true;b.getParent().requestDisallowInterceptTouchEvent(true);}
+                    public void onStopTrackingTouch(android.widget.SeekBar b){b.getParent().requestDisallowInterceptTouchEvent(false);changing[0]=false;commit.run();}
+                    public void onProgressChanged(android.widget.SeekBar b,int progress,boolean user){if(user)field.setText(numberText(Math.max(min,Math.min(max,from.applyAsDouble(progress/1000.)))));}
                 });
             }else if(type.equals("color")){
-                android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(hexColor(values.getJSONArray(key)));fields.put(key,field);body.addView(field,new LinearLayout.LayoutParams(-1,dp(44)));
+                popLabel(body,label);LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
+                JSONArray rgb=values.getJSONArray(key);int current=Color.rgb(rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));
+                android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(hex(current));field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+                Button swatch=addIcon(line,null,"Current color",()->{},false,false,current,null);
+                swatch.setOnClickListener(v->colorPicker(v,id,key,current,null));line.addView(field,new LinearLayout.LayoutParams(0,dp(44),1));body.addView(line);
+                Runnable commit=()->{try{String value=field.getText().toString().trim();if(!value.matches("#?[0-9a-fA-F]{6}")){field.setError("Use RRGGBB");return;}setToolColor(id,key,Color.parseColor(value.startsWith("#")?value:"#"+value));}catch(Exception e){field.setError("Invalid color");}};
+                field.setOnFocusChangeListener((v,focused)->{if(!focused)commit.run();});field.setOnEditorActionListener((v,action,event)->{commit.run();field.clearFocus();return true;});
                 HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);
                 LinearLayout colors=new LinearLayout(this);scroll.addView(colors,new FrameLayout.LayoutParams(-2,-2));body.addView(scroll);
-                for(int rgb:palettes.get(activePalette))addIcon(colors,null,hex(rgb),()->field.setText(hex(rgb)),false,false,rgb,null);
+                for(int color:palettes.get(activePalette))addIcon(colors,null,hex(color),()->{field.setText(hex(color));setToolColor(id,key,color);},color==current,false,color,null);
             }
         }
-        popAction(body,"Apply settings",()->{
-            try{
-                JSONObject next=new JSONObject();
-                for(String key:fields.keySet()){
-                    android.widget.EditText field=fields.get(key);JSONObject kind=kinds.get(key);String value=field.getText().toString().trim();
-                    if(kind.getString("type").equals("number")){
-                        double number=Double.parseDouble(value);
-                        if(!Double.isFinite(number)||number<kind.getDouble("min")||number>kind.getDouble("max")){field.setError("Outside allowed range");return;}
-                        next.put(key,number);
-                    }else{
-                        if(!value.matches("#?[0-9a-fA-F]{6}")){field.setError("Use RRGGBB");return;}
-                        int rgb=Color.parseColor(value.startsWith("#")?value:"#"+value);next.put(key,new JSONArray().put(Color.red(rgb)).put(Color.green(rgb)).put(Color.blue(rgb)));
-                    }
-                }
-                for(String key:selectors.keySet())next.put(key,options.get(key).getJSONArray(selectors.get(key).getSelectedItemPosition()).get(1));
-                if(nativeAction(id,new JSONObject().put("settings",next).toString())){rememberToolParameters(id,next);closePopover(body);drawing.reload();rebuildQuickbar();}
-                else message("Invalid settings");
-            }catch(Exception ex){message("Invalid parameter value");}
-        });
-        JSONArray choices=menu.getJSONArray("choices");
-        for(int i=0;i<choices.length();i++){
-            JSONObject choice=choices.getJSONObject(i);if(choice.optJSONObject("input")!=null&&choice.getJSONObject("input").has("settings"))continue;
-            final String input=choice.get("input").toString();
-            popAction(body,choice.getString("label"),()->{if(nativeAction(id,input)){closePopover(body);changed();rebuildQuickbar();}else message("Action failed");});
-        }
-        popAction(body,"Close",()->closePopover(body));
-        showAnchored(anchor,body,340);
     }
     private void exportPdf(Uri uri) {
         drawing.cancelGesture();

@@ -727,7 +727,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let layer=e.active_layer();
     let panel=e.row_panel(tool).unwrap().unwrap();
     assert_eq!(panel.rows.len(),2);assert!(panel.rows[0].selected);
-    e.apply(tool,0,json!({"op":"move","id":layer,"direction":-1})).unwrap();
+    assert!(panel.reorder.is_some());let target=e.document().layers()[0].id;
+    e.apply(tool,0,json!({"op":"reorder","id":layer,"target":target})).unwrap();
     assert_eq!(e.document().layers()[0].id,layer);
     e.apply(tool,0,json!({"op":"delete","id":layer})).unwrap();
     assert_eq!(e.document().layers().len(),1);assert!(e.undo());

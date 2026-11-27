@@ -134,9 +134,13 @@ pub struct ContextSection{pub tool:String,pub menu:ToolMenu}
 pub struct MenuChoice {pub label:String,pub input:Value}
 /// Generic row-based action panel; no semantic layer IDs or operations in host.
 #[derive(Serialize)]
-pub struct RowPanel{pub title:String,pub actions:Vec<RowAction>,pub rows:Vec<ActionRow>}
+pub struct RowPanel{pub title:String,pub actions:Vec<RowAction>,pub rows:Vec<ActionRow>,pub reorder:Option<RowReorder>}
+/// Opaque command template with source/target row keys. A host never needs
+/// to know what a row represents or how its ordering is stored.
 #[derive(Serialize)]
-pub struct ActionRow{pub label:String,pub selected:bool,pub primary:Option<Value>,pub actions:Vec<RowAction>}
+pub struct RowReorder{pub input:Value,pub source_key:String,pub target_key:String}
+#[derive(Serialize)]
+pub struct ActionRow{pub key:Value,pub label:String,pub selected:bool,pub primary:Option<Value>,pub actions:Vec<RowAction>}
 #[derive(Serialize)]
 pub struct RowAction{
     pub label:String,pub icon:String,pub input:Value,pub enabled:bool,

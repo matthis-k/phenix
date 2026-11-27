@@ -73,6 +73,12 @@ impl Document {
         let next=(i as i64+direction as i64).clamp(0,self.layers.len() as i64-1) as usize;
         self.layers.swap(i,next);Ok(())
     }
+    pub fn reorder_layer(&mut self,id:u64,target:u64)->Result<()>{
+        let from=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
+        let to=self.layers.iter().position(|l|l.id==target).ok_or("unknown target layer")?;
+        if from!=to{let layer=self.layers.remove(from);self.layers.insert(to,layer);}
+        Ok(())
+    }
     pub fn remove_layer(&mut self,id:u64)->Result<()>{
         if self.layers.len()<=1{return Err("cannot remove last layer".into());}
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
