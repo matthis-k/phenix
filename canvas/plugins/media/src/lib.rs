@@ -17,6 +17,7 @@ pub struct RasterType;
 impl ObjectType for RasterType {
     fn id(&self)-> &'static str {TYPE}
     fn validate(&self,schema:u32,p:&Value)->Result<()>{decode(schema,p).map(|_|())}
+    fn print_region(&self,schema:u32,p:&Value)->Result<Option<[f64;4]>>{let r=decode(schema,p)?;Ok(r.page.map(|_|r.rect))}
     fn render(&self,schema:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let r=decode(schema,p)?;
         out.push(Primitive::Image{asset:r.asset,rect:r.rect});Ok(())

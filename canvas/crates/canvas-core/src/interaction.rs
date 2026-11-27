@@ -28,28 +28,39 @@ pub trait Tool: Send + Sync {
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
+    fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
+    fn has_menu(&self)->bool {false}
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
 }
 pub trait GestureTool: Send + Sync {
     fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
 }
+/// Declarative command choices. The host renders the menu; the plugin owns
+/// labels, input values and resulting behavior.
+#[derive(Serialize)]
+pub struct ToolMenu {pub title:String,pub choices:Vec<MenuChoice>}
+#[derive(Serialize)]
+pub struct MenuChoice {pub label:String,pub input:Value}
+
 pub struct ToolContext<'a> {
     pub document: &'a mut Document,
     pub layer: u64,
     pub view: &'a mut Viewport,
     pub selection: &'a mut BTreeSet<u64>,
+    pub active_layer:&'a mut u64,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer }
     }
 }
 pub struct ToolRead<'a> {
     pub document: &'a Document,
     pub view: Viewport,
     pub selection: &'a BTreeSet<u64>,
+    pub active_layer:u64,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {

@@ -60,6 +60,13 @@ impl Document {
         self.layers.iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
         Ok(())
     }
+    pub fn set_layer_locked(&mut self,layer:u64,locked:bool)->Result<()> {
+        self.layers.iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.locked=locked; Ok(())
+    }
+    pub fn rename_layer(&mut self,layer:u64,name:String)->Result<()> {
+        if name.trim().is_empty() || name.len()>128 {return Err("invalid layer name".into());}
+        self.layers.iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.name=name; Ok(())
+    }
     pub fn add_layer(&mut self, name: impl Into<String>) -> Result<u64> {
         let id = self.allocate()?;
         self.layers.push(Layer { id, name: name.into(), visible: true, locked: false });
@@ -125,6 +132,7 @@ pub trait ObjectType: Send + Sync {
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
+    fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
 }
 mod interaction;
 pub use interaction::*;
@@ -217,24 +225,54 @@ impl Contributions {
 }
 
 /// Snapshot transactions are intentionally a small experimental implementation.
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64> }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64 }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new() })
+        let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
-    fn read(&self) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection } }
+    pub fn active_layer(&self)->u64 {self.active_layer}
+    fn read(&self) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer } }
+    pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read())
+    }
+    pub fn print_regions(&self)->Result<Vec<[f64;4]>>{
+        let mut regions=vec![];
+        for layer in self.document.layers().iter().filter(|l|l.visible){
+            for object in self.document.objects().iter().filter(|o|o.layer==layer.id){
+                if let Some(provider)=self.contributions.objects.get(object.type_id.as_str()){
+                    if let Some([x,y,w,h])=provider.0.print_region(object.schema,&object.payload)?{
+                        let corners=[Point::new(x,y),Point::new(x+w,y),Point::new(x,y+h),Point::new(x+w,y+h)].map(|p|object.transform.apply(p));
+                        let minx=corners.iter().map(|p|p.x).fold(f64::INFINITY,f64::min);
+                        let miny=corners.iter().map(|p|p.y).fold(f64::INFINITY,f64::min);
+                        let maxx=corners.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max);
+                        let maxy=corners.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max);
+                        let rect=[minx,miny,maxx-minx,maxy-miny];
+                        if rect.iter().all(|v|v.is_finite())&&rect[2]>0.&&rect[3]>0.{regions.push(rect);}
+                    }
+                }
+            }
+        }
+        Ok(regions)
+    }
+    fn reconcile_layer(&mut self) {
+        if !self.document.layers().iter().any(|l|l.id==self.active_layer&&l.visible&&!l.locked) {
+            if let Some(l)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){self.active_layer=l.id;}
+        }
+    }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
         let mut next = self.document.clone();
         let mut view = self.view;
         let mut selection = self.selection.clone();
-        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection }, input)?;
+        let mut active_layer=self.active_layer;
+        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer }, input)?;
         self.contributions.validate_known(&next)?;
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
@@ -245,6 +283,8 @@ impl Editor {
         }
         self.view = view;
         self.selection = selection;
+        self.active_layer=active_layer;
+        self.reconcile_layer();
         Ok(changed)
     }
     pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
@@ -268,13 +308,13 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); true
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); true
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {

@@ -17,6 +17,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.RectF;
 import android.graphics.pdf.PdfRenderer;
+import android.graphics.pdf.PdfDocument;
 import android.os.ParcelFileDescriptor;
 import android.util.LruCache;
 import android.graphics.Color;
@@ -58,6 +59,7 @@ public final class MainActivity extends Activity {
     private static native boolean nativeView(String input);
     private static native boolean nativeExport(String path);
     private static native byte[] nativeAsset(long id);
+    private static native String nativeMenu(String id);
     private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
     private String pendingImport;
 
@@ -245,12 +247,12 @@ public final class MainActivity extends Activity {
         addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         for (JSONObject t : visibleTools()) {
             final String id=t.optString("id"), label=t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
     }
-    private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13;
+    private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13, EXPORT_PDF=14;
     private void switchNotebook(File file) {
         drawing.cancelGesture();
         if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return; }
@@ -259,7 +261,7 @@ public final class MainActivity extends Activity {
         drawing.reload();
     }
     private void fileMenu() {
-        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off")};
+        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Export PDF","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off")};
         new AlertDialog.Builder(this).setTitle("Notebook").setItems(actions,new DialogInterface.OnClickListener(){
             @Override public void onClick(DialogInterface dialog,int which) {
                 if(which==0) switchNotebook(new File(getFilesDir(),"note-"+java.util.UUID.randomUUID()+".canvas"));
@@ -272,7 +274,9 @@ public final class MainActivity extends Activity {
                     Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("*/*"); startActivityForResult(intent,IMPORT_NOTE);
                 } else if(which==3) {
                     Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");intent.putExtra(Intent.EXTRA_TITLE,"notebook.canvas");startActivityForResult(intent,EXPORT_NOTE);
-                } else if(which==4) {
+                } else if(which==4){
+                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/pdf");intent.putExtra(Intent.EXTRA_TITLE,"notebook.pdf");startActivityForResult(intent,EXPORT_PDF);
+                } else if(which==5) {
                     drawing.cancelGesture(); if(nativeView("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}"))drawing.reload();
                 } else {
                     drawing.fingerDraw=!drawing.fingerDraw;
@@ -291,6 +295,7 @@ public final class MainActivity extends Activity {
         if(result!=RESULT_OK || data==null || data.getData()==null)return;
         Uri uri=data.getData();
         if(request==IMPORT_MEDIA){importMedia(uri);return;}
+        if(request==EXPORT_PDF){exportPdf(uri);return;}
         if(request==IMPORT_NOTE) {
             File target=new File(getFilesDir(),"import-"+java.util.UUID.randomUUID()+".canvas");
             try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(target)){
@@ -308,6 +313,44 @@ public final class MainActivity extends Activity {
                 message("Notebook exported");
             }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
         }
+    }
+    private void showToolMenu(final String id){
+        try {
+            JSONObject menu=new JSONObject(nativeMenu(id));
+            final JSONArray choices=menu.getJSONArray("choices");
+            String[] labels=new String[choices.length()];for(int i=0;i<labels.length;i++)labels[i]=choices.getJSONObject(i).getString("label");
+            new AlertDialog.Builder(this).setTitle(menu.getString("title")).setItems(labels,new DialogInterface.OnClickListener(){
+                @Override public void onClick(DialogInterface d,int which){
+                    JSONObject choice=choices.optJSONObject(which);
+                    if(choice!=null && nativeAction(id,choice.opt("input").toString()))changed();else message("Action failed");
+                }
+            }).show();
+        }catch(Exception e){message("Unable to open tool menu");}
+    }
+    private void exportPdf(Uri uri) {
+        drawing.cancelGesture();
+        try(PdfDocument pdf=new PdfDocument()){
+            String scene=nativeScene("");
+            if(scene==null)throw new IOException("No scene");
+            JSONObject data=new JSONObject(scene);
+            JSONArray regions=data.optJSONArray("print_regions");
+            List<DrawPath> paths=decodeScene(scene);
+            if(regions!=null && regions.length()>0){
+                for(int n=0;n<regions.length();n++){
+                    JSONArray r=regions.getJSONArray(n);
+                    float x=(float)r.getDouble(0),y=(float)r.getDouble(1),w=(float)r.getDouble(2),h=(float)r.getDouble(3);
+                    float scale=Math.min(1f,2000f/Math.max(w,h));
+                    PdfDocument.Page page=pdf.startPage(new PdfDocument.PageInfo.Builder(Math.max(1,Math.round(w*scale)),Math.max(1,Math.round(h*scale)),n+1).create());
+                    Canvas c=page.getCanvas();c.drawColor(Color.WHITE);c.scale(scale,scale);c.translate(-x,-y);drawing.drawPaths(c,paths);pdf.finishPage(page);
+                }
+            } else {
+                float w=drawing.getWidth()/drawing.density,h=drawing.getHeight()/drawing.density;
+                PdfDocument.Page page=pdf.startPage(new PdfDocument.PageInfo.Builder(Math.max(1,Math.round(w)),Math.max(1,Math.round(h)),1).create());
+                Canvas c=page.getCanvas();c.drawColor(Color.WHITE);c.concat(drawing.view);drawing.drawPaths(c,paths);pdf.finishPage(page);
+            }
+            try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException("No output");pdf.writeTo(out);}
+            message("PDF exported");
+        }catch(Exception e){message("PDF export failed: "+e.getMessage());}
     }
     private void pickMedia(String id,JSONArray types){
         pendingImport=id;

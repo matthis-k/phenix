@@ -21,7 +21,7 @@ impl Session {
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
-        self.dirty |= self.editor.apply_gesture(id, 0, samples)?;
+        self.dirty |= self.editor.apply_gesture(id, self.editor.active_layer(), samples)?;
         Ok(())
     }
     fn save(&mut self) -> Result<()> {
@@ -80,7 +80,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"gesture":g.gesture().is_some(),"file_input":g.file_input()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"gesture":g.gesture().is_some(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES}))
     }))
@@ -96,6 +96,7 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
             scene.groups.push((Transform::default(),s.editor.overlay(&id)?));
             let mut value=scene_json(scene);
             value["view"]=serde_json::to_value(s.editor.view())?;
+            value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
             Ok(value)
         })
     })
@@ -163,7 +164,7 @@ pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bo
     guard(false,||{
         let id=unsafe{string(id)}?;
         let input=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|{s.dirty|=s.editor.apply(&id,0,input)?; Ok(true)})
+        session(|s|{s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
     })
 }
 #[no_mangle]
@@ -194,4 +195,9 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
         unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
         Ok(true)
     }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.menu(&id)?)?))})
 }

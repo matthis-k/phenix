@@ -96,3 +96,9 @@ JNIEXPORT jbyteArray JNICALL Java_dev_phenix_canvas_MainActivity_nativeAsset(JNI
     (*env)->ReleaseByteArrayElements(env,result,data,ok?0:JNI_ABORT);
     return ok?result:NULL;
 }
+
+extern char *canvas_menu(const char *);
+JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeMenu(JNIEnv *env,jclass cls,jstring id){
+    (void)cls; const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return NULL;
+    jstring result=to_java(env,canvas_menu(i));(*env)->ReleaseStringUTFChars(env,id,i);return result;
+}

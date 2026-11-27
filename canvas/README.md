@@ -52,6 +52,6 @@ Core contains no standard tool or semantic object implementations. Built-in and 
 
 The current renderer is a path experiment, not a production GPU backend. Preview serialization and autosaving on the UI thread need profiling. No dynamic plugin loading yet; the document format is experimental. Device testing is pending.
 
-MVP pass: ink eraser, translucent highlighter, selection delete, two-finger navigation, optional finger drawing, multiple local notebooks and native container import/export. PDF/image import embeds original bytes and raster previews in the SQLite file, with pages on background layers and editable ink above. PDF text selection and vector-preserving export are not implemented. Development signing identity is not stable across builds.
+MVP pass: ink eraser, translucent highlighter, selection delete, two-finger navigation, optional finger drawing, multiple local notebooks and native container import/export. PDF/image import embeds original bytes and raster previews in the SQLite file, with pages on background layers and editable ink above. Layer controls are provided by the layers plugin. PDF export prints imported page regions with annotations, or the viewport if there are no pages. Original PDF bytes survive in the notebook; exported PDF backgrounds are rasterized and not text-selectable. Development signing identity is not stable across builds.
 
 MIT licensed.

@@ -137,7 +137,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),11);
+    assert_eq!(c.tool_ids().count(),12);
 }
 
 #[test] fn technical_tools_snap_across_independent_plugins() {
@@ -188,6 +188,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply_gesture("phenix.ink.pen",0,&gesture((10.,10.),(40.,40.))).unwrap();
     let media=&e.document().objects()[0];
     let assets=media.resources.clone();
+    assert_eq!(e.print_regions().unwrap(),vec![[0.,0.,100.,200.]]);
     assert_eq!(e.document().asset(assets[0]).unwrap().bytes.as_ref(),b"%PDF-test-original");
     assert!(matches!(&e.render().unwrap().groups[0].1[0],Primitive::Image{..}));
     canvas_core::save(&file,e.document()).unwrap();
@@ -197,4 +198,17 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let unknown=Editor::new(doc,Contributions::default()).unwrap();
     assert_eq!(unknown.render().unwrap().unavailable.len(),2);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test] fn layer_plugin_controls_active_layer_and_undo(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply("phenix.layers.manage",0,json!({"op":"add","name":"Annotations"})).unwrap();
+    let layer=e.active_layer();assert_ne!(layer,0);
+    e.apply_gesture("phenix.ink.pen",layer,&gesture((10.,10.),(20.,20.))).unwrap();
+    assert_eq!(e.document().objects()[0].layer,layer);
+    e.apply("phenix.layers.manage",layer,json!({"op":"locked","id":layer,"value":true})).unwrap();
+    assert_eq!(e.active_layer(),0);
+    assert!(e.apply_gesture("phenix.ink.pen",layer,&gesture((0.,0.),(1.,1.))).is_err());
+    assert!(e.undo());
+    assert!(e.document().layers().iter().any(|l|l.id==layer&&!l.locked));
 }
