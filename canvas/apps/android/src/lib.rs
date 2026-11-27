@@ -127,7 +127,7 @@ pub extern "C" fn canvas_tools() -> *mut c_char {
         let workspaces: Vec<_> = contributions.workspaces().collect();
         let bindings:Vec<_>=canvas_standard::DEFAULT_INPUT_BINDINGS.iter().map(|(source,mode,target)|
             json!({"source":source,"mode":mode,"target":target})).collect();
-        Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES,"default_input_bindings":bindings}))
+        Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES,"default_shortcuts":canvas_standard::DEFAULT_SHORTCUTS,"default_input_bindings":bindings}))
     }))
 }
 /// # Safety
@@ -319,8 +319,8 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
 /// # Safety
 /// id must be valid NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.context_menu(&id,canvas_core::Point::new(x,y))?)?))})
+pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64,global:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.routed_context_menu(&id,canvas_core::Point::new(x,y),global)?)?))})
 }
 #[no_mangle]
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{

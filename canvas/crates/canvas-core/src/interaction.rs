@@ -97,6 +97,8 @@ pub trait Tool: Send + Sync {
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
     fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
+    /// Opt in to context lookup outside this tool's active gesture.
+    fn global_context_menu(&self)->bool{false}
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -124,6 +126,8 @@ pub trait GestureTool: Send + Sync {
 /// labels, input values and resulting behavior.
 #[derive(Serialize)]
 pub struct ToolMenu {pub title:String,pub choices:Vec<MenuChoice>}
+#[derive(Serialize)]
+pub struct RoutedMenu{pub tool:String,pub menu:ToolMenu}
 #[derive(Serialize)]
 pub struct MenuChoice {pub label:String,pub input:Value}
 /// Generic row-based action panel; no semantic layer IDs or operations in host.
@@ -201,6 +205,41 @@ impl ToolRead<'_> {
             }
         }
         Ok(hits)
+    }
+    /// Find editable objects intersecting a closed region. Geometry and
+    /// ownership are handled here, not in individual selection tools.
+    pub fn region_hits(&self,polygon:&[Point])->Result<BTreeSet<u64>>{
+        if polygon.len()<3||polygon.len()>20000||polygon.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return Err("invalid selection region".into());}
+        let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
+        let mut edge=polygon.to_vec();edge.push(polygon[0]);
+        let mut ids=BTreeSet::new();
+        for object in self.document.objects().iter().filter(|o|self.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+            let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
+            if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
+            let Some(paths)=self.paths(object)?else{continue;};
+            if paths.iter().any(|p|region_intersects(p,object.transform,&edge)){ids.insert(object.id);}
+        }
+        // A selected container already owns its descendants.
+        Ok(self.selection_roots(&ids))
+    }
+    pub fn selection_roots(&self,ids:&BTreeSet<u64>)->BTreeSet<u64>{
+        ids.iter().copied().filter(|id|{
+            let mut current=self.document.objects().iter().find(|o|o.id==*id);
+            while let Some(a)=current.and_then(|o|o.attachment.as_ref()){
+                if ids.contains(&a.parent){return false;}
+                current=self.document.objects().iter().find(|o|o.id==a.parent);
+            }
+            true
+        }).collect()
+    }
+    pub fn selection_bounds(&self,ids:&BTreeSet<u64>)->Result<Option<[f64;4]>>{
+        let mut bounds:Option<[f64;4]>=None;
+        for id in ids{
+            if let Some(b)=self.bounds(*id)?{
+                bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
+            }
+        }
+        Ok(bounds)
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
         let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
@@ -314,6 +353,18 @@ pub(crate) fn conservative_bounds(paths:&[Primitive],t:Transform)->Option<[f64;4
         }
     }
     bounds
+}
+fn point_in_polygon(p:Point,polygon:&[Point])->bool{
+    polygon.windows(2).fold(false,|inside,e|{
+        let (a,b)=(e[0],e[1]);
+        if (a.y>p.y)!=(b.y>p.y)&&p.x<(b.x-a.x)*(p.y-a.y)/(b.y-a.y)+a.x{!inside}else{inside}
+    })
+}
+fn region_intersects(primitive:&Primitive,t:Transform,edge:&[Point])->bool{
+    if primitive_hit(primitive,t,edge,0.){return true;}
+    let image;
+    let commands=match primitive{Primitive::Path{commands,..}=>commands,Primitive::Image{rect,..}=>{image=rect_path(*rect);&image}};
+    flatten(commands,t).iter().any(|path|path.iter().any(|p|point_in_polygon(*p,edge)))
 }
 fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
     let image_path;

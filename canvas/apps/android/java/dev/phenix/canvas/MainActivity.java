@@ -63,7 +63,7 @@ public final class MainActivity extends Activity {
     private static native boolean nativeExport(String path);
     private static native byte[] nativeAsset(long id);
     private static native String nativeMenu(String id);
-    private static native String nativeContextMenu(String id,double x,double y);
+    private static native String nativeContextMenu(String id,double x,double y,boolean global);
     private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
     private String pendingImport;
 
@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
     private static final String[] INPUT_LABELS={"Primary pen button","Secondary pen button","Inverted pen tip"};
     private boolean open;
     private boolean ready;
-    private JSONArray tools, workspaces;
+    private JSONArray tools, workspaces,defaultShortcuts;
     private final Set<String> enabled = new LinkedHashSet<>();
     private FrameLayout root;
     private HorizontalScrollView dockScroll;
@@ -118,6 +118,7 @@ public final class MainActivity extends Activity {
             JSONObject config = new JSONObject(nativeTools());
             tools = config.getJSONArray("tools");
             workspaces = config.getJSONArray("workspaces");
+            defaultShortcuts=config.getJSONArray("default_shortcuts");
             loadInputBindings(config.optJSONArray("default_input_bindings"));
             SharedPreferences prefs = getPreferences(MODE_PRIVATE);
             Set<String> stored = prefs.getStringSet("workspaces", null);
@@ -128,12 +129,19 @@ public final class MainActivity extends Activity {
             }
             loadPalettes(prefs);
             loadToolPreferences(prefs);
+            // Migrate only the old stock layout; preserve intentional pins
+            // or workspace combinations. Empty user layouts remain possible.
+            Set<String> oldStock=new HashSet<>(java.util.Arrays.asList("phenix.ink.notes","phenix.navigation.workspace","phenix.selection.workspace","phenix.media.workspace","phenix.layers.workspace","phenix.table.workspace"));
+            if(!prefs.getBoolean("compactToolbarInitialized",false)){
+                if(!prefs.contains("pinnedTools")||pinnedTools.isEmpty()&&enabled.equals(oldStock)){enabled.clear();resetShortcuts();}
+                prefs.edit().putBoolean("compactToolbarInitialized",true).apply();
+            }
             restoreToolParameters();
             open=prefs.getBoolean("dockOpen",true);
             activeTool = prefs.getString("activeTool", null);
             dockX = clamp(prefs.getFloat("dockX", 0f));
             dockY = clamp(prefs.getFloat("dockY", 1f));
-            ensureVisibleTool();
+            ensureVisibleTool();savePreferences();
         } catch (Exception e) { android.util.Log.e("PhenixCanvas","Unable to load tools",e); message("Unable to load tools"); finish(); return; }
         root = new FrameLayout(this);
         drawing = new CanvasView();
@@ -321,6 +329,10 @@ public final class MainActivity extends Activity {
             }catch(Exception e){android.util.Log.w("PhenixCanvas","Unable to restore "+id,e);}
         }
     }
+    private void resetShortcuts(){
+        pinnedTools.clear();enabled.clear();
+        if(defaultShortcuts!=null)for(int i=0;i<defaultShortcuts.length();i++)pinnedTools.add(defaultShortcuts.optString(i));
+    }
     private String temporaryTool;
     private List<JSONObject> visibleTools() {
         Set<String> ids=new LinkedHashSet<>();
@@ -338,17 +350,6 @@ public final class MainActivity extends Activity {
         for(String id:ids) for(int i=0;i<tools.length();i++) {
             JSONObject t=tools.optJSONObject(i);
             if(t!=null && id.equals(t.optString("id"))) { result.add(t); break; }
-        }
-        // Always expose contributions that did not supply a workspace.
-        Set<String> assigned=new HashSet<>();
-        for(int i=0;i<workspaces.length();i++) {
-            JSONObject w=workspaces.optJSONObject(i);
-            JSONArray items=w==null?null:w.optJSONArray("tools");
-            if(items!=null) for(int k=0;k<items.length();k++) assigned.add(items.optString(k));
-        }
-        for(int i=0;i<tools.length();i++) {
-            JSONObject t=tools.optJSONObject(i);
-            if(t!=null && !assigned.contains(t.optString("id"))) result.add(t);
         }
         return result;
     }
@@ -471,10 +472,53 @@ public final class MainActivity extends Activity {
         }).setNegativeButton("Cancel",null).show();
     }
     private void ensureVisibleTool() {
+        if(gestureTarget(activeTool))return;
         List<JSONObject> visible=visibleTools();
-        for(JSONObject t:visible) if(t.optBoolean("gesture") && t.optString("id").equals(activeTool)) return;
         activeTool=null;
         for(JSONObject t:visible) if(t.optBoolean("gesture")) { activeTool=t.optString("id"); break; }
+        if(activeTool==null)for(int i=0;i<tools.length();i++){JSONObject t=tools.optJSONObject(i);if(t!=null&&t.optBoolean("gesture")){activeTool=t.optString("id");break;}}
+    }
+    /** Every registered tool is discoverable, regardless of shortcut packs. */
+    private void showToolLibrary(){
+        drawing.cancelGesture();
+        LinearLayout body=popoverBody();
+        android.widget.EditText search=new android.widget.EditText(this);
+        search.setSingleLine(true);search.setHint("Search all tools");body.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));
+        LinearLayout list=new LinearLayout(this);list.setOrientation(LinearLayout.VERTICAL);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(list);
+        body.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(400),root.getHeight()/2)));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Tool library").setView(body).setPositiveButton("Done",null)
+            .setNeutralButton("Shortcut packs",(d,w)->chooseModes()).setNegativeButton("Reset shortcuts",(d,w)->{
+                new AlertDialog.Builder(this).setMessage("Restore the small default toolbar?").setNegativeButton("Cancel",null).setPositiveButton("Reset",(a,b)->{resetShortcuts();savePreferences();rebuildDock();}).show();
+            }).create();
+        Runnable refresh=()->{
+            list.removeAllViews();
+            String q=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            List<JSONObject> all=new ArrayList<>();
+            for(int i=0;i<tools.length();i++){JSONObject t=tools.optJSONObject(i);if(t!=null)all.add(t);}
+            all.sort(java.util.Comparator.comparing((JSONObject t)->!pinnedTools.contains(t.optString("id"))).thenComparing(t->t.optString("label")));
+            for(JSONObject t:all){
+                String id=t.optString("id"),label=t.optString("label");
+                JSONObject group=t.optJSONObject("group");
+                String category=group==null?"":group.optString("label");
+                String key=group==null?"tool:"+id:"group:"+group.optString("id");
+                if(!(label+" "+category+" "+id).toLowerCase(java.util.Locale.ROOT).contains(q))continue;
+                LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+                Runnable use=()->{dialog.dismiss();activateTool(t,key);};
+                addIcon(row,t.optString("icon",null),label,use,id.equals(activeTool),false,null,null);
+                android.widget.TextView name=new android.widget.TextView(this);name.setText(label+(category.isEmpty()?"":" · "+category));name.setTextColor(0xff30353d);name.setGravity(Gravity.CENTER_VERTICAL);name.setPadding(dp(6),0,dp(6),0);
+                row.addView(name,new LinearLayout.LayoutParams(0,dp(48),1));name.setOnClickListener(v->use.run());
+                Button pin=new Button(this);pin.setAllCaps(false);pin.setText(pinnedTools.contains(id)?"Pinned":"Pin");pin.setOnClickListener(v->{togglePinned(id);pin.setText(pinnedTools.contains(id)?"Pinned":"Pin");});
+                row.addView(pin,new LinearLayout.LayoutParams(dp(80),dp(48)));list.addView(row);
+            }
+            if(list.getChildCount()==0)popLabel(list,"No matching tools");
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int c,int f){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){refresh.run();}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        refresh.run();dialog.show();dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
     }
     private void chooseModes() {
         final int count=workspaces.length();
@@ -485,7 +529,7 @@ public final class MainActivity extends Activity {
             JSONObject w=workspaces.optJSONObject(i);
             ids[i]=w.optString("id"); names[i]=w.optString("label"); selected[i]=enabled.contains(ids[i]);
         }
-        new AlertDialog.Builder(this).setTitle("Compose workspace")
+        new AlertDialog.Builder(this).setTitle("Shortcut packs")
             .setMultiChoiceItems(names,selected,new DialogInterface.OnMultiChoiceClickListener() {
                 @Override public void onClick(DialogInterface d,int which,boolean checked) { selected[which]=checked; }
             })
@@ -526,7 +570,8 @@ public final class MainActivity extends Activity {
             }
         });
         addButton("M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z M 2 6 L 2 4 L 9 4 L 12 7 L 20 7 L 20 9","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
-        addButton("M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
+        Button library=addIcon(toolbar,"M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z","All tools",()->showToolLibrary(),false,false,null,"Tools");
+        library.setLayoutParams(new LinearLayout.LayoutParams(dp(84),dp(48)));
         List<JSONObject> visible=visibleTools();
         // A binding may select a registered tool outside enabled workspaces.
         // Keep its active slot visible without changing the workspace or pins.
@@ -1481,13 +1526,14 @@ public final class MainActivity extends Activity {
             if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
             invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
         private String holdTool;
+        private boolean holdGlobal;
         private int holdPointer=-1;
         private float holdX,holdY;
         private final Runnable contextHold=this::fireContextHold;
         private void cancelHold(){removeCallbacks(contextHold);holdPointer=-1;holdTool=null;}
         private void armHold(String id,MotionEvent e,int index){
             cancelHold();if(id==null)return;
-            holdTool=id;holdPointer=e.getPointerId(index);holdX=e.getX(index);holdY=e.getY(index);
+            holdTool=id;holdGlobal=!stylus(e,index);holdPointer=e.getPointerId(index);holdX=e.getX(index);holdY=e.getY(index);
             postDelayed(contextHold,android.view.ViewConfiguration.getLongPressTimeout());
         }
         private void trackHold(MotionEvent e){
@@ -1501,17 +1547,19 @@ public final class MainActivity extends Activity {
             }
         }
         private void fireContextHold(){
-            String id=holdTool;float x=holdX,y=holdY;cancelHold();
+            String id=holdTool;boolean global=holdGlobal;float x=holdX,y=holdY;cancelHold();
             if(id==null)return;
             try{
-                String data=nativeContextMenu(id,x/density,y/density);
+                String data=nativeContextMenu(id,x/density,y/density,global);
                 if(data==null||data.equals("null"))return;
-                JSONObject menu=new JSONObject(data);
+                JSONObject routed=new JSONObject(data);
+                JSONObject menu=routed.getJSONObject("menu");
+                String provider=routed.getString("tool");
                 if(menu.getJSONArray("choices").length()==0)return;
                 // A recognized hold consumes the provisional gesture.
                 cancelGesture();
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-                showContextMenu(id,menu,x,y);
+                MainActivity.this.showContextMenu(provider,menu,x,y);
             }catch(JSONException e){message("Unable to open context menu");}
         }
         void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }

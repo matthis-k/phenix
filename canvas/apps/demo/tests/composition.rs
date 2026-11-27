@@ -834,3 +834,40 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(a.as_object().unwrap().values().all(|v|v["vertical"]=="stretch"));
     assert!(e.undo());assert_eq!(*e.document(),previous);
 }
+
+#[test] fn compact_defaults_do_not_hide_registered_tools(){
+    let c=standard();
+    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS.len(),5);
+    assert!(canvas_standard::DEFAULT_WORKSPACES.is_empty());
+    assert!(canvas_standard::DEFAULT_SHORTCUTS.iter().all(|id|c.tool_ids().any(|t|t==*id)));
+    assert!(c.tool_ids().any(|id|id=="phenix.selection.lasso"));
+    assert!(c.tool_ids().any(|id|id=="phenix.table.create"));
+}
+#[test] fn context_routing_is_independent_of_active_brush(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    let pen=canvas_ink::TOOL;let at=Point::new(40.,50.);
+    assert!(e.routed_context_menu(pen,at,false).unwrap().is_none());
+    let routed=e.routed_context_menu(pen,at,true).unwrap().unwrap();
+    assert_eq!(routed.tool,"phenix.selection.select");
+    let copy=routed.menu.choices.iter().find(|c|c.label=="Copy").unwrap().input.clone();
+    assert!(!e.apply(&routed.tool,0,copy).unwrap());
+    assert!(e.clipboard().is_some());
+}
+#[test] fn rectangular_and_lasso_selection_move_multiple_objects(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((70.,80.),(90.,80.))).unwrap();
+    let before=e.document().clone();
+    let select="phenix.selection.select";
+    assert!(e.touch_target(select,Point::new(0.,0.)).unwrap());
+    assert!(!e.apply_gesture(select,0,&gesture((0.,0.),(100.,100.))).unwrap());
+    assert_eq!(e.selection().len(),2);assert_eq!(*e.document(),before);
+    assert!(e.apply_gesture(select,0,&gesture((50.,60.),(70.,80.))).unwrap());
+    assert!(e.document().objects().iter().all(|o|o.transform.0[4..]==[20.,20.]));
+    assert_eq!(e.selection().len(),2);assert!(e.undo());assert_eq!(*e.document(),before);
+    e.apply_gesture(select,0,&gesture((0.,0.),(0.,0.))).unwrap();
+    let points=[(10.,30.),(50.,30.),(50.,70.),(10.,70.),(10.,30.)].map(|(x,y)|canvas_core::PointerSample::new(Point::new(x,y),1.));
+    assert!(!e.apply_gesture("phenix.selection.lasso",0,&points).unwrap());
+    assert_eq!(e.selection().len(),1);assert!(e.selection().contains(&e.document().objects()[0].id));
+}

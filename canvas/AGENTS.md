@@ -30,3 +30,5 @@
 - Long-press context menus are optional tool-contributed commands rendered at the pointer. Clipboard fragments preserve semantic payloads, resource references, paint order and descendants. Cut/paste are transactional; copy does not enter document undo history. Providers remap opaque asset references rather than core inspecting payload fields.
 
 - Table cell ranges are transient plugin state over stable track identities; row/column headers and area dragging select cells without modifying document history. Alignment is one atomic transaction across all selected cells. Tool-contributed touch targets coexist with finger navigation without host-specific table logic.
+
+- Tool discovery is independent of shortcut configuration: all registered tools are searchable, and defaults are ordinary pins. Optional context providers can contribute globally routed actions on deliberate holds; pen drawing does not invoke global menus. Region hit testing, selection roots and bounds are shared core mechanisms, with rectangle/lasso selection behavior in plugins.

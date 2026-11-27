@@ -360,6 +360,23 @@ impl Editor {
         if self.control_at(id,self.view.to_document(screen))?.is_some(){return Ok(None);}
         tool.0.context_menu(&self.read(id),self.view.to_document(screen))
     }
+    /// Resolve a hold to its contributing tool, independently of the
+    /// active tool. Local menus have precedence; global providers opt in.
+    pub fn routed_context_menu(&self,id:&str,screen:Point,global:bool)->Result<Option<RoutedMenu>>{
+        if !screen.x.is_finite()||!screen.y.is_finite(){return Err("invalid context point".into());}
+        if self.control_hit(id,screen)?{return Ok(None);}
+        if let Some(menu)=self.context_menu(id,screen)?.filter(|m|!m.choices.is_empty()){
+            return Ok(Some(RoutedMenu{tool:id.into(),menu}));
+        }
+        if global{
+            for tool in self.contributions.tools().filter(|t|t.id()!=id&&t.global_context_menu()){
+                if let Some(menu)=self.context_menu(tool.id(),screen)?.filter(|m|!m.choices.is_empty()){
+                    return Ok(Some(RoutedMenu{tool:tool.id().into(),menu}));
+                }
+            }
+        }
+        Ok(None)
+    }
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
     }

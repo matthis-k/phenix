@@ -29,13 +29,20 @@ impl Tool for Select {
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
+    fn edit_selection_after_action(&self)->bool{true}
+    fn global_context_menu(&self)->bool{true}
+    fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
+        Ok(Some(canvas_core::InteractionStatus{hint:"Tap object · drag empty area to select · hold for actions · two fingers navigate".into(),pending:false,cancel:None,back:None}))
+    }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
         let hit=target(ctx,at)?;
-        let ids:std::collections::BTreeSet<u64>=match hit{
+        let in_group=group_hit(ctx,at)?;
+        let ids:std::collections::BTreeSet<u64>=if in_group{ctx.selection.clone()}else{match hit{
             Some(id) if ctx.selection.contains(&id)=>ctx.selection.clone(),
             Some(id)=>std::collections::BTreeSet::from([id]),
             None=>std::collections::BTreeSet::new(),
-        };
+        }};
         let mut choices=vec![];
         for (label,op) in [("Copy","copy"),("Cut","cut"),("Duplicate","duplicate"),("Delete","delete")]{
             if !ids.is_empty(){choices.push(canvas_core::MenuChoice{label:label.into(),input:json!({"context":op,"ids":ids})});}
@@ -46,8 +53,21 @@ impl Tool for Select {
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
         if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
+        if let Some(region)=input.get("region"){
+            let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
+            *ctx.selection=ctx.read().region_hits(&polygon)?;return Ok(());
+        }
         let (a,b)=decode(&input)?;
-        if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
+        if group_hit(&ctx.read(),a)?{
+            let ids=ctx.read().selection_roots(ctx.selection);
+            if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale>3.{
+                for id in ids{ctx.document.translate(id,Point::new(b.x-a.x,b.y-a.y))?;}
+            }
+            return Ok(());
+        }
+        if ctx.selection.len()==1{
+            if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
+        }
         let hit=target(&ctx.read(),a)?;
         ctx.selection.clear();
         if let Some(id)=hit {
@@ -58,9 +78,9 @@ impl Tool for Select {
         Ok(())
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
-        for id in ctx.selection {
-            canvas_core::adjustment_overlay(ctx,*id,out)?;
-        }
+        if ctx.selection.len()>1{
+            if let Some(b)=ctx.selection_bounds(ctx.selection)?{out.push(outline(b,Point::new(0.,0.),ctx.view));}
+        }else{for id in ctx.selection{canvas_core::adjustment_overlay(ctx,*id,out)?;}}
         Ok(())
     }
 }
@@ -84,18 +104,51 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     Ok(())
 }
-impl GestureTool for Select {
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {
-        let view=ctx.view;
-        let a=view.to_document(samples.first().ok_or("empty gesture")?.position);
-        let b=view.to_document(samples.last().ok_or("empty gesture")?.position);
-        Ok(json!({"start":a,"end":b}))
+fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
+    if ctx.selection.len()<2{return Ok(false);}
+    Ok(ctx.selection_bounds(ctx.selection)?.is_some_and(|[x,y,r,b]|a.x>=x&&a.x<=r&&a.y>=y&&a.y<=b))
+}
+fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,lasso:bool)->Result<Value>{
+    let(a,b)=canvas_core::gesture_points(samples,ctx)?;
+    let moving=samples.iter().any(|s|{let p=ctx.view.to_document(s.position);(p.x-a.x).hypot(p.y-a.y)*ctx.view.scale>3.});
+    if moving&&!group_hit(ctx,a)?{
+        let adjust=ctx.selection.len()==1&&canvas_core::adjustment_at(ctx,a,a,None)?.is_some();
+        // Rectangular selection starts in empty space. Lasso starts
+        // anywhere except on an existing selection/adjustment handle.
+        if !adjust&&(if lasso{!target(ctx,a)?.is_some_and(|id|ctx.selection.contains(&id))}else{target(ctx,a)?.is_none()}){
+            let polygon=if lasso{canvas_core::document_samples(samples,ctx.view)?.into_iter().map(|s|s.position).collect::<Vec<_>>()}
+                else{vec![a,Point::new(b.x,a.y),b,Point::new(a.x,b.y)]};
+            if polygon.len()>=3{return Ok(json!({"region":polygon}));}
+        }
     }
+    Ok(json!({"start":a,"end":b}))
+}
+impl GestureTool for Select {
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {selection_input(samples,ctx,false)}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
-        let (a,b)=decode(input)?;
-        if let Some(edit)=canvas_core::adjustment_at(ctx,a,b,None)?{return canvas_core::preview_adjustment(ctx,&edit);}
         let mut preview=GesturePreview::new(ctx.view);
         preview.replace_overlay=true;
+        if let Some(region)=input.get("region"){
+            let points:Vec<Point>=serde_json::from_value(region.clone())?;
+            if let Some(first)=points.first(){
+                let mut commands=vec![PathCommand::Move(*first)];
+                commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));commands.push(PathCommand::Close);
+                preview.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/ctx.view.scale,opacity:1.})});
+            }
+            return Ok(preview);
+        }
+        let (a,b)=decode(input)?;
+        if group_hit(ctx,a)?{
+            let delta=Point::new(b.x-a.x,b.y-a.y);
+            for id in ctx.selection_roots(ctx.selection){
+                if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){preview.object_transforms.insert(id,o.transform.then(Transform::translation(delta)));}
+            }
+            if let Some(bounds)=ctx.selection_bounds(ctx.selection)?{preview.paths.push(outline(bounds,delta,ctx.view));}
+            return Ok(preview);
+        }
+        if ctx.selection.len()==1{
+            if let Some(edit)=canvas_core::adjustment_at(ctx,a,b,None)?{return canvas_core::preview_adjustment(ctx,&edit);}
+        }
         if let Some(id)=target(ctx,a)? {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}
@@ -107,6 +160,27 @@ impl GestureTool for Select {
         }
         Ok(preview)
     }
+}
+pub const LASSO:&str="phenix.selection.lasso";
+pub struct Lasso;
+impl Tool for Lasso{
+    fn id(&self)->&'static str{LASSO}
+    fn label(&self)->&'static str{"Lasso"}
+    fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
+    fn icon(&self)->Option<&'static str>{Some("M 5 16 C -1 8 6 2 14 3 C 24 4 24 15 14 17 L 7 17 M 7 17 C 2 22 10 24 10 17")}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn object_controls(&self)->bool{true}
+    fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}
+    fn context_menu(&self,c:&ToolRead<'_>,p:Point)->Result<Option<canvas_core::ToolMenu>>{Select.context_menu(c,p)}
+    fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{Select.apply(c,v)}
+    fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
+        Ok(Some(canvas_core::InteractionStatus{hint:"Draw around objects · drag selection to move · hold for actions".into(),pending:false,cancel:None,back:None}))
+    }
+}
+impl GestureTool for Lasso{
+    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Value>{selection_input(s,c,true)}
+    fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{Select.preview(c,v)}
 }
 pub const ROTATE:&str="phenix.selection.rotate";
 pub struct Rotate;
@@ -171,9 +245,10 @@ pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
+        r.add(ToolContribution(Box::new(Lasso)))?;
         r.add(ToolContribution(Box::new(Delete)))?;
         r.add(ToolContribution(Box::new(Rotate)))?;
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,ROTATE,DELETE]))
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,LASSO,ROTATE,DELETE]))
     }
 }
 
