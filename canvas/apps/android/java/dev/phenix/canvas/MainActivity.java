@@ -1108,9 +1108,9 @@ public final class MainActivity extends Activity {
             }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
         }
     }
-    private void showContextMenu(JSONObject routed,float x,float y)throws JSONException{
+    private void showContextMenu(JSONObject routed,List<JSONObject> media,float x,float y)throws JSONException{
         JSONArray sections=routed.getJSONArray("sections");
-        if(sections.length()==0)return;
+        if(sections.length()==0&&media.isEmpty())return;
         LinearLayout body=popoverBody();
         android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
         android.widget.PopupWindow popup=new android.widget.PopupWindow(scroll,dp(200),-2,true);
@@ -1126,6 +1126,12 @@ public final class MainActivity extends Activity {
                 JSONObject choice=choices.getJSONObject(i);String input=choice.get("input").toString();
                 popAction(body,choice.getString("label"),()->{popup.dismiss();if(nativeAction(id,input))changed();else message("Action failed");});
             }
+        }
+        for(JSONObject target:media){
+            String id=target.getString("id");
+            popAction(body,media.size()==1?"Paste media":"Paste · "+target.optString("label"),()->{
+                popup.dismiss();pasteExternalMedia(id,x/getResources().getDisplayMetrics().density,y/getResources().getDisplayMetrics().density);
+            });
         }
         int[] pos=new int[2];drawing.getLocationOnScreen(pos);
         int[] bounds=new int[2];root.getLocationOnScreen(bounds);
@@ -1338,7 +1344,49 @@ public final class MainActivity extends Activity {
         }catch(Exception e){message("PDF export failed: "+e.getMessage());}
         finally{try{pdf.close();}catch(IllegalStateException ignored){}}
     }
+    /** Match clipboard formats against contributed file-input descriptors.
+     * Read actual clipboard content only after an explicit paste action. */
+    private android.content.ClipboardManager clipboard(){
+        return (android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+    }
+    private boolean clipboardMatches(JSONArray types){
+        if(types==null)return false;
+        try{
+            android.content.ClipboardManager manager=clipboard();
+            android.content.ClipDescription description=manager==null?null:manager.getPrimaryClipDescription();
+            if(description==null)return false;
+            for(int i=0;i<types.length();i++)if(description.hasMimeType(types.getString(i)))return true;
+        }catch(Exception ignored){}
+        return false;
+    }
+    private List<JSONObject> clipboardTargets(){
+        List<JSONObject> result=new ArrayList<>();
+        for(int i=0;i<tools.length();i++){
+            JSONObject tool=tools.optJSONObject(i);
+            if(tool!=null&&clipboardMatches(tool.optJSONArray("file_input")))result.add(tool);
+        }
+        return result;
+    }
+    private void pasteExternalMedia(String id,float x,float y){
+        try{
+            android.content.ClipboardManager manager=clipboard();
+            android.content.ClipData clip=manager==null?null:manager.getPrimaryClip();
+            if(clip!=null)for(int i=0;i<clip.getItemCount();i++){
+                Uri uri=clip.getItemAt(i).getUri();
+                if(uri!=null&&"content".equals(uri.getScheme())){beginMediaImport(uri,id,x,y);return;}
+            }
+            message("Clipboard has no readable media URI");
+        }catch(Exception e){message("Clipboard media unavailable");}
+    }
     private void pickMedia(String id,JSONArray types){
+        if(clipboardMatches(types)){
+            new AlertDialog.Builder(this).setTitle("Import media").setItems(new String[]{"Choose file","Paste from clipboard"},(d,i)->{
+                if(i==0)chooseMediaFile(id,types);else pasteExternalMedia(id,24,24);
+            }).setNegativeButton("Cancel",null).show();return;
+        }
+        chooseMediaFile(id,types);
+    }
+    private void chooseMediaFile(String id,JSONArray types){
         pendingImport=id;
         getPreferences(MODE_PRIVATE).edit().putString("pendingImport",id).apply();
         String[] mime=new String[types.length()];for(int i=0;i<mime.length;i++)mime[i]=types.optString(i);
@@ -1349,15 +1397,18 @@ public final class MainActivity extends Activity {
         final String id=pendingImport==null?getPreferences(MODE_PRIVATE).getString("pendingImport",null):pendingImport;
         if(id==null)return;
         pendingImport=null;getPreferences(MODE_PRIVATE).edit().remove("pendingImport").apply();
+        beginMediaImport(uri,id,24,24);
+    }
+    private void beginMediaImport(Uri uri,String id,float x,float y){
         drawing.cancelGesture();
         final String notebook=currentNotebook();
         LinearLayout wait=popoverBody();
         android.widget.ProgressBar progress=new android.widget.ProgressBar(this);wait.addView(progress,new LinearLayout.LayoutParams(dp(44),dp(44)));
         popLabel(wait,"Preparing media and page previews…");
         AlertDialog busy=new AlertDialog.Builder(this).setTitle("Import media").setView(wait).setCancelable(false).create();busy.show();
-        new Thread(()->prepareMedia(uri,id,notebook,busy),"canvas-media-prepare").start();
+        new Thread(()->prepareMedia(uri,id,notebook,busy,x,y),"canvas-media-prepare").start();
     }
-    private void prepareMedia(Uri uri,String id,String notebook,AlertDialog busy){
+    private void prepareMedia(Uri uri,String id,String notebook,AlertDialog busy,float x,float y){
         File source=new File(getCacheDir(),"media-"+java.util.UUID.randomUUID());
         ArrayList<File> temporary=new ArrayList<>();temporary.add(source);
         boolean posted=false;
@@ -1398,7 +1449,7 @@ public final class MainActivity extends Activity {
                 finally{bitmap.recycle();}
             }else throw new IOException("Unsupported type");
             JSONObject request=new JSONObject().put("source",source.getAbsolutePath()).put("mime",mime).put("previews",pages)
-                .put("origin",new JSONObject().put("x",24).put("y",24));
+                .put("origin",new JSONObject().put("x",x).put("y",y));
             runOnUiThread(()->{
                 try{
                     if(isDestroyed()||isFinishing()||!notebook.equals(currentNotebook()))return;
@@ -1691,13 +1742,13 @@ public final class MainActivity extends Activity {
             if(id==null)return;
             try{
                 String data=nativeContextMenu(id,x/density,y/density,global);
-                if(data==null||data.equals("null"))return;
-                JSONObject routed=new JSONObject(data);
-                if(routed.getJSONArray("sections").length()==0)return;
+                JSONObject routed=data==null||data.equals("null")?new JSONObject().put("sections",new JSONArray()):new JSONObject(data);
+                List<JSONObject> media=global?clipboardTargets():java.util.Collections.emptyList();
+                if(routed.getJSONArray("sections").length()==0&&media.isEmpty())return;
                 // A recognized hold consumes the provisional gesture.
                 cancelGesture();
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-                MainActivity.this.showContextMenu(routed,x,y);
+                MainActivity.this.showContextMenu(routed,media,x,y);
             }catch(JSONException e){message("Unable to open context menu");}
         }
         void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
