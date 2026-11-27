@@ -607,7 +607,7 @@ public final class MainActivity extends Activity {
                 Button arrow=addIcon(toolbar,"M 6 9 L 12 15 L 18 9","Choose "+tool.optJSONObject("group").optString("label","tool"),()->{},false,false,null,null);
                 LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(dp(40),dp(48));layout.setMargins(0,0,dp(2),0);arrow.setLayoutParams(layout);
                 arrow.setOnClickListener(v->showVariants(v,key,variants));
-                button.setOnLongClickListener(v->{showVariants(v,key,variants);return true;});
+                button.setOnLongClickListener(v->{showToolOptions(v,tool,key);return true;});
             }else button.setOnLongClickListener(v->{showToolOptions(v,tool,key);return true;});
         }
         addButton("M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); performUndo(); } }, false);
@@ -898,6 +898,91 @@ public final class MainActivity extends Activity {
         if(replaceIndex==null)popAction(body,"Use + add to palette",()->use.accept(1));
         showAnchored(anchor,body,280);
     }
+    /** Numeric entry is always available independently of slider/preset gestures. */
+    private void editNumber(String label,boolean integer,boolean percentage,double current,
+                            double min,double max,java.util.function.DoublePredicate apply){
+        android.widget.EditText field=new android.widget.EditText(this);
+        field.setSingleLine(true);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+            |(integer?0:android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL)
+            |(min<0?android.text.InputType.TYPE_NUMBER_FLAG_SIGNED:0));
+        field.setText(numberText(percentage?current*100:current));field.selectAll();
+        field.setContentDescription(label);field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        LinearLayout body=popoverBody();body.addView(field,new LinearLayout.LayoutParams(-1,dp(48)));
+        popLabel(body,"Range: "+numberText(percentage?min*100:min)+" – "+numberText(percentage?max*100:max)+(percentage?"%":""));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(label+(percentage?" (%)":"")).setView(body)
+            .setNegativeButton("Cancel",null).setPositiveButton("Done",null).create();
+        Runnable commit=()->{
+            try{
+                double n=Double.parseDouble(field.getText().toString().trim().replace(',','.'));
+                if(percentage)n/=100.;
+                if(!Double.isFinite(n)||n<min||n>max||(integer&&n!=Math.rint(n))){field.setError("Outside range");return;}
+                if(apply.test(n))dialog.dismiss();else field.setError("Invalid value");
+            }catch(NumberFormatException e){field.setError("Enter a number");}
+        };
+        dialog.setOnShowListener(d->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->commit.run());
+            field.requestFocus();field.selectAll();
+            field.post(()->((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE))
+                .showSoftInput(field,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT));
+        });
+        field.setOnEditorActionListener((v,action,event)->{commit.run();return true;});
+        dialog.show();
+    }
+    private Button numericButton(String label){
+        Button button=new Button(this);button.setAllCaps(false);button.setTextSize(14);
+        button.setMinWidth(0);button.setMinimumWidth(0);button.setPadding(dp(2),0,dp(2),0);
+        button.setContentDescription(label);return button;
+    }
+    /** A discrete control is not a slider: vertical swipes and mouse-wheel
+     * ticks change the integer, while a deliberate tap opens exact entry. */
+    private Button integerControl(String id,JSONObject parameter,JSONObject values)throws JSONException{
+        String key=parameter.getString("key"),label=parameter.getString("label");
+        JSONObject kind=parameter.getJSONObject("kind");
+        final int min=(int)Math.ceil(kind.getDouble("min")),max=(int)Math.floor(kind.getDouble("max"));
+        final int[] value={(int)Math.round(values.getDouble(key))};
+        Button button=numericButton(label);
+        Runnable render=()->{button.setText(value[0]+" ↕");button.setContentDescription(label+" "+value[0]+". Swipe up or down, or tap to enter");};
+        java.util.function.DoublePredicate apply=n->{
+            int next=(int)Math.round(n);if(next<min||next>max)return false;
+            if(next!=value[0]&&!setParameter(id,key,next))return false;
+            value[0]=next;render.run();return true;
+        };
+        render.run();
+        button.setOnClickListener(v->editNumber(label,true,false,value[0],min,max,apply));
+        button.setOnTouchListener(new View.OnTouchListener(){
+            float startX,startY,lastY;boolean moved;float carry;
+            final int slop=android.view.ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+            public boolean onTouch(View v,MotionEvent event){
+                switch(event.getActionMasked()){
+                    case MotionEvent.ACTION_DOWN:
+                        startX=event.getRawX();startY=lastY=event.getRawY();moved=false;carry=0;
+                        v.getParent().requestDisallowInterceptTouchEvent(true);return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float y=event.getRawY();
+                        if(!moved&&Math.max(Math.abs(y-startY),Math.abs(event.getRawX()-startX))>slop)moved=true;
+                        if(moved){
+                            carry+=lastY-y;int steps=(int)(carry/dp(20));
+                            if(steps!=0){apply.test(Math.max(min,Math.min(max,value[0]+steps)));carry-=steps*dp(20);}
+                        }
+                        lastY=y;return true;
+                    case MotionEvent.ACTION_UP:
+                        v.getParent().requestDisallowInterceptTouchEvent(false);
+                        if(!moved&&Math.abs(event.getRawY()-startY)<=slop&&Math.abs(event.getRawX()-startX)<=slop)v.performClick();
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        v.getParent().requestDisallowInterceptTouchEvent(false);return true;
+                    default:return true;
+                }
+            }
+        });
+        button.setOnGenericMotionListener((v,event)->{
+            if(event.getActionMasked()!=MotionEvent.ACTION_SCROLL)return false;
+            float delta=event.getAxisValue(MotionEvent.AXIS_VSCROLL);if(delta==0)return false;
+            apply.test(Math.max(min,Math.min(max,value[0]+(delta>0?1:-1))));return true;
+        });
+        return button;
+    }
     private void numberSlider(String id,JSONObject parameter,JSONObject values)throws JSONException{
         String key=parameter.getString("key"),label=parameter.getString("label");
         JSONObject kind=parameter.getJSONObject("kind");
@@ -910,19 +995,29 @@ public final class MainActivity extends Activity {
         Button symbol=addIcon(group,parameter.optString("icon",null),label,()->{},false,false,null,null);
         symbol.setLayoutParams(new LinearLayout.LayoutParams(dp(32),dp(48)));
         symbol.setOnClickListener(v->quickParameter(v,id,parameter));
+        if(parameter.optBoolean("integer")){
+            group.addView(integerControl(id,parameter,values),new LinearLayout.LayoutParams(dp(68),dp(48)));
+            quickbar.addView(group);return;
+        }
         android.widget.SeekBar slider=new android.widget.SeekBar(this);
         slider.setMax(1000);slider.setProgress((int)Math.round(Math.max(0,Math.min(1,initial))*1000));
         slider.setContentDescription(label);slider.setEnabled(max>min);
         group.addView(slider,new LinearLayout.LayoutParams(dp(84),dp(48)));
-        android.widget.TextView value=new android.widget.TextView(this);value.setText(percentage?numberText(current*100)+"%":numberText(current));value.setGravity(Gravity.CENTER);value.setTextSize(12);
-        value.setContentDescription(label+" presets");group.addView(value,new LinearLayout.LayoutParams(dp(40),dp(48)));
-        value.setOnClickListener(v->quickParameter(v,id,parameter));
+        Button value=numericButton(label+" exact value");
+        final double[] selectedValue={current};
+        java.util.function.DoubleConsumer render=n->{selectedValue[0]=n;value.setText(percentage?numberText(n*100)+"%":numberText(n));};
+        render.accept(current);group.addView(value,new LinearLayout.LayoutParams(dp(68),dp(48)));
+        value.setOnClickListener(v->editNumber(label,false,percentage,selectedValue[0],min,max,n->{
+            if(!setParameter(id,key,n))return false;
+            double position=max<=min?0:logarithmic?Math.log(n/min)/Math.log(max/min):(n-min)/(max-min);
+            slider.setProgress((int)Math.round(Math.max(0,Math.min(1,position))*1000));render.accept(n);return true;
+        }));
         slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
             private boolean tracking;
             double selected(){return Math.max(min,Math.min(max,Math.round(from.applyAsDouble(slider.getProgress()/1000.)*100.)/100.));}
             public void onStartTrackingTouch(android.widget.SeekBar b){tracking=true;b.getParent().requestDisallowInterceptTouchEvent(true);drawing.cancelGesture();}
             public void onProgressChanged(android.widget.SeekBar b,int progress,boolean user){
-                if(user){value.setText(percentage?numberText(selected()*100)+"%":numberText(selected()));if(!tracking){setParameter(id,key,selected());}}
+                if(user){render.accept(selected());if(!tracking){if(!setParameter(id,key,selected()))rebuildQuickbar();}}
             }
             public void onStopTrackingTouch(android.widget.SeekBar b){
                 tracking=false;b.getParent().requestDisallowInterceptTouchEvent(false);if(!setParameter(id,key,selected()))rebuildQuickbar();
@@ -941,7 +1036,7 @@ public final class MainActivity extends Activity {
             for(int i=0;i<parameters.length();i++){
                 JSONObject parameter=parameters.getJSONObject(i);if(!parameter.optBoolean("quick"))continue;
                 String type=parameter.getJSONObject("kind").getString("type");
-                otherWidth+=dp(type.equals("color")?104:type.equals("number")?162:52);
+                otherWidth+=dp(type.equals("color")?104:type.equals("number")?(parameter.optBoolean("integer")?100:184):52);
             }
             // Keep a bounded palette viewport rather than allowing a large
             // palette to consume the space reserved for the sliders.
@@ -1297,10 +1392,12 @@ public final class MainActivity extends Activity {
         boolean preferAbove=above>=below;
         int width=Math.max(dp(180),Math.min(root.getWidth()-dp(16),dp(490)));
         int height=Math.max(dp(100),Math.min(Math.max(above,below),dp(700)));
-        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout shell=new LinearLayout(this);shell.setOrientation(LinearLayout.VERTICAL);shell.setFocusableInTouchMode(true);
         android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(Color.WHITE);bg.setCornerRadius(dp(12));bg.setStroke(dp(1),0xffdddddd);
         android.widget.PopupWindow popup=new android.widget.PopupWindow(shell,width,-2,true);
         popup.setBackgroundDrawable(bg);popup.setElevation(dp(8));popup.setOutsideTouchable(true);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+        popup.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        shell.requestFocus();
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
         android.widget.TextView title=new android.widget.TextView(this);title.setTextColor(0xff30353d);title.setTextSize(16);title.setPadding(dp(12),0,0,0);
         header.addView(title,new LinearLayout.LayoutParams(0,dp(42),1));
@@ -1384,6 +1481,12 @@ public final class MainActivity extends Activity {
                 body.addView(spinner,new LinearLayout.LayoutParams(-1,dp(44)));
             }else if(type.equals("number")){
                 LinearLayout line=new LinearLayout(this);line.setGravity(Gravity.CENTER_VERTICAL);
+                if(parameter.optBoolean("integer")){
+                    android.widget.TextView title=new android.widget.TextView(this);title.setText(label);title.setTextColor(0xff444a52);
+                    line.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+                    line.addView(integerControl(id,parameter,values),new LinearLayout.LayoutParams(dp(96),dp(48)));
+                    body.addView(line);continue;
+                }
                 android.widget.TextView title=new android.widget.TextView(this);title.setText(label);title.setTextColor(0xff444a52);line.addView(title,new LinearLayout.LayoutParams(0,-2,1));
                 android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(numberText(values.getDouble(key)));field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);line.addView(field,new LinearLayout.LayoutParams(dp(82),dp(42)));body.addView(line);
                 double min=kind.getDouble("min"),max=kind.getDouble("max");boolean log=parameter.optBoolean("logarithmic")&&min>0&&max>min;
@@ -1392,13 +1495,18 @@ public final class MainActivity extends Activity {
                 android.widget.SeekBar slider=new android.widget.SeekBar(this);slider.setMax(1000);slider.setProgress((int)Math.round(to.applyAsDouble(values.getDouble(key))*1000));slider.setEnabled(max>min);slider.setContentDescription(label);body.addView(slider,new LinearLayout.LayoutParams(-1,dp(32)));
                 final boolean[] changing={false};
                 Runnable commit=()->{
-                    try{double value=Double.parseDouble(field.getText().toString().trim());
+                    try{double value=Double.parseDouble(field.getText().toString().trim().replace(',','.'));
                         if(!Double.isFinite(value)||value<min||value>max){field.setError("Outside range");return;}
                         if(setParameter(id,key,value))slider.setProgress((int)Math.round(to.applyAsDouble(value)*1000));
                     }catch(Exception e){field.setError("Invalid value");}
                 };
                 field.setOnFocusChangeListener((v,focused)->{if(!focused&&!changing[0])commit.run();});
-                field.setOnEditorActionListener((v,action,event)->{commit.run();field.clearFocus();return true;});
+                field.setOnEditorActionListener((v,action,event)->{
+                    commit.run();if(field.getError()==null){
+                        ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(field.getWindowToken(),0);
+                        field.clearFocus();
+                    }return true;
+                });
                 slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
                     public void onStartTrackingTouch(android.widget.SeekBar b){changing[0]=true;b.getParent().requestDisallowInterceptTouchEvent(true);}
                     public void onStopTrackingTouch(android.widget.SeekBar b){b.getParent().requestDisallowInterceptTouchEvent(false);changing[0]=false;commit.run();}

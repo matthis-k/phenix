@@ -1078,3 +1078,12 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let b=e.preview(tool,&long).unwrap();
     assert!(!positions(&a).is_empty());assert_eq!(positions(&a),positions(&b));
 }
+
+#[test] fn table_dimensions_are_discrete_plugin_parameters(){
+    let spec=[canvas_core::Parameter::number("count","Count",2.,1.,8.,&[]).integer()];
+    assert!(canvas_core::resolve_parameters(&spec,&json!({"count":4})).is_ok());
+    assert!(canvas_core::resolve_parameters(&spec,&json!({"count":3.5})).is_err());
+    assert!(canvas_core::resolve_parameters(&spec,&json!({"count":0})).is_err());
+    let plain=[canvas_core::Parameter::number("size","Size",2.,1.,8.,&[])];
+    assert!(canvas_core::resolve_parameters(&plain,&json!({"size":3.5})).is_ok());
+}
