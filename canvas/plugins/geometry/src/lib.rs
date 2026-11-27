@@ -39,9 +39,9 @@ impl Construction for CircleType{
     fn icon(&self)->Option<&'static str>{Some("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
-    fn capture_hint(&self,_:usize)->Option<&'static str>{Some("Drag center to radius")}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{
+    fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn capture_hint(&self,_:usize,_settings:&Value)->Option<&'static str>{Some("Drag center to radius")}
+    fn build(&self,p:&[Point],_settings:&Value)->Result<ShapeDraft>{
         Ok(ShapeDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
     }
 }

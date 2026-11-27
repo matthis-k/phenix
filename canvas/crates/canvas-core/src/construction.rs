@@ -27,17 +27,14 @@ pub trait Construction: Send + Sync {
     fn draft_controls(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Vec<CanvasControl>{vec![]}
     fn edit_draft(&self,_points:&[Point],_key:&str,_delta:Point,_settings:&Value)->Result<Vec<Point>>{Err("unknown draft control".into())}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
-    fn captures_for(&self,_settings:&Value)->&'static [Capture]{self.captures()}
-    fn hint_for(&self,step:usize,_settings:&Value)->Option<&'static str>{self.capture_hint(step)}
-    fn build_for(&self,points:&[Point],_settings:&Value)->Result<ShapeDraft>{self.build(points)}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
     fn group(&self)->Option<ToolGroup>{None}
-    fn captures(&self)->&'static [Capture];
+    fn captures(&self,settings:&Value)->&'static [Capture];
     /// Optional semantic instruction per capture; generic wording is the fallback.
-    fn capture_hint(&self,_step:usize)->Option<&'static str>{None}
-    fn build(&self,points:&[Point])->Result<ShapeDraft>;
+    fn capture_hint(&self,_step:usize,_settings:&Value)->Option<&'static str>{None}
+    fn build(&self,points:&[Point],settings:&Value)->Result<ShapeDraft>;
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
@@ -64,16 +61,13 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn draft_controls(&self,p:&[Point],s:&Value,v:Viewport)->Vec<CanvasControl>{self.shape.draft_controls(p,s,v)}
     fn edit_draft(&self,p:&[Point],k:&str,d:Point,s:&Value)->Result<Vec<Point>>{self.shape.edit_draft(p,k,d,s)}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
-    fn captures_for(&self,s:&Value)->&'static [Capture]{self.shape.captures_for(s)}
-    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.hint_for(step,s)}
-    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{self.shape.build_for(p,s)}
+    fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
+    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{self.shape.build(p,s)}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
     fn group(&self)->Option<ToolGroup>{Some(ToolGroup{id:"canvas.construction.references",label:"Construction guides"})}
-    fn captures(&self)->&'static [Capture]{self.shape.captures()}
-    fn capture_hint(&self,step:usize)->Option<&'static str>{self.shape.capture_hint(step)}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{self.shape.build(p)}
     fn shows_references(&self)->bool{true}
 }
 /// Contributions use the same registry as all other object and tool types.
@@ -157,7 +151,7 @@ impl<S:Construction> ConstructionTool<S>{
     fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn measurement_format(&self,s:&Value)->MeasurementFormat{MeasurementFormat{radians:s["style"]["angle_radians"].as_bool().unwrap_or(false),..MeasurementFormat::default()}}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
-    fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures_for(&self.settings(s)?))}
+    fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
     fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
         if self.0.outline_color().is_none(){return Ok(None);}
         // Resolve the complete tool schema; outline decoding ignores the
@@ -168,7 +162,7 @@ impl<S:Construction> ConstructionTool<S>{
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>)->Result<Vec<CanvasControl>>{Ok(self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view))}
     fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
     fn shape(&self,points:&[Point],s:&Value)->Result<ShapeDraft>{
-        let shape=self.0.build_for(points,&self.settings(s)?)?;
+        let shape=self.0.build(points,&self.settings(s)?)?;
         self.0.object().validate(1,&shape.payload)?;
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
@@ -205,7 +199,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let end=offset+capture.arity();
             if points.len()<end{
                 let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
-                    self.0.hint_for(step,&self.settings(ctx.settings)?).unwrap_or(match capture{
+                    self.0.capture_hint(step,&self.settings(ctx.settings)?).unwrap_or(match capture{
                         Capture::Point=>"Choose point",Capture::Endpoints=>"Drag between two points",Capture::Tangent=>"Drag from anchor in tangent direction"
                     })
                 };
@@ -222,7 +216,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;Ok(draft_control_at(&self.draft_controls(&p,ctx)?,at,ctx.view).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
-        if self.0.shows_references(){ctx.reference_overlay(out)?;}
+        let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
+        if self.0.shows_references()&&!complete{ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
                 if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==self.0.object().id()){
@@ -230,9 +225,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if self.0.shows_references(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx.view,self.measurement_format(ctx.settings),out)?;}
                 }
             }
-        }else if points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
+        }else if complete{
             let p=self.preview(ctx,&json!({"construction":Command::Capture{points}}))?;
-            if self.0.shows_references(){out.clear();}
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
         }else{guides(&points,self.captures(ctx.settings)?,ctx.view,out);}
@@ -299,7 +293,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let controls=self.draft_controls(&prior,ctx)?;
-            let next=if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
+            let next=if dist(a,b)*ctx.view.scale<=3.{prior}else if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
                 let target=ctx.snap(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),8./ctx.view.scale)?;
                 self.0.edit_draft(&prior,&control.key,delta(anchor,target),&self.settings(ctx.settings)?)?
             }else{prior};return Ok(json!({"construction":Command::Capture{points:next}}));
@@ -341,7 +335,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
-                        if self.0.shows_references(){present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx.view,self.measurement_format(ctx.settings),&mut preview.paths)?;}
+                        if self.0.shows_references()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx.view,self.measurement_format(ctx.settings),&mut preview.paths)?;}
                     }
                 }
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}

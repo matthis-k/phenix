@@ -184,7 +184,7 @@ impl ToolRead<'_> {
                 let Some(geometry)=provider.0.geometry() else { continue; };
                 for curve in geometry.curves(object.schema,&object.payload)? {
                     if let Some(hit)=curve.project(query,object.transform) {
-                        if hit.distance<=distance && (best.is_none() || hit.distance<distance) {
+                        if hit.parameter.is_finite()&&hit.distance<=distance && (best.is_none() || hit.distance<distance) {
                             distance=hit.distance;
                             best=Some(CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider});
                         }

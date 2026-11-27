@@ -61,8 +61,8 @@ impl canvas_core::Construction for Triangle {
     fn object(&self)->&dyn canvas_core::ObjectType{self}
     fn tool_id(&self)->&'static str{"external.test.stamp"}
     fn label(&self)->&'static str{"Triangle"}
-    fn captures(&self)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
-    fn build(&self,p:&[Point])->Result<canvas_core::ShapeDraft>{
+    fn captures(&self,_settings:&Value)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
+    fn build(&self,p:&[Point],_settings:&Value)->Result<canvas_core::ShapeDraft>{
         Ok(canvas_core::ShapeDraft{payload:Value::Null,transform:canvas_core::Transform::translation(p[0])})
     }
 }
@@ -1142,9 +1142,32 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
 
 #[test] fn crossing_snap_works_between_contributed_curves(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    for (a,b) in [((100.,100.),(200.,200.)),((100.,200.),(200.,100.))]{e.apply_gesture("phenix.geometry.line-tool",0,&gesture(a,b)).unwrap();}
+    for (a,b) in [((100.,100.),(200.,200.)),((100.,200.),(200.,100.))]{
+        assert!(e.apply("phenix.geometry.line-tool",0,json!({"start":{"x":a.0,"y":a.1},"end":{"x":b.0,"y":b.1}})).unwrap());
+    }
+    assert_eq!(e.document().objects().len(),2);
     let t=canvas_geometry::TOOL;
     e.apply_gesture(t,0,&gesture((152.,149.),(230.,150.))).unwrap();
     let o=e.document().objects().last().unwrap();
     let c=&o.payload["center"];assert!((c["x"].as_f64().unwrap()-150.).abs()<1e-6);assert!((c["y"].as_f64().unwrap()-150.).abs()<1e-6);
+}
+
+#[test] fn guided_stroke_retraced_to_origin_creates_no_ink_or_undo_entry(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.geometry.construct.circle",0,&gesture((100.,100.),(150.,100.))).unwrap();
+    let t=canvas_ink::TOOL;e.apply(t,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    let sample=|x,y|canvas_core::PointerSample::new(Point::new(x,y),0.5);
+    let samples=[sample(150.,100.),sample(100.,150.),sample(150.,100.)];
+    assert!(e.preview(t,&samples).unwrap().paths.is_empty());
+    assert!(!e.apply_gesture(t,0,&samples).unwrap());assert_eq!(e.document().objects().len(),1);
+    assert!(e.undo());assert!(e.document().objects().is_empty());
+}
+#[test] fn guided_stroke_crosses_closed_curve_seam_and_preserves_original_direction(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.geometry.construct.circle",0,&gesture((100.,100.),(150.,100.))).unwrap();
+    let t=canvas_ink::TOOL;e.apply(t,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    let sample=|a:f64|canvas_core::PointerSample::new(Point::new(100.+50.*a.to_radians().cos(),100.+50.*a.to_radians().sin()),0.5);
+    let samples=[sample(330.),sample(350.),sample(10.),sample(40.),sample(10.)];
+    assert!(e.preview(t,&samples).unwrap().paths.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="40.00°")));
+    assert!(e.apply_gesture(t,0,&samples).unwrap());
 }

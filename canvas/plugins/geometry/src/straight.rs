@@ -97,9 +97,9 @@ impl<S:Shape> Construction for Provider<S>{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
-    fn captures_for(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{self.captures()}}
-    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures_for(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{self.capture_hint(step)}}
-    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{if self.captures_for(s).len()==1{return self.build(p);}
+    fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}
+    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{if self.captures(s).len()==1{return Ok(ShapeDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?));}
         let axis=Point::new(p[1].x-p[0].x,p[1].y-p[0].y);let frame=Transform::axis_frame(p[0],axis).ok_or("invalid edge")?;
         let h=frame.rigid_local(p[2]).y;Ok(ShapeDraft{payload:serde_json::to_value(Ends{start:Point::new(0.,0.),end:Point::new(axis.x.hypot(axis.y),h)})?,transform:frame})
     }
@@ -108,11 +108,6 @@ impl<S:Shape> Construction for Provider<S>{
     fn icon(&self)->Option<&'static str>{Some(S::ICON)}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
-    fn capture_hint(&self,_:usize)->Option<&'static str>{Some(S::HINT)}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{
-        Ok(ShapeDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?))
-    }
 }
 impl<S:Shape> ShapeEditing for Provider<S>{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{

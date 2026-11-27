@@ -15,6 +15,12 @@ fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
     canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false),
 ]}
+fn axes_input(p:&[Point],s:&Value)->[Point;3]{
+    if free(s){[if diameter(s){mid(p[0],p[1])}else{p[0]},p[1],p[2]]}else{
+        let c=mid(p[0],p[1]);
+        [c,Point::new(c.x+(p[1].x-p[0].x).abs()/2.,c.y),Point::new(c.x,c.y+(p[1].y-p[0].y).abs()/2.)]
+    }
+}
 const K:f64=0.5522847498307936;
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
 fn length(p:Point)->f64{p.x.hypot(p.y)}
@@ -68,24 +74,17 @@ impl Construction for EllipseType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
-    fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
-    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
-        if free(s){if diameter(s){self.build(&[mid(p[0],p[1]),p[1],p[2]])}else{self.build(p)}}else{
-            let center=mid(p[0],p[1]);
-            self.build(&[center,Point::new(center.x+(p[1].x-p[0].x).abs()/2.,center.y),Point::new(center.x,center.y+(p[1].y-p[0].y).abs()/2.)])
-        }
-    }
+    fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
     fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
-    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag center to first radius"}else{"Choose perpendicular radius"})}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{
-        ShapeDraft::axes(p[0],p[1],p[2],|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
+    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+        let [center,tip,width]=axes_input(p,s);
+        ShapeDraft::axes(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
 }
 impl ShapeEditing for EllipseType{
@@ -161,24 +160,17 @@ impl Construction for OvalType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
-    fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
-    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
-        if free(s){if diameter(s){self.build(&[mid(p[0],p[1]),p[1],p[2]])}else{self.build(p)}}else{
-            let center=mid(p[0],p[1]);
-            self.build(&[center,Point::new(center.x+(p[1].x-p[0].x).abs()/2.,center.y),Point::new(center.x,center.y+(p[1].y-p[0].y).abs()/2.)])
-        }
-    }
+    fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
     fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
-    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag center to first radius"}else{"Choose perpendicular radius"})}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{
-        ShapeDraft::axes(p[0],p[1],p[2],|major,minor|{
+    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+        let [center,tip,width]=axes_input(p,s);
+        ShapeDraft::axes(center,tip,width,|major,minor|{
             Ok(serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?)
         })
     }

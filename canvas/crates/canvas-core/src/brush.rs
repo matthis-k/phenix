@@ -64,6 +64,7 @@ impl<B:Brush> Tool for BrushTool<B>{
         if let Some(settings)=input.get("settings"){
             *ctx.settings=resolve_parameters(&self.parameters(),settings)?;return Ok(());
         }
+        if input.is_null(){return Ok(());}
         let provider=self.0.object_type();
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
     }
@@ -118,6 +119,7 @@ impl<B:Brush> BrushTool<B>{
                 let reversible=settings["reversible_guides"].as_bool().unwrap_or(true);
                 let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible)?;
                 samples=projected;
+                if reversible&&(end-start).abs()<=1e-8&&raw.len()>1{return Ok((Value::Null,details,format));}
                 if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
             }else{settings["follow_guides"]=serde_json::json!(false);}
         }
@@ -132,6 +134,6 @@ impl<B:Brush> GestureTool for BrushTool<B>{
         let mut p=self.preview(ctx,&input)?;details.emit(ctx.view,format,&mut p.paths);Ok(p)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
-        let mut p=GesturePreview::new(ctx.view);self.0.render_preview(ctx,input,&mut p.paths)?;Ok(p)
+        let mut p=GesturePreview::new(ctx.view);if !input.is_null(){self.0.render_preview(ctx,input,&mut p.paths)?;}Ok(p)
     }
 }
