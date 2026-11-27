@@ -533,7 +533,7 @@ impl Editor {
             }
             return Ok(false);
         }
-        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)?;
+        let Some(input) = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)? else{return Ok(false);};
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}

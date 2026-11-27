@@ -288,12 +288,12 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
     Ok((points.last().copied(),hidden))
 }
 impl canvas_core::GestureTool for Eraser {
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
         self.commit_input(samples,ctx,None)
     }
-    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>)->Result<Value>{
+    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>)->Result<Option<Value>>{
         let (last,ids)=eraser_hits(ctx,samples,previous)?;
-        Ok(serde_json::json!({"ids":ids,"last":last}))
+        Ok(Some(serde_json::json!({"ids":ids,"last":last})))
     }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
         let (last,hidden)=eraser_hits(ctx,samples,previous)?;

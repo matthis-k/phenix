@@ -379,7 +379,7 @@ impl Tool for TableTool{
 
 }
 impl GestureTool for TableTool{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let(a,b)=gesture_points(samples,ctx)?;Ok(json!({"start":a,"end":b}))}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{let(a,b)=gesture_points(samples,ctx)?;Ok(Some(json!({"start":a,"end":b})))}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let a:Point=serde_json::from_value(input["start"].clone())?;let b:Point=serde_json::from_value(input["end"].clone())?;
         let mut p=GesturePreview::new(ctx.view);

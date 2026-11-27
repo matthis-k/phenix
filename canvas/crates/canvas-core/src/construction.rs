@@ -283,27 +283,27 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
 }
 impl<S:Construction> GestureTool for ConstructionTool<S>{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let controls=self.draft_controls(&prior,ctx)?;
             let next=if dist(a,b)*ctx.view.scale<=3.{prior}else if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
                 let target=ctx.snap(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),8./ctx.view.scale)?;
                 self.0.edit_draft(&prior,&control.key,delta(anchor,target),&self.settings(ctx.settings)?)?
-            }else{prior};return Ok(json!({"construction":Command::Capture{points:next}}));
+            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next}})));
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.object().id()))?{return Ok(json!({"construction":Command::Adjust{edit}}));}
+            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.object().id()))?{return Ok(Some(json!({"construction":Command::Adjust{edit}})));}
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
                 if let Some(hit)=ctx.nearest_curve(a,8./ctx.view.scale)?{
                     if ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
-                        return Ok(json!({"construction":Command::Select{id:hit.object_id}}));
+                        return Ok(Some(json!({"construction":Command::Select{id:hit.object_id}})));
                     }
                 }
             }
         }
-        Ok(json!({"construction":Command::Capture{points:collect(self.captures(ctx.settings)?,prior,samples,ctx)?}}))
+        Ok(Some(json!({"construction":Command::Capture{points:collect(self.captures(ctx.settings)?,prior,samples,ctx)?}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;

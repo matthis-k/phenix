@@ -124,10 +124,12 @@ pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<
 pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>}
 pub trait GestureTool: Send + Sync {
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
-        self.preview(ctx,&self.input(samples,ctx)?)
+        match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
     }
-    fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
-    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,_previous:Option<&PreviewHistory>)->Result<Value>{
+    /// None is a completed no-op gesture. Every JSON value, including null,
+    /// remains available as an ordinary plugin-owned command or payload.
+    fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Option<Value>>;
+    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,_previous:Option<&PreviewHistory>)->Result<Option<Value>>{
         self.input(samples,ctx)
     }
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }

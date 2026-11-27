@@ -128,7 +128,7 @@ fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,lasso:bool)->Resul
     Ok(json!({"start":a,"end":b}))
 }
 impl GestureTool for Select {
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {selection_input(samples,ctx,false)}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {selection_input(samples,ctx,false).map(Some)}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
         let mut preview=GesturePreview::new(ctx.view);
         preview.replace_overlay=true;
@@ -180,7 +180,7 @@ impl Tool for Lasso{
     }
 }
 impl GestureTool for Lasso{
-    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Value>{selection_input(s,c,true)}
+    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{selection_input(s,c,true).map(Some)}
     fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{Select.preview(c,v)}
 }
 pub const ROTATE:&str="phenix.selection.rotate";
@@ -227,7 +227,7 @@ impl Tool for Rotate {
     }
 }
 impl GestureTool for Rotate{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let(a,b)=canvas_core::gesture_points(samples,ctx)?;Ok(json!({"start":a,"end":b}))}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{let(a,b)=canvas_core::gesture_points(samples,ctx)?;Ok(Some(json!({"start":a,"end":b})))}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let (a,b)=decode(input)?;
         if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{return canvas_core::preview_group_adjustment(ctx,frame,change);}
