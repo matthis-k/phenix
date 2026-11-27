@@ -89,6 +89,7 @@ fn scene_json(scene: Scene) -> Value {
     let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives, object)| {
         let paths: Vec<_> = primitives.into_iter().map(|p| match p {
             Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
+            Primitive::Ribbon{sections,color}=>json!({"ribbon":sections.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect::<Vec<_>>(),"color":[color.0,color.1,color.2]}),
             Primitive::Path { commands, fill, stroke } => {
                 let stroke=stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}));
                 // Transport compact point batches for generic round-cap

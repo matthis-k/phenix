@@ -261,6 +261,7 @@ impl ToolRead<'_> {
             let (commands,pad)=match primitive {
                 Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(transform)/2.)),
                 Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,0.)},
+                Primitive::Ribbon{sections,..}=>{image_path=RibbonSection::contour(sections);(&image_path,0.)},
             };
             for path in flatten(commands, transform) {
                 for p in path {
@@ -347,6 +348,7 @@ pub(crate) fn conservative_bounds(paths:&[Primitive],t:Transform)->Option<[f64;4
                     }
                 }
             }
+            Primitive::Ribbon{sections,..}=>{for s in sections{add(s.left,0.);add(s.right,0.);}}
             Primitive::Image{rect:[x,y,w,h],..}=>{
                 for p in [Point::new(*x,*y),Point::new(x+w,*y),Point::new(*x,y+h),Point::new(x+w,y+h)]{add(p,0.);}
             }
@@ -363,14 +365,15 @@ fn point_in_polygon(p:Point,polygon:&[Point])->bool{
 fn region_intersects(primitive:&Primitive,t:Transform,edge:&[Point])->bool{
     if primitive_hit(primitive,t,edge,0.){return true;}
     let image;
-    let commands=match primitive{Primitive::Path{commands,..}=>commands,Primitive::Image{rect,..}=>{image=rect_path(*rect);&image}};
+    let commands=match primitive{Primitive::Path{commands,..}=>commands,Primitive::Image{rect,..}=>{image=rect_path(*rect);&image},Primitive::Ribbon{sections,..}=>{image=RibbonSection::contour(sections);&image}};
     flatten(commands,t).iter().any(|path|path.iter().any(|p|point_in_polygon(*p,edge)))
 }
 fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
     let image_path;
     let (commands,filled,stroke)=match primitive {
         Primitive::Path{commands,fill,stroke}=>(commands,fill.is_some(),stroke.as_ref()),
-        Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,true,None)}
+        Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,true,None)},
+        Primitive::Ribbon{sections,..}=>{image_path=RibbonSection::contour(sections);(&image_path,true,None)}
     };
     // Independent straight segments (including dense pigment dabs) do
     // not need thousands of separately allocated two-point polylines.
@@ -393,7 +396,7 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], t
     }
     if filled {
         // Non-zero winding across contours, including implicit closing segments.
-        if points.len()>1 && paths.iter().any(|path|path.iter().zip(path.iter().cycle().skip(1)).take(path.len()).any(|(a,b)|swept_segment(points,*a,*b,0.))) {return true;}
+        if points.len()>1 && paths.iter().any(|path|path.iter().zip(path.iter().cycle().skip(1)).take(path.len()).any(|(a,b)|swept_segment(points,*a,*b,tolerance))) {return true;}
         for &point in points {
         let mut winding=0i32;
         for path in &paths {

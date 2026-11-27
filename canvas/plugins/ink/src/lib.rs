@@ -48,22 +48,79 @@ fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
         // Constant-width translucent ink uses one path, preventing dark overlap
         // at the joins of adjacent sample segments.
         if base_factor>0.{
-        if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 {
+        if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 || samples.iter().all(|s|s.pressure==samples[0].pressure) {
             let first=samples[0].position;
             let mut commands=vec![PathCommand::Move(first)];
             if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
             else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            for (i,pair) in samples.windows(2).enumerate() {
-                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: if ink.pressure {ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure))}else{ink.width}, opacity:alpha((pair[0].pressure+pair[1].pressure)/2.)*base_factor }) });
-            }
+            out.push(Primitive::Ribbon{sections:ribbon(&samples,ink.smoothing,width_at,|p|alpha(p)*base_factor),color});
         }
         }
         if let Some(t)=ink.texture{
             texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,budget,out)?;
         }
         Ok(())
+}
+/// Adaptive centerline tessellation follows the actual cubic, not the
+/// sampling frequency. Pressure is interpolated along each segment.
+fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
+    use canvas_core::RibbonSection;
+    fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
+    fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
+    fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
+        let chord=dist(a,d);
+        let error=(dist(a,b)+dist(b,c)+dist(c,d)-chord).max(0.);
+        // Also test deviation from the chord, which catches long, shallow curves.
+        let cross=|p:Point|if chord>0.{((p.x-a.x)*(d.y-a.y)-(p.y-a.y)*(d.x-a.x)).abs()/chord}else{dist(p,a)};
+        if depth>=9||(error<=tol&&cross(b)<=tol&&cross(c)<=tol){out.push((d,t1));return;}
+        let ab=mix(a,b,0.5);let bc=mix(b,c,0.5);let cd=mix(c,d,0.5);
+        let abc=mix(ab,bc,0.5);let bcd=mix(bc,cd,0.5);let mid=mix(abc,bcd,0.5);let tm=(t0+t1)/2.;
+        subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
+    }
+    let mut points=vec![(samples[0].position,samples[0].pressure)];
+    for i in 0..samples.len()-1{
+        let a=samples[i];let b=samples[i+1];
+        let mut segment_points=vec![];
+        match segment(samples,i,smoothing){
+            PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
+            _=>segment_points.push((b.position,1.))
+        }
+        for (p,t) in segment_points{
+            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){
+                points.push((p,a.pressure+(b.pressure-a.pressure)*t));
+            }
+        }
+    }
+    if points.len()<2{return vec![];}
+    let unit=|a:Point,b:Point|{let l=dist(a,b);Point::new((b.x-a.x)/l,(b.y-a.y)/l)};
+    let offset=|p:Point,n:Point,r:f64|Point::new(p.x+n.x*r,p.y+n.y*r);
+    let section=|p:Point,n:Point,r:f64,a:f64|RibbonSection{left:offset(p,n,r),right:offset(p,n,-r),opacity:a};
+    let mut out=Vec::with_capacity(points.len()+24);
+    let start=unit(points[0].0,points[1].0);
+    let end=unit(points[points.len()-2].0,points[points.len()-1].0);
+    let cap=|out:&mut Vec<RibbonSection>,p:Point,t:Point,r:f64,a:f64,start:bool|{
+        let n=Point::new(-t.y,t.x);
+        for i in 0..=12{
+            let angle=(i as f64/12.)*std::f64::consts::FRAC_PI_2;
+            let (long,wide)=if start{(-angle.cos(),angle.sin())}else{(angle.sin(),angle.cos())};
+            out.push(section(offset(p,t,r*long),n,r*wide,a));
+        }
+    };
+    cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
+    for i in 1..points.len()-1{
+        let p=points[i].0;let before=unit(points[i-1].0,p);let after=unit(p,points[i+1].0);
+        let n=Point::new(-before.y-after.y,before.x+after.x);
+        let l=n.x.hypot(n.y);
+        let n=if l>1e-8{Point::new(n.x/l,n.y/l)}else{Point::new(-after.y,after.x)};
+        // Miter only at a true corner, with a bound against cusps.
+        let m=(n.x*(-after.y)+n.y*after.x).abs().max(0.5);
+        out.push(section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1)));
+    }
+    let last=*points.last().unwrap();
+    cap(&mut out,last.0,end,width(last.1)/2.,alpha(last.1),false);
+    out
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
@@ -84,7 +141,7 @@ const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 
     texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.}),..PEN};
 const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
     texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
-const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 16 16 13 18 13 20 C 13 24 21 24 21 20 C 21 18 18 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
+const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 16 16 13 18 13 20 C 13 24 21 24 21 20 C 21 18 18 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:true,pressure_opacity:0.8,flow:0.7,
     texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 16 L 12 7 L 20 15 L 11 24 L 3 24 Z M 12 7 L 16 3 L 24 11 L 20 15 M 2 22 L 9 22",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
 const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",icon:"M 3 20 L 17 6 L 21 10 L 7 24 L 3 24 Z M 3 9 C 6 2 14 2 19 5",smoothing:0.,guide:true,..PEN};
@@ -193,10 +250,12 @@ fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
     // Symmetric local filter: endpoints stay fixed, pressure and raw samples survive.
     for (dst, window) in result.iter_mut().skip(1).zip(samples.windows(3)) {
         let mid = &window[1];
-        dst.position = Point::new(
-            mid.position.x*(1.-strength)+(window[0].position.x+window[2].position.x)*strength/2.,
-            mid.position.y*(1.-strength)+(window[0].position.y+window[2].position.y)*strength/2.,
-        );
+        let a=window[0].position;let b=window[2].position;
+        let left=(mid.position.x-a.x).hypot(mid.position.y-a.y);
+        let right=(b.x-mid.position.x).hypot(b.y-mid.position.y);
+        let t=if left+right>0.{left/(left+right)}else{0.5};
+        dst.position=Point::new(mid.position.x*(1.-strength)+(a.x+(b.x-a.x)*t)*strength,
+            mid.position.y*(1.-strength)+(a.y+(b.y-a.y)*t)*strength);
     }
     result
 }

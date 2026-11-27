@@ -181,10 +181,25 @@ pub struct Color(pub u8, pub u8, pub u8);
 pub struct Stroke { pub color: Color, pub width: f64, pub opacity: f64 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
+    /// Connected strip of cross sections, with continuous vertex coverage.
+    /// The two edges share vertices between adjacent sections; no round
+    /// caps or independent alpha compositing at interior sample boundaries.
+    Ribbon { sections: Vec<RibbonSection>, color:Color },
     Path { commands: Vec<PathCommand>, fill: Option<Color>, stroke: Option<Stroke> },
     Image { asset:u64, rect:[f64;4] },
 }
 
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct RibbonSection {pub left:Point,pub right:Point,pub opacity:f64}
+impl RibbonSection{
+    pub fn contour(sections:&[Self])->Vec<PathCommand>{
+        let Some(first)=sections.first()else{return vec![];};
+        let mut path=vec![PathCommand::Move(first.left)];
+        path.extend(sections.iter().skip(1).map(|s|PathCommand::Line(s.left)));
+        path.extend(sections.iter().rev().map(|s|PathCommand::Line(s.right)));
+        path.push(PathCommand::Close);path
+    }
+}
 /// Object codecs and rendering are supplied at composition time. No object enum.
 pub trait ObjectType: Send + Sync {
     fn id(&self) -> &'static str;
@@ -288,7 +303,7 @@ impl GeometryCache{
     fn insert(&mut self,o:&Object,paths:std::sync::Arc<Vec<Primitive>>){
         self.remove(o.id);
         let bytes=paths.capacity().saturating_mul(std::mem::size_of::<Primitive>()).saturating_add(
-            paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),_=>0}).fold(0usize,usize::saturating_add));
+            paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),Primitive::Ribbon{sections,..}=>sections.capacity().saturating_mul(std::mem::size_of::<RibbonSection>()),_=>0}).fold(0usize,usize::saturating_add));
         if bytes>GEOMETRY_CACHE_BUDGET{return;}
         while self.bytes.saturating_add(bytes)>GEOMETRY_CACHE_BUDGET||self.entries.len()>=GEOMETRY_CACHE_ENTRIES{
             let Some(id)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(id,_)|*id)else{break;};
@@ -644,6 +659,22 @@ pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
                 // visible placeholder rather than implying raster round-trip.
                 Primitive::Image { rect:[x,y,w,h], .. } => {
                     let _=writeln!(out,"<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"#ddd\"/>");
+                }
+                Primitive::Ribbon{sections,color:c}=>{
+                    // SVG uses one filled outline for constant coverage and
+                    // per-section linear gradients otherwise (vector fallback).
+                    if let Some(first)=sections.first(){
+                        if sections.iter().all(|s|s.opacity==first.opacity){
+                            let points=sections.iter().map(|s|s.left).chain(sections.iter().rev().map(|s|s.right)).map(|p|format!("{},{}",p.x,p.y)).collect::<Vec<_>>().join(" ");
+                            let _=writeln!(out,"<polygon points=\"{points}\" fill=\"{}\" fill-opacity=\"{}\"/>",color(*c),first.opacity);
+                        }else{
+                            for pair in sections.windows(2){
+                                let a=pair[0];let b=pair[1];
+                                // SVG export is a piecewise coverage approximation.
+                                let _=writeln!(out,"<polygon points=\"{},{} {},{} {},{} {},{}\" fill=\"{}\" fill-opacity=\"{}\"/>",a.left.x,a.left.y,b.left.x,b.left.y,b.right.x,b.right.y,a.right.x,a.right.y,color(*c),(a.opacity+b.opacity)/2.);
+                            }
+                        }
+                    }
                 }
                 Primitive::Path { commands, fill, stroke } => {
                     let mut data = String::new();

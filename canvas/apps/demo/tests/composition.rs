@@ -454,7 +454,11 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let pen=&scene.groups[1].1;
     let pencil=&scene.groups[2].1;
     assert_eq!(fine.len(),1);assert_eq!(style(&fine[0]),(4.,0.8));
-    assert!(style(&pen[0]).0<style(&pen[1]).0);
+    assert_eq!(pen.len(),1);
+    let Primitive::Ribbon{sections,..}=&pen[0]else{panic!("expected connected pressure ribbon");};
+    let width=|s:&canvas_core::RibbonSection|(s.left.x-s.right.x).hypot(s.left.y-s.right.y);
+    assert!(sections.iter().map(width).fold(0.,f64::max)>3.);
+    assert!(sections.iter().map(width).filter(|w|*w>0.001).fold(f64::INFINITY,f64::min)<1.);
     assert!(pencil.iter().all(|p|style(p).0<1.));
     assert!(pencil.iter().any(|p|style(p).1>0.));
     assert!(e.apply("phenix.ink.pen",0,json!({"settings":{"opacity":2.}})).is_err());
@@ -989,4 +993,18 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let scene=e.render().unwrap();
     assert!(count(&scene.groups[0].1)>0&&count(&scene.groups[0].1)<=200_000);
     assert_eq!(e.document().objects()[0].payload["samples"].as_array().unwrap().len(),2);
+}
+
+#[test] fn pressure_opacity_uses_one_connected_strip_for_pen_and_fineliner(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let samples=[canvas_core::PointerSample::new(Point::new(0.,0.),0.1),canvas_core::PointerSample::new(Point::new(100.,0.),0.5),canvas_core::PointerSample::new(Point::new(200.,0.),0.9)];
+    for tool in [canvas_ink::TOOL,"phenix.ink.fineline"]{
+        e.apply(tool,0,json!({"settings":{"pressure_opacity":1.,"smoothing":1.}})).unwrap();
+        let p=e.preview(tool,&samples).unwrap();assert_eq!(p.paths.len(),1);
+        let Primitive::Ribbon{sections,..}=&p.paths[0]else{panic!("expected ribbon");};
+        assert!(sections.windows(2).all(|w|w[0].opacity<=w[1].opacity));
+        assert!(sections.first().unwrap().opacity<sections.last().unwrap().opacity);
+        e.apply_gesture(tool,0,&samples).unwrap();
+        assert_eq!(p.paths,e.render().unwrap().groups.last().unwrap().1);
+    }
 }

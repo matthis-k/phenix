@@ -1483,7 +1483,7 @@ public final class MainActivity extends Activity {
         scheduleSave();
     }
     private static final class DrawPath {
-        Path path; float[] points; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
+        Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -1503,6 +1503,23 @@ public final class MainActivity extends Activity {
                 DrawPath d = new DrawPath(); d.transform = matrix;
                 if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
+                JSONArray ribbon=data.optJSONArray("ribbon");
+                if(ribbon!=null){
+                    if(ribbon.length()<10||ribbon.length()%5!=0)throw new JSONException("Invalid ribbon");
+                    int n=ribbon.length()/5;float[] verts=new float[n*4];int[] colors=new int[n*2];int rgb=color(data.getJSONArray("color"))&0xffffff;
+                    boolean uniform=true;int firstAlpha=-1;Path contour=new Path();
+                    for(int i=0;i<n;i++){
+                        for(int k=0;k<4;k++)verts[i*4+k]=(float)ribbon.getDouble(i*5+k);
+                        int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(i*5+4))));
+                        if(i==0){firstAlpha=a;contour.moveTo(verts[0],verts[1]);}else{uniform&=firstAlpha==a;contour.lineTo(verts[i*4],verts[i*4+1]);}
+                        colors[2*i]=colors[2*i+1]=(a<<24)|rgb;
+                    }
+                    for(int i=n-1;i>=0;i--)contour.lineTo(verts[i*4+2],verts[i*4+3]);contour.close();
+                    d.path=contour;d.bounds=new RectF();contour.computeBounds(d.bounds,true);d.bounds.inset(-1,-1);
+                    d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor((firstAlpha<<24)|rgb);
+                    if(!uniform){d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);}
+                    result.add(d);continue;
+                }
                 JSONArray points=data.optJSONArray("points");
                 if(points!=null){
                     if(points.length()==0||points.length()%2!=0)throw new JSONException("Invalid point batch");
@@ -1786,6 +1803,8 @@ public final class MainActivity extends Activity {
                         }
                         if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,bitmapFilter);
                     }
+                }else if(d.mesh!=null){
+                    canvas.drawVertices(Canvas.VertexMode.TRIANGLE_STRIP,d.mesh.length,d.mesh,0,null,0,d.meshColors,0,null,0,0,d.fill);
                 }else if(d.points!=null&&d.stroke!=null){canvas.drawPoints(d.points,d.stroke);}
                 else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
                 canvas.restore();
