@@ -2,6 +2,17 @@ use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, Pointe
 use serde_json::{Value,json};
 pub const SELECT:&str="phenix.selection.select";
 pub struct Select;
+fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
+    // Once selected, the interior of its outline is also a drag handle.
+    for &id in ctx.selection {
+        if !ctx.document.objects().iter().any(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){continue;}
+        if let Some([x,y,r,b])=ctx.bounds(id)?{
+            let pad=4./ctx.view.scale;
+            if a.x>=x-pad&&a.x<=r+pad&&a.y>=y-pad&&a.y<=b+pad{return Ok(Some(id));}
+        }
+    }
+    ctx.hit_test(a,8./ctx.view.scale)
+}
 fn decode(input:&Value)->Result<(Point,Point)> {
     Ok((serde_json::from_value(input["start"].clone())?,serde_json::from_value(input["end"].clone())?))
 }
@@ -16,7 +27,7 @@ impl Tool for Select {
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
         let (a,b)=decode(&input)?;
-        let hit=ctx.read().hit_test(a,8./ctx.view.scale)?;
+        let hit=target(&ctx.read(),a)?;
         ctx.selection.clear();
         if let Some(id)=hit {
             ctx.selection.insert(id);
@@ -42,8 +53,16 @@ impl GestureTool for Select {
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
         let (a,b)=decode(input)?;
         let mut preview=GesturePreview::new(ctx.view);
-        if let Some(id)=ctx.hit_test(a,8./ctx.view.scale)? {
-            if let Some(bounds)=ctx.bounds(id)? { preview.paths.push(outline(bounds,Point::new(b.x-a.x,b.y-a.y),ctx.view)); }
+        preview.replace_overlay=true;
+        if let Some(id)=target(ctx,a)? {
+            let mut delta=Point::new(b.x-a.x,b.y-a.y);
+            if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}
+            if let Some(object)=ctx.document.objects().iter().find(|o|o.id==id){
+                let mut transform=object.transform;
+                transform.0[4]+=delta.x;transform.0[5]+=delta.y;
+                preview.object_transforms.insert(id,transform);
+            }
+            if let Some(bounds)=ctx.bounds(id)? { preview.paths.push(outline(bounds,delta,ctx.view)); }
         }
         Ok(preview)
     }

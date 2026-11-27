@@ -15,9 +15,9 @@ impl Viewport {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PointerSample { pub position: Point, pub pressure: f64 }
-pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64> }
+pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new() } }
+    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.

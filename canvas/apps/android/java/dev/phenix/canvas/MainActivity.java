@@ -467,6 +467,9 @@ public final class MainActivity extends Activity {
         private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>();
         private JSONArray samples = new JSONArray();
         private final Set<Long> hiddenObjects=new HashSet<>();
+        private final java.util.Map<Long,Matrix> objectTransforms=new java.util.HashMap<>();
+        private boolean replaceOverlay=false;
+        private void clearPreviewEdits(){hiddenObjects.clear();objectTransforms.clear();replaceOverlay=false;}
         private Matrix view = new Matrix(), previewView = null;
         private int pointer = -1;
         private String gestureTool;
@@ -484,11 +487,13 @@ public final class MainActivity extends Activity {
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
         void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); hiddenObjects.clear(); previewView=null; invalidate(); }
-        private void drawPaths(Canvas canvas, List<DrawPath> paths) {
+        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
+        private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {
-                if(d.object!=null && hiddenObjects.contains(d.object))continue;
-                canvas.save(); canvas.concat(d.transform);
+                if(applyPreview && (d.object==null?replaceOverlay:hiddenObjects.contains(d.object)))continue;
+                Matrix matrix=applyPreview&&d.object!=null?objectTransforms.get(d.object):null;
+                canvas.save(); canvas.concat(matrix==null?d.transform:matrix);
                 if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
@@ -514,7 +519,7 @@ public final class MainActivity extends Activity {
             }
         }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed); drawPaths(canvas, preview); canvas.restore();
+            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed,true); drawPaths(canvas, preview); canvas.restore();
         }
         private void sample(float x, float y, float pressure) {
             if (samples.length() >= 20000) return;
@@ -524,12 +529,24 @@ public final class MainActivity extends Activity {
         }
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
-            try { String text=nativePreview(gestureTool, samples.toString()); hiddenObjects.clear(); if(text==null) { preview.clear(); previewView=null; } else {
+            try { String text=nativePreview(gestureTool, samples.toString()); clearPreviewEdits(); if(text==null) { preview.clear(); previewView=null; } else {
                 preview=decodeScene(text); previewView=decodeView(text);
-                JSONArray hidden=new JSONObject(text).optJSONArray("hidden_objects");
+                JSONObject changes=new JSONObject(text);
+                JSONArray hidden=changes.optJSONArray("hidden_objects");
                 if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
+                replaceOverlay=changes.optBoolean("replace_overlay");
+                JSONObject transforms=changes.optJSONObject("object_transforms");
+                if(transforms!=null){
+                    java.util.Iterator<String> keys=transforms.keys();
+                    while(keys.hasNext()){
+                        String id=keys.next();JSONArray m=transforms.getJSONArray(id);
+                        Matrix matrix=new Matrix();
+                        matrix.setValues(new float[]{(float)m.getDouble(0),(float)m.getDouble(2),(float)m.getDouble(4),(float)m.getDouble(1),(float)m.getDouble(3),(float)m.getDouble(5),0,0,1});
+                        objectTransforms.put(Long.parseLong(id),matrix);
+                    }
+                }
             } }
-            catch (JSONException e) { preview.clear(); hiddenObjects.clear(); previewView=null; }
+            catch (JSONException e) { preview.clear(); clearPreviewEdits(); previewView=null; }
             invalidate();
         }
         private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }

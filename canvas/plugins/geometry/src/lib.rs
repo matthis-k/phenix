@@ -2,6 +2,7 @@ use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stro
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod straight;
+mod rounded;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -30,9 +31,24 @@ impl Tool for CircleTool {
     fn id(&self) -> &'static str { TOOL }
     fn label(&self) -> &'static str { "Circle" }
     fn gesture(&self) -> Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn has_menu(&self)->bool{true}
+    fn menu(&self,_:&canvas_core::ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
+        Ok(Some(rounded::cancel_menu("Circle: tap center then edge, or drag radius")))
+    }
+    fn overlay(&self,ctx:&canvas_core::ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
+        if !ctx.settings.is_null(){rounded::marker(serde_json::from_value(ctx.settings.clone())?,ctx.view.scale,out);}
+        Ok(())
+    }
     fn apply(&self, ctx: &mut canvas_core::ToolContext<'_>, input: Value) -> Result<()> {
+        if input.get("cancel").and_then(Value::as_bool)==Some(true) {*ctx.settings=Value::Null;return Ok(());}
+        if let Some(center)=input.get("pending_center") {
+            let c:Point=serde_json::from_value(center.clone())?;
+            if !c.x.is_finite()||!c.y.is_finite(){return Err("invalid center".into());}
+            *ctx.settings=serde_json::to_value(c)?;return Ok(());
+        }
         decode(1, &input)?;
         ctx.document.insert(ctx.layer, TYPE, 1, input)?;
+        *ctx.settings=Value::Null;
         Ok(())
     }
 }
@@ -40,8 +56,13 @@ impl Tool for CircleTool {
 impl canvas_core::GestureTool for CircleTool {
     fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
         let view=ctx.view;
-        let center = ctx.snap(view.to_document(samples.first().ok_or("empty gesture")?.position),8./view.scale)?;
-        let end = ctx.snap(view.to_document(samples.last().ok_or("empty gesture")?.position),8./view.scale)?;
+        let first=view.to_document(samples.first().ok_or("empty gesture")?.position);
+        let last=view.to_document(samples.last().ok_or("empty gesture")?.position);
+        let center=if ctx.settings.is_null(){ctx.snap(first,8./view.scale)?}else{serde_json::from_value(ctx.settings.clone())?};
+        let end=ctx.snap(last,8./view.scale)?;
+        if ctx.settings.is_null() && ((last.x-first.x).hypot(last.y-first.y)*view.scale<=3. || end==center) {
+            return Ok(serde_json::json!({"pending_center":center}));
+        }
         let radius = (end.x - center.x).hypot(end.y - center.y);
         let value = serde_json::to_value(Circle { center, radius })?;
         decode(1, &value)?;
@@ -49,7 +70,12 @@ impl canvas_core::GestureTool for CircleTool {
     }
     fn preview(&self, ctx: &canvas_core::ToolRead<'_>, input: &Value) -> Result<canvas_core::GesturePreview> {
         let mut preview = canvas_core::GesturePreview::new(ctx.view);
-        CircleType.render(1, input, &mut preview.paths)?;
+        if let Some(center)=input.get("pending_center"){rounded::marker(serde_json::from_value(center.clone())?,ctx.view.scale,&mut preview.paths);}
+        else {
+            let c=decode(1,input)?;
+            CircleType.render(1, input, &mut preview.paths)?;
+            rounded::marker(c.center,ctx.view.scale,&mut preview.paths);
+        }
         Ok(preview)
     }
 }
@@ -60,7 +86,8 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
         into.add(canvas_core::ToolContribution(Box::new(CircleTool)))?;
         straight::register(into)?;
-        into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
+        rounded::register(into)?;
+        into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }
 }

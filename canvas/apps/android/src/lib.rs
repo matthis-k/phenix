@@ -127,6 +127,8 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
             let mut value=scene_json(Scene { groups: vec![(Transform::default(), preview.paths,None)], unavailable: vec![] });
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
+            value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
+            value["replace_overlay"]=json!(preview.replace_overlay);
             Ok(value)
         })
     })

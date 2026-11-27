@@ -295,3 +295,51 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let raw=e.preview(tool,&samples).unwrap();
     assert!(matches!(&raw.paths[0],Primitive::Path{commands,..} if matches!(commands[1],PathCommand::Line(..))));
 }
+
+#[test] fn circle_can_be_constructed_with_two_taps_and_previewed(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool=canvas_geometry::TOOL;
+    assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(100.,100.))).unwrap());
+    assert!(e.document().objects().is_empty());
+    let end=gesture((130.,140.),(130.,140.));
+    assert!(!e.preview(tool,&end).unwrap().paths.is_empty());
+    assert!(e.apply_gesture(tool,0,&end).unwrap());
+    assert_eq!(e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.}));
+    assert!(e.undo());assert!(!e.undo());
+}
+#[test] fn rotated_ellipse_and_stadium_are_guide_shapes(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let ellipse="phenix.geometry.ellipse-tool";
+    assert!(!e.apply_gesture(ellipse,0,&gesture((100.,100.),(130.,140.))).unwrap());
+    let end=gesture((84.,112.),(84.,112.));
+    assert!(!e.preview(ellipse,&end).unwrap().paths.is_empty());
+    assert!(e.apply_gesture(ellipse,0,&end).unwrap());
+    let obj=&e.document().objects()[0];
+    assert_eq!(obj.payload["axis"],json!({"x":30.,"y":40.}));
+    assert!((obj.payload["minor"].as_f64().unwrap()-20.).abs()<1e-9);
+    let oval="phenix.geometry.oval-tool";
+    let drag=gesture((300.,300.),(400.,340.));
+    assert!(!e.preview(oval,&drag).unwrap().paths.is_empty());
+    assert!(e.apply_gesture(oval,0,&drag).unwrap());
+    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((320.,301.),(380.,302.))).unwrap();
+    let stroke=&e.document().objects()[2].payload;
+    for sample in stroke["samples"].as_array().unwrap(){
+        assert!((sample["position"]["y"].as_f64().unwrap()-300.).abs()<1e-6);
+    }
+}
+#[test] fn movement_previews_the_actual_transform_without_mutating_document(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    let id=e.document().objects()[0].id;
+    let tool="phenix.selection.select";
+    e.apply_gesture(tool,0,&gesture((40.,50.),(40.,50.))).unwrap();
+    let drag=gesture((30.,50.),(60.,90.));
+    let before=e.document().clone();
+    let p=e.preview(tool,&drag).unwrap();
+    assert!(p.replace_overlay);
+    assert_eq!(p.object_transforms[&id].0,[1.,0.,0.,1.,30.,40.]);
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(tool,0,&drag).unwrap());
+    assert_eq!(e.document().objects()[0].transform,p.object_transforms[&id]);
+    assert!(e.undo());assert_eq!(e.document(),&before);
+}
