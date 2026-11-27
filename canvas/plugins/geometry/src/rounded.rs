@@ -51,6 +51,7 @@ impl GeometryProvider for EllipseType{
 impl Construction for EllipseType{
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
+    fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         ShapeDraft::axes(p[0],p[1],p[2],|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
@@ -117,6 +118,7 @@ impl GeometryProvider for OvalType{
 impl Construction for OvalType{
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
+    fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         ShapeDraft::axes(p[0],p[1],p[2],|major,minor|{

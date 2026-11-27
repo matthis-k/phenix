@@ -1,4 +1,4 @@
-use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
+use canvas_core::{Brush,BrushTool,Parameter,PointerSample,ToolRead,Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,6 +13,8 @@ pub struct Ink {
     #[serde(default = "default_color")] pub color: [u8;3],
     #[serde(default = "opaque")] pub opacity: f64,
     #[serde(default = "yes")] pub pressure: bool,
+    #[serde(default)] pub pressure_opacity:f64,
+    #[serde(default = "opaque")] pub flow:f64,
 }
 fn default_color()->[u8;3] { [39,72,108] }
 fn opaque()->f64 { 1. }
@@ -20,104 +22,87 @@ fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
-    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
+    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
     Ok(ink)
 }
 pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
+    fn erasable(&self)->bool{true}
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
         let ink = decode(schema, payload)?;
         let samples = smooth(&ink.samples, ink.smoothing);
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
+        let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
         // Constant-width translucent ink uses one path, preventing dark overlap
         // at the joins of adjacent sample segments.
-        if !ink.pressure || samples.len()==1 {
+        if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 {
             let first=samples[0].position;
             let mut commands=vec![PathCommand::Move(first)];
             if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
             else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
-            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:ink.opacity})});
+            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)})});
         } else {
             for (i,pair) in samples.windows(2).enumerate() {
-                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure)), opacity:ink.opacity }) });
+                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: if ink.pressure {ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure))}else{ink.width}, opacity:alpha((pair[0].pressure+pair[1].pressure)/2.) }) });
             }
         }
         Ok(())
     }
 }
-#[derive(Clone,Serialize,Deserialize)]
-struct PenSettings {width:f64,color:[u8;3],smoothing:f64}
-impl Default for PenSettings{
-    fn default()->Self{Self{width:4.,color:default_color(),smoothing:0.35}}
+pub const FINELINER:&str="phenix.ink.fineline";
+pub const PENCIL:&str="phenix.ink.pencil";
+/// Presets are ordinary brush values. External brushes can instead supply
+/// another ObjectType and any build/render algorithm they need.
+#[derive(Clone,Copy)]
+pub struct InkBrush{
+    id:&'static str,label:&'static str,width:f64,color:[u8;3],
+    opacity:f64,smoothing:f64,pressure:bool,pressure_opacity:f64,flow:f64,
+    guide:bool,
 }
-fn pen_settings(value:&Value)->Result<PenSettings>{
-    let s=if value.is_null(){PenSettings::default()}else{serde_json::from_value(value.clone())?};
-    if !(0.5..=32.).contains(&s.width)||!(0. ..=1.).contains(&s.smoothing){return Err("invalid pen settings".into());}
-    Ok(s)
-}
-pub struct Pen;
-impl Tool for Pen {
-    fn id(&self) -> &'static str { TOOL }
-    fn label(&self) -> &'static str { "Pen" }
-    fn gesture(&self) -> Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn has_menu(&self)->bool{true}
-    fn menu(&self,ctx:&canvas_core::ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
-        use canvas_core::{MenuChoice,ToolMenu};
-        let current=pen_settings(ctx.settings)?;
-        let mut choices=vec![];
-        let mut add=|label:String,next:PenSettings|{choices.push(MenuChoice{label,input:serde_json::json!({"settings":next})});};
-        for width in [1.5,3.,4.,7.,12.]{
-            let mut next=current.clone();next.width=width;
-            add(format!("{} Width: {width}",if width==current.width{"✓"}else{""}),next);
-        }
-        for (label,color) in [("Blue",default_color()),("Black",[25,25,25]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150])]{
-            let mut next=current.clone();next.color=color;
-            add(format!("{} {label}",if color==current.color{"✓"}else{""}),next);
-        }
-        for (label,smoothing) in [("Raw",0.),("Light smoothing",0.35),("Balanced smoothing",0.6),("Strong smoothing",1.)]{
-            let mut next=current.clone();next.smoothing=smoothing;
-            add(format!("{} {label}",if smoothing==current.smoothing{"✓"}else{""}),next);
-        }
-        Ok(Some(ToolMenu{title:"Pen settings".into(),choices}))
+const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false};
+const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",width:1.5,pressure:false,..PEN};
+const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Pencil",width:2.5,color:[90,90,90],opacity:0.75,pressure:false,pressure_opacity:1.,flow:0.8,..PEN};
+const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
+const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",smoothing:0.,guide:true,..PEN};
+static INK_TYPE:InkType=InkType;
+impl Brush for InkBrush{
+    fn tool_id(&self)->&'static str{self.id}
+    fn label(&self)->&'static str{self.label}
+    fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
+    fn parameters(&self)->Vec<Parameter>{
+        let mut values=vec![
+            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]),
+            Parameter::color("color","Color",self.color),
+            Parameter::number("opacity","Opacity",self.opacity,0.01,1.,&[0.1,0.25,0.5,0.75,1.]),
+            Parameter::number("flow","Flow",self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]),
+            Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]),
+        ];
+        if !self.guide{values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]));}
+        values
     }
-    fn apply(&self, ctx: &mut canvas_core::ToolContext<'_>, input: Value) -> Result<()> {
-        if let Some(settings)=input.get("settings"){*ctx.settings=serde_json::to_value(pen_settings(settings)?)?;return Ok(());}
-        decode(1, &input)?;
-        ctx.document.insert(ctx.layer, TYPE, 1, input)?;
-        Ok(())
-    }
-}
-
-impl canvas_core::GestureTool for Pen {
-    fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
-        let view=ctx.view;
-        let mut samples:Vec<Sample> = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
-        // Repeated stationary events do not change the centerline or filter.
-        samples.dedup_by(|a,b|a.position==b.position);
-        let settings=pen_settings(ctx.settings)?;
-        let value = serde_json::to_value(Ink { samples, width: settings.width, smoothing: settings.smoothing, color:settings.color,opacity:1.,pressure:true })?;
-        decode(1, &value)?;
-        Ok(value)
-    }
-    fn preview(&self, ctx: &canvas_core::ToolRead<'_>, input: &Value) -> Result<canvas_core::GesturePreview> {
-        let mut preview = canvas_core::GesturePreview::new(ctx.view);
-        InkType.render(1, input, &mut preview.paths)?;
-        Ok(preview)
+    fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
+        let guide=if self.guide{Some(ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?)}else{None};
+        let samples=samples.iter().map(|s|{
+            let position=if let Some(g)=&guide{g.project(s.position).ok_or("curve projection failed")?.point}else{s.position};
+            Ok(Sample{position,pressure:s.pressure})
+        }).collect::<Result<Vec<_>>>()?;
+        let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
+        let ink=Ink{samples,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
+            opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
+            pressure_opacity:number("pressure_opacity")?,smoothing:if self.guide{0.}else{number("smoothing")?}};
+        Ok(serde_json::to_value(ink)?)
     }
 }
-
 pub struct InkPlugin;
 impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
-        into.add(canvas_core::ToolContribution(Box::new(Pen)))?;
-        into.add(canvas_core::ToolContribution(Box::new(GuidePen)))?;
-        into.add(canvas_core::ToolContribution(Box::new(Highlighter)))?;
+        for brush in [PEN,FINE,GRAPHITE,MARKER,GUIDED]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
         into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
-        into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,HIGHLIGHT,ERASE]))?;
+        into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
         into.add(canvas_core::Workspace::new("phenix.ink.guides", "Guide drawing", &[GUIDE]))?;
         Ok(())
     }
@@ -177,58 +162,11 @@ mod tests {
 }
 
 pub const GUIDE:&str="phenix.ink.guide-pen";
-pub struct GuidePen;
-impl Tool for GuidePen {
-    fn id(&self)-> &'static str { GUIDE }
-    fn label(&self)-> &'static str { "Guide pen" }
-    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
-        Pen.apply(ctx,input)
-    }
-}
-impl canvas_core::GestureTool for GuidePen {
-    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
-        let first=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
-        let guide=ctx.nearest_curve(first,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?;
-        let mut projected=Vec::with_capacity(samples.len());
-        for sample in samples {
-            let p=guide.project(ctx.view.to_document(sample.position)).ok_or("curve projection failed")?;
-            projected.push(Sample { position:p.point,pressure:sample.pressure });
-        }
-        let value=serde_json::to_value(Ink { samples:projected,width:4.,smoothing:0.,color:default_color(),opacity:1.,pressure:true })?;
-        decode(1,&value)?;
-        Ok(value)
-    }
-    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
-        let mut preview=canvas_core::GesturePreview::new(ctx.view);
-        InkType.render(1,input,&mut preview.paths)?;
-        Ok(preview)
-    }
-}
-
 pub const HIGHLIGHT:&str="phenix.ink.highlighter";
 pub const ERASE:&str="phenix.ink.eraser";
-pub struct Highlighter;
-impl Tool for Highlighter {
-    fn id(&self)-> &'static str { HIGHLIGHT }
-    fn label(&self)-> &'static str { "Highlight" }
-    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> { Pen.apply(ctx,input) }
-}
-impl canvas_core::GestureTool for Highlighter {
-    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
-        let samples=samples.iter().map(|s|Sample{position:ctx.view.to_document(s.position),pressure:s.pressure}).collect();
-        let value=serde_json::to_value(Ink{samples,width:16.,smoothing:0.35,color:[244,207,45],opacity:0.32,pressure:false})?;
-        decode(1,&value)?; Ok(value)
-    }
-    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
-        let mut preview=canvas_core::GesturePreview::new(ctx.view);
-        InkType.render(1,input,&mut preview.paths)?; Ok(preview)
-    }
-}
 fn erased(ctx:&canvas_core::ToolRead<'_>,points:&[Point])->Result<std::collections::BTreeSet<u64>> {
     let hits=ctx.hits_along(points,10./ctx.view.scale)?;
-    Ok(ctx.document.objects().iter().filter(|o|o.type_id==TYPE&&hits.contains(&o.id)).map(|o|o.id).collect())
+    Ok(ctx.document.objects().iter().filter(|o|ctx.erasable(o.id)&&hits.contains(&o.id)).map(|o|o.id).collect())
 }
 pub struct Eraser;
 impl Tool for Eraser {

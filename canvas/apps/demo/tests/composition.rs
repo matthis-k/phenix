@@ -137,7 +137,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let c=standard();
     let built_in=c.workspaces().find(|w|w.id=="phenix.ink.notes").unwrap();
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
-    assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
+    assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.fineline","phenix.ink.pencil","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
     let registered:std::collections::BTreeSet<_>=c.tool_ids().collect();
     assert!(registered.contains("phenix.selection.rotate"));
@@ -435,4 +435,38 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(e.document().objects()[0].transform.apply(Point::new(0.,0.)),Point::new(120.,130.));
     assert!(e.undo());
     assert_eq!(e.document().objects()[0].transform.apply(Point::new(0.,0.)),Point::new(100.,100.));
+}
+
+#[test] fn brushes_share_settings_but_have_distinct_pressure_behavior(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let mut samples=gesture((10.,10.),(50.,10.)).to_vec();
+    samples[0].pressure=0.1;samples[1].pressure=0.9;
+    samples.insert(1,canvas_core::PointerSample{position:Point::new(30.,10.),pressure:0.3});
+    for tool in ["phenix.ink.fineline","phenix.ink.pen","phenix.ink.pencil"]{
+        e.apply(tool,0,json!({"settings":{"width":4.,"color":[10,20,30],"opacity":0.8}})).unwrap();
+        e.apply_gesture(tool,0,&samples).unwrap();
+    }
+    let scene=e.render().unwrap();
+    let style=|p:&Primitive|match p{Primitive::Path{stroke:Some(s),..}=>(s.width,s.opacity),_=>panic!("expected stroke")};
+    let fine=&scene.groups[0].1;
+    let pen=&scene.groups[1].1;
+    let pencil=&scene.groups[2].1;
+    assert_eq!(fine.len(),1);assert_eq!(style(&fine[0]),(4.,0.8));
+    assert!(style(&pen[0]).0<style(&pen[1]).0);
+    assert_eq!(style(&pencil[0]).0,style(&pencil[1]).0);
+    assert!(style(&pencil[0]).1<style(&pencil[1]).1);
+    assert!(e.apply("phenix.ink.pen",0,json!({"settings":{"opacity":2.}})).is_err());
+}
+#[test] fn construction_style_persists_across_objects_and_preview(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool=canvas_geometry::TOOL;
+    e.apply(tool,0,json!({"settings":{"color":[120,40,20],"width":4.,"opacity":0.5}})).unwrap();
+    let samples=gesture((100.,100.),(140.,100.));
+    let p=e.preview(tool,&samples).unwrap();
+    assert!(e.apply_gesture(tool,0,&samples).unwrap());
+    assert_eq!(p.groups[0].1,e.render().unwrap().groups[0].1);
+    e.apply_gesture(tool,0,&gesture((300.,300.),(340.,300.))).unwrap();
+    assert_eq!(e.document().objects()[0].outline,e.document().objects()[1].outline);
+    e.apply(tool,0,json!({"settings":{"color":[0,0,0]}})).unwrap();
+    assert_eq!(e.document().objects()[0].outline.as_ref().unwrap().color,[120,40,20]);
 }

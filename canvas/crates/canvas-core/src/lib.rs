@@ -25,6 +25,7 @@ pub struct Object {
     pub schema: u32,
     pub transform: Transform,
     pub payload: Value,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
 }
 
@@ -87,7 +88,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, resources });
+        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, outline:None, resources });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -100,6 +101,12 @@ impl Document {
         let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.payload=payload;Ok(())
+    }
+    pub fn set_outline(&mut self,id:u64,outline:OutlineStyle)->Result<()>{
+        outline.validate()?;
+        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        object.outline=Some(outline);Ok(())
     }
     pub fn set_transform(&mut self,id:u64,transform:Transform)->Result<()> {
         if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
@@ -117,6 +124,7 @@ impl Document {
         for l in &self.layers { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
         for (id,a) in &self.assets {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
         for o in &self.objects {
+            if let Some(style)=&o.outline{style.validate()?;}
             if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
         Ok(())
@@ -143,6 +151,7 @@ pub trait ObjectType: Send + Sync {
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
     fn editing(&self) -> Option<&dyn ShapeEditing> { None }
+    fn erasable(&self)->bool{false}
     fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
 }
 mod interaction;
@@ -151,6 +160,16 @@ mod geometry;
 pub use geometry::*;
 mod construction;
 pub use construction::*;
+mod parameters;
+pub use parameters::*;
+mod brush;
+pub use brush::*;
+fn render_object(provider:&dyn ObjectType,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
+    let start=out.len();
+    provider.render(o.schema,&o.payload,out)?;
+    if let Some(style)=&o.outline{style.apply(&mut out[start..]);}
+    Ok(())
+}
 
 /// Canvas-specific typed contributions, using the standalone Phenix registry.
 use phenix_plugin::{Contribution, ContributionHandle, PluginSet};
@@ -341,7 +360,7 @@ impl Editor {
             for o in self.document.objects().iter().filter(|o| o.layer == layer.id) {
                 if let Some(provider) = self.contributions.objects.get(o.type_id.as_str()) {
                     let mut primitives = vec![];
-                    provider.0.render(o.schema, &o.payload, &mut primitives)?;
+                    render_object(provider.0.as_ref(),o,&mut primitives)?;
                     for p in &primitives {
                         if let Primitive::Image{asset,rect}=p {
                             if !o.resources.contains(asset) || !rect.iter().all(|v|v.is_finite()) || rect[2]<=0. || rect[3]<=0. {return Err("invalid image primitive".into());}

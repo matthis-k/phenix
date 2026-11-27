@@ -78,6 +78,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
 impl<S:Shape> Construction for Provider<S>{
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
+    fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         Ok(ShapeDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?))

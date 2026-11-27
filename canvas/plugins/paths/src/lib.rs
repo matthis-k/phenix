@@ -39,6 +39,7 @@ impl GeometryProvider for CubicType {
 impl Construction for CubicType{
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Bézier"}
+    fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         let incoming=Point::new(2.*p[2].x-p[3].x,2.*p[2].y-p[3].y);

@@ -68,6 +68,11 @@ pub struct ToolRead<'a> {
 impl ToolRead<'_> {
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
+    pub fn erasable(&self,id:u64)->bool{
+        self.document.objects().iter().find(|o|o.id==id)
+            .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
+            .is_some_and(|p|p.0.erasable())
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         Ok(self.hits(point,tolerance)?.into_iter().next())
     }
@@ -120,7 +125,7 @@ impl ToolRead<'_> {
     fn paths(&self, object: &Object) -> Result<Option<Vec<Primitive>>> {
         let Some(provider) = self.contributions.objects.get(object.type_id.as_str()) else { return Ok(None); };
         let mut out = vec![];
-        provider.0.render(object.schema, &object.payload, &mut out)?;
+        render_object(provider.0.as_ref(),object,&mut out)?;
         Ok(Some(out))
     }
 }

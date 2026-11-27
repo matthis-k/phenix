@@ -24,6 +24,8 @@ pub trait Construction: ObjectType {
     fn label(&self)->&'static str;
     fn captures(&self)->&'static [Capture];
     fn build(&self,points:&[Point])->Result<ShapeDraft>;
+    /// Optional outline controls, not a requirement for arbitrary objects.
+    fn outline_color(&self)->Option<[u8;3]>{None}
 }
 #[derive(Clone,Debug)]
 pub struct ShapeHandle {pub key:&'static str,pub position:Point}
@@ -39,7 +41,7 @@ fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
 fn delta(a:Point,b:Point)->Point{Point::new(b.x-a.x,b.y-a.y)}
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
 fn points(ctx:&ToolRead<'_>)->Result<Vec<Point>>{
-    if ctx.settings.is_null(){Ok(vec![])}else{Ok(serde_json::from_value(ctx.settings.clone())?)}
+    if let Some(p)=ctx.settings.get("points"){Ok(serde_json::from_value(p.clone())?)}else{Ok(vec![])}
 }
 fn stroke(color:Color,width:f64,commands:Vec<PathCommand>)->Primitive{
     Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width,opacity:1.})}
@@ -96,6 +98,13 @@ enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Cancel }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
+    fn parameters(&self)->Vec<Parameter>{self.0.outline_color().map_or_else(Vec::new,OutlineStyle::parameters)}
+    fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
+        let spec=self.parameters();
+        if spec.is_empty(){return Ok(None);}
+        let values=resolve_parameters(&spec,settings.get("style").unwrap_or(&Value::Null))?;
+        Ok(Some(serde_json::from_value(values)?))
+    }
     fn count(&self)->usize{self.0.captures().iter().map(|c|c.arity()).sum()}
     fn shape(&self,points:&[Point])->Result<ShapeDraft>{
         let shape=self.0.build(points)?;
@@ -107,7 +116,8 @@ impl<S:Construction> ConstructionTool<S>{
         self.0.validate(1,&shape.payload)?;
         let id=ctx.document.insert(ctx.layer,self.0.id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
-        *ctx.settings=Value::Null;
+        if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
+        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");}
         if select{ctx.selection.clear();ctx.selection.insert(id);}
         Ok(())
     }
@@ -117,8 +127,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn label(&self)->&'static str{self.0.label()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn has_menu(&self)->bool{true}
-    fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices:vec![MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})}]}))
+    fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
+        let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
+        choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});
+        Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices}))
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
@@ -130,9 +142,15 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         Ok(())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(settings)=input.get("settings"){
+            let style=resolve_parameters(&self.parameters(),settings)?;
+            if ctx.settings.is_null(){*ctx.settings=json!({});}
+            ctx.settings["style"]=style;
+            return Ok(());
+        }
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
-                Command::Cancel=>{*ctx.settings=Value::Null;ctx.selection.clear();Ok(())}
+                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");}ctx.selection.clear();Ok(())}
                 Command::Adjust{edit}=>{
                     if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
@@ -140,7 +158,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 Command::Capture{points}=>{
                     if points.len()>self.count()||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
                     if points.len()==self.count(){self.insert(ctx,self.shape(&points)?,true)}
-                    else{*ctx.settings=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
+                    else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
                 }
             }
         }else{
@@ -169,6 +187,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 if points.len()==self.count(){
                     let shape=self.shape(&points)?;
                     let mut paths=vec![];self.0.render(1,&shape.payload,&mut paths)?;
+                    if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                     preview.groups.push((shape.transform,paths));
                 }
                 guides(&points,self.0.captures(),ctx.view,&mut preview.paths);
@@ -261,7 +280,7 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
     if let Some(payload)=&edit.payload{
         o.payload=payload.clone();
         let provider=provider(ctx,&o).ok_or("missing provider")?;
-        let mut paths=vec![];provider.render(o.schema,&o.payload,&mut paths)?;
+        let mut paths=vec![];render_object(provider,&o,&mut paths)?;
         p.hidden_objects.insert(o.id);
         p.groups.push((o.transform,paths));
     }else{p.object_transforms.insert(o.id,o.transform);}
