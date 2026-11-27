@@ -29,6 +29,9 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn label(&self)->&'static str{self.0.label()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn has_menu(&self)->bool{!self.0.parameters().is_empty()}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
+        ParameterPanel::new(self.0.parameters(),ctx.settings)
+    }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.0.parameters(),ctx.settings)?}))
     }

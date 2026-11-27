@@ -470,3 +470,38 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply(tool,0,json!({"settings":{"color":[0,0,0]}})).unwrap();
     assert_eq!(e.document().objects()[0].outline.as_ref().unwrap().color,[120,40,20]);
 }
+
+struct ExternalBrush;
+impl canvas_core::Brush for ExternalBrush{
+    fn tool_id(&self)->&'static str{"external.test.brush"}
+    fn label(&self)->&'static str{"External brush"}
+    fn object_type(&self)->&dyn ObjectType{&Triangle}
+    fn parameters(&self)->Vec<canvas_core::Parameter>{
+        vec![canvas_core::Parameter::number("custom","Custom amount",0.5,0.,1.,&[0.,0.5,1.])]
+    }
+    fn build(&self,samples:&[canvas_core::PointerSample],settings:&Value,_:&canvas_core::ToolRead<'_>)->Result<Value>{
+        if samples.is_empty()||settings["custom"].as_f64()!=Some(0.8){return Err("custom brush did not receive parameters".into());}
+        Ok(Value::Null)
+    }
+}
+struct ExternalBrushPlugin;
+impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
+    fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+        r.add(canvas_core::ObjectContribution(Box::new(Triangle)))?;
+        r.add(canvas_core::ToolContribution(Box::new(canvas_core::BrushTool(ExternalBrush))))
+    }
+}
+#[test] fn independent_brush_can_define_its_own_parameters_and_renderer(){
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let plugin=catalog.register("external.brush",|()|Ok(ExternalBrushPlugin)).unwrap();
+    let mut set=catalog.instance();set.load(&plugin,()).unwrap();
+    let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
+    let tool="external.test.brush";
+    let panel=e.parameter_panel(tool).unwrap().unwrap();
+    assert_eq!(panel.values["custom"],json!(0.5));
+    e.apply(tool,0,json!({"settings":{"custom":0.8}})).unwrap();
+    let samples=gesture((10.,20.),(30.,40.));
+    let preview=e.preview(tool,&samples).unwrap();
+    e.apply_gesture(tool,0,&samples).unwrap();
+    assert_eq!(preview.paths,e.render().unwrap().groups[0].1);
+}

@@ -321,6 +321,7 @@ public final class MainActivity extends Activity {
     private void showToolMenu(final String id){
         try {
             JSONObject menu=new JSONObject(nativeMenu(id));
+            if(menu.optJSONObject("panel")!=null){showParameterPanel(id,menu);return;}
             final JSONArray choices=menu.getJSONArray("choices");
             String[] labels=new String[choices.length()];for(int i=0;i<labels.length;i++)labels[i]=choices.getJSONObject(i).getString("label");
             new AlertDialog.Builder(this).setTitle(menu.getString("title")).setItems(labels,new DialogInterface.OnClickListener(){
@@ -330,6 +331,94 @@ public final class MainActivity extends Activity {
                 }
             }).show();
         }catch(Exception e){message("Unable to open tool menu");}
+    }
+    private static String hexColor(JSONArray rgb)throws JSONException{
+        return String.format(java.util.Locale.ROOT,"#%02X%02X%02X",rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));
+    }
+    private void showParameterPanel(final String id,JSONObject menu)throws JSONException{
+        JSONObject panel=menu.getJSONObject("panel");
+        JSONArray parameters=panel.getJSONArray("parameters");
+        JSONObject values=panel.getJSONObject("values");
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(20),dp(8),dp(20),dp(8));
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
+        java.util.Map<String,android.widget.EditText> fields=new java.util.LinkedHashMap<>();
+        java.util.Map<String,android.widget.Spinner> selectors=new java.util.LinkedHashMap<>();
+        java.util.Map<String,JSONArray> options=new java.util.HashMap<>();
+        java.util.Map<String,JSONObject> kinds=new java.util.HashMap<>();
+        for(int i=0;i<parameters.length();i++){
+            JSONObject parameter=parameters.getJSONObject(i),kind=parameter.getJSONObject("kind");
+            String key=parameter.getString("key"),type=kind.getString("type");
+            kinds.put(key,kind);
+            android.widget.TextView label=new android.widget.TextView(this);label.setText(parameter.getString("label"));label.setPadding(0,dp(12),0,dp(2));body.addView(label);
+            if(type.equals("choice")){
+                JSONArray choices=kind.getJSONArray("choices");String[] names=new String[choices.length()];int selected=0;
+                for(int j=0;j<choices.length();j++){JSONArray choice=choices.getJSONArray(j);names[j]=choice.getString(0);if(choice.get(1).toString().equals(values.get(key).toString()))selected=j;}
+                android.widget.Spinner spinner=new android.widget.Spinner(this);
+                spinner.setAdapter(new android.widget.ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,names));
+                spinner.setSelection(selected);body.addView(spinner);selectors.put(key,spinner);options.put(key,choices);
+            }else{
+                final android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);fields.put(key,field);
+                if(type.equals("number")){
+                    field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+                    field.setText(values.get(key).toString());
+                    field.setHint(kind.getDouble("min")+" – "+kind.getDouble("max"));body.addView(field);
+                    android.widget.HorizontalScrollView presetScroll=new android.widget.HorizontalScrollView(this);
+                    LinearLayout presets=new LinearLayout(this);presetScroll.addView(presets);
+                    JSONArray choices=kind.getJSONArray("choices");
+                    for(int j=0;j<choices.length();j++){final String v=choices.get(j).toString();Button b=new Button(this);b.setText(v);b.setOnClickListener(view->field.setText(v));presets.addView(b);}
+                    body.addView(presetScroll);
+                }else if(type.equals("color")){
+                    field.setText(hexColor(values.getJSONArray(key)));body.addView(field);
+                    android.widget.HorizontalScrollView paletteScroll=new android.widget.HorizontalScrollView(this);
+                    LinearLayout palette=new LinearLayout(this);paletteScroll.addView(palette);
+                    JSONArray choices=kind.getJSONArray("choices");
+                    for(int j=0;j<choices.length();j++){
+                        JSONArray choice=choices.getJSONArray(j);final String hex=hexColor(choice.getJSONArray(1));Button b=new Button(this);
+                        b.setContentDescription(choice.getString(0));b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.parseColor(hex)));
+                        LinearLayout.LayoutParams size=new LinearLayout.LayoutParams(dp(40),dp(40));size.setMargins(dp(2),0,dp(2),0);palette.addView(b,size);
+                        b.setOnClickListener(view->field.setText(hex));
+                    }
+                    body.addView(paletteScroll);
+                }
+            }
+        }
+        JSONArray choices=menu.getJSONArray("choices");
+        for(int i=0;i<choices.length();i++){
+            JSONObject choice=choices.getJSONObject(i);
+            if(choice.optJSONObject("input")!=null&&choice.getJSONObject("input").has("settings"))continue;
+            final String input=choice.get("input").toString();
+            Button action=new Button(this);action.setText(choice.getString("label"));body.addView(action);
+            action.setTag(input);
+        }
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(menu.getString("title")).setView(scroll).setNegativeButton("Close",null).setPositiveButton("Apply",null).create();
+        dialog.setOnShowListener(ignored->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                try{
+                    JSONObject next=new JSONObject();
+                    for(String key:fields.keySet()){
+                        android.widget.EditText field=fields.get(key);JSONObject kind=kinds.get(key);String value=field.getText().toString().trim();
+                        if(kind.getString("type").equals("number")){
+                            double number=Double.parseDouble(value);
+                            if(!Double.isFinite(number)||number<kind.getDouble("min")||number>kind.getDouble("max")){field.setError("Outside allowed range");return;}
+                            next.put(key,number);
+                        }else{
+                            if(!value.matches("#?[0-9a-fA-F]{6}")){field.setError("Use RRGGBB");return;}
+                            int rgb=Color.parseColor(value.startsWith("#")?value:"#"+value);
+                            next.put(key,new JSONArray().put(Color.red(rgb)).put(Color.green(rgb)).put(Color.blue(rgb)));
+                        }
+                    }
+                    for(String key:selectors.keySet())next.put(key,options.get(key).getJSONArray(selectors.get(key).getSelectedItemPosition()).get(1));
+                    if(nativeAction(id,new JSONObject().put("settings",next).toString())){dialog.dismiss();changed();}else message("Invalid settings");
+                }catch(Exception ex){message("Invalid parameter value");}
+            });
+            for(int i=0;i<body.getChildCount();i++){
+                View child=body.getChildAt(i);
+                if(child instanceof Button&&child.getTag() instanceof String){
+                    child.setOnClickListener(v->{if(nativeAction(id,(String)v.getTag())){dialog.dismiss();changed();}else message("Action failed");});
+                }
+            }
+        });
+        dialog.show();
     }
     private void exportPdf(Uri uri) {
         drawing.cancelGesture();

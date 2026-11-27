@@ -127,6 +127,9 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn label(&self)->&'static str{self.0.label()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
+        ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))
+    }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
         choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});

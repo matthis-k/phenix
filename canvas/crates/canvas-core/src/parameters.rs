@@ -3,11 +3,12 @@
 use super::*;
 use serde_json::json;
 
-#[derive(Clone)]
+#[derive(Clone,Serialize)]
 pub struct Parameter {
     pub key:&'static str,pub label:&'static str,pub default:Value,pub kind:ParameterKind,
 }
-#[derive(Clone)]
+#[derive(Clone,Serialize)]
+#[serde(tag="type",rename_all="snake_case")]
 pub enum ParameterKind {
     Number{min:f64,max:f64,choices:Vec<f64>},
     Color{choices:Vec<(&'static str,[u8;3])>},
@@ -47,6 +48,15 @@ pub fn resolve_parameters(spec:&[Parameter],input:&Value)->Result<Value>{
         result.insert(p.key.into(),v.clone());
     }
     Ok(Value::Object(result))
+}
+#[derive(Serialize)]
+pub struct ParameterPanel{pub parameters:Vec<Parameter>,pub values:Value}
+impl ParameterPanel{
+    pub fn new(parameters:Vec<Parameter>,current:&Value)->Result<Option<Self>>{
+        if parameters.is_empty(){return Ok(None);}
+        let values=resolve_parameters(&parameters,current)?;
+        Ok(Some(Self{parameters,values}))
+    }
 }
 pub fn parameter_choices(spec:&[Parameter],current:&Value)->Result<Vec<MenuChoice>>{
     let current=resolve_parameters(spec,current)?;

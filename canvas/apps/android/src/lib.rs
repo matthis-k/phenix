@@ -218,5 +218,11 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
 
 #[no_mangle]
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.menu(&id)?)?))})
+    result_string(||{let id=unsafe{string(id)}?;session(|s|{
+        let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
+        if let Some(panel)=s.editor.parameter_panel(&id)?{
+            menu["panel"]=serde_json::to_value(panel)?;
+        }
+        Ok(menu)
+    })})
 }

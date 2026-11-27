@@ -273,6 +273,9 @@ impl Editor {
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
     fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null) } }
+    pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
+    }
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
     }
