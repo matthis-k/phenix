@@ -110,6 +110,7 @@ impl<S:Shape> Construction for Provider<S>{
         }
         Some(out)
     }
+    fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Diagonal",serde_json::json!({})),("Base and height",serde_json::json!({"free_orientation":true})),("Four boundaries",serde_json::json!({"boundaries":true}))]}else{vec![]}}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}

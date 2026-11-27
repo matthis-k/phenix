@@ -25,6 +25,8 @@ pub trait Construction: Send + Sync {
     fn edit_draft(&self,_points:&[Point],_key:&str,_delta:Point,_settings:&Value)->Result<Vec<Point>>{Err("unknown draft control".into())}
     /// Method-specific capture guides in document coordinates; default to raw capture marks.
     fn capture_guides(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Option<Vec<Primitive>>{None}
+    /// Explicit lossless representation alternatives, with plugin-owned labels and settings.
+    fn representations(&self)->Vec<(&'static str,Value)>{vec![]}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
@@ -61,6 +63,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn draft_controls(&self,p:&[Point],s:&Value,v:Viewport)->Vec<CanvasControl>{self.shape.draft_controls(p,s,v)}
     fn edit_draft(&self,p:&[Point],k:&str,d:Point,s:&Value)->Result<Vec<Point>>{self.shape.edit_draft(p,k,d,s)}
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
+    fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
@@ -146,7 +149,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, RotateDraft{transform:Transform}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -207,6 +210,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
+        if points(ctx)?.is_empty(){
+            for &id in ctx.selection{if let Some(o)=editable(ctx,id){if o.type_id==self.0.object().id(){
+                for (label,method) in self.0.representations(){let method=resolve_parameters(&self.0.construction_parameters(),&method)?;if o.construction.as_ref()!=Some(&method){choices.push(MenuChoice{label:format!("Convert selected {}: {}",self.0.label(),label),input:json!({"construction":Command::Convert{id,method}})});}}
+            }}}}
         choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});
         Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices}))
     }
@@ -268,6 +275,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         }
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
+                Command::Convert{id,method}=>{
+                    if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
+                    let spec=self.0.construction_parameters();let method=resolve_parameters(&spec,&method)?;
+                    if !self.0.representations().into_iter().any(|(_,m)|resolve_parameters(&spec,&m).ok().as_ref()==Some(&method)){return Err("unsupported representation".into());}
+                    ctx.document.set_construction(id,method)
+                }
                 Command::RotateDraft{transform}=>{
                     let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;Ok(())
@@ -367,7 +380,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
-            Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
+            Command::Convert{..}|Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points,snap}=>{
                 if points.len()==self.count(ctx.settings)?{
                     // Invalid intermediate geometry (e.g. zero radius) still

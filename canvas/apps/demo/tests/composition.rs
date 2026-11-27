@@ -1248,3 +1248,16 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     e.apply(c,0,json!({"reset_frame":id})).unwrap();
     assert!(has(&e.preview(t,&g).unwrap().paths,"R 80.00 mm"));
 }
+
+#[test] fn representation_conversion_preserves_rotated_geometry(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();let t="phenix.geometry.rectangle-tool";
+    e.apply(t,0,json!({"settings":{"boundaries":true}})).unwrap();
+    e.apply_gesture(t,0,&gesture((100.,100.),(200.,180.))).unwrap();
+    let transform=canvas_core::Transform::rotation_about(Point::new(150.,140.),0.5);
+    e.apply(t,0,json!({"construction":{"kind":"rotate_draft","transform":transform}})).unwrap();
+    e.apply(t,0,json!({"construction":{"kind":"confirm"}})).unwrap();
+    let before=e.document().objects()[0].clone();assert_eq!(before.transform,transform);
+    e.apply(t,0,json!({"construction":{"kind":"convert","id":before.id,"method":{"free_orientation":true}}})).unwrap();
+    let after=&e.document().objects()[0];assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
+    assert!(e.undo());assert_eq!(e.document().objects()[0],before);
+}
