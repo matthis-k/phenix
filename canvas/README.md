@@ -11,6 +11,14 @@ This workspace began as a headless Rust experiment; an Android application targe
 
 The demo produces demo.canvas (SQLite document) and demo.svg (rendered view) when built. Unsupported payloads survive a save/reopen. Missing objects currently report IDs rather than render fallback previews.
 
+## Android downloads
+
+[Download the latest APK directly](https://github.com/matthis-k/phenix-canvas/releases/latest/download/phenix-canvas.apk) · [All development releases](https://github.com/matthis-k/phenix-canvas/releases)
+
+Main-branch builds are published as GitHub Release assets only after the tests and Android emulator smoke check pass. The latest link stays on the last verified release. This private repository requires GitHub access. An unsigned APK and SHA-256 checksums are also published.
+
+For update-safe signing, configure repository Actions secrets `CANVAS_SIGNING_KEY_B64` (base64 of a persistent PKCS#12 key with alias `phenix-canvas`) and `CANVAS_SIGNING_PASSWORD` (its store/key password). Keep a secure offline backup. Signing occurs outside Nix. Without those secrets, releases use the temporary development signature and may require a fresh install. Export notebooks before uninstalling any older app; Android deletes app-private data on uninstall.
+
 ## Android APK experiment
 
 On an x86_64 Linux Nix host:

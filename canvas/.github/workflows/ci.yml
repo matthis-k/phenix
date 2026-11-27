@@ -27,13 +27,46 @@ jobs:
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/share/boost
           df -h /
       - uses: cachix/install-nix-action@v31
-      - run: nix build .#apk --print-build-logs
+      - run: nix build .#apk-unsigned --out-link result-unsigned --print-build-logs
+      - name: Sign installable APK
+        env:
+          CANVAS_SIGNING_KEY_B64: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CANVAS_SIGNING_KEY_B64 || '' }}
+          CANVAS_SIGNING_PASSWORD: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && secrets.CANVAS_SIGNING_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [[ -n "$CANVAS_SIGNING_KEY_B64" ]]; then
+            if [[ -z "$CANVAS_SIGNING_PASSWORD" ]]; then
+              echo "::error::Persistent signing key requires CANVAS_SIGNING_PASSWORD"
+              exit 1
+            fi
+            umask 077
+            signing_dir="$(mktemp -d)"
+            trap 'rm -rf "$signing_dir"' EXIT
+            printf '%s' "$CANVAS_SIGNING_KEY_B64" | base64 --decode > "$signing_dir/key.p12"
+            unset CANVAS_SIGNING_KEY_B64
+            export CANVAS_SIGNING_KEY_PATH="$signing_dir/key.p12"
+            nix develop --command bash -euo pipefail -c '
+              signer="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner"
+              "$signer" sign --ks "$CANVAS_SIGNING_KEY_PATH" --ks-key-alias phenix-canvas \
+                --ks-pass env:CANVAS_SIGNING_PASSWORD --key-pass env:CANVAS_SIGNING_PASSWORD \
+                --out dist/phenix-canvas.apk result-unsigned/phenix-canvas-unsigned.apk
+              "$signer" verify --verbose --print-certs dist/phenix-canvas.apk
+            '
+            printf '%s\n' persistent > dist/signing.txt
+          else
+            echo "::warning::No persistent signing key configured; development APK may require uninstalling older builds."
+            nix build .#apk --print-build-logs
+            cp result/phenix-canvas.apk dist/phenix-canvas.apk
+            printf '%s\n' development > dist/signing.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: phenix-canvas-apk
-          path: result/phenix-canvas.apk
+          path: |
+            dist/phenix-canvas.apk
+            dist/signing.txt
           if-no-files-found: error
-      - run: nix build .#apk-unsigned --out-link result-unsigned
       - uses: actions/upload-artifact@v4
         with:
           name: phenix-canvas-unsigned-apk
@@ -61,3 +94,48 @@ jobs:
           target: google_apis
           disable-animations: true
           script: bash nix/smoke-android.sh smoke-apk/phenix-canvas.apk
+
+  publish-apk:
+    needs: [test, smoke]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-apk
+          path: release-apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-unsigned-apk
+          path: release-apk
+      - name: Publish verified development APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="dev-${GITHUB_SHA:0:12}"
+          cd release-apk
+          signing="$(cat signing.txt)"
+          if [[ "$signing" == persistent ]]; then
+            note="Signed with the configured persistent key. Updates require the same signing identity."
+          else
+            note="Development signature is not persistent. Export notebooks before uninstalling any incompatible older installation."
+          fi
+          printf 'Automated development build of %s. Rust, input-routing and Android smoke tests passed.\n\n%s\n' "$GITHUB_SHA" "$note" > notes.md
+          sha256sum phenix-canvas.apk phenix-canvas-unsigned.apk > SHA256SUMS
+          # Publish atomically from a draft. The previous latest release stays
+          # available while the new assets are uploaded.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]]; then
+              echo "This commit already has a published release."
+              exit 0
+            fi
+          else
+            gh release create "$tag" --target "$GITHUB_SHA" --draft \
+              --title "Phenix Canvas development ${GITHUB_SHA:0:12}" --notes-file notes.md
+          fi
+          gh release upload "$tag" phenix-canvas.apk phenix-canvas-unsigned.apk SHA256SUMS signing.txt --clobber
+          gh release edit "$tag" --draft=false --latest
