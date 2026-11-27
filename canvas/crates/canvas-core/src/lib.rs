@@ -25,18 +25,37 @@ pub struct Object {
     pub schema: u32,
     pub transform: Transform,
     pub payload: Value,
+    #[serde(default)] pub resources: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Document { next_id: u64, layers: Vec<Layer>, objects: Vec<Object> }
+pub struct Document {
+    next_id: u64, layers: Vec<Layer>, objects: Vec<Object>,
+    #[serde(skip)] assets: BTreeMap<u64, Asset>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asset { pub mime: String, pub bytes: std::sync::Arc<[u8]> }
 impl Default for Document {
     fn default() -> Self {
-        Self { next_id: 1, layers: vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }], objects: vec![] }
+        Self { next_id: 1, layers: vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }], objects: vec![], assets:BTreeMap::new() }
     }
 }
 impl Document {
     pub fn objects(&self) -> &[Object] { &self.objects }
     pub fn layers(&self) -> &[Layer] { &self.layers }
+    pub fn asset(&self,id:u64)->Option<&Asset> { self.assets.get(&id) }
+    pub fn add_asset(&mut self,mime:&str,bytes:Vec<u8>)->Result<u64> {
+        if bytes.is_empty() || bytes.len()>128*1024*1024 || mime.is_empty() { return Err("invalid asset".into()); }
+        if let Some((id,_))=self.assets.iter().find(|(_,a)|a.mime==mime && a.bytes.as_ref()==bytes.as_slice()) {return Ok(*id);}
+        let id=self.allocate()?;
+        self.assets.insert(id,Asset{mime:mime.into(),bytes:bytes.into()});
+        Ok(id)
+    }
+    pub fn add_background_layer(&mut self,name:impl Into<String>)->Result<u64> {
+        let id=self.allocate()?;
+        self.layers.insert(0,Layer{id,name:name.into(),visible:true,locked:false});
+        Ok(id)
+    }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
         self.layers.iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
         Ok(())
@@ -52,10 +71,14 @@ impl Document {
         Ok(id)
     }
     pub fn insert(&mut self, layer: u64, type_id: &str, schema: u32, payload: Value) -> Result<u64> {
+        self.insert_with_resources(layer,type_id,schema,payload,vec![])
+    }
+    pub fn insert_with_resources(&mut self,layer:u64,type_id:&str,schema:u32,payload:Value,resources:Vec<u64>)->Result<u64> {
+        if resources.iter().any(|id|!self.assets.contains_key(id)) {return Err("missing asset".into());}
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked { return Err("layer locked".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload });
+        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, resources });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -75,8 +98,9 @@ impl Document {
         let mut ids = BTreeSet::new();
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in &self.layers { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
+        for (id,a) in &self.assets {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.mime.is_empty(){return Err("invalid asset".into());}}
         for o in &self.objects {
-            if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
+            if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
         Ok(())
     }
@@ -90,7 +114,10 @@ pub struct Color(pub u8, pub u8, pub u8);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke { pub color: Color, pub width: f64, pub opacity: f64 }
 #[derive(Clone, Debug, PartialEq)]
-pub enum Primitive { Path { commands: Vec<PathCommand>, fill: Option<Color>, stroke: Option<Stroke> } }
+pub enum Primitive {
+    Path { commands: Vec<PathCommand>, fill: Option<Color>, stroke: Option<Stroke> },
+    Image { asset:u64, rect:[f64;4] },
+}
 
 /// Object codecs and rendering are supplied at composition time. No object enum.
 pub trait ObjectType: Send + Sync {
@@ -257,6 +284,11 @@ impl Editor {
                 if let Some(provider) = self.contributions.objects.get(o.type_id.as_str()) {
                     let mut primitives = vec![];
                     provider.0.render(o.schema, &o.payload, &mut primitives)?;
+                    for p in &primitives {
+                        if let Primitive::Image{asset,rect}=p {
+                            if !o.resources.contains(asset) || !rect.iter().all(|v|v.is_finite()) || rect[2]<=0. || rect[3]<=0. {return Err("invalid image primitive".into());}
+                        }
+                    }
                     scene.groups.push((o.transform, primitives));
                 } else { scene.unavailable.push(o.id); }
             }
@@ -276,6 +308,11 @@ pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
         let _ = writeln!(out, "<g transform=\"matrix({a} {b} {c} {d} {e} {f})\">");
         for primitive in primitives {
             match primitive {
+                // The standalone SVG experiment has no asset resolver; export a
+                // visible placeholder rather than implying raster round-trip.
+                Primitive::Image { rect:[x,y,w,h], .. } => {
+                    let _=writeln!(out,"<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"#ddd\"/>");
+                }
                 Primitive::Path { commands, fill, stroke } => {
                     let mut data = String::new();
                     for command in commands {
@@ -303,16 +340,34 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> Result<()> {
     document.validate()?;
     let mut db = rusqlite::Connection::open(path)?;
     let tx = db.transaction()?;
-    tx.execute_batch("CREATE TABLE IF NOT EXISTS document (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL);")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS document (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS assets (id INTEGER PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);")?;
     let previous: Option<i64> = { use rusqlite::OptionalExtension; tx.query_row("SELECT version FROM document WHERE id=1", [], |r| r.get(0)).optional()? };
-    if previous.is_some_and(|v| v != 1) { return Err("unsupported container version".into()); }
-    tx.execute("INSERT INTO document (id,version,payload) VALUES (1,1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", [serde_json::to_vec(document)?])?;
+    if previous.is_some_and(|v| v != 1 && v != 2) { return Err("unsupported container version".into()); }
+    // Asset IDs are immutable within a document. Store bytes once and keep
+    // document and resources in the same atomic SQLite transaction.
+    let old_ids:Vec<u64> = {
+        let mut stmt=tx.prepare("SELECT id FROM assets")?;
+        let rows=stmt.query_map([],|r|r.get(0))?;
+        rows.collect::<std::result::Result<Vec<_>,_>>()?
+    };
+    for id in old_ids {
+        if !document.assets.contains_key(&id) {tx.execute("DELETE FROM assets WHERE id=?1",[id])?;}
+    }
+    for (id,asset) in &document.assets {
+        tx.execute("INSERT OR IGNORE INTO assets(id,mime,data) VALUES (?1,?2,?3)",rusqlite::params![id,asset.mime,asset.bytes.as_ref()])?;
+    }
+    tx.execute("INSERT INTO document (id,version,payload) VALUES (1,2,?1) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload", [serde_json::to_vec(document)?])?;
     tx.commit()?; Ok(())
 }
 pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let (version, payload): (i64, Vec<u8>) = db.query_row("SELECT version,payload FROM document WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
-    if version != 1 { return Err("unsupported container version".into()); }
-    let doc: Document = serde_json::from_slice(&payload)?;
+    if version != 1 && version != 2 { return Err("unsupported container version".into()); }
+    let mut doc: Document = serde_json::from_slice(&payload)?;
+    if version==2 {
+        let mut stmt=db.prepare("SELECT id,mime,data FROM assets")?;
+        let rows=stmt.query_map([],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?)))?;
+        for row in rows {let (id,mime,bytes)=row?;doc.assets.insert(id,Asset{mime,bytes:bytes.into()});}
+    }
     doc.validate()?; Ok(doc)
 }

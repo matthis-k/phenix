@@ -13,6 +13,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import android.os.Bundle;
 import android.graphics.Canvas;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.RectF;
+import android.graphics.pdf.PdfRenderer;
+import android.os.ParcelFileDescriptor;
+import android.util.LruCache;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Paint;
@@ -51,6 +57,9 @@ public final class MainActivity extends Activity {
     private static native boolean nativeAction(String tool,String input);
     private static native boolean nativeView(String input);
     private static native boolean nativeExport(String path);
+    private static native byte[] nativeAsset(long id);
+    private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
+    private String pendingImport;
 
     private CanvasView drawing;
     private LinearLayout toolbar;
@@ -236,15 +245,16 @@ public final class MainActivity extends Activity {
         addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         for (JSONObject t : visibleTools()) {
             final String id=t.optString("id"), label=t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
     }
-    private static final int IMPORT_NOTE=11, EXPORT_NOTE=12;
+    private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13;
     private void switchNotebook(File file) {
         drawing.cancelGesture();
         if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return; }
+        images.evictAll();
         getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
         drawing.reload();
     }
@@ -280,6 +290,7 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK || data==null || data.getData()==null)return;
         Uri uri=data.getData();
+        if(request==IMPORT_MEDIA){importMedia(uri);return;}
         if(request==IMPORT_NOTE) {
             File target=new File(getFilesDir(),"import-"+java.util.UUID.randomUUID()+".canvas");
             try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(target)){
@@ -287,7 +298,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e){target.delete();message("Import failed");return;}
             drawing.cancelGesture();
             if(nativeSave() && nativeOpen(target.getAbsolutePath())){
-                getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
+                images.evictAll(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
             }else{target.delete();message("Invalid notebook; current notebook retained");}
         } else if(request==EXPORT_NOTE) {
             File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
@@ -298,12 +309,73 @@ public final class MainActivity extends Activity {
             }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
         }
     }
+    private void pickMedia(String id,JSONArray types){
+        pendingImport=id;
+        getPreferences(MODE_PRIVATE).edit().putString("pendingImport",id).apply();
+        String[] mime=new String[types.length()];for(int i=0;i<mime.length;i++)mime[i]=types.optString(i);
+        Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");intent.putExtra(Intent.EXTRA_MIME_TYPES,mime);
+        startActivityForResult(intent,IMPORT_MEDIA);
+    }
+    private void importMedia(Uri uri) {
+        final String id=pendingImport==null?getPreferences(MODE_PRIVATE).getString("pendingImport",null):pendingImport;
+        if(id==null)return;
+        pendingImport=null;getPreferences(MODE_PRIVATE).edit().remove("pendingImport").apply();
+        drawing.cancelGesture();
+        File source=new File(getCacheDir(),"media-"+java.util.UUID.randomUUID());
+        ArrayList<File> temporary=new ArrayList<>();temporary.add(source);
+        try {
+            try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(source)){
+                if(in==null)throw new IOException("No input");copy(in,out);
+            }
+            String mime=getContentResolver().getType(uri);
+            if(mime==null || mime.equals("application/octet-stream")){
+                byte[] magic=new byte[5];try(InputStream in=new FileInputStream(source)){in.read(magic);}
+                mime=new String(magic,java.nio.charset.StandardCharsets.US_ASCII).equals("%PDF-")?"application/pdf":"image/*";
+            }
+            JSONArray pages=new JSONArray();
+            if("application/pdf".equals(mime)){
+                try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY);PdfRenderer pdf=new PdfRenderer(fd)){
+                    if(pdf.getPageCount()>64)throw new IOException("PDF exceeds 64 pages");
+                    for(int n=0;n<pdf.getPageCount();n++){
+                        try(PdfRenderer.Page page=pdf.openPage(n)){
+                            float scale=Math.min(2f,1600f/Math.max(page.getWidth(),page.getHeight()));
+                            Bitmap bitmap=Bitmap.createBitmap(Math.max(1,Math.round(page.getWidth()*scale)),Math.max(1,Math.round(page.getHeight()*scale)),Bitmap.Config.ARGB_8888);
+                            try{bitmap.eraseColor(Color.WHITE);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                                pages.put(writePreview(bitmap,page.getWidth(),page.getHeight(),n,temporary));}
+                            finally{bitmap.recycle();}
+                        }
+                    }
+                }
+            }else if(mime.startsWith("image/")){
+                BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
+                BitmapFactory.decodeFile(source.getAbsolutePath(),options);
+                if(options.outWidth<1||options.outHeight<1)throw new IOException("Invalid image");
+                int sample=1;while(Math.max(options.outWidth,options.outHeight)/sample>2048)sample*=2;
+                float fit=Math.min(1f,720f/Math.max(options.outWidth,options.outHeight));
+                options.inJustDecodeBounds=false;options.inSampleSize=sample;
+                Bitmap bitmap=BitmapFactory.decodeFile(source.getAbsolutePath(),options);
+                if(bitmap==null)throw new IOException("Unsupported image");
+                try{pages.put(writePreview(bitmap,Math.max(1,options.outWidth*fit*sample),Math.max(1,options.outHeight*fit*sample),null,temporary));}
+                finally{bitmap.recycle();}
+            }else throw new IOException("Unsupported type");
+            JSONObject request=new JSONObject().put("source",source.getAbsolutePath()).put("mime",mime).put("previews",pages)
+                .put("origin",new JSONObject().put("x",24).put("y",24));
+            if(!nativeAction(id,request.toString()))throw new IOException("Media insertion failed");
+            changed();message("Media embedded");
+        }catch(Exception e){message("Import failed: "+e.getMessage());}
+        finally{for(File file:temporary)file.delete();}
+    }
+    private JSONObject writePreview(Bitmap b,float w,float h,Integer page,ArrayList<File> temporary)throws IOException,JSONException{
+        File path=new File(getCacheDir(),"preview-"+java.util.UUID.randomUUID()+".png");temporary.add(path);
+        try(OutputStream out=new FileOutputStream(path)){if(!b.compress(Bitmap.CompressFormat.PNG,100,out))throw new IOException("Preview encoding failed");}
+        return new JSONObject().put("path",path.getAbsolutePath()).put("width",w).put("height",h).put("page",page==null?JSONObject.NULL:page);
+    }
     private void changed() {
         drawing.reload();
         if (!nativeSave()) message("Notebook save failed; retry on pause");
     }
     private static final class DrawPath {
-        Path path; Paint fill, stroke; Matrix transform;
+        Path path; Paint fill, stroke; Matrix transform; Long image; RectF rect;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -318,7 +390,9 @@ public final class MainActivity extends Activity {
             JSONArray paths = group.getJSONArray("paths");
             for (int p = 0; p < paths.length(); p++) {
                 JSONObject data = paths.getJSONObject(p);
-                DrawPath d = new DrawPath(); d.path = new Path(); d.transform = matrix;
+                DrawPath d = new DrawPath(); d.transform = matrix;
+                if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));result.add(d);continue;}
+                d.path = new Path();
                 JSONArray commands = data.getJSONArray("commands");
                 for (int j = 0; j < commands.length(); j++) {
                     JSONArray c = commands.getJSONArray(j);
@@ -358,7 +432,18 @@ public final class MainActivity extends Activity {
         void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
         void cancelGesture() { navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {
-            for (DrawPath d : paths) { canvas.save(); canvas.concat(d.transform); if (d.fill != null) canvas.drawPath(d.path, d.fill); if (d.stroke != null) canvas.drawPath(d.path, d.stroke); canvas.restore(); }
+            for (DrawPath d : paths) {
+                canvas.save(); canvas.concat(d.transform);
+                if(d.image!=null){
+                    RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
+                    if(RectF.intersects(clip,d.rect)){
+                        Bitmap bitmap=images.get(d.image);
+                        if(bitmap==null){byte[] bytes=nativeAsset(d.image);if(bytes!=null){bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap!=null)images.put(d.image,bitmap);}}
+                        if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,new Paint(Paint.FILTER_BITMAP_FLAG));
+                    }
+                }else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
+                canvas.restore();
+            }
         }
         @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed); drawPaths(canvas, preview); canvas.restore();

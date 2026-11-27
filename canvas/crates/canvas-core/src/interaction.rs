@@ -27,6 +27,7 @@ pub trait Tool: Send + Sync {
     fn label(&self) -> &'static str;
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
+    fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
 }
 pub trait GestureTool: Send + Sync {
@@ -72,8 +73,10 @@ impl ToolRead<'_> {
         let Some(paths) = self.paths(object)? else { return Ok(None); };
         let mut bounds: Option<[f64;4]> = None;
         for primitive in paths {
-            let Primitive::Path { commands, stroke, .. } = primitive;
-            let pad = stroke.as_ref().map_or(0., |s| s.width*scale(object.transform)/2.);
+            let (commands,pad)=match primitive {
+                Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(object.transform)/2.)),
+                Primitive::Image{rect,..}=>(rect_path(rect),0.),
+            };
             for path in flatten(&commands, object.transform) {
                 for p in path {
                     bounds = Some(match bounds {
@@ -130,13 +133,17 @@ fn distance(p: Point, a: Point, b: Point) -> f64 {
     (p.x-a.x-t*dx).hypot(p.y-a.y-t*dy)
 }
 fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tolerance: f64) -> bool {
-    let Primitive::Path { commands, fill, stroke } = primitive;
+    let image_path;
+    let (commands,filled,stroke)=match primitive {
+        Primitive::Path{commands,fill,stroke}=>(commands,fill.is_some(),stroke.as_ref()),
+        Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,true,None)}
+    };
     let paths=flatten(commands, transform);
     if let Some(s)=stroke {
         let threshold=tolerance+s.width*scale(transform)/2.;
         if paths.iter().any(|path| path.windows(2).any(|p| distance(point,p[0],p[1])<=threshold)) { return true; }
     }
-    if fill.is_some() {
+    if filled {
         // Non-zero winding across contours, including implicit closing segments.
         let mut winding=0i32;
         for path in &paths {
@@ -150,4 +157,8 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tole
         if winding!=0 { return true; }
     }
     false
+}
+
+fn rect_path([x,y,w,h]:[f64;4])->Vec<PathCommand>{
+    vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close]
 }

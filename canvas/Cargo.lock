@@ -294,6 +294,7 @@ dependencies = [
 name = "canvas-standard"
 version = "0.1.0"
 dependencies = [
+ "canvas-media",
  "canvas-paths",
  "canvas-navigation",
  "canvas-selection",
@@ -328,6 +329,16 @@ dependencies = [
 
 [[package]]
 name = "canvas-paths"
+version = "0.1.0"
+dependencies = [
+ "canvas-core",
+ "phenix-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "canvas-media"
 version = "0.1.0"
 dependencies = [
  "canvas-core",

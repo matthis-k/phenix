@@ -79,3 +79,20 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeExport(JNIE
     const char *v=(*env)->GetStringUTFChars(env,value,NULL); if(!v)return JNI_FALSE;
     bool ok=canvas_export(v); (*env)->ReleaseStringUTFChars(env,value,v); return ok;
 }
+
+#include <stdint.h>
+#include <stddef.h>
+extern size_t canvas_asset_len(uint64_t);
+extern bool canvas_asset_copy(uint64_t,unsigned char*,size_t);
+JNIEXPORT jbyteArray JNICALL Java_dev_phenix_canvas_MainActivity_nativeAsset(JNIEnv *env,jclass cls,jlong id){
+    (void)cls;
+    size_t len=canvas_asset_len((uint64_t)id);
+    if(!len||len>128u*1024u*1024u)return NULL;
+    jbyteArray result=(*env)->NewByteArray(env,(jsize)len);
+    if(!result)return NULL;
+    jbyte *data=(*env)->GetByteArrayElements(env,result,NULL);
+    if(!data)return NULL;
+    bool ok=canvas_asset_copy((uint64_t)id,(unsigned char*)data,len);
+    (*env)->ReleaseByteArrayElements(env,result,data,ok?0:JNI_ABORT);
+    return ok?result:NULL;
+}

@@ -48,6 +48,7 @@ fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
 fn scene_json(scene: Scene) -> Value {
     let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives)| {
         let paths: Vec<_> = primitives.into_iter().map(|p| match p {
+            Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
             Primitive::Path { commands, fill, stroke } => {
                 let commands: Vec<_> = commands.into_iter().map(|c| match c {
                     PathCommand::Move(p) => json!(["M",p.x,p.y]),
@@ -79,7 +80,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"gesture":g.gesture().is_some()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"gesture":g.gesture().is_some(),"file_input":g.file_input()})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES}))
     }))
@@ -178,4 +179,19 @@ pub unsafe extern "C" fn canvas_export(path:*const c_char)->bool {
         let path=unsafe{string(path)}?;
         session(|s|{canvas_core::save(path,s.editor.document())?; Ok(true)})
     })
+}
+
+#[no_mangle]
+pub extern "C" fn canvas_asset_len(id:u64)->usize{
+    guard(0,||session(|s|Ok(s.editor.document().asset(id).ok_or("missing asset")?.bytes.len())))
+}
+/// Caller provides a writable buffer of exactly len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
+    guard(false,||session(|s|{
+        let bytes=&s.editor.document().asset(id).ok_or("missing asset")?.bytes;
+        if dst.is_null()||bytes.len()!=len{return Ok(false);}
+        unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
+        Ok(true)
+    }))
 }

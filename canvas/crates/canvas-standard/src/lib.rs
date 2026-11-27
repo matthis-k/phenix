@@ -9,12 +9,14 @@ pub fn plugins() -> Result<PluginSet> {
     let navigation = catalog.register("phenix.navigation", |()| Ok(canvas_navigation::NavigationPlugin))?;
     let selection = catalog.register("phenix.selection", |()| Ok(canvas_selection::SelectionPlugin))?;
     let paths = catalog.register("phenix.paths", |()| Ok(canvas_paths::PathsPlugin))?;
+    let media = catalog.register("phenix.media", |()| Ok(canvas_media::MediaPlugin))?;
     let mut set = catalog.instance();
     set.load(&ink, ())?;
     set.load(&geometry, ())?;
     set.load(&navigation, ())?;
     set.load(&selection, ())?;
     set.load(&paths, ())?;
+    set.load(&media, ())?;
     Ok(set)
 }
 
@@ -23,4 +25,4 @@ pub fn contributions() -> Result<Contributions> {
 }
 
 /// Initial workspace preference, ordinary configuration rather than special registration.
-pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace"];
+pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace", "phenix.media.workspace"];

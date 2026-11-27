@@ -135,9 +135,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let c=standard();
     let built_in=c.workspaces().find(|w|w.id=="phenix.ink.notes").unwrap();
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
-    assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.geometry.circle-tool"]);
+    assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),10);
+    assert_eq!(c.tool_ids().count(),11);
 }
 
 #[test] fn technical_tools_snap_across_independent_plugins() {
@@ -175,4 +175,26 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply_gesture("phenix.selection.select",0,&gesture((40.,50.),(40.,50.))).unwrap();
     e.apply("phenix.selection.delete",0,Value::Null).unwrap();
     assert_eq!(e.document().objects().len(),1);
+}
+
+#[test] fn media_assets_and_annotations_roundtrip_in_one_file(){
+    let root=std::env::temp_dir().join(format!("canvas-media-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let source=root.join("original.pdf");let preview=root.join("preview.png");let file=root.join("notebook.canvas");
+    let _=std::fs::remove_file(&file);
+    std::fs::write(&source,b"%PDF-test-original").unwrap();std::fs::write(&preview,b"test-raster-preview").unwrap();
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply("phenix.media.import",0,json!({"source":source,"mime":"application/pdf","origin":{"x":0.,"y":0.},"previews":[{"path":preview,"width":100.,"height":200.,"page":0}]})).unwrap();
+    e.apply_gesture("phenix.ink.pen",0,&gesture((10.,10.),(40.,40.))).unwrap();
+    let media=&e.document().objects()[0];
+    let assets=media.resources.clone();
+    assert_eq!(e.document().asset(assets[0]).unwrap().bytes.as_ref(),b"%PDF-test-original");
+    assert!(matches!(&e.render().unwrap().groups[0].1[0],Primitive::Image{..}));
+    canvas_core::save(&file,e.document()).unwrap();
+    let doc=canvas_core::load(&file).unwrap();
+    assert_eq!(doc,e.document().clone());
+    assert_eq!(doc.asset(assets[1]).unwrap().bytes.as_ref(),b"test-raster-preview");
+    let unknown=Editor::new(doc,Contributions::default()).unwrap();
+    assert_eq!(unknown.render().unwrap().unavailable.len(),2);
+    std::fs::remove_dir_all(root).unwrap();
 }
