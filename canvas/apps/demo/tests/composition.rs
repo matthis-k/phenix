@@ -44,8 +44,8 @@ fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
 }
 #[test] fn hidden_layer_not_rendered() {
     let mut doc=Document::default(); let layer=doc.add_layer("hidden").unwrap();
-    doc.set_layer_visibility(layer,false).unwrap();
     let mut e=Editor::new(doc,standard()).unwrap(); e.apply(canvas_geometry::TOOL,layer,circle()).unwrap();
+    e.apply("phenix.layers.manage",layer,json!({"op":"visible","id":layer,"value":false})).unwrap();
     assert!(e.render().unwrap().groups.is_empty()); assert_eq!(e.document().objects().len(),1);
 }
 struct Triangle;
