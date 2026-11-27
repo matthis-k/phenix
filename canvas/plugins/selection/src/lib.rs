@@ -31,6 +31,10 @@ impl Tool for Select {
     fn selection_editor(&self)->bool{true}
     fn edit_selection_after_action(&self)->bool{true}
     fn global_context_menu(&self)->bool{true}
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
+        canvas_core::ParameterPanel::new(selection_parameters(),ctx.settings)
+    }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
         Ok(Some(canvas_core::InteractionStatus{hint:"Tap object · drag empty area to select · hold for actions · two fingers navigate".into(),pending:false,cancel:None,back:None}))
@@ -52,18 +56,15 @@ impl Tool for Select {
         Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
+        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&selection_parameters(),settings)?;return Ok(());}
         if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
         if let Some(region)=input.get("region"){
             let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
-            *ctx.selection=ctx.read().region_hits(&polygon)?;return Ok(());
+            *ctx.selection=ctx.read().region_hits_mode(&polygon,ctx.settings["contained"].as_bool().unwrap_or(false))?;return Ok(());
         }
         let (a,b)=decode(&input)?;
-        if group_hit(&ctx.read(),a)?{
-            let ids=ctx.read().selection_roots(ctx.selection);
-            if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale>3.{
-                for id in ids{ctx.document.translate(id,Point::new(b.x-a.x,b.y-a.y))?;}
-            }
-            return Ok(());
+        if let Some((_,change))=canvas_core::group_adjustment(&ctx.read(),a,b,false)?{
+            return canvas_core::apply_group_adjustment(ctx,change);
         }
         if ctx.selection.len()==1{
             if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
@@ -79,7 +80,7 @@ impl Tool for Select {
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
         if ctx.selection.len()>1{
-            if let Some(b)=ctx.selection_bounds(ctx.selection)?{out.push(outline(b,Point::new(0.,0.),ctx.view));}
+            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);}
         }else{for id in ctx.selection{canvas_core::adjustment_overlay(ctx,*id,out)?;}}
         Ok(())
     }
@@ -104,9 +105,12 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     Ok(())
 }
+fn selection_parameters()->Vec<canvas_core::Parameter>{
+    vec![canvas_core::Parameter{key:"contained",label:"Select objects",default:json!(false),kind:canvas_core::ParameterKind::Choice{choices:vec![("Touching region",json!(false)),("Entirely inside",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false}]
+}
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
     if ctx.selection.len()<2{return Ok(false);}
-    Ok(ctx.selection_bounds(ctx.selection)?.is_some_and(|[x,y,r,b]|a.x>=x&&a.x<=r&&a.y>=y&&a.y<=b))
+    Ok(canvas_core::group_adjustment(ctx,a,a,false)?.is_some())
 }
 fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,lasso:bool)->Result<Value>{
     let(a,b)=canvas_core::gesture_points(samples,ctx)?;
@@ -138,13 +142,8 @@ impl GestureTool for Select {
             return Ok(preview);
         }
         let (a,b)=decode(input)?;
-        if group_hit(ctx,a)?{
-            let delta=Point::new(b.x-a.x,b.y-a.y);
-            for id in ctx.selection_roots(ctx.selection){
-                if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){preview.object_transforms.insert(id,o.transform.then(Transform::translation(delta)));}
-            }
-            if let Some(bounds)=ctx.selection_bounds(ctx.selection)?{preview.paths.push(outline(bounds,delta,ctx.view));}
-            return Ok(preview);
+        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,false)?{
+            return canvas_core::preview_group_adjustment(ctx,frame,change);
         }
         if ctx.selection.len()==1{
             if let Some(edit)=canvas_core::adjustment_at(ctx,a,b,None)?{return canvas_core::preview_adjustment(ctx,&edit);}
@@ -171,6 +170,8 @@ impl Tool for Lasso{
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{Select.parameter_panel(c)}
     fn context_menu(&self,c:&ToolRead<'_>,p:Point)->Result<Option<canvas_core::ToolMenu>>{Select.context_menu(c,p)}
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{Select.apply(c,v)}
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
@@ -191,9 +192,9 @@ fn rotation_target(ctx:&ToolRead<'_>,at:Point)->Result<Option<u64>>{
 }
 fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transform)>>{
     let Some(id)=rotation_target(ctx,a)? else{return Ok(None);};
-    let Some([x,y,r,bottom])=ctx.bounds(id)? else{return Ok(None);};
-    let pivot=Point::new(x/2.+r/2.,y/2.+bottom/2.);
     let object=ctx.document.objects().iter().find(|o|o.id==id).ok_or("unknown object")?;
+    let Some(frame)=canvas_core::object_frame(ctx,object)?else{return Ok(None);};
+    let pivot=frame.pivot();
     let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
         else{Transform::angle_between(pivot,a,b).unwrap_or(0.)};
     let transform=if angle==0.{object.transform}else{object.transform.then(Transform::rotation_about(pivot,angle))};
@@ -211,6 +212,9 @@ impl Tool for Rotate {
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let (a,b)=decode(&input)?;
+        if let Some((_,change))=canvas_core::group_adjustment(&ctx.read(),a,b,true)?{
+            return canvas_core::apply_group_adjustment(ctx,change);
+        }
         if let Some((id,_,transform))=rotation(&ctx.read(),a,b)?{
             ctx.document.set_transform(id,transform)?;
             ctx.selection.clear();ctx.selection.insert(id);
@@ -218,24 +222,19 @@ impl Tool for Rotate {
         Ok(())
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        for &id in ctx.selection{
-            if let Some(bounds)=ctx.bounds(id)?{
-                let [x,y,r,b]=bounds;
-                out.push(outline(bounds,Point::new(0.,0.),ctx.view));
-                out.push(pivot_marker(Point::new(x/2.+r/2.,y/2.+b/2.),ctx.view));
-            }
-        }
+        if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);out.push(pivot_marker(frame.pivot(),ctx.view));}
         Ok(())
     }
 }
 impl GestureTool for Rotate{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{Select.input(samples,ctx)}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let(a,b)=canvas_core::gesture_points(samples,ctx)?;Ok(json!({"start":a,"end":b}))}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let (a,b)=decode(input)?;
+        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{return canvas_core::preview_group_adjustment(ctx,frame,change);}
         let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
         if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
             p.object_transforms.insert(id,transform);
-            if let Some(bounds)=ctx.bounds_with_transform(id,transform)?{p.paths.push(outline(bounds,Point::new(0.,0.),ctx.view));}
+            if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){let mut o=o.clone();o.transform=transform;if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw(ctx.view,&mut p.paths);}}
             p.paths.push(pivot_marker(pivot,ctx.view));
         }
         Ok(p)

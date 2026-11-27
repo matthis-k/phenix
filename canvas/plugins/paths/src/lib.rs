@@ -43,16 +43,18 @@ impl Construction for CubicType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
-    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor and tangent"})}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor toward curve"})}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
-        let incoming=Point::new(2.*p[2].x-p[3].x,2.*p[2].y-p[3].y);
-        Ok(ShapeDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],incoming,p[2]]})?))
+        Ok(ShapeDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))
     }
 }
 impl ShapeEditing for CubicType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
         let c=decode(s,v)?;
         Ok(["start","outgoing","incoming","end"].into_iter().zip(c.points).map(|(key,p)|ShapeHandle::new(key,p)).collect())
+    }
+    fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
+        let [a,b,c,d]=decode(s,v)?.points;Ok(vec![(a,b),(d,c)])
     }
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         let mut c=decode(s,v)?;

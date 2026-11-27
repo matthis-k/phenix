@@ -64,6 +64,9 @@ impl ShapeEditing for EllipseType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
         let e=ellipse(s,v)?;Ok(vec![ShapeHandle::new("first",e.at(1.,0.)),ShapeHandle::new("second",e.at(0.,1.))])
     }
+    fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
+        let e=ellipse(s,v)?;Ok(vec![(e.at(-1.,0.),e.at(1.,0.)),(e.at(0.,-1.),e.at(0.,1.))])
+    }
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         let mut e=ellipse(s,v)?;
         let frame=Transform::axis_frame(e.center,e.axis).ok_or("invalid ellipse")?;
@@ -128,7 +131,6 @@ impl Construction for OvalType{
     fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag center to first radius"}else{"Choose perpendicular radius"})}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         ShapeDraft::axes(p[0],p[1],p[2],|major,minor|{
-            if minor>major{return Err("oval perpendicular radius exceeds first radius".into());}
             Ok(serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?)
         })
     }
@@ -138,19 +140,43 @@ impl ShapeEditing for OvalType{
         let o=stadium(s,v)?;
         Ok(vec![ShapeHandle::new("length",o.at(o.half+o.r,0.)),ShapeHandle::new("width",o.at(0.,o.r))])
     }
+    fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
+        let o=stadium(s,v)?;Ok(vec![(o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.)),(o.at(0.,-o.r),o.at(0.,o.r))])
+    }
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         let o=stadium(s,v)?;
         let axis=if o.vertical{Point::new(0.,1.)}else{Point::new(1.,0.)};
         let frame=Transform::axis_frame(o.center,axis).ok_or("invalid oval")?;
         let q=frame.rigid_local(p);
-        let (major,minor)=match key{"length"=>(q.x.abs().max(o.r),o.r),"width"=>(o.half+o.r,q.y.abs().min(o.half+o.r)),_=>return Err("unknown oval handle".into())};
+        let (major,minor)=match key{"length"=>(q.x.abs(),o.r),"width"=>(o.half+o.r,q.y.abs()),_=>return Err("unknown oval handle".into())};
         let (w,h)=if o.vertical{(minor,major)}else{(major,minor)};
         Ok(serde_json::to_value(Oval{start:Point::new(o.center.x-w,o.center.y-h),end:Point::new(o.center.x+w,o.center.y+h)})?)
+    }
+}
+struct Diameter<S>(S);
+impl<S:Construction> ObjectType for Diameter<S>{
+    fn id(&self)->&'static str{self.0.id()}
+    fn validate(&self,s:u32,v:&Value)->Result<()>{self.0.validate(s,v)}
+    fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{self.0.render(s,v,out)}
+}
+impl<S:Construction> Construction for Diameter<S>{
+    fn tool_id(&self)->&'static str{if self.0.tool_id()==ELLIPSE_TOOL{"phenix.geometry.ellipse-diameter"}else{"phenix.geometry.oval-diameter"}}
+    fn label(&self)->&'static str{if self.0.tool_id()==ELLIPSE_TOOL{"Ellipse (diameter)"}else{"Oval (diameter)"}}
+    fn icon(&self)->Option<&'static str>{self.0.icon()}
+    fn group(&self)->Option<canvas_core::ToolGroup>{self.0.group()}
+    fn outline_color(&self)->Option<[u8;3]>{self.0.outline_color()}
+    fn captures(&self)->&'static [Capture]{self.0.captures()}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag across first diameter"}else{"Choose perpendicular radius"})}
+    fn build(&self,p:&[Point])->Result<ShapeDraft>{
+        let center=Point::new(p[0].x/2.+p[1].x/2.,p[0].y/2.+p[1].y/2.);
+        self.0.build(&[center,p[1],p[2]])
     }
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     r.add(ObjectContribution(Box::new(EllipseType)))?;
     r.add(ToolContribution(Box::new(ConstructionTool(EllipseType))))?;
     r.add(ObjectContribution(Box::new(OvalType)))?;
-    r.add(ToolContribution(Box::new(ConstructionTool(OvalType))))
+    r.add(ToolContribution(Box::new(ConstructionTool(OvalType))))?;
+    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(EllipseType)))))?;
+    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(OvalType)))))
 }

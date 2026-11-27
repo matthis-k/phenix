@@ -19,7 +19,7 @@ impl ClipboardFragment{
             for o in d.objects(){if o.attachment.as_ref().is_some_and(|a|included.contains(&a.parent)){included.insert(o.id);}}
             if included.len()==before{break;}
         }
-        let mut objects=vec![];let mut assets=BTreeMap::new();let mut origin=Point::new(f64::INFINITY,f64::INFINITY);
+        let mut objects=vec![];let mut assets=BTreeMap::new();let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
         // Preserve paint order, including all descendants.
         for l in d.layers(){
             for o in d.objects().iter().filter(|o|o.layer==l.id&&included.contains(&o.id)){
@@ -27,12 +27,13 @@ impl ClipboardFragment{
                 let mut o=o.clone();
                 if o.attachment.as_ref().is_some_and(|a|!included.contains(&a.parent)){o.attachment=None;o.layout_base=None;}
                 let b=ctx.bounds(o.id)?.unwrap_or([o.transform.0[4],o.transform.0[5],o.transform.0[4],o.transform.0[5]]);
-                origin.x=origin.x.min(b[0]);origin.y=origin.y.min(b[1]);
+                bounds=[bounds[0].min(b[0]),bounds[1].min(b[1]),bounds[2].max(b[2]),bounds[3].max(b[3])];
                 for id in &o.resources{assets.insert(*id,d.asset(*id).ok_or("missing asset")?.clone());}
                 objects.push(o);
             }
         }
         if objects.len()!=included.len(){return Err("missing selected object".into());}
+        let origin=Point::new(bounds[0]/2.+bounds[2]/2.,bounds[1]/2.+bounds[3]/2.);
         Ok(Self{objects:objects.into(),assets:assets.into(),origin})
     }
     /// Paste into an editable layer. All object and asset IDs are allocated

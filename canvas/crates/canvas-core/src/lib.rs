@@ -531,8 +531,13 @@ impl Editor {
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
                 if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
-                    let scene=render_document(&next,&self.contributions)?;
-                    result.hidden_objects.extend(self.document.objects().iter().map(|o|o.id));
+                    // Render only changed groups. Unchanged objects stay in
+                    // the host's retained scene throughout the control drag.
+                    let before:BTreeMap<_,_>=self.document.objects().iter().map(|o|(o.id,o)).collect();
+                    let after:BTreeMap<_,_>=next.objects().iter().map(|o|(o.id,o)).collect();
+                    let changed:BTreeSet<_>=next.objects().iter().filter(|o|before.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
+                    result.hidden_objects.extend(self.document.objects().iter().filter(|o|changed.contains(&o.id)||!after.contains_key(&o.id)).map(|o|o.id));
+                    let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
                     let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};

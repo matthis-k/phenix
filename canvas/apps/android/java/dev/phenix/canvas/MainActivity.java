@@ -1565,7 +1565,7 @@ public final class MainActivity extends Activity {
         private void dropEdited(){editedBitmap=null;rasterHidden.clear();}
         private boolean drawHiddenPreview(Canvas screen){
             int w=getWidth(),h=getHeight();
-            if(w<=0||h<=0||(long)w*h>8000000L||!objectTransforms.isEmpty()||replaceOverlay||(previewView!=null&&!previewView.equals(view)))return false;
+            if(w<=0||h<=0||(long)w*h>8000000L||!objectTransforms.isEmpty()||(previewView!=null&&!previewView.equals(view)))return false;
             if(retainedBitmap==null||rasterView==null||!rasterView.equals(view)||rasterCount!=paintOrder.size())return false;
             if(editedBitmap==null||editedBitmap.getWidth()!=w||editedBitmap.getHeight()!=h){
                 try{editedBitmap=retainedBitmap.copy(Bitmap.Config.ARGB_8888,true);}catch(OutOfMemoryError e){return false;}

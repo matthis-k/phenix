@@ -39,6 +39,8 @@ impl ShapeHandle {pub fn new(key:&'static str,position:Point)->Self{Self{key,pos
 pub trait ShapeEditing:Send+Sync{
     fn handles(&self,schema:u32,payload:&Value)->Result<Vec<ShapeHandle>>;
     fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
+    /// Optional local construction lines, visible only during editing.
+    fn guide_lines(&self,_schema:u32,_payload:&Value)->Result<Vec<(Point,Point)>>{Ok(vec![])}
 }
 
 fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
@@ -254,9 +256,78 @@ fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
 fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
     ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
 }
-fn rotation_handle(bounds:[f64;4],view:Viewport)->(Point,Point){
-    let [x,y,r,b]=bounds;let pivot=Point::new(x/2.+r/2.,y/2.+b/2.);
-    (pivot,Point::new(pivot.x,y-24./view.scale))
+/// Oriented frame is expressed in its local coordinates. The rotation
+/// affordance is offset in screen units, even on scaled placements.
+#[derive(Clone,Copy,Debug)]
+pub struct SelectionFrame{pub bounds:[f64;4],pub transform:Transform}
+impl SelectionFrame{
+    pub fn pivot(self)->Point{
+        let[x,y,r,b]=self.bounds;self.transform.apply(Point::new((x+r)/2.,(y+b)/2.))
+    }
+    fn top(self)->Point{let[x,y,r,_]=self.bounds;self.transform.apply(Point::new((x+r)/2.,y))}
+    pub fn rotation_handle(self,view:Viewport)->Point{
+        let top=self.top();let pivot=self.pivot();
+        let d=delta(pivot,top);let l=d.x.hypot(d.y);
+        let n=if l>1e-9{Point::new(d.x/l,d.y/l)}else{let t=self.transform.0;let n=t[2].hypot(t[3]);if n>0.{Point::new(-t[2]/n,-t[3]/n)}else{Point::new(0.,-1.)}};
+        Point::new(top.x+n.x*24./view.scale,top.y+n.y*24./view.scale)
+    }
+    pub fn contains(self,p:Point)->bool{
+        let Some(inv)=self.transform.inverse()else{return false;};
+        let p=inv.apply(p);let[x,y,r,b]=self.bounds;
+        p.x>=x&&p.x<=r&&p.y>=y&&p.y<=b
+    }
+    pub fn draw(self,view:Viewport,out:&mut Vec<Primitive>){
+        let[x,y,r,b]=self.bounds;let p=|x,y|self.transform.apply(Point::new(x,y));let blue=Color(70,140,230);
+        out.push(stroke(blue,1./view.scale,vec![PathCommand::Move(p(x,y)),PathCommand::Line(p(r,y)),PathCommand::Line(p(r,b)),PathCommand::Line(p(x,b)),PathCommand::Close]));
+        let rotate=self.rotation_handle(view);
+        out.push(stroke(blue,1./view.scale,vec![PathCommand::Move(self.top()),PathCommand::Line(rotate)]));
+        out.push(dot(rotate,view,Color(223,153,68)));
+    }
+}
+pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
+    let mut local=o.clone();local.transform=Transform::default();
+    Ok(ctx.object_bounds(&local)?.map(|bounds|SelectionFrame{bounds,transform:o.transform}))
+}
+pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
+    let ids=ctx.selection_roots(ctx.selection);
+    let Some(first)=ids.iter().find_map(|id|editable(ctx,*id))else{return Ok(None);};
+    if ids.len()==1{return object_frame(ctx,first);}
+    let t=first.transform.0;
+    let frame=Transform::axis_frame(Point::new(0.,0.),Point::new(t[0],t[1])).unwrap_or_default();
+    let inv=frame.inverse().ok_or("invalid selection frame")?;
+    let mut bounds:Option<[f64;4]>=None;
+    for id in ids{
+        if let Some(o)=editable(ctx,id){
+            let mut o=o.clone();o.transform=o.transform.then(inv);
+            if let Some(b)=ctx.object_bounds(&o)?{bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});}
+        }
+    }
+    Ok(bounds.map(|bounds|SelectionFrame{bounds,transform:frame}))
+}
+/// Common group rotation/translation uses one transform about a common pivot.
+pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{
+    if ctx.selection.len()<2{return Ok(None);}
+    let Some(frame)=group_frame(ctx)?else{return Ok(None);};
+    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale;
+    if !rotating&&!frame.contains(a){return Ok(None);}
+    let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
+        let pivot=frame.pivot();Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.))
+    }else{Transform::translation(delta(a,b))};
+    Ok(Some((frame,change)))
+}
+pub fn apply_group_adjustment(ctx:&mut ToolContext<'_>,change:Transform)->Result<()>{
+    for id in ctx.read().selection_roots(ctx.selection){
+        let o=ctx.document.objects().iter().find(|o|o.id==id).ok_or("missing selected object")?;
+        ctx.document.set_transform(id,o.transform.then(change))?;
+    }
+    Ok(())
+}
+pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,change:Transform)->Result<GesturePreview>{
+    let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+    for id in ctx.selection_roots(ctx.selection){
+        if let Some(o)=editable(ctx,id){p.object_transforms.insert(id,o.transform.then(change));}
+    }
+    frame.transform=frame.transform.then(change);frame.draw(ctx.view,&mut p.paths);Ok(p)
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<ShapeHandle>>{
     match provider(ctx,o).and_then(|p|p.editing()){
@@ -270,8 +341,8 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
     for &id in ctx.selection{
         let Some(o)=editable(ctx,id)else{continue;};
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
-        let Some(bounds)=ctx.bounds(id)?else{continue;};
-        let (pivot,rotation)=rotation_handle(bounds,ctx.view);
+        let Some(frame)=object_frame(ctx,o)?else{continue;};
+        let pivot=frame.pivot();let rotation=frame.rotation_handle(ctx.view);
         let tolerance=6./ctx.view.scale;
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let moving=dist(a,b)*ctx.view.scale>3.;
@@ -292,8 +363,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
             }
             return Ok(Some(edit));
         }
-        let [x,y,r,bottom]=bounds;
-        if a.x>=x&&a.x<=r&&a.y>=y&&a.y<=bottom{
+        if frame.contains(a){
             if moving{edit.transform=o.transform.then(Transform::translation(delta(a,b)));}
             return Ok(Some(edit));
         }
@@ -305,17 +375,29 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
     ctx.document.set_transform(edit.id,edit.transform)?;
     ctx.selection.clear();ctx.selection.insert(edit.id);Ok(())
 }
-fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,bounds:[f64;4],out:&mut Vec<Primitive>)->Result<()>{
-    let blue=Color(70,140,230);let [x,y,r,b]=bounds;
-    let (pivot,rotate)=rotation_handle(bounds,ctx.view);
-    out.push(stroke(blue,1./ctx.view.scale,vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(r,y)),PathCommand::Line(Point::new(r,b)),PathCommand::Line(Point::new(x,b)),PathCommand::Close]));
-    out.push(stroke(blue,1./ctx.view.scale,vec![PathCommand::Move(Point::new(pivot.x,y)),PathCommand::Line(rotate)]));
-    out.push(dot(rotate,ctx.view,Color(223,153,68)));
+fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
+    let blue=Color(70,140,230);frame.draw(ctx.view,out);
+    if let Some(edit)=provider(ctx,o).and_then(|p|p.editing()){
+        for (a,b) in edit.guide_lines(o.schema,&o.payload)?{
+            let a=o.transform.apply(a);let b=o.transform.apply(b);let len=dist(a,b);
+            let dash=5./ctx.view.scale;
+            let count=(len/dash).ceil().min(2048.) as usize;
+            if len>0.&&count>0{
+                let mut commands=vec![];
+                for i in (0..count).step_by(2){
+                    let at=|t:f64|Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t);
+                    commands.push(PathCommand::Move(at(i as f64/count as f64)));
+                    commands.push(PathCommand::Line(at((i+1).min(count) as f64/count as f64)));
+                }
+                out.push(stroke(blue,1./ctx.view.scale,commands));
+            }
+        }
+    }
     for h in handle_positions(ctx,o)?{out.push(dot(o.transform.apply(h.position),ctx.view,blue));}
     Ok(())
 }
 pub fn adjustment_overlay(ctx:&ToolRead<'_>,id:u64,out:&mut Vec<Primitive>)->Result<()>{
-    if let (Some(o),Some(bounds))=(editable(ctx,id),ctx.bounds(id)?){draw_adjustment(ctx,o,bounds,out)?;}
+    if let Some(o)=editable(ctx,id){if let Some(frame)=object_frame(ctx,o)?{draw_adjustment(ctx,o,frame,out)?;}}
     Ok(())
 }
 pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePreview>{
@@ -330,6 +412,6 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         p.groups.push((o.transform,paths));
     }else{p.object_transforms.insert(o.id,o.transform);}
     // Bounds of edited payload must be computed from the same proposed object.
-    if let Some(bounds)=ctx.object_bounds(&o)?{draw_adjustment(ctx,&o,bounds,&mut p.paths)?;}
+    if let Some(frame)=object_frame(ctx,&o)?{draw_adjustment(ctx,&o,frame,&mut p.paths)?;}
     Ok(p)
 }

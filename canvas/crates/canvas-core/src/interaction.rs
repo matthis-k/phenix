@@ -210,7 +210,8 @@ impl ToolRead<'_> {
     }
     /// Find editable objects intersecting a closed region. Geometry and
     /// ownership are handled here, not in individual selection tools.
-    pub fn region_hits(&self,polygon:&[Point])->Result<BTreeSet<u64>>{
+    pub fn region_hits(&self,polygon:&[Point])->Result<BTreeSet<u64>>{self.region_hits_mode(polygon,false)}
+    pub fn region_hits_mode(&self,polygon:&[Point],contained:bool)->Result<BTreeSet<u64>>{
         if polygon.len()<3||polygon.len()>20000||polygon.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return Err("invalid selection region".into());}
         let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
@@ -219,7 +220,19 @@ impl ToolRead<'_> {
             let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
             if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
             let Some(paths)=self.paths(object)?else{continue;};
-            if paths.iter().any(|p|region_intersects(p,object.transform,&edge)){ids.insert(object.id);}
+            let hit=if contained{
+                // Conservative enclosure: include the complete rendered extent,
+                // including stroke width. Concave lassos must not cut through it.
+                let Some([x,y,r,b])=self.object_bounds(object)?else{continue;};
+                let corners=[Point::new(x,y),Point::new(r,y),Point::new(r,b),Point::new(x,b)];
+                corners.iter().all(|p|point_in_polygon(*p,&edge)||edge.windows(2).any(|w|distance(*p,w[0],w[1])<1e-8))
+                    &&!edge.iter().any(|p|p.x>x&&p.x<r&&p.y>y&&p.y<b)
+                    &&!edge.windows(2).any(|w|corners.iter().zip(corners.iter().cycle().skip(1)).any(|(a,b)|{
+                        let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
+                        cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
+                    }))
+            }else{paths.iter().any(|p|region_intersects(p,object.transform,&edge))};
+            if hit{ids.insert(object.id);}
         }
         // A selected container already owns its descendants.
         Ok(self.selection_roots(&ids))

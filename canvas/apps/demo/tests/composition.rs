@@ -283,7 +283,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(curve(&before),curve(&after));
     assert!(e.apply_gesture(tool,0,&dense).unwrap());
     assert_eq!(e.document().objects()[0].payload["points"],json!([
-        {"x":0.,"y":0.},{"x":20.,"y":0.},{"x":100.,"y":30.},{"x":100.,"y":50.}
+        {"x":0.,"y":0.},{"x":20.,"y":0.},{"x":100.,"y":70.},{"x":100.,"y":50.}
     ]));
     assert!(e.undo());assert!(e.document().objects().is_empty());
     assert!(!e.undo());
@@ -1007,4 +1007,34 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
         e.apply_gesture(tool,0,&samples).unwrap();
         assert_eq!(p.paths,e.render().unwrap().groups.last().unwrap().1);
     }
+}
+
+#[test] fn diameter_construction_and_vertical_oval(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    for tool in ["phenix.geometry.ellipse-diameter","phenix.geometry.oval-diameter"]{
+        e.apply_gesture(tool,0,&gesture((100.,200.),(200.,200.))).unwrap();
+        assert!(e.apply_gesture(tool,0,&gesture((150.,280.),(150.,280.))).unwrap());
+        let o=e.document().objects().last().unwrap();
+        assert_eq!(o.transform.apply(Point::new(0.,0.)),Point::new(150.,200.));
+        assert!(e.render().is_ok());
+    }
+}
+#[test] fn enclosed_selection_and_group_rotation(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let select="phenix.selection.select";
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((30.,30.),(70.,30.))).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((60.,60.),(120.,60.))).unwrap();
+    e.apply(select,0,json!({"settings":{"contained":true}})).unwrap();
+    e.apply_gesture(select,0,&gesture((0.,0.),(90.,90.))).unwrap();
+    assert_eq!(e.selection().len(),1);
+    e.apply_gesture(select,0,&gesture((0.,0.),(150.,100.))).unwrap();
+    assert_eq!(e.selection().len(),2);
+    let before=e.document().clone();
+    let rotate="phenix.selection.rotate";
+    let g=gesture((75.,0.),(120.,45.));
+    let preview=e.preview(rotate,&g).unwrap();assert_eq!(preview.object_transforms.len(),2);
+    assert!(e.apply_gesture(rotate,0,&g).unwrap());
+    assert_eq!(e.selection().len(),2);
+    assert!(e.document().objects().iter().all(|o|o.transform!=canvas_core::Transform::default()));
+    assert!(e.undo());assert_eq!(*e.document(),before);
 }
