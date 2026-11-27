@@ -1,6 +1,6 @@
 //! Asset-backed media placement. Platform codecs provide raster previews;
 //! original bytes remain embedded in the document independently of those previews.
-use canvas_core::{ObjectContribution,ObjectType,Primitive,Result,Tool,ToolContext,ToolContribution,Workspace,Point,ShapeEditing,ShapeHandle};
+use canvas_core::{ObjectContribution,ObjectType,Primitive,Result,Tool,ToolContext,ToolContribution,Workspace,Point,PayloadEditing,CanvasControl};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 pub const TYPE:&str="phenix.media.raster";
@@ -17,7 +17,7 @@ pub struct RasterType;
 impl ObjectType for RasterType {
     fn id(&self)-> &'static str {TYPE}
     fn validate(&self,schema:u32,p:&Value)->Result<()>{decode(schema,p).map(|_|())}
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn remap_assets(&self,schema:u32,p:&Value,ids:&std::collections::BTreeMap<u64,u64>)->Result<Value>{
         let mut r=decode(schema,p)?;
         r.asset=*ids.get(&r.asset).ok_or("missing preview asset")?;
@@ -30,10 +30,10 @@ impl ObjectType for RasterType {
         out.push(Primitive::Image{asset:r.asset,rect:r.rect});Ok(())
     }
 }
-impl ShapeEditing for RasterType{
-    fn handles(&self,schema:u32,p:&Value)->Result<Vec<ShapeHandle>>{
+impl PayloadEditing for RasterType{
+    fn handles(&self,schema:u32,p:&Value)->Result<Vec<CanvasControl>>{
         let [x,y,w,h]=decode(schema,p)?.rect;
-        Ok(vec![ShapeHandle::new("nw",Point::new(x,y)),ShapeHandle::new("ne",Point::new(x+w,y)),ShapeHandle::new("sw",Point::new(x,y+h)),ShapeHandle::new("se",Point::new(x+w,y+h))])
+        Ok(vec![CanvasControl::handle("nw",Point::new(x,y)),CanvasControl::handle("ne",Point::new(x+w,y)),CanvasControl::handle("sw",Point::new(x,y+h)),CanvasControl::handle("se",Point::new(x+w,y+h))])
     }
     fn edit(&self,schema:u32,p:&Value,key:&str,position:Point)->Result<Value>{
         let mut r=decode(schema,p)?;let [x,y,w,h]=r.rect;
