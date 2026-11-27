@@ -42,7 +42,7 @@ pub(crate) fn validate_attachments(c:&Contributions,d:&Document)->Result<()>{
 }
 fn contains([x,y,w,h]:[f64;4],p:Point)->bool{p.x>=x&&p.x<x+w&&p.y>=y&&p.y<y+h}
 fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attachment>>{
-    for p in d.objects().iter().rev().filter(|o|o.layer==layer&&o.attachment.is_none()){
+    for p in d.objects().iter().rev().filter(|o|o.layer==layer&&o.attachment.is_none()&&c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some())){
         if let Some(inv)=p.transform.inverse(){
             let local=inv.apply(at);
             if let Some(s)=slots(c,p)?.into_iter().find(|s|contains(s.rect,local)){return Ok(Some(Attachment{parent:p.id,slot:s.key}));}
@@ -94,7 +94,7 @@ fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
-            for o in next.objects.iter_mut().filter(|o|!old.objects().iter().any(|p|p.id==o.id)&&o.layer==layer){
+            for o in next.objects.iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
                 if c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
                 o.attachment=Some(a.clone());
             }

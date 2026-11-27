@@ -308,7 +308,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let end=gesture((130.,140.),(130.,140.));
     assert!(!e.preview(tool,&end).unwrap().paths.is_empty());
     assert!(e.apply_gesture(tool,0,&end).unwrap());
-    assert_eq!(e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.}));
+    assert_eq!(*e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.}));
     assert!(e.undo());assert!(!e.undo());
 }
 #[test] fn rotated_ellipse_and_stadium_are_guide_shapes(){
@@ -646,4 +646,15 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(align["vertical"],"end");
     assert!(e.undo());
     assert_eq!(e.document().objects()[0].payload["alignment"]["1:3"]["horizontal"],"stretch");
+}
+
+#[test] fn document_snapshots_share_immutable_stroke_payloads(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let pen="phenix.ink.pen";
+    e.apply_gesture(pen,0,&gesture((10.,10.),(40.,40.))).unwrap();
+    let snapshot=e.document().clone();
+    e.apply_gesture(pen,0,&gesture((50.,50.),(80.,80.))).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&snapshot.objects()[0].payload,&e.document().objects()[0].payload));
+    assert!(e.undo());
+    assert_eq!(snapshot.objects()[0],e.document().objects()[0]);
 }

@@ -1,13 +1,15 @@
 //! Android composition root and C ABI. The platform frontend consumes only
 //! gesture descriptors and render primitives; object behavior stays in plugins.
-use canvas_core::{Document, Editor, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
+use canvas_core::{Document, Editor, Object, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
 use serde_json::{json, Value};
+use std::collections::{BTreeMap,BTreeSet};
 use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
 
 struct Session {
     editor: Editor,
     file: PathBuf,
     dirty: bool,
+    published:BTreeMap<u64,Object>,
 }
 
 impl Session {
@@ -17,6 +19,7 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
+            published:BTreeMap::new(),
             file,
         })
     }
@@ -24,12 +27,28 @@ impl Session {
         self.dirty |= self.editor.apply_gesture(id, self.editor.active_layer(), samples)?;
         Ok(())
     }
+    fn scene_update(&mut self,id:&str)->Result<Value>{
+        let visible:Vec<_>=self.editor.visible_objects().collect();
+        let order:Vec<_>=visible.iter().map(|o|o.id).collect();
+        let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
+        let mut scene=self.editor.render_subset(&changed)?;
+        scene.groups.push((Transform::default(),self.editor.overlay(id)?,None));
+        let mut value=scene_json(scene);
+        value["order"]=json!(order);
+        value["view"]=serde_json::to_value(self.editor.view())?;
+        value["interaction"]=serde_json::to_value(self.editor.interaction_status(id)?)?;
+        self.published=visible.into_iter().map(|o|(o.id,o.clone())).collect();
+        Ok(value)
+    }
     fn save(&mut self) -> Result<()> {
         if self.dirty { canvas_core::save(&self.file, self.editor.document())?; self.dirty=false; }
         Ok(())
     }
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+// Serialize disk writers and notebook changes, but never hold the editor
+// lock during routine SQLite serialization or writes.
+static SAVE_LOCK:Mutex<()>=Mutex::new(());
 fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
     f(guard.as_mut().ok_or("no open document")?)
@@ -83,6 +102,7 @@ fn scene_json(scene: Scene) -> Value {
 pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
     guard(false, || {
         let path=PathBuf::from(unsafe { string(path) }?);
+        let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
         let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
         if let Some(old)=session.as_mut() { old.save()?; }
         let opened=Session::open(path)?;
@@ -117,6 +137,12 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
             Ok(value)
         })
     })
+}
+/// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_update(id:*const c_char)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id))})
 }
 /// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
@@ -172,7 +198,23 @@ pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| { let chan
 #[no_mangle]
 pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| { let changed=s.editor.redo(); s.dirty|=changed; Ok(changed) })) }
 #[no_mangle]
-pub extern "C" fn canvas_save() -> bool { guard(false, || session(|s| { s.save()?; Ok(true) })) }
+pub extern "C" fn canvas_save() -> bool {
+    guard(false,||{
+        let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
+        let snapshot=session(|s|{
+            if !s.dirty{return Ok(None);}
+            s.dirty=false;
+            Ok(Some((s.file.clone(),s.editor.document().clone())))
+        })?;
+        if let Some((path,document))=snapshot{
+            if let Err(e)=canvas_core::save(&path,&document){
+                session(|s|{s.dirty=true;Ok(())})?;
+                return Err(e);
+            }
+        }
+        Ok(true)
+    })
+}
 /// # Safety
 /// ptr must have been returned by one of the string functions above and not freed yet.
 #[no_mangle]
@@ -184,6 +226,25 @@ pub unsafe extern "C" fn canvas_free_string(ptr: *mut c_char) {
 mod tests {
     use super::*;
     use canvas_core::Point;
+    #[test]
+    fn scene_updates_only_render_changed_objects() -> Result<()>{
+        let mut s=Session::open(std::env::temp_dir().join(format!("canvas-delta-test-{}.canvas",std::process::id())))?;
+        let samples=[PointerSample{position:Point::new(10.,20.),pressure:0.4},PointerSample{position:Point::new(30.,40.),pressure:0.8}];
+        for i in 1..=256{
+            s.commit(canvas_ink::TOOL,&samples)?;
+            let update=s.scene_update(canvas_ink::TOOL)?;
+            assert_eq!(update["order"].as_array().unwrap().len(),i);
+            assert_eq!(update["groups"].as_array().unwrap().len(),2);
+        }
+        assert_eq!(s.scene_update(canvas_ink::TOOL)?["groups"].as_array().unwrap().len(),1);
+        assert!(s.editor.undo());
+        let update=s.scene_update(canvas_ink::TOOL)?;
+        assert_eq!(update["order"].as_array().unwrap().len(),255);
+        assert_eq!(update["groups"].as_array().unwrap().len(),1);
+        assert!(s.editor.redo());
+        assert_eq!(s.scene_update(canvas_ink::TOOL)?["groups"].as_array().unwrap().len(),2);
+        Ok(())
+    }
     #[test]
     fn composed_gestures_use_same_scene() -> Result<()> {
         let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;

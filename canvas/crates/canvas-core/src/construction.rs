@@ -288,7 +288,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
                 let p=provider(ctx,o).ok_or("missing provider")?;
                 let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,h.key,local)?;
                 p.validate(o.schema,&payload)?;
-                if payload!=o.payload{edit.payload=Some(payload);}
+                if payload!=*o.payload{edit.payload=Some(payload);}
             }
             return Ok(Some(edit));
         }
@@ -323,7 +323,7 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
     let mut o=editable(ctx,edit.id).ok_or("object not editable")?.clone();
     o.transform=edit.transform;
     if let Some(payload)=&edit.payload{
-        o.payload=payload.clone();
+        o.payload=std::sync::Arc::new(payload.clone());
         let provider=provider(ctx,&o).ok_or("missing provider")?;
         let mut paths=vec![];render_object(provider,&o,&mut paths)?;
         p.hidden_objects.insert(o.id);

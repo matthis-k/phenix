@@ -50,6 +50,7 @@ public final class MainActivity extends Activity {
     private static native boolean nativeOpen(String path);
     private static native String nativeTools();
     private static native String nativeScene(String tool);
+    private static native String nativeSceneUpdate(String tool);
     private static native String nativeHover(String tool,double x,double y);
     private static native boolean nativeControlHit(String tool,double x,double y);
     private static native String nativePreview(String tool, String samples);
@@ -180,7 +181,27 @@ public final class MainActivity extends Activity {
         drawing.reload();
     }
     @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) immersive(); else inputBindings.resetSignals(); }
-    @Override protected void onPause() { if (ready && !nativeSave()) message("Notebook save failed"); super.onPause(); }
+    private final android.os.Handler saveHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final java.util.concurrent.ExecutorService saveWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.atomic.AtomicBoolean saveRunning=new java.util.concurrent.atomic.AtomicBoolean();
+    private final Runnable saveTask=()->{
+        if(!saveRunning.compareAndSet(false,true)){saveHandler.postDelayed(this.saveTaskRetry,100);return;}
+        saveWorker.execute(()->{
+            try{if(!nativeSave())saveHandler.post(()->message("Notebook save failed; retry on pause"));}
+            finally{saveRunning.set(false);}
+        });
+    };
+    private final Runnable saveTaskRetry=()->saveTask.run();
+    private void scheduleSave(){saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);saveHandler.postDelayed(saveTask,150);}
+    @Override protected void onPause() {
+        saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);
+        if (ready && !nativeSave()) message("Notebook save failed");
+        super.onPause();
+    }
+    @Override protected void onDestroy(){
+        saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);saveWorker.shutdown();
+        super.onDestroy();
+    }
     /** Only this closed vector drawing vocabulary is understood by the host.
      * The icon's meaning and artwork belong to the contribution. */
     private static Path iconPath(String data){
@@ -1155,10 +1176,10 @@ public final class MainActivity extends Activity {
     }
     private void changed() {
         drawing.reload();
-        if (!nativeSave()) message("Notebook save failed; retry on pause");
+        scheduleSave();
     }
     private static final class DrawPath {
-        Path path; Paint fill, stroke; Matrix transform; Long object, image; RectF rect;
+        Path path; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -1175,7 +1196,7 @@ public final class MainActivity extends Activity {
                 JSONObject data = paths.getJSONObject(p);
                 DrawPath d = new DrawPath(); d.transform = matrix;
                 if(!group.isNull("object"))d.object=group.getLong("object");
-                if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));result.add(d);continue;}
+                if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 d.path = new Path();
                 JSONArray commands = data.getJSONArray("commands");
                 for (int j = 0; j < commands.length(); j++) {
@@ -1191,6 +1212,8 @@ public final class MainActivity extends Activity {
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
                 if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
+                d.bounds=new RectF();d.path.computeBounds(d.bounds,true);
+                float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
         }
@@ -1198,6 +1221,71 @@ public final class MainActivity extends Activity {
     }
     private final class CanvasView extends View {
         private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>(), hover = new ArrayList<>();
+        private final java.util.Map<Long,List<DrawPath>> retained=new java.util.HashMap<>();
+        private List<Long> paintOrder=new ArrayList<>();
+        private List<DrawPath> overlay=new ArrayList<>();
+        private Bitmap retainedBitmap;
+        private Matrix rasterView;
+        private int rasterCount=0;
+        private void invalidateRaster(){rasterView=null;rasterCount=0;}
+        private void dropRaster(){
+            // Do not recycle an image still referenced by a hardware display list.
+            retainedBitmap=null;invalidateRaster();
+        }
+        private void updateScene(String text) throws JSONException{
+            JSONObject data=new JSONObject(text);
+            JSONArray order=data.getJSONArray("order");
+            List<Long> nextOrder=new ArrayList<>();
+            for(int i=0;i<order.length();i++)nextOrder.add(order.getLong(i));
+            List<DrawPath> updates=decodeScene(text);
+            java.util.Map<Long,List<DrawPath>> changed=new java.util.HashMap<>();
+            List<DrawPath> nextOverlay=new ArrayList<>();
+            for(DrawPath d:updates){
+                if(d.object==null)nextOverlay.add(d);
+                else changed.computeIfAbsent(d.object,k->new ArrayList<>()).add(d);
+            }
+            // A changed object can legitimately render zero primitives.
+            JSONArray groups=data.getJSONArray("groups");
+            for(int i=0;i<groups.length();i++){
+                JSONObject g=groups.getJSONObject(i);
+                if(!g.isNull("object"))changed.computeIfAbsent(g.getLong("object"),k->new ArrayList<>());
+            }
+            boolean append=nextOrder.size()>=paintOrder.size()&&nextOrder.subList(0,paintOrder.size()).equals(paintOrder);
+            if(append)for(Long id:changed.keySet())if(retained.containsKey(id)){append=false;break;}
+            Matrix nextView=decodeView(text);
+            if(!append||!view.equals(nextView))invalidateRaster();
+            retained.keySet().retainAll(new HashSet<>(nextOrder));
+            retained.putAll(changed);
+            paintOrder=nextOrder;overlay=nextOverlay;view=nextView;
+            // Flatten only references. Paths and Paints are retained unchanged.
+            committed=new ArrayList<>();
+            for(Long id:paintOrder){List<DrawPath> group=retained.get(id);if(group!=null)committed.addAll(group);}
+            committed.addAll(overlay);
+        }
+        private boolean drawRetained(Canvas screen){
+            int w=getWidth(),h=getHeight();
+            if(w<=0||h<=0||(long)w*h>16000000L)return false;
+            if(retainedBitmap==null||retainedBitmap.getWidth()!=w||retainedBitmap.getHeight()!=h){
+                dropRaster();
+                try{retainedBitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);}
+                catch(OutOfMemoryError|IllegalArgumentException e){return false;}
+            }
+            if(rasterView==null||!rasterView.equals(view)){
+                retainedBitmap.eraseColor(Color.TRANSPARENT);rasterView=new Matrix(view);rasterCount=0;
+            }
+            if(rasterCount<paintOrder.size()){
+                Canvas cache=new Canvas(retainedBitmap);cache.scale(density,density);cache.concat(view);
+                for(int i=rasterCount;i<paintOrder.size();i++){
+                    List<DrawPath> paths=retained.get(paintOrder.get(i));
+                    if(paths!=null)drawPaths(cache,paths,false);
+                }
+                rasterCount=paintOrder.size();
+            }
+            screen.drawBitmap(retainedBitmap,0f,0f,null);
+            return true;
+        }
+        @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){super.onSizeChanged(w,h,oldw,oldh);dropRaster();}
+        @Override protected void onDetachedFromWindow(){dropRaster();super.onDetachedFromWindow();}
         private boolean hoverScheduled=false;
         private float hoverX,hoverY;
         private final Runnable hoverFrame=()->{
@@ -1254,7 +1342,7 @@ public final class MainActivity extends Activity {
             float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
-        void reload() { clearHover();try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
+        void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); updateScene(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
         void cancelGesture() { clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
@@ -1262,6 +1350,7 @@ public final class MainActivity extends Activity {
                 if(applyPreview && (d.object==null?replaceOverlay:hiddenObjects.contains(d.object)))continue;
                 Matrix matrix=applyPreview&&d.object!=null?objectTransforms.get(d.object):null;
                 canvas.save(); canvas.concat(matrix==null?d.transform:matrix);
+                if(d.bounds!=null&&canvas.quickReject(d.bounds,Canvas.EdgeType.AA)){canvas.restore();continue;}
                 if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
@@ -1287,7 +1376,15 @@ public final class MainActivity extends Activity {
             }
         }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed,true); drawPaths(canvas, preview); if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
+            super.onDraw(canvas);
+            // Static content is composited once at the current viewport. A
+            // live ink stroke only draws the cached background and its preview.
+            boolean stable=hiddenObjects.isEmpty()&&objectTransforms.isEmpty()&&(previewView==null||previewView.equals(view));
+            boolean cached=stable&&drawRetained(canvas);
+            canvas.save();canvas.scale(density,density);canvas.concat(previewView==null?view:previewView);
+            if(cached){if(!replaceOverlay)drawPaths(canvas,overlay);}
+            else drawPaths(canvas,committed,true);
+            drawPaths(canvas,preview);if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
         }
         private void sample(float x, float y, float pressure) {
             if (samples.length() >= 20000) return;

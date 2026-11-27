@@ -4,6 +4,7 @@
 extern bool canvas_open(const char *path);
 extern char *canvas_tools(void);
 extern char *canvas_scene(const char *id);
+extern char *canvas_scene_update(const char *id);
 extern char *canvas_hover(const char *id,double x,double y);
 extern bool canvas_control_hit(const char *id,double x,double y);
 extern char *canvas_preview(const char *id, const char *samples);
@@ -35,6 +36,10 @@ JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeScene(JNIEnv
     jstring result=to_java(env,canvas_scene(i));
     (*env)->ReleaseStringUTFChars(env,id,i);
     return result;
+}
+JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeSceneUpdate(JNIEnv *env,jclass cls,jstring id){
+    (void)cls;const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return NULL;
+    jstring result=to_java(env,canvas_scene_update(i));(*env)->ReleaseStringUTFChars(env,id,i);return result;
 }
 JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeHover(JNIEnv *env,jclass cls,jstring id,jdouble x,jdouble y){
     (void)cls;const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return NULL;

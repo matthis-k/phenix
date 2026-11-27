@@ -24,7 +24,7 @@ pub struct Object {
     pub type_id: String,
     pub schema: u32,
     pub transform: Transform,
-    pub payload: Value,
+    pub payload: std::sync::Arc<Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
@@ -92,7 +92,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, outline:None, resources,attachment:None,layout_base:None });
+        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, resources,attachment:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -114,7 +114,7 @@ impl Document {
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
         let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
-        object.payload=payload;Ok(())
+        object.payload=std::sync::Arc::new(payload);Ok(())
     }
     pub fn set_outline(&mut self,id:u64,outline:OutlineStyle)->Result<()>{
         outline.validate()?;
@@ -142,7 +142,7 @@ impl Document {
             if o.layout_base.is_some_and(|t|o.attachment.is_none()||!t.0.iter().all(|v|v.is_finite())){return Err("invalid intrinsic layout transform".into());}
             if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
-        for o in &self.objects{
+        for o in self.objects.iter().filter(|o|o.attachment.is_some()){
             let mut seen=BTreeSet::from([o.id]);let mut current=o;
             while let Some(a)=&current.attachment{
                 if a.slot.is_empty()||!seen.insert(a.parent){return Err("invalid container ownership".into());}
@@ -273,10 +273,13 @@ impl Contributions {
     }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
-    fn validate_known(&self, doc: &Document) -> Result<()> {
+    fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
+    fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
         doc.validate()?;
-        for o in doc.objects() {
-            if let Some(provider) = self.objects.get(o.type_id.as_str()) { provider.0.validate(o.schema, &o.payload)?; }
+        let before:BTreeMap<_,_>=previous.into_iter().flat_map(|d|d.objects()).map(|o|(o.id,o)).collect();
+        for o in doc.objects(){
+            if before.get(&o.id).is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&std::sync::Arc::ptr_eq(&p.payload,&o.payload)){continue;}
+            if let Some(provider)=self.objects.get(o.type_id.as_str()){provider.0.validate(o.schema,&o.payload)?;}
         }
         validate_attachments(self,doc)?;
         Ok(())
@@ -344,7 +347,7 @@ impl Editor {
         let mut control_state=self.control_state.clone();
         edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state })?;
         reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
-        self.contributions.validate_known(&next)?;
+        self.contributions.validate_changes(&next,Some(&self.document))?;
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
         let changed = next != self.document;
@@ -401,7 +404,7 @@ impl Editor {
         let input = gesture.input(samples, &self.read(id))?;
         let mut result = gesture.preview(&self.read(id), &input)?;
         // Moving a container previews the same transform for its descendants.
-        for o in self.document.objects(){
+        if !result.object_transforms.is_empty(){for o in self.document.objects(){
             if let Some(a)=&o.attachment{
                 if let Some(t)=result.object_transforms.get(&a.parent).copied(){
                     if let Some(parent)=self.document.objects().iter().find(|p|p.id==a.parent){
@@ -409,6 +412,7 @@ impl Editor {
                     }
                 }
             }
+        }
         }
         result.view.validate()?;
         Ok(result)
@@ -454,11 +458,24 @@ impl Editor {
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
+    pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{render_filtered(&self.document,&self.contributions,Some(ids))}
+    pub fn visible_objects(&self)->impl Iterator<Item=&Object>{
+        self.document.layers().iter().filter(|l|l.visible).flat_map(|l|self.document.objects().iter().filter(move|o|o.layer==l.id))
+    }
 }
-fn render_document(document:&Document,contributions:&Contributions)->Result<Scene>{
+impl Object{
+    /// Immutable payload identity makes unchanged object comparisons cheap,
+    /// even when the payload contains thousands of pointer samples.
+    pub fn same_render(&self,other:&Self)->bool{
+        self.id==other.id&&self.type_id==other.type_id&&self.schema==other.schema&&self.transform==other.transform&&self.outline==other.outline&&self.resources==other.resources&&std::sync::Arc::ptr_eq(&self.payload,&other.payload)
+    }
+}
+fn render_document(document:&Document,contributions:&Contributions)->Result<Scene>{render_filtered(document,contributions,None)}
+fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&BTreeSet<u64>>)->Result<Scene>{
         let mut scene = Scene::default();
         for layer in document.layers().iter().filter(|l| l.visible) {
             for o in document.objects().iter().filter(|o| o.layer == layer.id) {
+                if ids.is_some_and(|ids|!ids.contains(&o.id)){continue;}
                 if let Some(provider) = contributions.objects.get(o.type_id.as_str()) {
                     let mut primitives = vec![];
                     render_object(provider.0.as_ref(),o,&mut primitives)?;
