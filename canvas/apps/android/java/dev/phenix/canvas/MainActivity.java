@@ -320,6 +320,7 @@ public final class MainActivity extends Activity {
             }catch(Exception e){android.util.Log.w("PhenixCanvas","Unable to restore "+id,e);}
         }
     }
+    private String temporaryTool;
     private List<JSONObject> visibleTools() {
         Set<String> ids=new LinkedHashSet<>();
         // Presets are an ordered union. Tools not selected in the current
@@ -331,7 +332,7 @@ public final class MainActivity extends Activity {
             if(items!=null) for(int k=0;k<items.length();k++) ids.add(items.optString(k));
         }
         ids.addAll(pinnedTools);
-        if(activeTool!=null)ids.add(activeTool);
+        if(temporaryTool!=null)ids.add(temporaryTool);
         List<JSONObject> result=new ArrayList<>();
         for(String id:ids) for(int i=0;i<tools.length();i++) {
             JSONObject t=tools.optJSONObject(i);
@@ -490,7 +491,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Apply",new DialogInterface.OnClickListener() {
                 @Override public void onClick(DialogInterface d,int which) {
-                    drawing.cancelGesture(); enabled.clear();
+                    drawing.cancelGesture(); temporaryTool=null;enabled.clear();
                     for(int i=0;i<count;i++) if(selected[i]) enabled.add(ids[i]);
                     ensureVisibleTool(); savePreferences(); rebuildDock(); drawing.reload();
                 }
@@ -1450,14 +1451,14 @@ public final class MainActivity extends Activity {
         void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool,needsFullScene); if (text == null) throw new JSONException("No scene"); updateScene(text);needsFullScene=false;
             String requested=new JSONObject(text).optString("requested_tool","");
             if(gestureTarget(requested)&&!requested.equals(activeTool)){
-                activeTool=requested;JSONObject t=registeredTool(requested),group=t.optJSONObject("group");
+                activeTool=requested;temporaryTool=requested;JSONObject t=registeredTool(requested),group=t.optJSONObject("group");
                 if(group!=null)lastVariant.put("group:"+group.optString("id"),requested);
                 savePreferences();rebuildDock();
             }
             JSONObject nextStatus=new JSONObject(text).optJSONObject("interaction");
             if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
             invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
-        void cancelGesture() { clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        void cancelGesture() { dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {

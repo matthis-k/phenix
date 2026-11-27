@@ -26,8 +26,9 @@ impl Session {
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
-        self.live=None;
-        self.dirty |= self.editor.apply_gesture(id, self.editor.active_layer(), samples)?;
+        let live=self.live.take();
+        let history=live.as_ref().filter(|l|l.tool==id&&samples.starts_with(&l.samples)).and_then(|l|l.history.as_ref());
+        self.dirty |= self.editor.apply_gesture_incremental(id,self.editor.active_layer(),samples,history)?;
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
@@ -208,9 +209,9 @@ pub unsafe extern "C" fn canvas_commit(id: *const c_char, samples: *const c_char
     })
 }
 #[no_mangle]
-pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| { let changed=s.editor.undo(); s.dirty|=changed; Ok(changed) })) }
+pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| { s.live=None;let changed=s.editor.undo(); s.dirty|=changed; Ok(changed) })) }
 #[no_mangle]
-pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| { let changed=s.editor.redo(); s.dirty|=changed; Ok(changed) })) }
+pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| { s.live=None;let changed=s.editor.redo(); s.dirty|=changed; Ok(changed) })) }
 #[no_mangle]
 pub extern "C" fn canvas_save() -> bool {
     guard(false,||{
@@ -281,14 +282,14 @@ pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bo
     guard(false,||{
         let id=unsafe{string(id)}?;
         let input=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|{s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
+        session(|s|{s.live=None;s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
     })
 }
 #[no_mangle]
 pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
     guard(false,||{
         let view=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|{s.editor.set_view(view)?; Ok(true)})
+        session(|s|{s.live=None;s.editor.set_view(view)?; Ok(true)})
     })
 }
 #[no_mangle]

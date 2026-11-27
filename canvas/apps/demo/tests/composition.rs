@@ -700,7 +700,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let history=canvas_core::PreviewHistory{sample_count:10,hidden_objects:first.hidden_objects};
     let incremental=e.preview_incremental(eraser,&samples,Some(&history)).unwrap();
     assert_eq!(incremental.hidden_objects,e.preview(eraser,&samples).unwrap().hidden_objects);
-    e.apply_gesture(eraser,0,&samples).unwrap();assert!(e.document().objects().is_empty());
+    let history=canvas_core::PreviewHistory{sample_count:samples.len(),hidden_objects:incremental.hidden_objects};
+    e.apply_gesture_incremental(eraser,0,&samples,Some(&history)).unwrap();assert!(e.document().objects().is_empty());
     assert!(e.undo());assert_eq!(e.document().objects().len(),20);
 }
 #[test] fn layer_rows_expose_actions_and_reorder(){

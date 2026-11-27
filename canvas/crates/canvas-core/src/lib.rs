@@ -409,7 +409,10 @@ impl Editor {
         self.reconcile_layer();
         Ok(changed)
     }
-    pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
+    pub fn apply_gesture(&mut self,id:&str,layer:u64,samples:&[PointerSample])->Result<bool>{self.apply_gesture_incremental(id,layer,samples,None)}
+    /// Previous preview state is valid only for the exact prefix of the
+    /// current gesture and an unchanged document/viewport.
+    pub fn apply_gesture_incremental(&mut self,id:&str,layer:u64,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<bool>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
         if let Some(hit)=self.control_at(id,a)?{
             let command=hit.command(a,b,self.view);
@@ -418,7 +421,7 @@ impl Editor {
             }
             return Ok(false);
         }
-        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read(id))?;
+        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)?;
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}

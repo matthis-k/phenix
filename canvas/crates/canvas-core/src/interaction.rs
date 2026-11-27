@@ -111,6 +111,9 @@ pub trait GestureTool: Send + Sync {
         self.preview(ctx,&self.input(samples,ctx)?)
     }
     fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
+    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,_previous:Option<&PreviewHistory>)->Result<Value>{
+        self.input(samples,ctx)
+    }
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
 }
 /// Declarative command choices. The host renders the menu; the plugin owns

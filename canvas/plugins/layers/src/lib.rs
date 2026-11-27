@@ -1,4 +1,4 @@
-use canvas_core::{MenuChoice,Result,Tool,ToolContext,ToolContribution,ToolMenu,ToolRead,Workspace,RowPanel,ActionRow,RowAction,TextPrompt};
+use canvas_core::{Result,Tool,ToolContext,ToolContribution,ToolRead,Workspace,RowPanel,ActionRow,RowAction,TextPrompt};
 use serde_json::{Value,json};
 pub const TOOL:&str="phenix.layers.manage";
 pub struct Layers;
@@ -28,17 +28,6 @@ impl Tool for Layers {
                 ]});
         }
         Ok(Some(RowPanel{title:"Layers".into(),actions:vec![action("Add layer","M 4 12 L 20 12 M 12 4 L 12 20",json!({"op":"add"}),true,false)],rows}))
-    }
-    fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        let mut choices=vec![MenuChoice{label:"Add layer".into(),input:json!({"op":"add"})}];
-        for l in ctx.document.layers().iter().rev(){
-            if l.visible&&!l.locked {
-                choices.push(MenuChoice{label:format!("{} {}",if l.id==ctx.active_layer {"✓"}else{"Draw on"},l.name),input:json!({"op":"active","id":l.id})});
-            }
-            choices.push(MenuChoice{label:format!("{} {}",if l.visible{"Hide"}else{"Show"},l.name),input:json!({"op":"visible","id":l.id,"value":!l.visible})});
-            choices.push(MenuChoice{label:format!("{} {}",if l.locked{"Unlock"}else{"Lock"},l.name),input:json!({"op":"locked","id":l.id,"value":!l.locked})});
-        }
-        Ok(Some(ToolMenu{title:"Layers".into(),choices}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let op=input["op"].as_str().ok_or("missing layer operation")?;

@@ -216,9 +216,6 @@ mod tests {
 pub const GUIDE:&str="phenix.ink.guide-pen";
 pub const HIGHLIGHT:&str="phenix.ink.highlighter";
 pub const ERASE:&str="phenix.ink.eraser";
-fn erased(ctx:&canvas_core::ToolRead<'_>,points:&[Point])->Result<std::collections::BTreeSet<u64>> {
-    erased_excluding(ctx,points,&std::collections::BTreeSet::new())
-}
 fn erased_excluding(ctx:&canvas_core::ToolRead<'_>,points:&[Point],excluded:&std::collections::BTreeSet<u64>)->Result<std::collections::BTreeSet<u64>>{
     let hits=ctx.hits_along_excluding(points,10./ctx.view.scale,excluded)?;
     Ok(hits.into_iter().filter(|id|ctx.erasable(*id)).collect())
@@ -229,28 +226,37 @@ impl Tool for Eraser {
     fn label(&self)-> &'static str { "Erase" }
     fn icon(&self)->Option<&'static str>{Some("M 3 14 L 13 4 Q 15 2 17 4 L 22 9 Q 24 11 22 13 L 14 21 L 9 21 Z M 8 9 L 19 20 M 14 21 L 22 21")}
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
-        let points:Vec<Point>=serde_json::from_value(input)?;
-        let ids=erased(&ctx.read(),&points)?;
-        ctx.document.remove_many(&ids)?;
-        Ok(())
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
+        let ids:std::collections::BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
+        if ids.iter().any(|id|!ctx.read().erasable(*id)){return Err("object not erasable".into());}
+        ctx.document.remove_many(&ids)
     }
 }
+fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<(Option<Point>,std::collections::BTreeSet<u64>)>{
+    let previous=previous.filter(|p|p.sample_count>0&&p.sample_count<=samples.len());
+    let start=previous.map_or(0,|p|p.sample_count-1);
+    let points:Vec<_>=samples[start..].iter().map(|s|ctx.view.to_document(s.position)).collect();
+    let mut hidden=previous.map_or_else(std::collections::BTreeSet::new,|p|p.hidden_objects.clone());
+    if previous.is_none_or(|p|p.sample_count<samples.len()){
+        let hits=erased_excluding(ctx,&points,&hidden)?;
+        hidden.extend(hits);
+    }
+    Ok((points.last().copied(),hidden))
+}
 impl canvas_core::GestureTool for Eraser {
-    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
-        Ok(serde_json::to_value(samples.iter().map(|s|ctx.view.to_document(s.position)).collect::<Vec<_>>())?)
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+        self.commit_input(samples,ctx,None)
+    }
+    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>)->Result<Value>{
+        let (last,ids)=eraser_hits(ctx,samples,previous)?;
+        Ok(serde_json::json!({"ids":ids,"last":last}))
     }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
-        let previous=previous.filter(|p|p.sample_count>0&&p.sample_count<=samples.len());
-        let start=previous.map_or(0,|p|p.sample_count-1);
-        let points:Vec<_>=samples[start..].iter().map(|s|ctx.view.to_document(s.position)).collect();
-        let mut hidden=previous.map_or_else(std::collections::BTreeSet::new,|p|p.hidden_objects.clone());
-        hidden.extend(erased_excluding(ctx,&points,&hidden)?);
-        eraser_preview(ctx,points.last().copied(),hidden)
+        let (last,hidden)=eraser_hits(ctx,samples,previous)?;
+        eraser_preview(ctx,last,hidden)
     }
-    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
-        let points:Vec<Point>=serde_json::from_value(input.clone())?;
-        eraser_preview(ctx,points.last().copied(),erased(ctx,&points)?)
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview>{
+        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?)
     }
 }
 fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::BTreeSet<u64>)->Result<canvas_core::GesturePreview>{
