@@ -50,6 +50,7 @@ fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
 }
 struct Triangle;
 impl ObjectType for Triangle {
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{out.label("External metadata",s.transform.apply(Point::new(15.,10.)),Point::new(0.,-1.),10.);Ok(())}
     fn id(&self)-> &'static str { "external.test.triangle" }
     fn validate(&self,schema:u32,payload:&Value)->Result<()> { if schema==1 && payload.is_null() { Ok(()) } else { Err("bad triangle".into()) } }
     fn render(&self,schema:u32,payload:&Value,out:&mut Vec<Primitive>)->Result<()> {
@@ -62,8 +63,8 @@ impl canvas_core::Construction for Triangle {
     fn tool_id(&self)->&'static str{"external.test.stamp"}
     fn label(&self)->&'static str{"Triangle"}
     fn captures(&self,_settings:&Value)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<canvas_core::ShapeDraft>{
-        Ok(canvas_core::ShapeDraft{payload:Value::Null,transform:canvas_core::Transform::translation(p[0])})
+    fn build(&self,p:&[Point],_settings:&Value)->Result<canvas_core::ObjectDraft>{
+        Ok(canvas_core::ObjectDraft{payload:Value::Null,transform:canvas_core::Transform::translation(p[0])})
     }
 }
 struct External;
@@ -1170,4 +1171,18 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let samples=[sample(330.),sample(350.),sample(10.),sample(40.),sample(10.)];
     assert!(e.preview(t,&samples).unwrap().paths.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="40.00°")));
     assert!(e.apply_gesture(t,0,&samples).unwrap());
+}
+
+#[test] fn guide_tap_is_still_a_dot_when_host_sends_down_and_up(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.geometry.construct.circle",0,&gesture((100.,100.),(150.,100.))).unwrap();
+    let t=canvas_ink::TOOL;e.apply(t,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    let samples=gesture((150.,100.),(150.,100.));assert!(e.apply_gesture(t,0,&samples).unwrap());
+    assert_eq!(e.document().objects().len(),2);
+}
+#[test] fn metadata_labels_are_not_shape_specific_or_exported(){
+    let mut p=canvas_core::Presentation::default();
+    p.label("Column 3",Point::new(100.,100.),Point::new(0.,-1.),16.);
+    let mut out=vec![];p.emit(canvas_core::Viewport::default(),canvas_core::MeasurementFormat::default(),&mut out);
+    assert!(matches!(&out[0],Primitive::OverlayLabel{text,position,..} if text=="Column 3"&&*position==Point::new(100.,84.)));
 }

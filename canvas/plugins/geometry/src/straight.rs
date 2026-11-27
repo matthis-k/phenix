@@ -1,6 +1,6 @@
 //! Shared implementation for parameterized straight-edge shapes. Shape
 //! definitions are static geometry; runtime contributions use the open traits.
-use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ShapeDraft,ShapeEditing,ShapeHandle,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Projection,Result,Stroke,ToolContribution,Transform};
+use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Projection,Result,Stroke,ToolContribution,Transform};
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use std::marker::PhantomData;
@@ -72,7 +72,7 @@ impl<S:Shape> ObjectType for Provider<S>{
         else{out.measure(canvas_core::Quantity::Angle((b.y-a.y).atan2(b.x-a.x)),"",a,Point::new(0.,-1.),20.);}
         Ok(())
     }
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn render(&self,schema:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let points=S::vertices(decode::<S>(schema,p)?);
         let mut commands=vec![PathCommand::Move(points[0])];
@@ -99,9 +99,9 @@ impl<S:Shape> Construction for Provider<S>{
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}
-    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{if self.captures(s).len()==1{return Ok(ShapeDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?));}
+    fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{if self.captures(s).len()==1{return Ok(ObjectDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?));}
         let axis=Point::new(p[1].x-p[0].x,p[1].y-p[0].y);let frame=Transform::axis_frame(p[0],axis).ok_or("invalid edge")?;
-        let h=frame.rigid_local(p[2]).y;Ok(ShapeDraft{payload:serde_json::to_value(Ends{start:Point::new(0.,0.),end:Point::new(axis.x.hypot(axis.y),h)})?,transform:frame})
+        let h=frame.rigid_local(p[2]).y;Ok(ObjectDraft{payload:serde_json::to_value(Ends{start:Point::new(0.,0.),end:Point::new(axis.x.hypot(axis.y),h)})?,transform:frame})
     }
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
@@ -109,10 +109,10 @@ impl<S:Shape> Construction for Provider<S>{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
 }
-impl<S:Shape> ShapeEditing for Provider<S>{
-    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
+impl<S:Shape> PayloadEditing for Provider<S>{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let e=decode::<S>(s,v)?;
-        Ok(vec![ShapeHandle::new("start",e.start),ShapeHandle::new("end",e.end)])
+        Ok(vec![CanvasControl::handle("start",e.start),CanvasControl::handle("end",e.end)])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let e=decode::<S>(s,v)?;Ok(vec![(e.start,e.end)])

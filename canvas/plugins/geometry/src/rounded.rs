@@ -1,5 +1,5 @@
 //! Analytic rounded shapes and their independent construction tools.
-use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ShapeDraft,ShapeEditing,ShapeHandle,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Transform};
+use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Transform};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 
@@ -15,6 +15,11 @@ fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
     canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false),
 ]}
+fn axis_draft(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<ObjectDraft>{
+    let axis=Point::new(tip.x-center.x,tip.y-center.y);
+    let transform=Transform::axis_frame(center,axis).ok_or("invalid axis")?;
+    Ok(ObjectDraft{payload:shape(axis.x.hypot(axis.y),transform.rigid_local(width).y.abs())?,transform})
+}
 fn axes_input(p:&[Point],s:&Value)->[Point;3]{
     if free(s){[if diameter(s){mid(p[0],p[1])}else{p[0]},p[1],p[2]]}else{
         let c=mid(p[0],p[1]);
@@ -57,7 +62,7 @@ impl ObjectType for EllipseType{
     }
     fn validate(&self,s:u32,v:&Value)->Result<()>{ellipse(s,v).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let e=ellipse(s,v)?;let p=|x,y|e.at(x,y);
         out.push(path(vec![PathCommand::Move(p(1.,0.)),PathCommand::Cubic(p(1.,K),p(K,1.),p(0.,1.)),PathCommand::Cubic(p(-K,1.),p(-1.,K),p(-1.,0.)),PathCommand::Cubic(p(-1.,-K),p(-K,-1.),p(0.,-1.)),PathCommand::Cubic(p(K,-1.),p(1.,-K),p(1.,0.)),PathCommand::Close]));Ok(())
@@ -82,14 +87,14 @@ impl Construction for EllipseType{
     fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+    fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
-        ShapeDraft::axes(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
+        axis_draft(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
 }
-impl ShapeEditing for EllipseType{
-    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
-        let e=ellipse(s,v)?;Ok(vec![ShapeHandle::new("first",e.at(1.,0.)),ShapeHandle::new("second",e.at(0.,1.))])
+impl PayloadEditing for EllipseType{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
+        let e=ellipse(s,v)?;Ok(vec![CanvasControl::handle("first",e.at(1.,0.)),CanvasControl::handle("second",e.at(0.,1.))])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let e=ellipse(s,v)?;Ok(vec![(e.at(-1.,0.),e.at(1.,0.)),(e.at(0.,-1.),e.at(0.,1.))])
@@ -143,7 +148,7 @@ impl ObjectType for OvalType{
     }
     fn validate(&self,s:u32,v:&Value)->Result<()>{stadium(s,v).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let o=stadium(s,v)?;let h=o.half;let r=o.r;let k=K*r;let p=|x,y|o.at(x,y);
         out.push(path(vec![PathCommand::Move(p(-h,-r)),PathCommand::Line(p(h,-r)),PathCommand::Cubic(p(h+k,-r),p(h+r,-k),p(h+r,0.)),PathCommand::Cubic(p(h+r,k),p(h+k,r),p(h,r)),PathCommand::Line(p(-h,r)),PathCommand::Cubic(p(-h-k,r),p(-h-r,k),p(-h-r,0.)),PathCommand::Cubic(p(-h-r,-k),p(-h-k,-r),p(-h,-r)),PathCommand::Close]));Ok(())
@@ -168,17 +173,17 @@ impl Construction for OvalType{
     fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+    fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
-        ShapeDraft::axes(center,tip,width,|major,minor|{
+        axis_draft(center,tip,width,|major,minor|{
             Ok(serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?)
         })
     }
 }
-impl ShapeEditing for OvalType{
-    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
+impl PayloadEditing for OvalType{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let o=stadium(s,v)?;
-        Ok(vec![ShapeHandle::new("length",o.at(o.half+o.r,0.)),ShapeHandle::new("width",o.at(0.,o.r))])
+        Ok(vec![CanvasControl::handle("length",o.at(o.half+o.r,0.)),CanvasControl::handle("width",o.at(0.,o.r))])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let o=stadium(s,v)?;Ok(vec![(o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.)),(o.at(0.,-o.r),o.at(0.,o.r))])

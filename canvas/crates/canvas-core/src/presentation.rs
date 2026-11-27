@@ -7,8 +7,10 @@ pub struct PresentationSubject<'a>{pub schema:u32,pub payload:&'a Value,pub tran
 #[derive(Clone,Copy,Debug)]
 pub enum Quantity{Length(f64),Angle(f64),Area(f64),Scalar(f64)}
 #[derive(Clone,Debug)]
+pub enum LabelContent{Text(String),Measurement{value:Quantity,prefix:&'static str}}
+#[derive(Clone,Debug)]
 pub struct DetailLabel{
-    pub value:Quantity,pub prefix:&'static str,pub anchor:Point,
+    pub content:LabelContent,pub anchor:Point,
     /// World-space direction; offset is a constant number of screen dp.
     pub direction:Point,pub offset_dp:f64,
 }
@@ -16,7 +18,10 @@ pub struct DetailLabel{
 pub struct Presentation{pub labels:Vec<DetailLabel>,pub guides:Vec<Primitive>}
 impl Presentation{
     pub fn measure(&mut self,value:Quantity,prefix:&'static str,anchor:Point,direction:Point,offset_dp:f64){
-        self.labels.push(DetailLabel{value,prefix,anchor,direction,offset_dp});
+        self.labels.push(DetailLabel{content:LabelContent::Measurement{value,prefix},anchor,direction,offset_dp});
+    }
+    pub fn label(&mut self,text:impl Into<String>,anchor:Point,direction:Point,offset_dp:f64){
+        self.labels.push(DetailLabel{content:LabelContent::Text(text.into()),anchor,direction,offset_dp});
     }
     pub fn distance(&mut self,a:Point,b:Point,prefix:&'static str,direction:Point){
         self.measure(Quantity::Length((b.x-a.x).hypot(b.y-a.y)),prefix,Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.),direction,14.);
@@ -24,11 +29,12 @@ impl Presentation{
     pub fn emit(self,view:Viewport,format:MeasurementFormat,out:&mut Vec<Primitive>){
         out.extend(self.guides);
         for l in self.labels{
-            let Some(value)=format.format(l.value)else{continue;};
+            let text=match l.content{LabelContent::Text(text)=>text,LabelContent::Measurement{value,prefix}=>{let Some(v)=format.format(value)else{continue;};format!("{prefix}{v}")}};
+            if text.is_empty()||text.chars().count()>256{continue;}
             let len=l.direction.x.hypot(l.direction.y);
             let shift=if len>0.{l.offset_dp/(len*view.scale)}else{0.};
             let position=Point::new(l.anchor.x+l.direction.x*shift,l.anchor.y+l.direction.y*shift);
-            if position.x.is_finite()&&position.y.is_finite(){out.push(Primitive::OverlayLabel{position,text:format!("{}{}",l.prefix,value),size:12./view.scale,color:Color(35,90,145)});}
+            if position.x.is_finite()&&position.y.is_finite(){out.push(Primitive::OverlayLabel{position,text,size:12./view.scale,color:Color(35,90,145)});}
         }
     }
 }

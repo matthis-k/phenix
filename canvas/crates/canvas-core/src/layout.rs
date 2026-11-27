@@ -196,6 +196,9 @@ pub struct CanvasControl{
     pub selected:bool,
 }
 impl CanvasControl{
+    pub fn handle(key:impl Into<String>,position:Point)->Self{
+        Self{key:key.into(),position,target:ControlTarget::Point,radius:6.,icon:vec![],gesture:ControlGesture::Drag,selected:false}
+    }
     /// Resolve a point or segment to the nearest world-space contact.
     pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
         if !self.radius.is_finite()||self.radius<=0.{return None;}
@@ -280,10 +283,11 @@ pub(crate) fn apply_control(ctx:&mut ToolContext<'_>,hit:&ControlHit,delta:Point
     provider.edit(ctx,&hit.object,&hit.control.key,delta)
 }
 fn draw_control(h:&ControlHit,view:Viewport,out:&mut Vec<Primitive>){draw_control_at(&h.control,h.anchor,view,out)}
-fn draw_control_at(control:&CanvasControl,p:Point,view:Viewport,out:&mut Vec<Primitive>){
+pub(crate) fn draw_control_at(control:&CanvasControl,p:Point,view:Viewport,out:&mut Vec<Primitive>){
     let radius=control.radius/view.scale;
     let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
     out.push(Primitive::Path{commands:rect,fill:Some(if control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
+    if control.icon.is_empty(){return;}
     let t=Transform([radius*0.82,0.,0.,radius*0.82,p.x,p.y]);
     out.push(Primitive::Path{commands:control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/view.scale,opacity:1.})});
 }

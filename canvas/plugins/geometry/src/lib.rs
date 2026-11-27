@@ -1,4 +1,4 @@
-use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Capture, Construction, ConstructionTool, ShapeDraft, ShapeEditing, ShapeHandle};
+use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Capture, Construction, ConstructionTool, ObjectDraft, PayloadEditing, CanvasControl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod straight;
@@ -17,7 +17,7 @@ fn decode(schema: u32, value: &Value) -> Result<Circle> {
 pub struct CircleType;
 impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));
@@ -41,14 +41,14 @@ impl Construction for CircleType{
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Endpoints]}
     fn capture_hint(&self,_:usize,_settings:&Value)->Option<&'static str>{Some("Drag center to radius")}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<ShapeDraft>{
-        Ok(ShapeDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
+    fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
+        Ok(ObjectDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
     }
 }
-impl ShapeEditing for CircleType{
-    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
+impl PayloadEditing for CircleType{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;
-        Ok(vec![ShapeHandle::new("radius",Point::new(c.center.x+c.radius,c.center.y))])
+        Ok(vec![CanvasControl::handle("radius",Point::new(c.center.x+c.radius,c.center.y))])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let c=decode(s,v)?;Ok(vec![(c.center,Point::new(c.center.x+c.radius,c.center.y))])

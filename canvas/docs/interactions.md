@@ -7,7 +7,7 @@ The core is a library of mechanisms. Plugins choose semantics and publish tools;
 | Free-form pressure stroke | BrushTool + Brush |
 | Guided multi-step construction | ConstructionTool + Construction |
 | Arbitrary gesture | GestureTool input, preview, commit_input |
-| Direct object manipulation | ObjectControls, ShapeEditing |
+| Direct object manipulation | ObjectControls, PayloadEditing |
 | Targeted touch while navigation is default | Tool::touch_target |
 | Local long press | Tool::context_menu |
 | Context actions outside active tool | Tool::global_context_menu + context_menu |
@@ -31,3 +31,5 @@ The current contract is synchronous and gesture-scoped. It does not yet provide 
 ## Contextual presentation and construction
 
 Object providers implement `present` for semantic details of a payload and its transform, whether committed or proposed. Providers choose what to measure and where to anchor labels; the core formats quantities and offsets in screen space. The table and geometry plugins use the same mechanism. Labels are transient, excluded from document rendering and export. Construction-specific settings select the capture sequence and draft builder through one contract. A confirmation-required draft contributes ordinary point/segment controls; dragging changes the draft, not the document. Confirm inserts one undoable object; cancel discards it. Quick geometry defaults to one diagonal for axis-aligned bounds, and a separate orientation toggle selects a two-stage gesture. Guide tracing uses the parameterized curve contract, not shape IDs; optional reversible tracing discards retraced samples and preserves retained input dynamics. Curve intersection snapping is a local, bounded numerical crossing search, not a general CAD constraint solver.
+
+`CanvasControl` is shared by draft controls, pure payload editing, and document-context object actions. `PayloadEditing` computes local replacement payloads; `ObjectControls` can perform broader document operations such as reflowing attached table cells. The distinction is transaction scope, not object category. Presentation labels support plain metadata as well as typed quantities.

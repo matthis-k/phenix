@@ -9,14 +9,10 @@ pub enum Capture { Point, Endpoints, Tangent }
 impl Capture { fn arity(self)->usize {if self==Self::Point{1}else{2}} }
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct ShapeDraft {pub payload:Value,pub transform:Transform}
-impl ShapeDraft {
+pub struct ObjectDraft {pub payload:Value,pub transform:Transform}
+impl ObjectDraft {
     pub fn local(payload:Value)->Self{Self{payload,transform:Transform::default()}}
-    pub fn axes(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<Self>{
-        let axis=Point::new(tip.x-center.x,tip.y-center.y);
-        let frame=Transform::axis_frame(center,axis).ok_or("invalid axis")?;
-        Ok(Self{payload:shape(axis.x.hypot(axis.y),frame.rigid_local(width).y.abs())?,transform:frame})
-    }
+
 }
 /// Open behavior. No shape registry or privileged builtin implementation.
 pub trait Construction: Send + Sync {
@@ -34,7 +30,7 @@ pub trait Construction: Send + Sync {
     fn captures(&self,settings:&Value)->&'static [Capture];
     /// Optional semantic instruction per capture; generic wording is the fallback.
     fn capture_hint(&self,_step:usize,_settings:&Value)->Option<&'static str>{None}
-    fn build(&self,points:&[Point],settings:&Value)->Result<ShapeDraft>;
+    fn build(&self,points:&[Point],settings:&Value)->Result<ObjectDraft>;
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
@@ -49,7 +45,7 @@ impl<S:Construction> ObjectType for ReferenceConstruction<S>{
     fn validate(&self,s:u32,v:&Value)->Result<()>{self.shape.object().validate(s,v)}
     fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{self.shape.object().geometry()}
-    fn editing(&self)->Option<&dyn ShapeEditing>{self.shape.object().editing()}
+    fn editing(&self)->Option<&dyn PayloadEditing>{self.shape.object().editing()}
     fn present(&self,s:PresentationSubject<'_>,out:&mut Presentation)->Result<()>{self.shape.object().present(s,out)}
     fn reference_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Primitive>>>{
         let mut paths=vec![];self.shape.object().render(s,v,&mut paths)?;Ok(Some(paths))
@@ -63,7 +59,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
-    fn build(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{self.shape.build(p,s)}
+    fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
@@ -75,13 +71,11 @@ pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registra
     r.add(ObjectContribution(Box::new(ReferenceConstruction{shape:make(),object_id,tool_id,label})))?;
     r.add(ToolContribution(Box::new(ConstructionTool(ReferenceConstruction{shape:make(),object_id,tool_id,label}))))
 }
-#[derive(Clone,Debug)]
-pub struct ShapeHandle {pub key:&'static str,pub position:Point}
-impl ShapeHandle {pub fn new(key:&'static str,position:Point)->Self{Self{key,position}}}
-/// Optional object-local parameter editing; the adapter resolves pointer
-/// targets, inverse transforms, previews, transaction and selection.
-pub trait ShapeEditing:Send+Sync{
-    fn handles(&self,schema:u32,payload:&Value)->Result<Vec<ShapeHandle>>;
+/// Pure payload editing. Unlike document-context actions, a control here
+/// computes a replacement payload from an absolute object-local position.
+/// Both use the same presentation and hit-test vocabulary.
+pub trait PayloadEditing:Send+Sync{
+    fn handles(&self,schema:u32,payload:&Value)->Result<Vec<CanvasControl>>;
     fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
     /// Optional local construction lines, visible only during editing.
     fn guide_lines(&self,_schema:u32,_payload:&Value)->Result<Vec<(Point,Point)>>{Ok(vec![])}
@@ -161,13 +155,13 @@ impl<S:Construction> ConstructionTool<S>{
     fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>)->Result<Vec<CanvasControl>>{Ok(self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view))}
     fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
-    fn shape(&self,points:&[Point],s:&Value)->Result<ShapeDraft>{
+    fn shape(&self,points:&[Point],s:&Value)->Result<ObjectDraft>{
         let shape=self.0.build(points,&self.settings(s)?)?;
         self.0.object().validate(1,&shape.payload)?;
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
     }
-    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ShapeDraft,select:bool)->Result<()>{
+    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool)->Result<()>{
         self.0.object().validate(1,&shape.payload)?;
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
@@ -283,7 +277,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             }
         }else{
             // Programmatic insertion uses the exact same object codec.
-            let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ShapeDraft::local(input)};
+            let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ObjectDraft::local(input)};
             self.insert(ctx,shape,false)
         }
     }
@@ -436,7 +430,7 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
     }
     frame.transform=frame.transform.then(change);frame.draw(ctx.view,&mut p.paths);Ok(p)
 }
-fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<ShapeHandle>>{
+fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
         Some(e)=>e.handles(o.schema,&o.payload),None=>Ok(vec![])
     }
@@ -458,13 +452,13 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
             return Ok(Some(edit));
         }
         let handles=handle_positions(ctx,o)?;
-        if let Some(h)=handles.iter().filter(|h|dist(a,o.transform.apply(h.position))<=tolerance).min_by(|x,y|dist(a,o.transform.apply(x.position)).total_cmp(&dist(a,o.transform.apply(y.position)))){
+        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact(o.transform,a,ctx.view).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
             if moving{
                 let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
-                let target=o.transform.apply(h.position);let d=delta(a,b);
+                let target=anchor;let d=delta(a,b);
                 let local=inverse.apply(Point::new(target.x+d.x,target.y+d.y));
                 let p=provider(ctx,o).ok_or("missing provider")?;
-                let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,h.key,local)?;
+                let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,&h.key,local)?;
                 p.validate(o.schema,&payload)?;
                 if payload!=*o.payload{edit.payload=Some(payload);}
             }
@@ -500,7 +494,7 @@ fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec
             }
         }
     }
-    for h in handle_positions(ctx,o)?{out.push(dot(o.transform.apply(h.position),ctx.view,blue));}
+    for h in handle_positions(ctx,o)?{crate::layout::draw_control_at(&h,o.transform.apply(h.position),ctx.view,out);}
     Ok(())
 }
 pub fn adjustment_overlay(ctx:&ToolRead<'_>,id:u64,out:&mut Vec<Primitive>)->Result<()>{

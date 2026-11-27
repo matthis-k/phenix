@@ -117,9 +117,10 @@ impl<B:Brush> BrushTool<B>{
         if settings["follow_guides"].as_bool().unwrap_or(false){
             if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
                 let reversible=settings["reversible_guides"].as_bool().unwrap_or(true);
+                let moved=samples.len()>1;
                 let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible)?;
                 samples=projected;
-                if reversible&&(end-start).abs()<=1e-8&&raw.len()>1{return Ok((Value::Null,details,format));}
+                if reversible&&(end-start).abs()<=1e-8&&moved{return Ok((Value::Null,details,format));}
                 if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
             }else{settings["follow_guides"]=serde_json::json!(false);}
         }

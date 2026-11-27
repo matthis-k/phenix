@@ -1,4 +1,4 @@
-use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ShapeDraft,ShapeEditing,ShapeHandle,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Workspace};
+use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Workspace};
 use serde::{Deserialize,Serialize};
 use serde_json::Value;
 pub const TYPE:&str="phenix.paths.cubic";
@@ -28,7 +28,7 @@ impl ObjectType for CubicType {
     fn id(&self)-> &'static str { TYPE }
     fn validate(&self,schema:u32,payload:&Value)->Result<()> { decode(schema,payload).map(|_|()) }
     fn geometry(&self)->Option<&dyn GeometryProvider> { Some(self) }
-    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
+    fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn render(&self,schema:u32,payload:&Value,out:&mut Vec<Primitive>)->Result<()> {
         let [a,b,c,d]=decode(schema,payload)?.points;
         out.push(Primitive::Path { commands:vec![PathCommand::Move(a),PathCommand::Cubic(b,c,d)],fill:None,stroke:Some(Stroke {color:Color(100,72,160),width:2., opacity: 1. }) });
@@ -51,14 +51,14 @@ impl Construction for CubicType{
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
     fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor toward curve"})}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<ShapeDraft>{
-        Ok(ShapeDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))
+    fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
+        Ok(ObjectDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))
     }
 }
-impl ShapeEditing for CubicType{
-    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
+impl PayloadEditing for CubicType{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;
-        Ok(["start","outgoing","incoming","end"].into_iter().zip(c.points).map(|(key,p)|ShapeHandle::new(key,p)).collect())
+        Ok(["start","outgoing","incoming","end"].into_iter().zip(c.points).map(|(key,p)|CanvasControl::handle(key,p)).collect())
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let [a,b,c,d]=decode(s,v)?.points;Ok(vec![(a,b),(d,c)])

@@ -219,7 +219,7 @@ pub trait ObjectType: Send + Sync {
     /// Optional editor-only reference geometry. Never part of document
     /// rendering, export, or ordinary paint hit tests.
     fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
-    fn editing(&self) -> Option<&dyn ShapeEditing> { None }
+    fn editing(&self) -> Option<&dyn PayloadEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
     fn erasable(&self)->bool{false}
