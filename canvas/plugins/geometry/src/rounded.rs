@@ -1,5 +1,5 @@
 //! Analytic rounded shapes and their independent construction tools.
-use canvas_core::{Color,Curve,GeometryProvider,GesturePreview,GestureTool,MenuChoice,ObjectContribution,ObjectType,PathCommand,Point,PointerSample,Primitive,Result,Stroke,Tool,ToolContext,ToolContribution,ToolMenu,ToolRead};
+use canvas_core::{Color,Curve,GeometryProvider,GesturePreview,GestureTool,MenuChoice,ObjectContribution,ObjectType,PathCommand,Point,PointerSample,Primitive,Result,Stroke,Tool,ToolContext,ToolContribution,ToolMenu,ToolRead,Transform};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 
@@ -32,16 +32,18 @@ fn snapped(samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Point,Point,bool
 struct Ellipse{center:Point,axis:Point,minor:f64}
 impl Ellipse{
     fn at(self,x:f64,y:f64)->Point{
-        let len=length(self.axis);
-        Point::new(self.center.x+x*self.axis.x-y*self.axis.y/len*self.minor,self.center.y+x*self.axis.y+y*self.axis.x/len*self.minor)
+        let frame=Transform::axis_frame(self.center,self.axis).expect("validated ellipse");
+        frame.apply(Point::new(x*length(self.axis),y*self.minor))
     }
 }
 fn ellipse(schema:u32,value:&Value)->Result<Ellipse>{
     if schema!=1{return Err("unsupported ellipse schema".into());}
     let e:Ellipse=serde_json::from_value(value.clone())?;
     let l=length(e.axis);
-    if !finite(e.center)||!finite(e.axis)||!l.is_finite()||l<=0.||!e.minor.is_finite()||e.minor<=0.||
-        ![e.at(1.,1.),e.at(-1.,-1.),e.at(-1.,1.),e.at(1.,-1.)].into_iter().all(finite){return Err("invalid ellipse".into());}
+    if !finite(e.center)||!finite(e.axis)||!l.is_finite()||l<=0.||!e.minor.is_finite()||e.minor<=0.{
+        return Err("invalid ellipse".into());
+    }
+    if ![e.at(1.,1.),e.at(-1.,-1.),e.at(-1.,1.),e.at(1.,-1.)].into_iter().all(finite){return Err("invalid ellipse".into());}
     Ok(e)
 }
 impl Curve for Ellipse{
@@ -68,6 +70,53 @@ fn draw_draft(d:Draft,scale:f64,out:&mut Vec<Primitive>){
     if let Some(a)=d.axis{guide(Point::new(d.center.x-a.x,d.center.y-a.y),Point::new(d.center.x+a.x,d.center.y+a.y),scale,out);}
     marker(d.center,scale,out);
 }
+fn constructed(ctx:&mut ToolContext<'_>,type_id:&str,input:&Value,provider:&dyn ObjectType)->Result<()>{
+    let shape=input.get("shape").unwrap_or(input);
+    provider.validate(1,shape)?;
+    let frame:Transform=if let Some(t)=input.get("transform"){serde_json::from_value(t.clone())?}else{Transform::default()};
+    let id=ctx.document.insert(ctx.layer,type_id,1,shape.clone())?;
+    ctx.document.set_transform(id,frame)?;
+    *ctx.settings=Value::Null;Ok(())
+}
+fn preview_constructed(ctx:&ToolRead<'_>,input:&Value,provider:&dyn ObjectType)->Result<GesturePreview>{
+    let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+    let shape=input.get("shape").unwrap_or(input);
+    let frame:Transform=if let Some(t)=input.get("transform"){serde_json::from_value(t.clone())?}else{Transform::default()};
+    provider.render(1,shape,&mut p.paths)?;
+    for primitive in &mut p.paths{if let Primitive::Path{commands,..}=primitive{for c in commands{*c=c.transformed(frame);}}}
+    marker(frame.apply(Point::new(0.,0.)),ctx.view.scale,&mut p.paths);
+    Ok(p)
+}
+fn axes_input(samples:&[PointerSample],ctx:&ToolRead<'_>,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<Value>{
+    let (a,b,tap)=snapped(samples,ctx)?;
+    if let Some(d)=draft(ctx)?{
+        if let Some(axis)=d.axis{
+            let frame=Transform::axis_frame(d.center,axis).ok_or("invalid first axis")?;
+            let minor=frame.rigid_local(b).y.abs();
+            return Ok(json!({"shape":shape(length(axis),minor)?,"transform":frame}));
+        }
+        let axis=delta(d.center,b);
+        Ok(json!({"draft":Draft{center:d.center,axis:if length(axis)>0.{Some(axis)}else{None}}}))
+    }else{
+        let axis=delta(a,b);
+        Ok(json!({"draft":Draft{center:a,axis:if tap||length(axis)==0.{None}else{Some(axis)}}}))
+    }
+}
+fn axes_preview(ctx:&ToolRead<'_>,input:&Value,provider:&dyn ObjectType)->Result<GesturePreview>{
+    if let Some(d)=input.get("draft"){
+        let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+        draw_draft(serde_json::from_value(d.clone())?,ctx.view.scale,&mut p.paths);Ok(p)
+    }else{preview_constructed(ctx,input,provider)}
+}
+fn apply_draft(ctx:&mut ToolContext<'_>,input:&Value)->Result<bool>{
+    if input.get("cancel").and_then(Value::as_bool)==Some(true){*ctx.settings=Value::Null;return Ok(true);}
+    if let Some(d)=input.get("draft"){
+        let d:Draft=serde_json::from_value(d.clone())?;
+        if !finite(d.center)||d.axis.is_some_and(|a|!finite(a)||!length(a).is_finite()||length(a)<=0.){return Err("invalid construction".into());}
+        *ctx.settings=serde_json::to_value(d)?;return Ok(true);
+    }
+    Ok(false)
+}
 struct EllipseTool;
 impl Tool for EllipseTool{
     fn id(&self)->&'static str{ELLIPSE_TOOL}
@@ -77,38 +126,18 @@ impl Tool for EllipseTool{
     fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(cancel_menu("Ellipse: center, first axis, perpendicular radius")))}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{if let Some(d)=draft(ctx)?{draw_draft(d,ctx.view.scale,out);}Ok(())}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
-        if input.get("cancel").and_then(Value::as_bool)==Some(true){*ctx.settings=Value::Null;return Ok(());}
-        if let Some(d)=input.get("draft"){
-            let d:Draft=serde_json::from_value(d.clone())?;
-            if !finite(d.center)||d.axis.is_some_and(|a|!finite(a)||!length(a).is_finite()||length(a)<=0.){return Err("invalid ellipse construction".into());}
-            *ctx.settings=serde_json::to_value(d)?;return Ok(());
-        }
-        ellipse(1,&input)?;ctx.document.insert(ctx.layer,ELLIPSE,1,input)?;*ctx.settings=Value::Null;Ok(())
+        if apply_draft(ctx,&input)?{return Ok(());}
+        constructed(ctx,ELLIPSE,&input,&EllipseType)
     }
 }
 impl GestureTool for EllipseTool{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
-        let (a,b,tap)=snapped(samples,ctx)?;
-        if let Some(d)=draft(ctx)?{
-            if let Some(axis)=d.axis{
-                let q=delta(d.center,b);let l=length(axis);
-                let minor=(axis.x/l*q.y-axis.y/l*q.x).abs();
-                let v=serde_json::to_value(Ellipse{center:d.center,axis,minor})?;ellipse(1,&v)?;Ok(v)
-            }else{
-                let axis=delta(d.center,b);
-                Ok(json!({"draft":Draft{center:d.center,axis:if length(axis)>0.{Some(axis)}else{None}}}))
-            }
-        }else{
-            let axis=delta(a,b);
-            Ok(json!({"draft":Draft{center:a,axis:if tap||length(axis)==0.{None}else{Some(axis)}}}))
-        }
+        axes_input(samples,ctx,|major,minor|{
+            let v=serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?;
+            ellipse(1,&v)?;Ok(v)
+        })
     }
-    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
-        let mut p=GesturePreview::new(ctx.view);
-        if let Some(d)=input.get("draft"){draw_draft(serde_json::from_value(d.clone())?,ctx.view.scale,&mut p.paths);}
-        else{EllipseType.render(1,input,&mut p.paths)?;let e=ellipse(1,input)?;marker(e.center,ctx.view.scale,&mut p.paths);}
-        Ok(p)
-    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{axes_preview(ctx,input,&EllipseType)}
 }
 
 // Oval is explicitly a stadium: two parallel segments and two semicircles.
@@ -118,7 +147,10 @@ struct Oval{start:Point,end:Point}
 #[derive(Clone,Copy)]
 struct Stadium{center:Point,half:f64,r:f64,vertical:bool}
 impl Stadium{
-    fn at(self,x:f64,y:f64)->Point{if self.vertical{Point::new(self.center.x-y,self.center.y+x)}else{Point::new(self.center.x+x,self.center.y+y)}}
+    fn at(self,x:f64,y:f64)->Point{
+        let axis=if self.vertical{Point::new(0.,1.)}else{Point::new(1.,0.)};
+        Transform::axis_frame(self.center,axis).expect("validated stadium").apply(Point::new(x,y))
+    }
 }
 fn stadium(s:u32,v:&Value)->Result<Stadium>{
     if s!=1{return Err("unsupported oval schema".into());}
@@ -155,11 +187,24 @@ impl Tool for OvalTool{
     fn id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
-    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{stadium(1,&input)?;ctx.document.insert(ctx.layer,OVAL,1,input)?;Ok(())}
+    fn has_menu(&self)->bool{true}
+    fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(cancel_menu("Oval: center, long axis, perpendicular radius")))}
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{if let Some(d)=draft(ctx)?{draw_draft(d,ctx.view.scale,out);}Ok(())}
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if apply_draft(ctx,&input)?{return Ok(());}
+        constructed(ctx,OVAL,&input,&OvalType)
+    }
 }
 impl GestureTool for OvalTool{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let (start,end,_)=snapped(samples,ctx)?;let v=serde_json::to_value(Oval{start,end})?;stadium(1,&v)?;Ok(v)}
-    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{let mut p=GesturePreview::new(ctx.view);OvalType.render(1,input,&mut p.paths)?;Ok(p)}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+        axes_input(samples,ctx,|major,minor|{
+            // Keep the first axis the long axis. Equal radii give a circle.
+            if minor>major{return Err("oval perpendicular radius exceeds first radius".into());}
+            let v=serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?;
+            stadium(1,&v)?;Ok(v)
+        })
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{axes_preview(ctx,input,&OvalType)}
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     r.add(ObjectContribution(Box::new(EllipseType)))?;

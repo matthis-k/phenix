@@ -90,14 +90,18 @@ impl ToolRead<'_> {
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
         let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
+        self.bounds_with_transform(id,object.transform)
+    }
+    pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
+        let Some(object)=self.document.objects().iter().find(|o|o.id==id) else{return Ok(None);};
         let Some(paths) = self.paths(object)? else { return Ok(None); };
         let mut bounds: Option<[f64;4]> = None;
         for primitive in paths {
             let (commands,pad)=match primitive {
-                Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(object.transform)/2.)),
+                Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(transform)/2.)),
                 Primitive::Image{rect,..}=>(rect_path(rect),0.),
             };
-            for path in flatten(&commands, object.transform) {
+            for path in flatten(&commands, transform) {
                 for p in path {
                     bounds = Some(match bounds {
                         None => [p.x-pad,p.y-pad,p.x+pad,p.y+pad],

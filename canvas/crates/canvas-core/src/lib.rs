@@ -96,12 +96,15 @@ impl Document {
         self.objects.remove(index);
         Ok(())
     }
-    pub fn translate(&mut self, id: u64, delta: Point) -> Result<()> {
-        let object = self.objects.iter_mut().find(|o| o.id == id).ok_or("unknown object")?;
-        if self.layers.iter().any(|l| l.id == object.layer && l.locked) { return Err("layer locked".into()); }
-        object.transform.0[4] += delta.x;
-        object.transform.0[5] += delta.y;
-        Ok(())
+    pub fn set_transform(&mut self,id:u64,transform:Transform)->Result<()> {
+        if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
+        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        object.transform=transform;Ok(())
+    }
+    pub fn translate(&mut self,id:u64,delta:Point)->Result<()>{
+        let t=self.objects.iter().find(|o|o.id==id).ok_or("unknown object")?.transform;
+        self.set_transform(id,t.then(Transform::translation(delta)))
     }
     pub fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();

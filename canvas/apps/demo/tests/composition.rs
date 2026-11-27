@@ -137,7 +137,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),14);
+    let registered:std::collections::BTreeSet<_>=c.tool_ids().collect();
+    assert!(registered.contains("phenix.selection.rotate"));
+    for w in c.workspaces(){assert!(c.workspace_tools([w]).iter().all(|id|registered.contains(id)));}
 }
 
 #[test] fn technical_tools_snap_across_independent_plugins() {
@@ -233,7 +235,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn straight_shapes_are_cross_plugin_guides(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
-    e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap();
+    assert!(!e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
+    assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((300.,300.),(300.,300.))).unwrap());
     e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
@@ -315,12 +318,16 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(!e.preview(ellipse,&end).unwrap().paths.is_empty());
     assert!(e.apply_gesture(ellipse,0,&end).unwrap());
     let obj=&e.document().objects()[0];
-    assert_eq!(obj.payload["axis"],json!({"x":30.,"y":40.}));
+    assert_eq!(obj.payload["axis"],json!({"x":50.,"y":0.}));
+    assert_eq!(obj.transform.apply(Point::new(0.,0.)),Point::new(100.,100.));
+    assert_eq!(obj.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
     assert!((obj.payload["minor"].as_f64().unwrap()-20.).abs()<1e-9);
     let oval="phenix.geometry.oval-tool";
-    let drag=gesture((300.,300.),(400.,340.));
-    assert!(!e.preview(oval,&drag).unwrap().paths.is_empty());
-    assert!(e.apply_gesture(oval,0,&drag).unwrap());
+    let drag=gesture((350.,320.),(400.,320.));
+    assert!(!e.apply_gesture(oval,0,&drag).unwrap());
+    let width=gesture((350.,300.),(350.,300.));
+    assert!(!e.preview(oval,&width).unwrap().paths.is_empty());
+    assert!(e.apply_gesture(oval,0,&width).unwrap());
     e.apply_gesture("phenix.ink.guide-pen",0,&gesture((320.,301.),(380.,302.))).unwrap();
     let stroke=&e.document().objects()[2].payload;
     for sample in stroke["samples"].as_array().unwrap(){
@@ -342,4 +349,40 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(e.apply_gesture(tool,0,&drag).unwrap());
     assert_eq!(e.document().objects()[0].transform,p.object_transforms[&id]);
     assert!(e.undo());assert_eq!(e.document(),&before);
+}
+
+#[test] fn rectangle_construction_and_selection_rotation_share_transforms(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let rect="phenix.geometry.rectangle-tool";
+    assert!(!e.apply_gesture(rect,0,&gesture((0.,0.),(100.,40.))).unwrap());
+    let rotate=gesture((100.,20.),(50.,70.));
+    assert!(e.preview(rect,&rotate).unwrap().replace_overlay);
+    assert!(e.apply_gesture(rect,0,&rotate).unwrap());
+    let o=&e.document().objects()[0];
+    let id=o.id;
+    let payload=o.payload.clone();
+    let q=o.transform.apply(Point::new(100.,20.));
+    assert!((q.x-50.).abs()<1e-9&&(q.y-70.).abs()<1e-9);
+    let select="phenix.selection.select";
+    e.apply_gesture(select,0,&gesture((70.,20.),(70.,20.))).unwrap();
+    assert!(e.selection().contains(&id));
+    let tool="phenix.selection.rotate";
+    let samples=gesture((50.,70.),(0.,20.));
+    let before=e.document().clone();
+    let p=e.preview(tool,&samples).unwrap();
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(tool,0,&samples).unwrap());
+    assert_eq!(e.document().objects()[0].transform,p.object_transforms[&id]);
+    assert_eq!(e.document().objects()[0].payload,payload);
+    assert!(e.undo());assert_eq!(e.document(),&before);
+}
+#[test] fn oval_direction_is_in_object_transform(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.geometry.oval-tool";
+    assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(130.,140.))).unwrap());
+    assert!(e.apply_gesture(tool,0,&gesture((84.,112.),(84.,112.))).unwrap());
+    let o=&e.document().objects()[0];
+    assert_eq!(o.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
+    assert!((o.payload["start"]["x"].as_f64().unwrap()+50.).abs()<1e-9);
+    assert!((o.payload["end"]["y"].as_f64().unwrap()-20.).abs()<1e-9);
 }

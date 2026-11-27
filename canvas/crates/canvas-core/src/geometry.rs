@@ -2,12 +2,53 @@
 use super::*;
 
 impl Transform {
+    /// Composition in application order: first self, then next.
+    pub fn then(self,next:Self)->Self {
+        let [a,b,c,d,e,f]=self.0;let [g,h,i,j,k,l]=next.0;
+        Self([g*a+i*b,h*a+j*b,g*c+i*d,h*c+j*d,g*e+i*f+k,h*e+j*f+l])
+    }
+    pub fn translation(delta:Point)->Self {Self([1.,0.,0.,1.,delta.x,delta.y])}
+    pub fn rotation(angle:f64)->Self {
+        let (sin,cos)=angle.sin_cos();Self([cos,sin,-sin,cos,0.,0.])
+    }
+    pub fn rotation_about(pivot:Point,angle:f64)->Self {
+        Self::translation(Point::new(-pivot.x,-pivot.y)).then(Self::rotation(angle)).then(Self::translation(pivot))
+    }
+    /// Rigid local frame: origin maps to center; local +X points along axis.
+    pub fn axis_frame(center:Point,axis:Point)->Option<Self>{
+        let len=axis.x.hypot(axis.y);
+        if !len.is_finite()||len<=0.||!center.x.is_finite()||!center.y.is_finite(){return None;}
+        let x=axis.x/len;let y=axis.y/len;
+        Some(Self([x,y,-y,x,center.x,center.y]))
+    }
+    /// Signed shortest rotation around a pivot. Undefined at the pivot.
+    pub fn angle_between(pivot:Point,start:Point,end:Point)->Option<f64>{
+        let a=Point::new(start.x-pivot.x,start.y-pivot.y);
+        let b=Point::new(end.x-pivot.x,end.y-pivot.y);
+        let al=a.x.hypot(a.y);let bl=b.x.hypot(b.y);
+        if !al.is_finite()||!bl.is_finite()||al<=0.||bl<=0.{return None;}
+        let a=Point::new(a.x/al,a.y/al);let b=Point::new(b.x/bl,b.y/bl);
+        Some((a.x*b.y-a.y*b.x).atan2(a.x*b.x+a.y*b.y))
+    }
+    /// Project into this rigid frame (not a general affine inverse).
+    pub fn rigid_local(self,p:Point)->Point{
+        let [a,b,c,d,e,f]=self.0;let x=p.x-e;let y=p.y-f;
+        Point::new(a*x+b*y,c*x+d*y)
+    }
     pub fn apply(self, p: Point) -> Point {
         let [a,b,c,d,e,f]=self.0;
         Point::new(a*p.x+c*p.y+e,b*p.x+d*p.y+f)
     }
 }
 
+impl PathCommand {
+    pub fn transformed(&self,t:Transform)->Self{
+        match *self{
+            Self::Move(p)=>Self::Move(t.apply(p)),Self::Line(p)=>Self::Line(t.apply(p)),
+            Self::Cubic(a,b,c)=>Self::Cubic(t.apply(a),t.apply(b),t.apply(c)),Self::Close=>Self::Close,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection { pub point: Point, pub distance: f64 }
 impl Projection {

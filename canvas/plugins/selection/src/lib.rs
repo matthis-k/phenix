@@ -1,4 +1,4 @@
-use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, PointerSample, Primitive, Result, Stroke, Tool, ToolContext, ToolContribution, ToolRead, Viewport};
+use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, PointerSample, Primitive, Result, Stroke, Tool, ToolContext, ToolContribution, ToolRead, Viewport, Transform};
 use serde_json::{Value,json};
 pub const SELECT:&str="phenix.selection.select";
 pub struct Select;
@@ -58,8 +58,7 @@ impl GestureTool for Select {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}
             if let Some(object)=ctx.document.objects().iter().find(|o|o.id==id){
-                let mut transform=object.transform;
-                transform.0[4]+=delta.x;transform.0[5]+=delta.y;
+                let transform=object.transform.then(Transform::translation(delta));
                 preview.object_transforms.insert(id,transform);
             }
             if let Some(bounds)=ctx.bounds(id)? { preview.paths.push(outline(bounds,delta,ctx.view)); }
@@ -67,12 +66,70 @@ impl GestureTool for Select {
         Ok(preview)
     }
 }
+pub const ROTATE:&str="phenix.selection.rotate";
+pub struct Rotate;
+fn rotation_target(ctx:&ToolRead<'_>,at:Point)->Result<Option<u64>>{
+    // A selected object can be rotated by dragging anywhere around its pivot.
+    if let Some(id)=ctx.selection.iter().copied().find(|id|ctx.document.objects().iter().any(|o|o.id==*id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))){return Ok(Some(id));}
+    target(ctx,at)
+}
+fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transform)>>{
+    let Some(id)=rotation_target(ctx,a)? else{return Ok(None);};
+    let Some([x,y,r,bottom])=ctx.bounds(id)? else{return Ok(None);};
+    let pivot=Point::new(x/2.+r/2.,y/2.+bottom/2.);
+    let object=ctx.document.objects().iter().find(|o|o.id==id).ok_or("unknown object")?;
+    let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
+        else{Transform::angle_between(pivot,a,b).unwrap_or(0.)};
+    let transform=if angle==0.{object.transform}else{object.transform.then(Transform::rotation_about(pivot,angle))};
+    Ok(Some((id,pivot,transform)))
+}
+fn pivot_marker(p:Point,view:Viewport)->Primitive{
+    let r=5./view.scale;
+    Primitive::Path{commands:vec![PathCommand::Move(Point::new(p.x-r,p.y)),PathCommand::Line(Point::new(p.x+r,p.y)),PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x,p.y+r))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale,opacity:1.})}
+}
+impl Tool for Rotate {
+    fn id(&self)->&'static str{ROTATE}
+    fn label(&self)->&'static str{"Rotate"}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        let (a,b)=decode(&input)?;
+        if let Some((id,_,transform))=rotation(&ctx.read(),a,b)?{
+            ctx.document.set_transform(id,transform)?;
+            ctx.selection.clear();ctx.selection.insert(id);
+        }
+        Ok(())
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        for &id in ctx.selection{
+            if let Some(bounds)=ctx.bounds(id)?{
+                let [x,y,r,b]=bounds;
+                out.push(outline(bounds,Point::new(0.,0.),ctx.view));
+                out.push(pivot_marker(Point::new(x/2.+r/2.,y/2.+b/2.),ctx.view));
+            }
+        }
+        Ok(())
+    }
+}
+impl GestureTool for Rotate{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{Select.input(samples,ctx)}
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let (a,b)=decode(input)?;
+        let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+        if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
+            p.object_transforms.insert(id,transform);
+            if let Some(bounds)=ctx.bounds_with_transform(id,transform)?{p.paths.push(outline(bounds,Point::new(0.,0.),ctx.view));}
+            p.paths.push(pivot_marker(pivot,ctx.view));
+        }
+        Ok(p)
+    }
+}
 pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
         r.add(ToolContribution(Box::new(Delete)))?;
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,DELETE]))
+        r.add(ToolContribution(Box::new(Rotate)))?;
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,ROTATE,DELETE]))
     }
 }
 
