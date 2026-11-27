@@ -4,8 +4,8 @@ use super::*;
 /// Immutable fragment snapshot with all required assets, independent of notebook.
 #[derive(Clone,Debug)]
 pub struct ClipboardFragment{
-    objects:Vec<Object>,
-    assets:BTreeMap<u64,Asset>,
+    objects:std::sync::Arc<Vec<Object>>,
+    assets:std::sync::Arc<BTreeMap<u64,Asset>>,
     origin:Point,
 }
 impl ClipboardFragment{
@@ -33,7 +33,7 @@ impl ClipboardFragment{
             }
         }
         if objects.len()!=included.len(){return Err("missing selected object".into());}
-        Ok(Self{objects,assets,origin})
+        Ok(Self{objects:objects.into(),assets:assets.into(),origin})
     }
     /// Paste into an editable layer. All object and asset IDs are allocated
     /// before insertion; attachment slots and intrinsic transforms survive.
@@ -43,16 +43,16 @@ impl ClipboardFragment{
         let layer=*ctx.active_layer;
         if !ctx.document.layers().iter().any(|l|l.id==layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         let mut assets=BTreeMap::new();
-        for (&id,a) in &self.assets{
+        for (&id,a) in self.assets.iter(){
             let mapped=if let Some((&existing,_))=ctx.document.assets.iter().find(|(_,v)|v.mime==a.mime&&v.bytes==a.bytes){existing}
             else{ctx.document.add_asset(&a.mime,a.bytes.to_vec())?};
             assets.insert(id,mapped);
         }
         let mut ids=BTreeMap::new();
-        for o in &self.objects{ids.insert(o.id,ctx.document.allocate()?);}
+        for o in self.objects.iter(){ids.insert(o.id,ctx.document.allocate()?);}
         let translation=Transform::translation(Point::new(at.x-self.origin.x,at.y-self.origin.y));
         let mut roots=BTreeSet::new();
-        for source in &self.objects{
+        for source in self.objects.iter(){
             let mut o=source.clone();o.id=ids[&source.id];o.layer=layer;
             let map:BTreeMap<_,_>=source.resources.iter().map(|id|(*id,assets[id])).collect();
             if map.iter().any(|(a,b)|a!=b){

@@ -777,3 +777,20 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(b.selection().contains(&o.id));assert!(b.render().is_ok());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test] fn clipboard_copies_container_children_with_new_ownership(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.table.create",0,&gesture((100.,100.),(300.,300.))).unwrap();
+    e.apply_gesture("phenix.ink.pen",0,&gesture((125.,125.),(150.,145.))).unwrap();
+    let table=e.document().objects()[0].id;
+    let original=e.document().objects()[1].clone();
+    assert_eq!(original.attachment.as_ref().unwrap().parent,table);
+    e.apply("phenix.selection.select",0,json!({"context":"duplicate","ids":[table]})).unwrap();
+    assert_eq!(e.document().objects().len(),4);
+    let parent=&e.document().objects()[2];let child=&e.document().objects()[3];
+    assert_eq!(child.attachment.as_ref().unwrap().parent,parent.id);
+    assert_eq!(child.attachment.as_ref().unwrap().slot,original.attachment.as_ref().unwrap().slot);
+    assert_eq!(child.layout_base,original.layout_base);
+    assert_eq!(child.payload,original.payload);
+    assert!(e.undo());assert_eq!(e.document().objects().len(),2);
+}

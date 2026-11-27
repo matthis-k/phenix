@@ -71,12 +71,15 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         return Ok(());
     }
     let ids:std::collections::BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
+    if op=="delete"{
+        if ids.iter().any(|id|!ctx.document.objects().iter().any(|o|o.id==*id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))){return Err("selection not editable".into());}
+        ctx.document.remove_many(&ids)?;ctx.selection.clear();return Ok(());
+    }
     let fragment=canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?;
     match op{
         "copy"=>{*ctx.clipboard=Some(fragment);*ctx.selection=ids;}
         "cut"=>{ctx.document.remove_many(&ids)?;*ctx.clipboard=Some(fragment);ctx.selection.clear();}
         "duplicate"=>{let at=fragment.origin();let shift=20./ctx.view.scale;*ctx.selection=fragment.paste(ctx,Point::new(at.x+shift,at.y+shift))?;}
-        "delete"=>{ctx.document.remove_many(&ids)?;ctx.selection.clear();}
         _=>return Err("unknown context action".into())
     }
     Ok(())
