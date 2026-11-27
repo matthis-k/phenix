@@ -77,6 +77,15 @@
           --out "$out/phenix-canvas.apk" ${apkUnsigned}/phenix-canvas-unsigned.apk
         ${sdk}/build-tools/${buildTools}/apksigner verify --verbose "$out/phenix-canvas.apk"
       '';
+      signLocal = pkgs.writeShellApplication {
+        name = "phenix-canvas-sign";
+        runtimeInputs = [ pkgs.jdk17 pkgs.coreutils pkgs.android-tools ];
+        text = ''
+          export JAVA_HOME="${pkgs.jdk17}"
+          export APKSIGNER="${sdk}/build-tools/${buildTools}/apksigner"
+          export UNSIGNED_APK="${apkUnsigned}/phenix-canvas-unsigned.apk"
+        '' + builtins.readFile ./nix/sign-local.sh;
+      };
       tests = pkgs.stdenv.mkDerivation {
         pname = "phenix-canvas-tests";
         version = "0.1.0";
@@ -88,6 +97,10 @@
       };
     in {
       packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; default = apk; };
+      apps.${system}.sign = {
+        type = "app";
+        program = "${signLocal}/bin/phenix-canvas-sign";
+      };
       checks.${system} = { inherit tests apk; };
       devShells.${system}.default = pkgs.mkShell (env // {
         packages = tools;
