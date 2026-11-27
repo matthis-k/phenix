@@ -1139,3 +1139,12 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let last=s.last().unwrap();assert!((last["pressure"].as_f64().unwrap()-0.4).abs()<1e-8);assert!(last["time_ms"].as_f64().unwrap()<=50.001);assert!(last["input_speed"].as_f64().is_some());
     assert!((last["position"]["x"].as_f64().unwrap()-samples[1].position.x).abs()<1e-8);
 }
+
+#[test] fn crossing_snap_works_between_contributed_curves(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    for (a,b) in [((100.,100.),(200.,200.)),((100.,200.),(200.,100.))]{e.apply_gesture("phenix.geometry.line-tool",0,&gesture(a,b)).unwrap();}
+    let t=canvas_geometry::TOOL;
+    e.apply_gesture(t,0,&gesture((152.,149.),(230.,150.))).unwrap();
+    let o=e.document().objects().last().unwrap();
+    let c=&o.payload["center"];assert!((c["x"].as_f64().unwrap()-150.).abs()<1e-6);assert!((c["y"].as_f64().unwrap()-150.).abs()<1e-6);
+}

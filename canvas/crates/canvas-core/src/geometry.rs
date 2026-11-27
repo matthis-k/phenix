@@ -130,6 +130,31 @@ impl CurveGuide<'_> {
     pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(if self.closed(){t.rem_euclid(1.)}else{t.clamp(0.,1.)}))}
     pub fn traversal_details(&self,start:f64,end:f64,view:Viewport,out:&mut Presentation){self.curve.traversal_details(start,end,self.transform,view,out)}
 }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SnapKind{Anchor,Intersection,Curve}
+#[derive(Clone,Copy,Debug)]
+pub struct SnapHit{pub point:Point,pub distance:f64,pub kind:SnapKind}
+/// Refine a nearby crossing in the parameters of two contributed curves.
+/// Bounded local solver: parallel/coincident and ill-conditioned crossings
+/// deliberately do not masquerade as exact snap points.
+fn crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,query:Point,tolerance:f64)->Option<SnapHit>{
+    let derivative=|g:&CurveGuide<'_>,t:f64|{let h=1e-5;let p=g.point_at(t-h);let q=g.point_at(t+h);Point::new((q.x-p.x)/(2.*h),(q.y-p.y)/(2.*h))};
+    for _ in 0..16{
+        let p=a.point_at(u);let q=b.point_at(v);let d=Point::new(q.x-p.x,q.y-p.y);
+        let x=derivative(a,u);let y=derivative(b,v);let det=x.y*y.x-x.x*y.y;
+        let norm=x.x.hypot(x.y)*y.x.hypot(y.y);
+        if !det.is_finite()||norm==0.||det.abs()<norm*1e-7{return None;}
+        if d.x.hypot(d.y)<=1e-7*tolerance.max(1.){
+            let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);let distance=(point.x-query.x).hypot(point.y-query.y);
+            return (distance<=tolerance).then_some(SnapHit{point,distance,kind:SnapKind::Intersection});
+        }
+        let du=(-d.x*y.y+d.y*y.x)/det;let dv=(x.x*d.y-x.y*d.x)/det;
+        if !du.is_finite()||!dv.is_finite(){return None;}
+        u+=du.clamp(-0.2,0.2);v+=dv.clamp(-0.2,0.2);
+        if !a.closed(){u=u.clamp(0.,1.);}if !b.closed(){v=v.clamp(0.,1.);}
+    }
+    None
+}
 impl ToolRead<'_> {
     /// Reference geometry is explicitly requested by a tool. Use the
     /// same local geometry and transform as normal objects, without paint.
@@ -169,22 +194,39 @@ impl ToolRead<'_> {
         }
         Ok(best)
     }
-    /// Prefer explicit anchors over nearby curve interiors. The caller chooses
-    /// a tolerance in document units (e.g. screen pixels / viewport scale).
-    pub fn snap(&self,query:Point,tolerance:f64)->Result<Point> {
-        if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
-        let mut best:Option<(Point,f64)>=None;
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible) {
-            for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id) {
-                let Some(provider)=self.contributions.objects.get(object.type_id.as_str()) else { continue; };
-                let Some(geometry)=provider.0.geometry() else { continue; };
-                for anchor in geometry.anchors(object.schema,&object.payload)? {
+    /// Prefer nearby semantic points and crossings over curve interiors.
+    /// Work is bounded to the eight closest eligible curve candidates.
+    pub fn snap_hit(&self,query:Point,tolerance:f64)->Result<Option<SnapHit>>{
+        if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
+        let mut best:Option<SnapHit>=None;
+        let mut curves:Vec<(CurveGuide<'_>,Projection)>=vec![];
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+            for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                let Some(provider)=self.contributions.objects.get(object.type_id.as_str())else{continue;};
+                let Some(geometry)=provider.0.geometry()else{continue;};
+                for anchor in geometry.anchors(object.schema,&object.payload)?{
                     let point=object.transform.apply(anchor);let distance=(point.x-query.x).hypot(point.y-query.y);
-                    if distance<=tolerance && best.is_none_or(|(_,d)|distance<d) { best=Some((point,distance)); }
+                    if distance<=tolerance&&best.is_none_or(|p|distance<p.distance){best=Some(SnapHit{point,distance,kind:SnapKind::Anchor});}
+                }
+                for curve in geometry.curves(object.schema,&object.payload)?{
+                    let Some(hit)=curve.project(query,object.transform)else{continue;};
+                    if hit.distance<=tolerance*2.{
+                        curves.push((CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider},hit));
+                        curves.sort_by(|a,b|a.1.distance.total_cmp(&b.1.distance));curves.truncate(8);
+                    }
                 }
             }
         }
-        if let Some((point,_))=best { return Ok(point); }
-        Ok(self.nearest_curve(query,tolerance)?.and_then(|g|g.project(query)).map_or(query,|p|p.point))
+        for i in 0..curves.len(){for j in i+1..curves.len(){
+            let(a,x)=&curves[i];let(b,y)=&curves[j];
+            if let Some(hit)=crossing(a,b,x.parameter,y.parameter,query,tolerance){
+                if best.is_none_or(|p|hit.distance<p.distance){best=Some(hit);}
+            }
+        }}
+        if best.is_some(){return Ok(best);}
+        Ok(curves.first().filter(|(_,p)|p.distance<=tolerance).map(|(_,p)|SnapHit{point:p.point,distance:p.distance,kind:SnapKind::Curve}))
+    }
+    pub fn snap(&self,query:Point,tolerance:f64)->Result<Point>{
+        Ok(self.snap_hit(query,tolerance)?.map_or(query,|hit|hit.point))
     }
 }

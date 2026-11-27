@@ -68,6 +68,7 @@ impl PointerSample{
         Ok(())
     }
     pub fn interpolate(self,other:Self,t:f64)->Self{
+        if t<=0.{return self;}if t>=1.{return other;}
         Self{
             position:Point::new(self.position.x+(other.position.x-self.position.x)*t,self.position.y+(other.position.y-self.position.y)*t),
             pressure:self.pressure+(other.pressure-self.pressure)*t,
