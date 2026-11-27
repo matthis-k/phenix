@@ -472,6 +472,8 @@ public final class MainActivity extends Activity {
         private boolean navigating=false;
         private float navX,navY,navSpan;
         private Matrix navBase;
+        private boolean previewScheduled=false;
+        private final Runnable previewFrame=new Runnable(){@Override public void run(){previewScheduled=false;if(pointer>=0&&!navigating)updatePreview();}};
         private final float density = getResources().getDisplayMetrics().density;
         CanvasView() { super(MainActivity.this); setBackgroundColor(0xfffaf9f4); }
         private Matrix decodeView(String text) throws JSONException {
@@ -480,7 +482,7 @@ public final class MainActivity extends Activity {
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
         void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
+        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {
             for (DrawPath d : paths) {
                 canvas.save(); canvas.concat(d.transform);
@@ -517,6 +519,7 @@ public final class MainActivity extends Activity {
             try { samples.put(new JSONObject().put("position", new JSONObject().put("x", x/density).put("y", y/density)).put("pressure", Math.max(0, Math.min(1, pressure)))); }
             catch (JSONException e) { cancelGesture(); }
         }
+        private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
             try { String text=nativePreview(gestureTool, samples.toString()); if(text==null) { preview.clear(); previewView=null; } else { preview=decodeScene(text); previewView=decodeView(text); } }
             catch (JSONException e) { preview.clear(); previewView=null; }
@@ -569,6 +572,7 @@ public final class MainActivity extends Activity {
                 if (activeTool == null) return false;
                 pointer = event.getPointerId(i); gestureTool = activeTool; samples = new JSONArray(); preview.clear();
                 sample(event.getX(i), event.getY(i), event.getPressure(i));
+                schedulePreview();
                 return true;
             }
             if (pointer < 0) return true;
@@ -578,12 +582,12 @@ public final class MainActivity extends Activity {
             if (index < 0) { cancelGesture(); return true; }
             if (action == MotionEvent.ACTION_MOVE) {
                 for (int h = 0; h < event.getHistorySize(); h++) sample(event.getHistoricalX(index,h), event.getHistoricalY(index,h), event.getHistoricalPressure(index,h));
-                sample(event.getX(index),event.getY(index),event.getPressure(index)); updatePreview(); return true;
+                sample(event.getX(index),event.getY(index),event.getPressure(index)); schedulePreview(); return true;
             }
             if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && event.getPointerId(i) == pointer) {
                 sample(event.getX(i), event.getY(i), event.getPressure(i));
                 boolean ok = samples.length() >= 1 && nativeCommit(gestureTool, samples.toString());
-                cancelGesture(); if (ok) changed(); return true;
+                cancelGesture(); if (ok) changed(); else message("Tool could not complete the gesture"); return true;
             }
             return true;
         }

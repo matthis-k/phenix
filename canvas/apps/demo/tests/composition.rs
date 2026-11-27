@@ -246,3 +246,13 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(e.apply_gesture("phenix.ink.pen",0,&gesture((0.,0.),(20.,20.))).is_err());
     assert!(e.document().objects().is_empty());
 }
+
+#[test] fn history_is_bounded_without_reusing_ids(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    for _ in 0..70 {e.apply(canvas_geometry::TOOL,0,circle()).unwrap();}
+    let last=e.document().objects().last().unwrap().id;
+    let mut count=0;while e.undo(){count+=1;}
+    assert_eq!(count,64);assert_eq!(e.document().objects().len(),6);
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    assert!(e.document().objects().last().unwrap().id>last);
+}

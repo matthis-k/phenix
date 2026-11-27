@@ -227,6 +227,8 @@ impl Contributions {
 }
 
 /// Snapshot transactions are intentionally a small experimental implementation.
+/// Bound retained history until incremental document changes replace snapshots.
+const HISTORY_LIMIT:usize=64;
 pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
@@ -282,6 +284,7 @@ impl Editor {
         let changed = next != self.document;
         if changed {
             self.undo.push(std::mem::replace(&mut self.document, next));
+            if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
         }
         self.view = view;
@@ -405,6 +408,8 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> Result<()> {
 }
 pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     let db = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let payload_len:i64=db.query_row("SELECT length(payload) FROM document WHERE id=1",[],|r|r.get(0))?;
+    if !(1..=64*1024*1024).contains(&payload_len){return Err("document payload exceeds limit".into());}
     let (version, payload): (i64, Vec<u8>) = db.query_row("SELECT version,payload FROM document WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
     if version != 1 && version != 2 { return Err("unsupported container version".into()); }
     let mut doc: Document = serde_json::from_slice(&payload)?;

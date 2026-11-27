@@ -67,3 +67,5 @@ nix run .#sign -- ./phenix-canvas.apk
 ```
 
 The first invocation creates a local development key under `$XDG_DATA_HOME/phenix-canvas/signing` (default: `~/.local/share/phenix-canvas/signing`). Keep that key to update the same app with `adb install -r`. It is never copied into the Nix store. The key uses the conventional development password and is not appropriate for release distribution. If you previously installed a CI-signed APK, export your notebooks before switching signing identities; Android may require uninstalling the earlier APK. The CI artifacts remain suitable for fresh installations or manual signing of the unsigned artifact.
+
+MVP resource bounds: 64 undo snapshots, 128 MiB per asset and 256 MiB total embedded assets; PDF backgrounds start locked. Live previews are coalesced to the display frame; committed strokes still retain all accepted input samples. Incremental transactions and GPU profiling are later work.
