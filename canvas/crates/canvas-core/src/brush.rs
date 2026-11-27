@@ -19,6 +19,7 @@ pub fn document_samples(samples:&[PointerSample],view:Viewport)->Result<Vec<Poin
 pub trait Brush:Send+Sync{
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
+    fn icon(&self)->Option<&'static str>{None}
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>;
@@ -27,6 +28,7 @@ pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> Tool for BrushTool<B>{
     fn id(&self)->&'static str{self.0.tool_id()}
     fn label(&self)->&'static str{self.0.label()}
+    fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn has_menu(&self)->bool{!self.0.parameters().is_empty()}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{

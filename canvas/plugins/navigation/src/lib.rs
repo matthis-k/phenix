@@ -16,6 +16,7 @@ fn decode(input:&Value)->Result<Viewport> {
 impl Tool for Pan {
     fn id(&self)-> &'static str { PAN }
     fn label(&self)-> &'static str { "Pan" }
+    fn icon(&self)->Option<&'static str>{Some("M 12 2 L 12 22 M 8 6 L 12 2 L 16 6 M 8 18 L 12 22 L 16 18 M 2 12 L 22 12 M 6 8 L 2 12 L 6 16 M 18 8 L 22 12 L 18 16")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }
@@ -31,6 +32,7 @@ impl GestureTool for Pan {
 impl Tool for Zoom {
     fn id(&self)-> &'static str { ZOOM }
     fn label(&self)-> &'static str { "Zoom" }
+    fn icon(&self)->Option<&'static str>{Some("M 10 3 C 19 3 19 17 10 17 C 1 17 1 3 10 3 Z M 15 15 L 22 22 M 6 10 L 14 10 M 10 6 L 10 14")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }

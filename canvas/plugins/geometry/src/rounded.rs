@@ -51,6 +51,7 @@ impl GeometryProvider for EllipseType{
 impl Construction for EllipseType{
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
+    fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
@@ -118,6 +119,7 @@ impl GeometryProvider for OvalType{
 impl Construction for OvalType{
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
+    fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{

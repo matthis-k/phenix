@@ -5,6 +5,7 @@ pub struct Layers;
 impl Tool for Layers {
     fn id(&self)-> &'static str {TOOL}
     fn label(&self)-> &'static str {"Layers"}
+    fn icon(&self)->Option<&'static str>{Some("M 2 8 L 12 2 L 22 8 L 12 14 Z M 2 12 L 12 18 L 22 12 M 2 16 L 12 22 L 22 16")}
     fn has_menu(&self)->bool {true}
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         let mut choices=vec![MenuChoice{label:"Add layer".into(),input:json!({"op":"add"})}];

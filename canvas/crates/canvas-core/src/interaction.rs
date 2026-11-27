@@ -25,6 +25,9 @@ impl GesturePreview {
 pub trait Tool: Send + Sync {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
+    /// Optional 24×24 outline icon, using absolute M/L/Q/C/Z path commands.
+    /// Presentation data supplied by the contribution, not an ID-to-icon table.
+    fn icon(&self)->Option<&'static str>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
     fn file_input(&self) -> Option<&'static [&'static str]> { None }

@@ -13,6 +13,7 @@ trait Shape:Send+Sync+'static{
     const TYPE:&'static str;
     const TOOL:&'static str;
     const LABEL:&'static str;
+    const ICON:&'static str;
     fn vertices(e:Ends)->Vec<Point>;
     fn closed()->bool;
     fn valid(e:Ends)->bool;
@@ -22,6 +23,7 @@ impl Shape for Line{
     const TYPE:&'static str="phenix.geometry.line";
     const TOOL:&'static str=LINE_TOOL;
     const LABEL:&'static str="Line";
+    const ICON:&'static str="M 4 20 L 20 4";
     fn vertices(e:Ends)->Vec<Point>{vec![e.start,e.end]}
     fn closed()->bool{false}
     fn valid(e:Ends)->bool{e.start!=e.end}
@@ -31,6 +33,7 @@ impl Shape for Rectangle{
     const TYPE:&'static str="phenix.geometry.rectangle";
     const TOOL:&'static str=RECT_TOOL;
     const LABEL:&'static str="Rectangle";
+    const ICON:&'static str="M 3 5 L 21 5 L 21 19 L 3 19 Z";
     fn vertices(e:Ends)->Vec<Point>{
         vec![e.start,Point::new(e.end.x,e.start.y),e.end,Point::new(e.start.x,e.end.y)]
     }
@@ -78,6 +81,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
 impl<S:Shape> Construction for Provider<S>{
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
+    fn icon(&self)->Option<&'static str>{Some(S::ICON)}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{

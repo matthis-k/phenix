@@ -71,25 +71,26 @@ pub const WATERCOLOR_PENCIL:&str="phenix.ink.watercolor-pencil";
 /// another ObjectType and any build/render algorithm they need.
 #[derive(Clone,Copy)]
 pub struct InkBrush{
-    id:&'static str,label:&'static str,width:f64,color:[u8;3],
+    id:&'static str,label:&'static str,icon:&'static str,width:f64,color:[u8;3],
     opacity:f64,smoothing:f64,pressure:bool,pressure_opacity:f64,flow:f64,
     guide:bool,
     texture:Option<Texture>,
 }
-const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false,texture:None};
-const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",width:1.5,pressure:false,..PEN};
-const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",width:3.5,color:[90,90,90],opacity:0.9,pressure:false,pressure_opacity:1.,flow:0.85,
+const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 13 L 15 3 L 21 9 L 11 19 Z M 5 13 L 11 19 M 13 5 L 19 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false,texture:None};
+const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
+const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.9,pressure:false,pressure_opacity:1.,flow:0.85,
     texture:Some(Texture{strength:1.,grain:0.45,coverage:0.85,base:0.12,edge:0.05,variation:0.6,seed:0}),..PEN};
-const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
+const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
     texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0}),..PEN};
-const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
+const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 16 16 13 18 13 20 C 13 24 21 24 21 20 C 21 18 18 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
     texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0}),..PEN};
-const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
-const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",smoothing:0.,guide:true,..PEN};
+const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 16 L 12 7 L 20 15 L 11 24 L 3 24 Z M 12 7 L 16 3 L 24 11 L 20 15 M 2 22 L 9 22",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
+const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",icon:"M 3 20 L 17 6 L 21 10 L 7 24 L 3 24 Z M 3 9 C 6 2 14 2 19 5",smoothing:0.,guide:true,..PEN};
 static INK_TYPE:InkType=InkType;
 impl Brush for InkBrush{
     fn tool_id(&self)->&'static str{self.id}
     fn label(&self)->&'static str{self.label}
+    fn icon(&self)->Option<&'static str>{Some(self.icon)}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
@@ -208,6 +209,7 @@ pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
     fn label(&self)-> &'static str { "Erase" }
+    fn icon(&self)->Option<&'static str>{Some("M 3 14 L 13 4 Q 15 2 17 4 L 22 9 Q 24 11 22 13 L 14 21 L 9 21 Z M 8 9 L 19 20 M 14 21 L 22 21")}
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
         let points:Vec<Point>=serde_json::from_value(input)?;

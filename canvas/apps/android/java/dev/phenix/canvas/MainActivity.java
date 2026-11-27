@@ -121,6 +121,9 @@ public final class MainActivity extends Activity {
         toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        android.graphics.drawable.GradientDrawable dockBackground=new android.graphics.drawable.GradientDrawable();
+        dockBackground.setColor(Color.WHITE);dockBackground.setCornerRadius(dp(12));dockBackground.setStroke(dp(1),0xffdddddd);
+        toolbar.setBackground(dockBackground);
         dockScroll.addView(toolbar, new FrameLayout.LayoutParams(-2, -2));
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         root.addView(dockScroll, dock);
@@ -137,18 +140,55 @@ public final class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) immersive(); }
     @Override protected void onPause() { if (ready && !nativeSave()) message("Notebook save failed"); super.onPause(); }
-    private Button addButton(String text, String description, Runnable action, boolean selected) {
-        Button button = new Button(this);
-        button.setText(text);
+    /** Only this closed vector drawing vocabulary is understood by the host.
+     * The icon's meaning and artwork belong to the contribution. */
+    private static Path iconPath(String data){
+        Path path=new Path();
+        String[] tokens=data.trim().split("\\s+");int i=0;
+        while(i<tokens.length){
+            String op=tokens[i++];
+            int n=op.equals("M")||op.equals("L")?2:op.equals("Q")?4:op.equals("C")?6:op.equals("Z")?0:-1;
+            if(n<0||i+n>tokens.length)throw new IllegalArgumentException("Invalid icon");
+            float[] p=new float[n];
+            for(int j=0;j<n;j++){p[j]=Float.parseFloat(tokens[i++]);if(!Float.isFinite(p[j]))throw new IllegalArgumentException("Invalid icon point");}
+            switch(op){
+                case "M":path.moveTo(p[0],p[1]);break;
+                case "L":path.lineTo(p[0],p[1]);break;
+                case "Q":path.quadTo(p[0],p[1],p[2],p[3]);break;
+                case "C":path.cubicTo(p[0],p[1],p[2],p[3],p[4],p[5]);break;
+                case "Z":path.close();break;
+            }
+        }
+        return path;
+    }
+    private Button addButton(String artwork, String description, Runnable action, boolean selected) {
+        Path parsed;
+        try{parsed=artwork==null||artwork.isEmpty()||artwork.equals("null")?null:iconPath(artwork);}catch(RuntimeException e){parsed=null;}
+        final Path glyph=parsed;
+        final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(selected?0xff24594c:0xff444a52);
+        paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(1.65f);paint.setStrokeCap(Paint.Cap.ROUND);paint.setStrokeJoin(Paint.Join.ROUND);
+        Button button = new Button(this){
+            @Override protected void onDraw(Canvas canvas){
+                super.onDraw(canvas);
+                if(glyph!=null){
+                    float size=dp(24);canvas.save();canvas.translate((getWidth()-size)/2f,(getHeight()-size)/2f);canvas.scale(size/24f,size/24f);canvas.drawPath(glyph,paint);canvas.restore();
+                }
+            }
+        };
+        button.setText(glyph==null?(description.isEmpty()?"?":description.substring(0,Math.min(2,description.length()))):"");
         button.setContentDescription(description);
+        if(android.os.Build.VERSION.SDK_INT>=26)button.setTooltipText(description);
         button.setAllCaps(false);
-        button.setTextSize(14);
-        button.setMinWidth(dp(48));
-        button.setMinimumWidth(dp(48));
-        button.setPadding(dp(10), 0, dp(10), 0);
-        button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(selected ? 0xffc9e7da : Color.WHITE));
+        button.setTextSize(12);
+        button.setMinWidth(dp(48));button.setMinimumWidth(dp(48));
+        button.setPadding(0,0,0,0);
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setColor(selected?0xffc9e7da:0xfffafafa);bg.setCornerRadius(dp(8));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22445950),bg,null));
         button.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
-        toolbar.addView(button, new LinearLayout.LayoutParams(-2, dp(52)));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMargins(dp(2),0,dp(2),0);
+        toolbar.addView(button,lp);
         return button;
     }
     private static float clamp(float n) { return Math.max(0f, Math.min(1f,n)); }
@@ -222,9 +262,9 @@ public final class MainActivity extends Activity {
     }
     private void rebuildDock() {
         toolbar.removeAllViews();
-        addButton(open ? "−" : "+", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
+        addButton(open ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
         if (!open) return;
-        Button grip=addButton("⋮⋮","Move dock",new Runnable() { @Override public void run() {} },false);
+        Button grip=addButton("M 8 5 L 8 6 M 16 5 L 16 6 M 8 11 L 8 12 M 16 11 L 16 12 M 8 17 L 8 18 M 16 17 L 16 18","Move dock",new Runnable() { @Override public void run() {} },false);
         grip.setOnTouchListener(new View.OnTouchListener() {
             private float startX,startY,baseX,baseY;
             @Override public boolean onTouch(View v, MotionEvent event) {
@@ -247,14 +287,14 @@ public final class MainActivity extends Activity {
                 }
             }
         });
-        addButton("Files","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
-        addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
+        addButton("M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z M 2 6 L 2 4 L 9 4 L 12 7 L 20 7 L 20 9","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
+        addButton("M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         for (JSONObject t : visibleTools()) {
             final String id=t.optString("id"), label=t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);}else{activeTool=id; savePreferences(); rebuildDock(); drawing.reload();} } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
+            addButton(t.optString("icon",null), label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);}else{activeTool=id; savePreferences(); rebuildDock(); drawing.reload();} } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
         }
-        addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
-        addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
+        addButton("M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
+        addButton("M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
     }
     private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13, EXPORT_PDF=14;
     private void switchNotebook(File file) {

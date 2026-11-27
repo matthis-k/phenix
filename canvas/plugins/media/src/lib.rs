@@ -38,6 +38,7 @@ pub struct ImportTool;
 impl Tool for ImportTool {
     fn id(&self)-> &'static str {IMPORT}
     fn label(&self)-> &'static str {"Import media"}
+    fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 17 L 9 11 L 13 15 L 16 12 L 21 17 M 15 6 L 18 6 L 18 9 L 15 9 Z")}
     fn file_input(&self)->Option<&'static [&'static str]>{Some(&["image/*","application/pdf"])}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let import:Import=serde_json::from_value(input)?;
