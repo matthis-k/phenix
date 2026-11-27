@@ -739,3 +739,41 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(rect[2],json!(150.));assert_eq!(rect[3],json!(300.));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test] fn selection_context_copy_cut_paste_duplicate_is_atomic(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let select="phenix.selection.select";
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    let id=e.document().objects()[0].id;
+    let menu=e.context_menu(select,Point::new(30.,40.)).unwrap().unwrap();
+    let cut=menu.choices.iter().find(|c|c.label=="Cut").unwrap().input.clone();
+    assert!(e.apply(select,0,cut).unwrap());
+    assert!(e.document().objects().is_empty());assert!(e.clipboard().is_some());
+    assert!(e.undo());assert_eq!(e.document().objects()[0].id,id);
+    let menu=e.context_menu(select,Point::new(200.,200.)).unwrap().unwrap();
+    let paste=menu.choices.iter().find(|c|c.label=="Paste here").unwrap().input.clone();
+    assert!(e.apply(select,0,paste).unwrap());assert_eq!(e.document().objects().len(),2);
+    let pasted=&e.document().objects()[1];assert_ne!(pasted.id,id);assert_eq!(pasted.payload,e.document().objects()[0].payload);
+    let menu=e.context_menu(select,Point::new(210.,200.)).unwrap().unwrap();
+    let copy=menu.choices.iter().find(|c|c.label=="Copy").unwrap().input.clone();
+    assert!(!e.apply(select,0,copy).unwrap());
+    assert!(e.undo());assert_eq!(e.document().objects().len(),1);
+    assert!(e.clipboard().is_some());
+}
+#[test] fn clipboard_remaps_embedded_images_between_documents(){
+    let root=std::env::temp_dir().join(format!("canvas-copy-image-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let source=root.join("source");let preview=root.join("preview");
+    std::fs::write(&source,b"original").unwrap();std::fs::write(&preview,b"preview").unwrap();
+    let mut a=Editor::new(Document::default(),standard()).unwrap();
+    a.apply("phenix.media.import",0,json!({"source":source,"mime":"image/png","origin":{"x":0.,"y":0.},"previews":[{"path":preview,"width":100.,"height":200.,"page":null}]})).unwrap();
+    let id=a.document().objects()[0].id;
+    a.apply("phenix.selection.select",0,json!({"context":"copy","ids":[id]})).unwrap();
+    let mut doc=Document::default();doc.add_asset("image/png",vec![1]).unwrap();
+    let mut b=Editor::new(doc,standard()).unwrap();b.set_clipboard(a.clipboard().cloned());
+    b.apply("phenix.selection.select",0,json!({"context":"paste","at":{"x":50.,"y":50.}})).unwrap();
+    let o=&b.document().objects()[0];let asset=o.payload["asset"].as_u64().unwrap();
+    assert_eq!(b.document().asset(asset).unwrap().bytes.as_ref(),b"preview");
+    assert!(b.selection().contains(&o.id));assert!(b.render().is_ok());
+    std::fs::remove_dir_all(root).unwrap();
+}

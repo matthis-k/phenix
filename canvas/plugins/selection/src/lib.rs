@@ -29,7 +29,23 @@ impl Tool for Select {
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
+    fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
+        let hit=target(ctx,at)?;
+        let ids:std::collections::BTreeSet<u64>=match hit{
+            Some(id) if ctx.selection.contains(&id)=>ctx.selection.clone(),
+            Some(id)=>std::collections::BTreeSet::from([id]),
+            None=>std::collections::BTreeSet::new(),
+        };
+        let mut choices=vec![];
+        for (label,op) in [("Copy","copy"),("Cut","cut"),("Duplicate","duplicate"),("Delete","delete")]{
+            if !ids.is_empty(){choices.push(canvas_core::MenuChoice{label:label.into(),input:json!({"context":op,"ids":ids})});}
+        }
+        if ctx.clipboard.is_some(){choices.push(canvas_core::MenuChoice{label:"Paste here".into(),input:json!({"context":"paste","at":at})});}
+        if choices.is_empty(){return Ok(None);}
+        Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
+        if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
         let (a,b)=decode(&input)?;
         if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
         let hit=target(&ctx.read(),a)?;
@@ -47,6 +63,23 @@ impl Tool for Select {
         }
         Ok(())
     }
+}
+fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
+    if op=="paste"{
+        let fragment=ctx.clipboard.clone().ok_or("clipboard empty")?;
+        *ctx.selection=fragment.paste(ctx,serde_json::from_value(input["at"].clone())?)?;
+        return Ok(());
+    }
+    let ids:std::collections::BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
+    let fragment=canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?;
+    match op{
+        "copy"=>{*ctx.clipboard=Some(fragment);*ctx.selection=ids;}
+        "cut"=>{ctx.document.remove_many(&ids)?;*ctx.clipboard=Some(fragment);ctx.selection.clear();}
+        "duplicate"=>{let at=fragment.origin();let shift=20./ctx.view.scale;*ctx.selection=fragment.paste(ctx,Point::new(at.x+shift,at.y+shift))?;}
+        "delete"=>{ctx.document.remove_many(&ids)?;ctx.selection.clear();}
+        _=>return Err("unknown context action".into())
+    }
+    Ok(())
 }
 impl GestureTool for Select {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {

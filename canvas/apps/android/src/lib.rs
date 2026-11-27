@@ -113,7 +113,8 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
         let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
         let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
         if let Some(old)=session.as_mut() { old.save()?; }
-        let opened=Session::open(path)?;
+        let mut opened=Session::open(path)?;
+        if let Some(old)=session.as_ref(){opened.editor.set_clipboard(old.editor.clipboard().cloned());}
         *session = Some(opened);
         Ok(true)
     })
@@ -315,6 +316,12 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
     }))
 }
 
+/// # Safety
+/// id must be valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.context_menu(&id,canvas_core::Point::new(x,y))?)?))})
+}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|{

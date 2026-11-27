@@ -93,6 +93,7 @@ pub trait Tool: Send + Sync {
     fn selection_editor(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
+    fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -144,11 +145,12 @@ pub struct ToolContext<'a> {
     pub settings:&'a mut Value,
     pub focus:&'a mut Option<Attachment>,
     pub control_state:&'a mut BTreeMap<u64,Value>,
+    pub clipboard:&'a mut Option<ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
@@ -159,6 +161,7 @@ pub struct ToolRead<'a> {
     pub settings:&'a Value,
     pub focus:Option<&'a Attachment>,
     pub control_state:&'a BTreeMap<u64,Value>,
+    pub clipboard:Option<&'a ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {

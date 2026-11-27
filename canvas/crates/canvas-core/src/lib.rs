@@ -190,6 +190,12 @@ pub trait ObjectType: Send + Sync {
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
     fn erasable(&self)->bool{false}
+    /// Remap references inside opaque payloads when moving a fragment to a
+    /// different document. Resource-free objects need no special behavior.
+    fn remap_assets(&self,_schema:u32,payload:&Value,ids:&BTreeMap<u64,u64>)->Result<Value>{
+        if ids.iter().any(|(a,b)|a!=b){return Err("object provider cannot remap assets".into());}
+        Ok(payload.clone())
+    }
     fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
 }
 mod interaction;
@@ -204,6 +210,8 @@ mod brush;
 pub use brush::*;
 mod layout;
 pub use layout::*;
+mod clipboard;
+pub use clipboard::*;
 fn render_object(provider:&dyn ObjectType,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
     let start=out.len();
     provider.render(o.schema,&o.payload,out)?;
@@ -323,12 +331,12 @@ impl Contributions {
 /// Snapshot transactions are intentionally a small experimental implementation.
 /// Bound retained history until incremental document changes replace snapshots.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String> }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None })
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -336,7 +344,7 @@ impl Editor {
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
-    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state } }
+    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
@@ -344,6 +352,14 @@ impl Editor {
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.row_panel(&self.read(id))
     }
     pub fn take_requested_tool(&mut self)->Option<String>{self.requested_tool.take()}
+    pub fn clipboard(&self)->Option<&ClipboardFragment>{self.clipboard.as_ref()}
+    pub fn set_clipboard(&mut self,value:Option<ClipboardFragment>){self.clipboard=value;}
+    pub fn context_menu(&self,id:&str,screen:Point)->Result<Option<ToolMenu>>{
+        if !screen.x.is_finite()||!screen.y.is_finite(){return Err("invalid context point".into());}
+        let Some(tool)=self.contributions.tools.get(id)else{return Ok(None);};
+        if self.control_at(id,self.view.to_document(screen))?.is_some(){return Ok(None);}
+        tool.0.context_menu(&self.read(id),self.view.to_document(screen))
+    }
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
     }
@@ -387,7 +403,8 @@ impl Editor {
         let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state })?;
+        let mut clipboard=self.clipboard.clone();
+        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
         reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
         self.contributions.validate_changes(&next,Some(&self.document))?;
         view.validate()?;
@@ -404,6 +421,7 @@ impl Editor {
         self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.objects().iter().any(|o|o.id==f.parent));
         control_state.retain(|id,_|self.selection.contains(id));
         self.control_state=control_state;
+        self.clipboard=clipboard;
         self.active_layer=active_layer;
         if settings.is_null(){self.settings.remove(id);}else{self.settings.insert(id.into(),settings);}
         self.reconcile_layer();
@@ -432,14 +450,14 @@ impl Editor {
             if hit.previews() {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
-                let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();
-                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state},&hit,command).is_ok()
+                let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
+                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
                     let scene=render_document(&next,&self.contributions)?;
                     result.hidden_objects.extend(self.document.objects().iter().map(|o|o.id));
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state};
+                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
                 }

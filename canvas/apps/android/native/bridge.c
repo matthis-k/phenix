@@ -118,3 +118,9 @@ JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeMenu(JNIEnv 
     (void)cls; const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return NULL;
     jstring result=to_java(env,canvas_menu(i));(*env)->ReleaseStringUTFChars(env,id,i);return result;
 }
+
+extern char *canvas_context_menu(const char *,double,double);
+JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativeContextMenu(JNIEnv *env,jclass cls,jstring id,jdouble x,jdouble y){
+    (void)cls;const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return NULL;
+    jstring result=to_java(env,canvas_context_menu(i,x,y));(*env)->ReleaseStringUTFChars(env,id,i);return result;
+}

@@ -52,7 +52,7 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
 }
 static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE}
+    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
@@ -132,6 +132,8 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             }
             for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
                 let before=old.objects().iter().find(|p|p.id==o.id);
+                // A copied container carries intrinsic child coordinates.
+                if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
                 if let Some(old_child)=before{
                     if old_child.transform==o.transform{
                         if let Some(base)=old_child.layout_base{o.layout_base=Some(base);continue;}

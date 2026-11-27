@@ -63,6 +63,7 @@ public final class MainActivity extends Activity {
     private static native boolean nativeExport(String path);
     private static native byte[] nativeAsset(long id);
     private static native String nativeMenu(String id);
+    private static native String nativeContextMenu(String id,double x,double y);
     private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
     private String pendingImport;
 
@@ -994,6 +995,27 @@ public final class MainActivity extends Activity {
             }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
         }
     }
+    private void showContextMenu(String id,JSONObject menu,float x,float y)throws JSONException{
+        JSONArray choices=menu.getJSONArray("choices");
+        if(choices.length()==0)return;
+        LinearLayout body=popoverBody();
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(body,dp(176),-2,true);
+        android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
+        surface.setColor(Color.WHITE);surface.setCornerRadius(dp(12));surface.setStroke(dp(1),0xffdddddd);
+        popup.setBackgroundDrawable(surface);popup.setElevation(dp(8));popup.setOutsideTouchable(true);
+        for(int i=0;i<choices.length();i++){
+            JSONObject choice=choices.getJSONObject(i);String input=choice.get("input").toString();
+            popAction(body,choice.getString("label"),()->{popup.dismiss();if(nativeAction(id,input))changed();else message("Action failed");});
+        }
+        int[] pos=new int[2];drawing.getLocationOnScreen(pos);
+        int[] bounds=new int[2];root.getLocationOnScreen(bounds);
+        body.measure(View.MeasureSpec.makeMeasureSpec(dp(176),View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+        int px=Math.max(bounds[0],Math.min(pos[0]+Math.round(x)-dp(88),bounds[0]+root.getWidth()-dp(176)));
+        int py=pos[1]+Math.round(y)-body.getMeasuredHeight()-dp(12);
+        if(py<bounds[1])py=pos[1]+Math.round(y)+dp(12);
+        py=Math.max(bounds[1],Math.min(py,bounds[1]+root.getHeight()-body.getMeasuredHeight()));
+        popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,px,py);
+    }
     private void showToolMenu(final String id){
         try {
             JSONObject menu=new JSONObject(nativeMenu(id));
@@ -1458,7 +1480,41 @@ public final class MainActivity extends Activity {
             JSONObject nextStatus=new JSONObject(text).optJSONObject("interaction");
             if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
             invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
-        void cancelGesture() { dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        private String holdTool;
+        private int holdPointer=-1;
+        private float holdX,holdY;
+        private final Runnable contextHold=this::fireContextHold;
+        private void cancelHold(){removeCallbacks(contextHold);holdPointer=-1;holdTool=null;}
+        private void armHold(String id,MotionEvent e,int index){
+            cancelHold();if(id==null)return;
+            holdTool=id;holdPointer=e.getPointerId(index);holdX=e.getX(index);holdY=e.getY(index);
+            postDelayed(contextHold,android.view.ViewConfiguration.getLongPressTimeout());
+        }
+        private void trackHold(MotionEvent e){
+            if(holdPointer<0)return;
+            int action=e.getActionMasked(),index=e.findPointerIndex(holdPointer);
+            if(action==MotionEvent.ACTION_CANCEL||action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_POINTER_UP||action==MotionEvent.ACTION_POINTER_DOWN||index<0){cancelHold();return;}
+            if(action==MotionEvent.ACTION_MOVE){
+                float slop=android.view.ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                for(int h=0;h<e.getHistorySize();h++)if(Math.hypot(e.getHistoricalX(index,h)-holdX,e.getHistoricalY(index,h)-holdY)>slop){cancelHold();return;}
+                if(Math.hypot(e.getX(index)-holdX,e.getY(index)-holdY)>slop)cancelHold();
+            }
+        }
+        private void fireContextHold(){
+            String id=holdTool;float x=holdX,y=holdY;cancelHold();
+            if(id==null)return;
+            try{
+                String data=nativeContextMenu(id,x/density,y/density);
+                if(data==null||data.equals("null"))return;
+                JSONObject menu=new JSONObject(data);
+                if(menu.getJSONArray("choices").length()==0)return;
+                // A recognized hold consumes the provisional gesture.
+                cancelGesture();
+                performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                showContextMenu(id,menu,x,y);
+            }catch(JSONException e){message("Unable to open context menu");}
+        }
+        void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {
@@ -1567,7 +1623,7 @@ public final class MainActivity extends Activity {
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
             samples=new JSONArray();preview.clear();gestureEpoch++;previewSent=0;
             penSequence=stylus(event,i);
-            sample(event,i,-1);schedulePreview();
+            sample(event,i,-1);schedulePreview();armHold(gestureTool,event,i);
         }
         /** Translate only physical Android input into stable binding signals.
          * The generic router owns dispatch for every source. */
@@ -1608,6 +1664,7 @@ public final class MainActivity extends Activity {
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked(), i = event.getActionIndex();
+            trackHold(event);
             if(action==MotionEvent.ACTION_CANCEL){inputBindings.resetSignals();}
             else if((event.getFlags()&MotionEvent.FLAG_CANCELED)==0)updatePenSignals(event,true);
             if(action==MotionEvent.ACTION_DOWN){penSequence=false;startTouchSequence(event);}
@@ -1644,7 +1701,7 @@ public final class MainActivity extends Activity {
                 if(!fingerDraw && !stylus(event,i)){
                     // Interactive canvas affordances remain touchable even
                     // when finger drawing is disabled. Other touch pans.
-                    if(activeTool==null||!nativeControlHit(activeTool,event.getX(i)/density,event.getY(i)/density)){clearHover();beginNav(event,-1);return true;}
+                    if(activeTool==null||!nativeControlHit(activeTool,event.getX(i)/density,event.getY(i)/density)){clearHover();beginNav(event,-1);armHold(activeTool,event,i);return true;}
                 }
                 if (activeTool == null) return false;
                 startDrawing(event,i);
