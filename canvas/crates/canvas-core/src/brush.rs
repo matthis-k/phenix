@@ -68,7 +68,19 @@ impl<B:Brush> GestureTool for BrushTool<B>{
         let mut samples=document_samples(samples,ctx.view)?;
         if settings["follow_guides"].as_bool().unwrap_or(false){
             if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
-                for s in &mut samples{s.position=guide.project(s.position).ok_or("curve projection failed")?.point;}
+                // Project intermediate positions too. Otherwise sparse fast
+                // samples on a circle would be joined by a straight chord.
+                let length:f64=samples.windows(2).map(|w|(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y)).sum();
+                let step=(2./ctx.view.scale).max(length/((20000-samples.len()).max(1) as f64));
+                let mut projected=Vec::with_capacity(samples.len());
+                let project=|mut s:PointerSample|->Result<PointerSample>{s.position=guide.project(s.position).ok_or("curve projection failed")?.point;Ok(s)};
+                projected.push(project(samples[0])?);
+                for w in samples.windows(2){
+                    let len=(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y);
+                    let count=(len/step).ceil().max(1.) as usize;
+                    for i in 1..=count{projected.push(project(w[0].interpolate(w[1],i as f64/count as f64))?);}
+                }
+                samples=projected;
             }else{settings["follow_guides"]=serde_json::json!(false);}
         }
         let payload=self.0.build(&samples,&settings,ctx)?;

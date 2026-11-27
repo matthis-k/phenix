@@ -670,7 +670,7 @@ pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
                 }
                 Primitive::Ribbon{sections,color:c}=>{
                     // SVG uses one filled outline for constant coverage and
-                    // per-section linear gradients otherwise (vector fallback).
+                    // per-section coverage approximations otherwise (vector fallback).
                     if let Some(first)=sections.first(){
                         if sections.iter().all(|s|s.opacity==first.opacity){
                             let points=sections.iter().map(|s|s.left).chain(sections.iter().rev().map(|s|s.right)).map(|p|format!("{},{}",p.x,p.y)).collect::<Vec<_>>().join(" ");

@@ -30,7 +30,6 @@ impl Texture{
 
 const LEVELS:usize=16;
 const MAX_STATIONS:usize=65536;
-pub const PREVIEW_DABS:usize=16_000;
 pub const COMMITTED_DABS:usize=200_000;
 const MAX_LANES:usize=24;
 const SIZES:usize=3;
@@ -89,27 +88,67 @@ pub fn render(
     }
     let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     if !total.is_finite(){return Err("invalid texture length".into());}
-    let grain=texture.grain.min(width).max(0.05);
-    // Fixed physical spacing: lengthening a stroke must not move deposited grain.
-    // Wide brushes use coarser individual grains to keep the work bounded.
-    let max_side=samples.iter().map(|s|1.+texture.tilt_gain*s.tilt.map_or(0.,|t|t.inclination.sin().powi(2))).fold(1.,f64::max);
-    let contact_width=width*max_side;
-    // Keep normal strokes at fixed physical spacing. Very large strokes
-    // use a coarser deposition grid instead of failing to render after
-    // the document has already accepted them. Bound both stations and
-    // cross-stroke lanes, including worst-case tilt. Raw samples survive.
-    let grain=grain.max(width/MAX_LANES as f64);
-    let budget=budget.max(MAX_LANES*8) as f64;
-    let stations=(total/(grain*0.75)).floor()+1.;
-    let lanes=(contact_width/grain).ceil().clamp(1.,(MAX_LANES*4) as f64);
-    // Do not alter the normal grain merely because the conservative
-    // fallback estimate would be larger. Only apply it when needed.
-    let grain=if stations>MAX_STATIONS as f64||stations*lanes>budget{
-        grain.max(total/(0.75*(MAX_STATIONS-1) as f64))
-            .max(total/(0.75*(budget/2.-1.)))
-            .max(total.sqrt()*contact_width.sqrt()/(0.75*budget/4.).sqrt())
-    }else{grain};
+    // Use the same fixed spatial grain and schedule in preview and commit.
+    // For pathological lengths, exhaust a deterministic distance band,
+    // then coarsen *only the new tail*, never resample deposited pigment.
+    let base=texture.grain.min(width).max(0.05).max(width/MAX_LANES as f64);
+    let max_width=width*(1.+texture.tilt_gain);
+    let mut remaining=budget.max(MAX_LANES*8);
+    let mut grain=base;
+    let mut start=0.;
+    let mut index=0;
+    let mut start_sample=polyline[0];
+    let mut consumed=0.;
+    let mut band=0u64;
+    loop{
+        let lanes=(max_width/grain).ceil().clamp(1.,(MAX_LANES*4) as f64) as usize;
+        // Spend most of the budget at the normal grain. Later bands
+        // exponentially widen the step, requiring fewer candidate dabs.
+        let allowance=if band==0{remaining*3/4}else{remaining/2};
+        let stations=(allowance/lanes).clamp(2,MAX_STATIONS);
+        let distance=(stations-1) as f64*grain*0.75;
+        let end=(start+distance).min(total);
+        let mut chunk=vec![start_sample];
+        while index+1<polyline.len(){
+            let a=polyline[index];let b=polyline[index+1];let len=distance_between(a.position,b.position);
+            if len<=1e-12{index+=1;continue;}
+            if consumed+len<=end{
+                chunk.push(b);consumed+=len;index+=1;
+            }else{
+                let t=((end-consumed)/len).clamp(0.,1.);
+                let cut=a.interpolate(b,t);
+                if chunk.last().is_none_or(|s|s.position!=cut.position){chunk.push(cut);}
+                break;
+            }
+        }
+        let mut local=texture;
+        // The first band uses the original seed. Other bands use a fixed
+        // seed derived from their index, not from the eventual stroke length.
+        if band>0{local.seed^=band.wrapping_mul(0x9e3779b97f4a7c15);}
+        render_band(local,&chunk,color,width,grain,max_width,&width_at,&alpha_at,out)?;
+        if end>=total||index+1>=polyline.len(){break;}
+        start_sample=*chunk.last().unwrap();start=end;remaining=remaining.saturating_sub(stations*lanes);
+        if remaining<MAX_LANES*4{
+            // Astronomically long paths have a finite fallback; still
+            // preserve all already rendered bands and cover the remaining tail.
+            let mut tail=vec![start_sample];tail.extend_from_slice(&polyline[index+1..]);
+            let grain=grain.max((total-start)/(0.75*32.));
+            render_band(local,&tail,color,width,grain,max_width,&width_at,&alpha_at,out)?;
+            break;
+        }
+        grain*=4.;band+=1;
+    }
+    Ok(())
+}
+fn distance_between(a:Point,b:Point)->f64{distance(a,b)}
+fn render_band(
+    texture:Texture,polyline:&[Sample],color:Color,width:f64,grain:f64,contact_width:f64,
+    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,out:&mut Vec<Primitive>
+)->Result<()>{
+    let first=&polyline[0];
+    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     let step=grain*0.75;
+    let _=width;
     let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
     let mut station=0usize;
     // Pigment is a device- and renderer-independent spatial representation.

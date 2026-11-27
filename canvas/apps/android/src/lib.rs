@@ -45,7 +45,10 @@ impl Session {
         value["requested_tool"]=json!(requested);
         value["view"]=serde_json::to_value(self.editor.view())?;
         value["interaction"]=serde_json::to_value(self.editor.interaction_status(id)?)?;
-        self.published=visible.into_iter().map(|o|(o.id,o.clone())).collect();
+        let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
+        value["live_ids"]=json!(live);
+        self.published.retain(|id,_|live.contains(id));
+        self.published.extend(visible.into_iter().map(|o|(o.id,o.clone())));
         Ok(value)
     }
     fn save(&mut self) -> Result<()> {

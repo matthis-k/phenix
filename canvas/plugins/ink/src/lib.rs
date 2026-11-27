@@ -173,15 +173,8 @@ impl Brush for InkBrush{
         }
         values
     }
-    fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
-        let mut ink=decode(1,input)?;
-        // Display-resolution preview only. Commit retains exact pigment
-        // parameters and raw input; there is no lower-quality saved stroke.
-        if let Some(t)=&mut ink.texture{
-            t.grain=t.grain.max((0.9/ctx.view.scale).min(20.));
-        }
-        render_ink(ink,texture::PREVIEW_DABS,out)
-    }
+    // Preview and saved geometry use the same deposition model, grain and
+    // resolution. Length may extend the tail but never replace its prefix.
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
         let samples=samples.to_vec();
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
@@ -231,12 +224,12 @@ fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
     };
     let ta=tangent(prev,a,b);
     let tb=tangent(a,b,next);
-    let dx=(b.x-a.x)/3.;
-    let dy=(b.y-a.y)/3.;
-    let k=strength;
-    PathCommand::Cubic(
-        Point::new(a.x+dx*(1.-k)+ta.x*len*k/3.,a.y+dy*(1.-k)+ta.y*len*k/3.),
-        Point::new(b.x-dx*(1.-k)-tb.x*len*k/3.,b.y-dy*(1.-k)-tb.y*len*k/3.),b)
+    // Both neighboring segments use the same tangent direction.
+    // Strength controls handle length, not a blend with two different
+    // chord directions (which introduced visible tangent discontinuities).
+    let k=(0.15+0.85*strength)*len/3.;
+    PathCommand::Cubic(Point::new(a.x+ta.x*k,a.y+ta.y*k),
+        Point::new(b.x-tb.x*k,b.y-tb.y*k),b)
 }
 fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
     let mut result = samples.to_vec();

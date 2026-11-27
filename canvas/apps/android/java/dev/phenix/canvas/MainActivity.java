@@ -1617,8 +1617,21 @@ public final class MainActivity extends Activity {
             boolean append=nextOrder.size()>=paintOrder.size()&&nextOrder.subList(0,paintOrder.size()).equals(paintOrder);
             if(append)for(Long id:changed.keySet())if(retained.containsKey(id)){append=false;break;}
             Matrix nextView=decodeView(data);
-            if(!append||!view.equals(nextView))invalidateRaster();
-            Set<Long> live=new HashSet<>(nextOrder);retained.keySet().retainAll(live);groupBounds.keySet().retainAll(live);
+            // A removal, undo, layer toggle, or geometry edit can redraw
+            // its dirty extent without invalidating the entire viewport.
+            boolean patch=!append&&view.equals(nextView)&&rasterView!=null&&rasterView.equals(view)&&retainedBitmap!=null&&rasterCount==paintOrder.size();
+            Set<Long> oldSet=new HashSet<>(paintOrder),newSet=new HashSet<>(nextOrder);
+            List<Long> commonOld=new ArrayList<>(),commonNew=new ArrayList<>();
+            for(Long id:paintOrder)if(newSet.contains(id))commonOld.add(id);
+            for(Long id:nextOrder)if(oldSet.contains(id))commonNew.add(id);
+            patch&=commonOld.equals(commonNew);
+            RectF dirty=new RectF();Set<Long> affected=new HashSet<>(changed.keySet());
+            for(Long id:oldSet)if(!newSet.contains(id))affected.add(id);
+            for(Long id:newSet)if(!oldSet.contains(id))affected.add(id);
+            if(patch)for(Long id:affected){RectF b=groupBounds.get(id);if(b!=null)dirty.union(b);}
+            if(!patch&&(!append||!view.equals(nextView)))invalidateRaster();
+            Set<Long> live=new HashSet<>();JSONArray ids=data.getJSONArray("live_ids");for(int i=0;i<ids.length();i++)live.add(ids.getLong(i));
+            retained.keySet().retainAll(live);groupBounds.keySet().retainAll(live);
             retained.putAll(changed);
             for(java.util.Map.Entry<Long,List<DrawPath>> entry:changed.entrySet()){
                 RectF bounds=new RectF();boolean first=true;
@@ -1626,6 +1639,15 @@ public final class MainActivity extends Activity {
                 if(first)groupBounds.remove(entry.getKey());else groupBounds.put(entry.getKey(),bounds);
             }
             paintOrder=nextOrder;overlay=nextOverlay;view=nextView;
+            if(patch){
+                for(Long id:affected){RectF b=groupBounds.get(id);if(b!=null)dirty.union(b);}
+                view.mapRect(dirty);dirty.left*=density;dirty.top*=density;dirty.right*=density;dirty.bottom*=density;dirty.inset(-3,-3);
+                if(dirty.intersect(0,0,retainedBitmap.getWidth(),retainedBitmap.getHeight())){
+                    Canvas cache=new Canvas(retainedBitmap);cache.save();cache.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
+                    cache.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);cache.scale(density,density);cache.concat(view);drawGroups(cache,0,false);cache.restore();
+                }
+                rasterCount=paintOrder.size();dropEdited();
+            }
             // Flatten only references. Paths and Paints are retained unchanged.
             committed=new ArrayList<>();
             for(Long id:paintOrder){List<DrawPath> group=retained.get(id);if(group!=null)committed.addAll(group);}

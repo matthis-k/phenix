@@ -524,8 +524,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
         let first=e.preview(tool,&samples).unwrap();
         assert_eq!(first.paths,e.preview(tool,&samples).unwrap().paths);
         assert!(first.paths.len()>1);
-        // Live preview may use a coarser screen-resolution grain. At
-        // sufficient zoom the preview and committed rendering coincide.
+        // Preview and committed rendering have identical material detail
+        // regardless of zoom. A longer stroke only extends deposition.
         let zoom=canvas_core::Viewport{offset:Point::new(0.,0.),scale:4.};
         e.set_view(zoom).unwrap();
         let magnified:Vec<_>=samples.iter().map(|s|canvas_core::PointerSample{position:Point::new(s.position.x*4.,s.position.y*4.),..*s}).collect();
@@ -534,8 +534,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
         e.apply_gesture(tool,0,&samples).unwrap();
         let scene=e.render().unwrap();
         assert_eq!(full.paths,scene.groups.last().unwrap().1);
-        let commands=|paths:&[Primitive]|paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.len(),_=>0}).sum::<usize>();
-        if tool=="phenix.ink.pencil"{assert!(commands(&first.paths)<commands(&full.paths));}
+        assert_eq!(first.paths,full.paths);
     }
     let scene=e.render().unwrap();
     assert_ne!(scene.groups[0].1,scene.groups[1].1);
@@ -992,7 +991,7 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let samples=[canvas_core::PointerSample::new(Point::new(0.,0.),1.),canvas_core::PointerSample::new(Point::new(150000.,0.),1.)];
     let count=|paths:&[Primitive]|paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.len()/2,_=>0}).sum::<usize>();
     let preview=e.preview(tool,&samples).unwrap();
-    assert!(count(&preview.paths)>0&&count(&preview.paths)<=16_000);
+    assert!(count(&preview.paths)>0&&count(&preview.paths)<=200_000);
     assert!(e.apply_gesture(tool,0,&samples).unwrap());
     let scene=e.render().unwrap();
     assert!(count(&scene.groups[0].1)>0&&count(&scene.groups[0].1)<=200_000);
@@ -1059,4 +1058,22 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
             assert!(((p["x"].as_f64().unwrap()-100.).hypot(p["y"].as_f64().unwrap()-100.)-50.).abs()<1e-6);
         }
     }
+}
+
+#[test] fn texture_prefix_does_not_reflow_at_length_threshold(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pencil";
+    e.apply(tool,0,json!({"settings":{"smoothing":0.,"width":10.,"grain":0.32}})).unwrap();
+    let short=gesture((0.,0.),(300.,0.));
+    let long=gesture((0.,0.),(9000.,0.));
+    let positions=|p:&canvas_core::GesturePreview|{
+        let mut points=vec![];
+        for primitive in &p.paths{if let Primitive::Path{commands,..}=primitive{
+            for c in commands{if let PathCommand::Move(p)=c{if p.x<290.{points.push((p.x.to_bits(),p.y.to_bits()));}}}
+        }}
+        points.sort_unstable();points
+    };
+    let a=e.preview(tool,&short).unwrap();
+    let b=e.preview(tool,&long).unwrap();
+    assert!(!positions(&a).is_empty());assert_eq!(positions(&a),positions(&b));
 }
