@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
     private static native boolean nativeOpen(String path);
     private static native String nativeTools();
     private static native String nativeScene(String tool);
-    private static native String nativeSceneUpdate(String tool);
+    private static native String nativeSceneUpdate(String tool,boolean reset);
     private static native String nativeHover(String tool,double x,double y);
     private static native boolean nativeControlHit(String tool,double x,double y);
     private static native String nativePreview(String tool, String samples);
@@ -184,22 +184,27 @@ public final class MainActivity extends Activity {
     private final android.os.Handler saveHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService saveWorker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private final java.util.concurrent.atomic.AtomicBoolean saveRunning=new java.util.concurrent.atomic.AtomicBoolean();
-    private final Runnable saveTask=()->{
-        if(!saveRunning.compareAndSet(false,true)){saveHandler.postDelayed(this.saveTaskRetry,100);return;}
+    private boolean saveScheduled=false;
+    private final Runnable saveTask=this::runSave;
+    private void runSave(){
+        saveScheduled=false;
+        if(!saveRunning.compareAndSet(false,true)){scheduleSave();return;}
         saveWorker.execute(()->{
             try{if(!nativeSave())saveHandler.post(()->message("Notebook save failed; retry on pause"));}
             finally{saveRunning.set(false);}
         });
-    };
-    private final Runnable saveTaskRetry=()->saveTask.run();
-    private void scheduleSave(){saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);saveHandler.postDelayed(saveTask,150);}
+    }
+    private void scheduleSave(){
+        if(!saveScheduled){saveScheduled=true;saveHandler.postDelayed(saveTask,150);}
+    }
+    private void cancelScheduledSave(){saveHandler.removeCallbacks(saveTask);saveScheduled=false;}
     @Override protected void onPause() {
-        saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);
+        cancelScheduledSave();
         if (ready && !nativeSave()) message("Notebook save failed");
         super.onPause();
     }
     @Override protected void onDestroy(){
-        saveHandler.removeCallbacks(saveTask);saveHandler.removeCallbacks(saveTaskRetry);saveWorker.shutdown();
+        cancelScheduledSave();saveWorker.shutdown();
         super.onDestroy();
     }
     /** Only this closed vector drawing vocabulary is understood by the host.
@@ -928,7 +933,7 @@ public final class MainActivity extends Activity {
     private void switchNotebook(File file) {
         drawing.cancelGesture();
         if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return; }
-        images.evictAll();
+        images.evictAll();drawing.resetScene();
         getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
         restoreToolParameters();rebuildQuickbar();drawing.reload();
     }
@@ -976,7 +981,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e){target.delete();message("Import failed");return;}
             drawing.cancelGesture();
             if(nativeSave() && nativeOpen(target.getAbsolutePath())){
-                images.evictAll(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
+                images.evictAll();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
             }else{target.delete();message("Invalid notebook; current notebook retained");}
         } else if(request==EXPORT_NOTE) {
             File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
@@ -1224,6 +1229,8 @@ public final class MainActivity extends Activity {
         private final java.util.Map<Long,List<DrawPath>> retained=new java.util.HashMap<>();
         private List<Long> paintOrder=new ArrayList<>();
         private List<DrawPath> overlay=new ArrayList<>();
+        private boolean needsFullScene=true;
+        void resetScene(){retained.clear();paintOrder.clear();committed.clear();overlay.clear();dropRaster();needsFullScene=true;}
         private Bitmap retainedBitmap;
         private Matrix rasterView;
         private int rasterCount=0;
@@ -1342,7 +1349,10 @@ public final class MainActivity extends Activity {
             float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
-        void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); updateScene(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
+        void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool,needsFullScene); if (text == null) throw new JSONException("No scene"); updateScene(text);needsFullScene=false;
+            JSONObject nextStatus=new JSONObject(text).optJSONObject("interaction");
+            if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
+            invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
         void cancelGesture() { clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {

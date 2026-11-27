@@ -78,8 +78,8 @@ pub struct InkBrush{
 }
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 13 L 15 3 L 21 9 L 11 19 Z M 5 13 L 11 19 M 13 5 L 19 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false,texture:None};
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
-const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.9,pressure:false,pressure_opacity:1.,flow:0.85,
-    texture:Some(Texture{strength:1.,grain:0.45,coverage:0.85,base:0.12,edge:0.05,variation:0.6,seed:0}),..PEN};
+const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,pressure:false,pressure_opacity:1.,flow:0.9,
+    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0}),..PEN};
 const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
     texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0}),..PEN};
 const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 16 16 13 18 13 20 C 13 24 21 24 21 20 C 21 18 18 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
@@ -107,7 +107,7 @@ impl Brush for InkBrush{
                 Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]),
                 Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]),
                 Parameter::number("coverage","Coverage",t.coverage,0.,1.,&[0.25,0.5,0.75,1.]),
-                Parameter::number("base","Smooth base",t.base,0.,1.,&[0.,0.25,0.5,0.75,1.]),
+                Parameter::number("base","Smooth base",t.base,0.,if t.base==0.{0.}else{1.},if t.base==0.{&[0.]}else{&[0.,0.25,0.5,0.75,1.]}),
                 Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]),
                 Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]),
             ]);

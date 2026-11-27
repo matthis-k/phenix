@@ -27,7 +27,8 @@ impl Session {
         self.dirty |= self.editor.apply_gesture(id, self.editor.active_layer(), samples)?;
         Ok(())
     }
-    fn scene_update(&mut self,id:&str)->Result<Value>{
+    fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
+        if reset{self.published.clear();}
         let visible:Vec<_>=self.editor.visible_objects().collect();
         let order:Vec<_>=visible.iter().map(|o|o.id).collect();
         let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
@@ -141,8 +142,8 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
 /// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_scene_update(id:*const c_char)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id))})
+pub unsafe extern "C" fn canvas_scene_update(id:*const c_char,reset:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id,reset))})
 }
 /// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
@@ -232,17 +233,18 @@ mod tests {
         let samples=[PointerSample{position:Point::new(10.,20.),pressure:0.4},PointerSample{position:Point::new(30.,40.),pressure:0.8}];
         for i in 1..=256{
             s.commit(canvas_ink::TOOL,&samples)?;
-            let update=s.scene_update(canvas_ink::TOOL)?;
+            let update=s.scene_update(canvas_ink::TOOL,false)?;
             assert_eq!(update["order"].as_array().unwrap().len(),i);
             assert_eq!(update["groups"].as_array().unwrap().len(),2);
         }
-        assert_eq!(s.scene_update(canvas_ink::TOOL)?["groups"].as_array().unwrap().len(),1);
+        assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),1);
         assert!(s.editor.undo());
-        let update=s.scene_update(canvas_ink::TOOL)?;
+        let update=s.scene_update(canvas_ink::TOOL,false)?;
         assert_eq!(update["order"].as_array().unwrap().len(),255);
         assert_eq!(update["groups"].as_array().unwrap().len(),1);
         assert!(s.editor.redo());
-        assert_eq!(s.scene_update(canvas_ink::TOOL)?["groups"].as_array().unwrap().len(),2);
+        assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),2);
+        assert_eq!(s.scene_update(canvas_ink::TOOL,true)?["groups"].as_array().unwrap().len(),257);
         Ok(())
     }
     #[test]

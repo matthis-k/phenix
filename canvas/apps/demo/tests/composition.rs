@@ -444,7 +444,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     samples.insert(1,canvas_core::PointerSample{position:Point::new(30.,10.),pressure:0.3});
     for tool in ["phenix.ink.fineline","phenix.ink.pen","phenix.ink.pencil"]{
         let mut settings=json!({"width":4.,"color":[10,20,30],"opacity":0.8});
-        if tool=="phenix.ink.pencil"{settings["texture_strength"]=json!(0.);}
+        if tool=="phenix.ink.pencil"{settings["texture_strength"]=json!(1.);}
         e.apply(tool,0,json!({"settings":settings})).unwrap();
         e.apply_gesture(tool,0,&samples).unwrap();
     }
@@ -455,8 +455,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let pencil=&scene.groups[2].1;
     assert_eq!(fine.len(),1);assert_eq!(style(&fine[0]),(4.,0.8));
     assert!(style(&pen[0]).0<style(&pen[1]).0);
-    assert_eq!(style(&pencil[0]).0,style(&pencil[1]).0);
-    assert!(style(&pencil[0]).1<style(&pencil[1]).1);
+    assert!(pencil.iter().all(|p|style(p).0<1.));
+    assert!(pencil.iter().any(|p|style(p).1>0.));
     assert!(e.apply("phenix.ink.pen",0,json!({"settings":{"opacity":2.}})).is_err());
 }
 #[test] fn construction_style_persists_across_objects_and_preview(){

@@ -22,12 +22,14 @@ impl Texture{
         }
         Ok(())
     }
-    pub fn base_factor(self)->f64{1.-self.strength*(1.-self.base)}
+    /// Smooth pigment is independent of grain intensity. Zero means no base.
+    pub fn base_factor(self)->f64{self.base}
 }
 
 const LEVELS:usize=16;
-const MAX_STATIONS:usize=4096;
-const MAX_LANES:usize=8;
+const MAX_STATIONS:usize=65536;
+const MAX_LANES:usize=24;
+const SIZES:usize=3;
 fn unit(mut x:u64)->f64{
     // SplitMix64: reproducible random access, independent of input event batching.
     x=x.wrapping_add(0x9e3779b97f4a7c15);
@@ -69,28 +71,40 @@ pub fn render(
     let total:f64=polyline.windows(2).map(|w|distance(w[0].0,w[1].0)).sum();
     if !total.is_finite(){return Err("invalid texture length".into());}
     let grain=texture.grain.min(width).max(0.05);
-    let step=(grain*0.7).max(total/(MAX_STATIONS-1) as f64);
-    let lanes=((width/grain).ceil() as usize).clamp(1,MAX_LANES);
-    let mut buckets:[Vec<PathCommand>;LEVELS]=std::array::from_fn(|_|vec![]);
+    // Fixed physical spacing: lengthening a stroke must not move deposited grain.
+    // Wide brushes use coarser individual grains to keep the work bounded.
+    let grain=grain.max(width/MAX_LANES as f64);
+    let step=grain*0.75;
+    if total/step>MAX_STATIONS as f64{return Err("texture stroke exceeds deposition budget".into());}
+    let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
     let mut station=0usize;
     let mut emit=|p:Point,pressure:f64,dx:f64,dy:f64|{
         let w=width_at(pressure);
         let dab=grain.min(w).max(0.001);
         let radius=((w-dab)/2.).max(0.);
+        let lanes=((w/grain).ceil() as usize).clamp(1,MAX_LANES);
         for lane in 0..lanes{
             let seed=texture.seed ^ (station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
             let transverse=2.*((lane as f64+unit(seed))/lanes as f64)-1.;
-            let probability=texture.coverage*(0.22+0.78*pressure);
-            if unit(seed^0xe7037ed1a0b428db)>probability{continue;}
+            // Pressure recruits more paper contact sites; no time input.
+            let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
             let offset=transverse*radius;
             let jitter=(unit(seed^0x8ebc6af09c88c6e3)-0.5)*grain*0.35;
             let q=Point::new(p.x-dy*offset+dx*jitter,p.y+dx*offset+dy*jitter);
-            let pigment=1.-texture.edge*(1.-transverse.abs());
-            let noise=1.-texture.variation*unit(seed^0x589965cc75374cc3);
+            // Paper tooth is fixed in document coordinates, independent of
+            // stroke direction, speed and event rate.
+            let cell_x=(q.x/grain).floor() as i64 as u64;
+            let cell_y=(q.y/grain).floor() as i64 as u64;
+            let tooth=unit(cell_x.wrapping_mul(0x9e3779b97f4a7c15)^cell_y.wrapping_mul(0xd6e8feb86659fd93));
+            let contact=probability*(0.35+0.65*tooth);
+            if unit(seed^0xe7037ed1a0b428db)>contact{continue;}
+            let pigment=1.-texture.edge*transverse.abs();
+            let noise=1.-texture.variation*(1.-tooth);
             let alpha=(alpha_at(pressure)*texture.strength*pigment*noise).clamp(0.,1.);
             let level=(alpha*LEVELS as f64).round() as usize;
             if level==0{continue;}
-            let commands=&mut buckets[level.min(LEVELS)-1];
+            let size=((dab/grain* (0.35+0.65*unit(seed^0x589965cc75374cc3)))*SIZES as f64).ceil() as usize;
+            let commands=&mut buckets[size.clamp(1,SIZES)-1][level.min(LEVELS)-1];
             commands.push(PathCommand::Move(q));
             commands.push(PathCommand::Line(Point::new(q.x+dx*0.001,q.y+dy*0.001)));
         }
@@ -113,9 +127,11 @@ pub fn render(
             traveled+=len;
         }
     }
-    for (i,commands) in buckets.into_iter().enumerate(){
-        if !commands.is_empty(){
-            out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain,opacity:(i+1) as f64/LEVELS as f64})});
+    for (size,levels) in buckets.into_iter().enumerate(){
+        for (i,commands) in levels.into_iter().enumerate(){
+            if !commands.is_empty(){
+                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
+            }
         }
     }
     Ok(())

@@ -103,9 +103,12 @@ impl ToolRead<'_> {
     pub fn hits_along(&self,points:&[Point],tolerance:f64)->Result<Vec<u64>> {
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
+        let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
         for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
             for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
+                let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
+                if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
                 let Some(paths) = self.paths(object)? else { continue };
                 if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
             }
@@ -197,6 +200,33 @@ fn swept_segment(points:&[Point],a:Point,b:Point,r:f64)->bool {
         // Proper intersection; collinear overlap is handled by distance above.
         cross(a,b,c)*cross(a,b,d)<0.&&cross(c,d,a)*cross(c,d,b)<0.
     })
+}
+/// Bézier control hulls contain the entire curve; include stroke extent.
+pub(crate) fn conservative_bounds(paths:&[Primitive],t:Transform)->Option<[f64;4]>{
+    let mut bounds:Option<[f64;4]>=None;
+    let stroke_scale=scale(t);
+    for primitive in paths{
+        let mut add=|p:Point,pad:f64|{
+            let p=t.apply(p);let b=[p.x-pad,p.y-pad,p.x+pad,p.y+pad];
+            bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
+        };
+        match primitive{
+            Primitive::Path{commands,stroke,..}=>{
+                let pad=stroke.as_ref().map_or(0.,|s|s.width*stroke_scale/2.);
+                for cmd in commands{
+                    match *cmd{
+                        PathCommand::Move(p)|PathCommand::Line(p)=>add(p,pad),
+                        PathCommand::Cubic(a,b,c)=>{add(a,pad);add(b,pad);add(c,pad);},
+                        PathCommand::Close=>{}
+                    }
+                }
+            }
+            Primitive::Image{rect:[x,y,w,h],..}=>{
+                for p in [Point::new(*x,*y),Point::new(x+w,*y),Point::new(*x,y+h),Point::new(x+w,y+h)]{add(p,0.);}
+            }
+        }
+    }
+    bounds
 }
 fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
     let image_path;

@@ -240,6 +240,7 @@ pub struct Contributions {
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
+    hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
 }
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
@@ -273,6 +274,25 @@ impl Contributions {
     }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
+    fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
+        let bounds=interaction::conservative_bounds(paths,o.transform);
+        self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
+        Ok(())
+    }
+    fn hit_bounds(&self,o:&Object)->Result<Option<[f64;4]>>{
+        if let Some((_,bounds))=self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).filter(|(p,_)|p.same_render(o)){
+            return Ok(*bounds);
+        }
+        let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
+        let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
+        let bounds=interaction::conservative_bounds(&paths,o.transform);
+        self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
+        Ok(bounds)
+    }
+    fn prune_hit_bounds(&self,doc:&Document){
+        let ids:BTreeSet<_>=doc.objects().iter().map(|o|o.id).collect();
+        if let Ok(mut cache)=self.hit_bounds.lock(){cache.retain(|id,_|ids.contains(id));}
+    }
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
         doc.validate()?;
@@ -355,6 +375,7 @@ impl Editor {
             self.undo.push(std::mem::replace(&mut self.document, next));
             if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
+            self.contributions.prune_hit_bounds(&self.document);
         }
         self.view = view;
         self.selection = selection;
@@ -448,13 +469,13 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
@@ -484,6 +505,7 @@ fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&B
                             if !o.resources.contains(asset) || !rect.iter().all(|v|v.is_finite()) || rect[2]<=0. || rect[3]<=0. {return Err("invalid image primitive".into());}
                         }
                     }
+                    contributions.remember_hit_bounds(o,&primitives)?;
                     scene.groups.push((o.transform, primitives,Some(o.id)));
                 } else { scene.unavailable.push(o.id); }
             }

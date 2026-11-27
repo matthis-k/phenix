@@ -10,6 +10,9 @@ pkg=dev.phenix.canvas
 adb shell settings put secure immersive_mode_confirmations confirmed
 test "$(adb shell settings get secure immersive_mode_confirmations | tr -d '\r')" = confirmed
 adb install "$apk"
+# Drain package-added work before launch. The previous failure was a
+# package metadata-triggered activity relaunch during the first swipe.
+adb shell am wait-for-broadcast-idle
 adb logcat -c
 launch_canvas() {
     adb shell am start -W -n "$pkg/.MainActivity"
@@ -24,8 +27,9 @@ launch_canvas() {
         fi
         printf 'Input focus: %s\n' "$focus"
         if grep -Eq 'dev\.phenix\.canvas/[^[:space:]}"]*MainActivity' <<< "$focus"; then
-            stable=$((stable+1))
-            if ((stable >= 3)); then
+            if [[ "$focus" == "${previous_focus:-}" ]]; then stable=$((stable+1));else stable=1;fi
+            previous_focus="$focus"
+            if ((stable >= 5)); then
                 adb shell pidof "$pkg"
                 return 0
             fi
