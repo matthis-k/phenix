@@ -65,6 +65,9 @@ public final class MainActivity extends Activity {
 
     private CanvasView drawing;
     private LinearLayout toolbar, quickbar, dockBody;
+    private HorizontalScrollView quickScroll;
+    private final java.util.LinkedHashMap<String,ArrayList<Integer>> palettes=new java.util.LinkedHashMap<>();
+    private String activePalette="Everyday";
     private FrameLayout floatingDock;
     private final java.util.Map<String,String> lastVariant=new java.util.HashMap<>();
     private String activeTool;
@@ -109,6 +112,7 @@ public final class MainActivity extends Activity {
                 JSONArray defaults=config.getJSONArray("default_workspaces");
                 for (int i=0;i<defaults.length();i++) enabled.add(defaults.getString(i));
             }
+            loadPalettes(prefs);
             activeTool = prefs.getString("activeTool", null);
             dockX = clamp(prefs.getFloat("dockX", 0f));
             dockY = clamp(prefs.getFloat("dockY", 1f));
@@ -135,7 +139,9 @@ public final class MainActivity extends Activity {
         quickBackground.setColor(Color.WHITE);quickBackground.setCornerRadius(dp(10));quickBackground.setStroke(dp(1),0xffdddddd);
         quickbar.setBackground(quickBackground);
         LinearLayout.LayoutParams quickLayout=new LinearLayout.LayoutParams(-2,-2);quickLayout.topMargin=dp(4);
-        dockBody.addView(quickbar,quickLayout);
+        quickScroll=new HorizontalScrollView(this);quickScroll.setHorizontalScrollBarEnabled(false);
+        quickScroll.addView(quickbar,new FrameLayout.LayoutParams(-2,-2));
+        dockBody.addView(quickScroll,quickLayout);
         floatingDock=new FrameLayout(this);floatingDock.addView(dockBody,new FrameLayout.LayoutParams(-2,-2));
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         root.addView(floatingDock, dock);
@@ -289,7 +295,7 @@ public final class MainActivity extends Activity {
     private void rebuildDock() {
         toolbar.removeAllViews();
         addButton(open ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
-        if (!open){quickbar.setVisibility(View.GONE);return;}
+        if (!open){quickScroll.setVisibility(View.GONE);return;}
         Button grip=addButton("M 8 5 L 8 6 M 16 5 L 16 6 M 8 11 L 8 12 M 16 11 L 16 12 M 8 17 L 8 18 M 16 17 L 16 18","Move dock",new Runnable() { @Override public void run() {} },false);
         grip.setOnTouchListener(new View.OnTouchListener() {
             private float startX,startY,baseX,baseY;
@@ -362,51 +368,250 @@ public final class MainActivity extends Activity {
         if(y<0)y=location[1]+anchor.getHeight()+dp(4);
         popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,Math.max(0,Math.min(location[0],root.getWidth()-body.getMeasuredWidth())),y);
     }
+    private void loadPalettes(SharedPreferences prefs){
+        palettes.clear();
+        try{
+            JSONArray saved=new JSONArray(prefs.getString("palettes","[]"));
+            for(int i=0;i<saved.length();i++){
+                JSONObject p=saved.getJSONObject(i);ArrayList<Integer> colors=new ArrayList<>();JSONArray entries=p.getJSONArray("colors");
+                for(int j=0;j<entries.length()&&j<64;j++)colors.add(Color.parseColor(entries.getString(j)));
+                palettes.put(p.getString("name"),colors);
+            }
+        }catch(Exception e){palettes.clear();}
+        if(palettes.isEmpty()){
+            palettes.put("Everyday",new ArrayList<>(java.util.Arrays.asList(0xff192028,0xff27486c,0xffb92d2d,0xff246b5d,0xff704196,0xfff4cf2d)));
+            palettes.put("Graphite",new ArrayList<>(java.util.Arrays.asList(0xff191919,0xff434343,0xff707070,0xffaaaaaa,0xffd7d7d7,0xffffffff)));
+            palettes.put("Pastels",new ArrayList<>(java.util.Arrays.asList(0xffe6a6a6,0xffedc292,0xffeadf9a,0xffa9cbb5,0xff9abbdc,0xffc3afdf)));
+        }
+        activePalette=prefs.getString("activePalette","Everyday");
+        if(!palettes.containsKey(activePalette))activePalette=palettes.keySet().iterator().next();
+    }
+    private static String hex(int color){return String.format(java.util.Locale.ROOT,"#%06X",color&0xffffff);}
+    private void savePalettes(){
+        try{
+            JSONArray all=new JSONArray();
+            for(java.util.Map.Entry<String,ArrayList<Integer>> p:palettes.entrySet()){
+                JSONArray colors=new JSONArray();for(int color:p.getValue())colors.put(hex(color));
+                all.put(new JSONObject().put("name",p.getKey()).put("colors",colors));
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("palettes",all.toString()).putString("activePalette",activePalette).apply();
+        }catch(JSONException e){message("Unable to save palette");}
+    }
+    private JSONObject toolValues(String id)throws JSONException{
+        return new JSONObject(nativeMenu(id)).getJSONObject("panel").getJSONObject("values");
+    }
+    private boolean setParameter(String id,String key,Object value){
+        try{
+            JSONObject values=toolValues(id);values.put(key,value);
+            if(!nativeAction(id,new JSONObject().put("settings",values).toString())){message("Invalid settings");return false;}
+            return true;
+        }catch(Exception e){message("Unable to update parameter");return false;}
+    }
+    private boolean setToolColor(String id,String key,int rgb){
+        return setParameter(id,key,new JSONArray().put(Color.red(rgb)).put(Color.green(rgb)).put(Color.blue(rgb)));
+    }
+    private String numberText(double value){
+        return new java.text.DecimalFormat("0.##",java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ROOT)).format(value);
+    }
+    private void showAnchored(View anchor,LinearLayout body,int maxWidth){
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
+        int maxHeight=Math.max(dp(100),Math.min(root.getHeight()/2,dp(360)));
+        int width=Math.min(root.getWidth()-dp(16),dp(maxWidth));
+        width=Math.max(dp(120),width);
+        body.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+        int height=Math.min(maxHeight,body.getMeasuredHeight()+dp(4));
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(scroll,width,height,true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.WHITE));
+        popup.setElevation(dp(8));popup.setOutsideTouchable(true);popup.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+        int[] pos=new int[2];anchor.getLocationOnScreen(pos);
+        int y=pos[1]-height-dp(6);if(y<0)y=pos[1]+anchor.getHeight()+dp(6);
+        popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,Math.max(0,Math.min(pos[0],root.getWidth()-width)),Math.max(0,Math.min(y,root.getHeight()-height)));
+        body.setTag(popup);
+    }
+    private void closePopover(LinearLayout body){if(body.getTag() instanceof android.widget.PopupWindow)((android.widget.PopupWindow)body.getTag()).dismiss();}
+    private LinearLayout popoverBody(){
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(10),dp(6),dp(10),dp(6));return body;
+    }
+    private Button popAction(LinearLayout body,String label,Runnable action){
+        Button button=new Button(this);button.setAllCaps(false);button.setText(label);button.setOnClickListener(v->action.run());body.addView(button,new LinearLayout.LayoutParams(-1,dp(44)));return button;
+    }
+    private android.widget.TextView popLabel(LinearLayout body,String label){
+        android.widget.TextView t=new android.widget.TextView(this);t.setText(label);t.setTextColor(0xff444a52);t.setPadding(dp(4),dp(4),dp(4),dp(4));body.addView(t);return t;
+    }
+    private void palettePicker(View anchor){
+        LinearLayout body=popoverBody();popLabel(body,"Shared palettes");
+        for(String name:new ArrayList<>(palettes.keySet())){
+            popAction(body,(name.equals(activePalette)?"✓  ":"")+name,()->{
+                activePalette=name;savePalettes();closePopover(body);rebuildQuickbar();
+            });
+        }
+        popAction(body,"New palette",()->{closePopover(body);paletteName(null);});
+        popAction(body,"Rename palette",()->{closePopover(body);paletteName(activePalette);});
+        if(palettes.size()>1)popAction(body,"Delete palette",()->{
+            closePopover(body);
+            new AlertDialog.Builder(this).setTitle("Delete "+activePalette+"?").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,i)->{
+                palettes.remove(activePalette);activePalette=palettes.keySet().iterator().next();savePalettes();rebuildQuickbar();
+            }).show();
+        });
+        showAnchored(anchor,body,220);
+    }
+    private void paletteName(String old){
+        android.widget.EditText name=new android.widget.EditText(this);name.setSingleLine(true);if(old!=null)name.setText(old);
+        AlertDialog d=new AlertDialog.Builder(this).setTitle(old==null?"New palette":"Rename palette").setView(name).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        d.setOnShowListener(v->d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button->{
+            String value=name.getText().toString().trim();
+            if(value.isEmpty()||value.length()>40||(palettes.containsKey(value)&&!value.equals(old))){name.setError("Choose a unique name (1–40 characters)");return;}
+            if(old==null&&palettes.size()>=32){name.setError("Palette limit reached");return;}
+            ArrayList<Integer> entries=old==null?new ArrayList<>():palettes.remove(old);
+            palettes.put(value,entries);activePalette=value;savePalettes();d.dismiss();rebuildQuickbar();
+        }));d.show();
+    }
+    private void addPaletteColor(int rgb){
+        ArrayList<Integer> colors=palettes.get(activePalette);
+        if(colors.contains(rgb))return;
+        if(colors.size()>=64){message("Palette is full");return;}
+        colors.add(rgb);savePalettes();
+    }
+    private void swatchMenu(View anchor,String id,String key,int index){
+        ArrayList<Integer> colors=palettes.get(activePalette);
+        if(index<0||index>=colors.size())return;
+        int current=colors.get(index);
+        LinearLayout body=popoverBody();popLabel(body,hex(current));
+        popAction(body,"Edit color",()->{closePopover(body);colorPicker(anchor,id,key,current,index);});
+        if(index>0)popAction(body,"Move left",()->{
+            java.util.Collections.swap(colors,index,index-1);savePalettes();closePopover(body);rebuildQuickbar();
+        });
+        if(index+1<colors.size())popAction(body,"Move right",()->{
+            java.util.Collections.swap(colors,index,index+1);savePalettes();closePopover(body);rebuildQuickbar();
+        });
+        popAction(body,"Remove swatch",()->{colors.remove(index);savePalettes();closePopover(body);rebuildQuickbar();});
+        showAnchored(anchor,body,180);
+    }
+    private void colorPicker(View anchor,String id,String key,int current,Integer replaceIndex){
+        drawing.cancelGesture();
+        LinearLayout body=popoverBody();
+        final float[] hsv=new float[3];Color.colorToHSV(current,hsv);
+        View preview=new View(this);preview.setBackgroundColor(current);body.addView(preview,new LinearLayout.LayoutParams(-1,dp(24)));
+        android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(hex(current));field.setContentDescription("Hex color");body.addView(field,new LinearLayout.LayoutParams(-1,dp(44)));
+        final boolean[] updating={false};
+        android.widget.SeekBar[] bars=new android.widget.SeekBar[3];
+        String[] labels={"Hue","Saturation","Brightness"};
+        for(int i=0;i<3;i++){
+            final int channel=i;popLabel(body,labels[i]);
+            android.widget.SeekBar bar=new android.widget.SeekBar(this);bars[i]=bar;bar.setMax(i==0?360:100);
+            bar.setProgress(Math.round(i==0?hsv[i]:hsv[i]*100));
+            bar.setContentDescription(labels[i]);body.addView(bar,new LinearLayout.LayoutParams(-1,dp(36)));
+            bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                public void onStartTrackingTouch(android.widget.SeekBar b){}
+                public void onStopTrackingTouch(android.widget.SeekBar b){}
+                public void onProgressChanged(android.widget.SeekBar b,int progress,boolean user){
+                    if(!user||updating[0])return;
+                    hsv[channel]=channel==0?Math.min(progress,359.99f):progress/100f;
+                    int rgb=Color.HSVToColor(hsv);preview.setBackgroundColor(rgb);
+                    updating[0]=true;field.setText(hex(rgb));updating[0]=false;
+                }
+            });
+        }
+        field.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence t,int start,int count,int after){}
+            public void onTextChanged(CharSequence t,int start,int before,int count){
+                if(updating[0]||!t.toString().matches("#?[0-9a-fA-F]{6}"))return;
+                int rgb=Color.parseColor(t.charAt(0)=='#'?t.toString():"#"+t);Color.colorToHSV(rgb,hsv);
+                updating[0]=true;preview.setBackgroundColor(rgb);
+                for(int i=0;i<3;i++)bars[i].setProgress(Math.round(i==0?hsv[i]:hsv[i]*100));
+                updating[0]=false;
+            }
+            public void afterTextChanged(android.text.Editable t){}
+        });
+        java.util.function.IntConsumer use=mode->{
+            String text=field.getText().toString().trim();if(!text.matches("#?[0-9a-fA-F]{6}")){field.setError("Use RRGGBB");return;}
+            int rgb=Color.parseColor(text.startsWith("#")?text:"#"+text);
+            if(!setToolColor(id,key,rgb))return;
+            if(replaceIndex!=null){ArrayList<Integer> colors=palettes.get(activePalette);if(replaceIndex<colors.size())colors.set(replaceIndex,rgb);savePalettes();}
+            else if(mode==1)addPaletteColor(rgb);
+            closePopover(body);rebuildQuickbar();
+        };
+        popAction(body,replaceIndex==null?"Use color":"Replace swatch",()->use.accept(0));
+        if(replaceIndex==null)popAction(body,"Use + add to palette",()->use.accept(1));
+        showAnchored(anchor,body,260);
+    }
+    private void numberSlider(String id,JSONObject parameter,JSONObject values)throws JSONException{
+        String key=parameter.getString("key"),label=parameter.getString("label");
+        JSONObject kind=parameter.getJSONObject("kind");
+        double min=kind.getDouble("min"),max=kind.getDouble("max"),current=values.getDouble(key);
+        boolean logarithmic=min>0&&max/min>=50;
+        java.util.function.DoubleUnaryOperator from=position->logarithmic?min*Math.pow(max/min,position):min+(max-min)*position;
+        double initial=max<=min?0:logarithmic?Math.log(current/min)/Math.log(max/min):(current-min)/(max-min);
+        LinearLayout group=new LinearLayout(this);group.setGravity(Gravity.CENTER_VERTICAL);
+        addIcon(group,parameter.optString("icon",null),label,()->{},false,false,null,null).setEnabled(false);
+        android.widget.SeekBar slider=new android.widget.SeekBar(this);
+        slider.setMax(1000);slider.setProgress((int)Math.round(Math.max(0,Math.min(1,initial))*1000));
+        slider.setContentDescription(label);slider.setEnabled(max>min);
+        group.addView(slider,new LinearLayout.LayoutParams(dp(90),dp(48)));
+        android.widget.TextView value=new android.widget.TextView(this);value.setText(numberText(current));value.setGravity(Gravity.CENTER);value.setTextSize(12);
+        value.setContentDescription(label+" presets");group.addView(value,new LinearLayout.LayoutParams(dp(40),dp(48)));
+        value.setOnClickListener(v->quickParameter(v,id,parameter));
+        slider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            private boolean tracking;
+            double selected(){return Math.max(min,Math.min(max,Math.round(from.applyAsDouble(slider.getProgress()/1000.)*100.)/100.));}
+            public void onStartTrackingTouch(android.widget.SeekBar b){tracking=true;drawing.cancelGesture();}
+            public void onProgressChanged(android.widget.SeekBar b,int progress,boolean user){
+                if(user){value.setText(numberText(selected()));if(!tracking){setParameter(id,key,selected());}}
+            }
+            public void onStopTrackingTouch(android.widget.SeekBar b){
+                tracking=false;if(!setParameter(id,key,selected()))rebuildQuickbar();
+            }
+        });
+        quickbar.addView(group);
+    }
     private void rebuildQuickbar(){
-        if(quickbar==null)return;quickbar.removeAllViews();quickbar.setVisibility(View.GONE);
+        if(quickbar==null)return;quickbar.removeAllViews();quickScroll.setVisibility(View.GONE);
         if(!open||activeTool==null)return;
         try{
-            String id=activeTool;
-            String raw=nativeMenu(id);if(raw==null)return;
-            JSONObject menu=new JSONObject(raw),panel=menu.optJSONObject("panel");if(panel==null)return;
+            String id=activeTool;JSONObject panel=new JSONObject(nativeMenu(id)).optJSONObject("panel");if(panel==null)return;
             JSONArray parameters=panel.getJSONArray("parameters");JSONObject values=panel.getJSONObject("values");
+            // The visual vocabulary is generic: plugin parameter types and quick
+            // flags decide what appears, not tool IDs or semantic parameter keys.
             for(int i=0;i<parameters.length();i++){
-                JSONObject parameter=parameters.getJSONObject(i);
-                if(!parameter.optBoolean("quick"))continue;
-                String key=parameter.getString("key"),label=parameter.getString("label");
-                JSONObject kind=parameter.getJSONObject("kind");String type=kind.getString("type");
-                Integer swatch=null;String value=null;
-                if(type.equals("color")){JSONArray rgb=values.getJSONArray(key);swatch=Color.rgb(rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));}
-                else if(type.equals("number")){value=new java.text.DecimalFormat("0.##",java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ROOT)).format(values.getDouble(key));}
-                else{value=values.get(key).toString();}
-                addIcon(quickbar,parameter.optString("icon",null),label,()->quickParameter(id,parameter),false,false,swatch,value);
+                JSONObject parameter=parameters.getJSONObject(i);if(!parameter.optBoolean("quick"))continue;
+                String key=parameter.getString("key");JSONObject kind=parameter.getJSONObject("kind");String type=kind.getString("type");
+                if(type.equals("color")){
+                    JSONArray rgb=values.getJSONArray(key);int current=Color.rgb(rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));
+                    Button picker=addIcon(quickbar,null,"Custom color "+hex(current),()->{},false,false,current,null);
+                    picker.setOnClickListener(v->colorPicker(v,id,key,current,null));
+                    Button registry=addIcon(quickbar,"M 3 5 L 21 5 L 21 19 L 3 19 Z M 7 9 L 7 15 M 12 9 L 12 15 M 17 9 L 17 15","Palette: "+activePalette,()->{},false,false,null,null);
+                    registry.setOnClickListener(this::palettePicker);
+                    ArrayList<Integer> colors=palettes.get(activePalette);
+                    for(int j=0;j<colors.size();j++){
+                        final int index=j,color=colors.get(j);
+                        Button swatch=addIcon(quickbar,null,hex(color),()->{if(setToolColor(id,key,color))rebuildQuickbar();},color==current,false,color,null);
+                        swatch.setOnLongClickListener(v->{swatchMenu(v,id,key,index);return true;});
+                    }
+                }else if(type.equals("number"))numberSlider(id,parameter,values);
+                else{
+                    Button choice=addIcon(quickbar,parameter.optString("icon",null),parameter.getString("label"),()->{},false,false,null,null);
+                    choice.setOnClickListener(v->quickParameter(v,id,parameter));
+                }
             }
             if(quickbar.getChildCount()>0){
                 addIcon(quickbar,"M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 20 18 M 8 3 L 8 9 M 16 9 L 16 15 M 10 15 L 10 21","All settings",()->showToolMenu(id),false,false,null,null);
-                quickbar.setVisibility(View.VISIBLE);
+                quickScroll.setVisibility(View.VISIBLE);
             }
         }catch(Exception e){android.util.Log.w("PhenixCanvas","Unable to render quick settings",e);}
     }
-    private void quickParameter(String id,JSONObject parameter){
+    private void quickParameter(View anchor,String id,JSONObject parameter){
         drawing.cancelGesture();
         try{
-            JSONObject panel=new JSONObject(nativeMenu(id)).getJSONObject("panel");
-            JSONObject values=panel.getJSONObject("values");
             String key=parameter.getString("key");JSONObject kind=parameter.getJSONObject("kind");
             String type=kind.getString("type");JSONArray choices=kind.getJSONArray("choices");
-            String[] labels=new String[choices.length()+1];
+            LinearLayout body=popoverBody();popLabel(body,parameter.getString("label"));
             for(int i=0;i<choices.length();i++){
-                labels[i]=type.equals("number")?choices.get(i).toString():choices.getJSONArray(i).getString(0);
+                Object value=type.equals("number")?choices.get(i):choices.getJSONArray(i).get(1);
+                String label=type.equals("number")?value.toString():choices.getJSONArray(i).getString(0);
+                popAction(body,label,()->{if(setParameter(id,key,value)){closePopover(body);rebuildQuickbar();}});
             }
-            labels[choices.length()]="Custom / all settings";
-            new AlertDialog.Builder(this).setTitle(parameter.getString("label")).setItems(labels,(d,index)->{
-                if(index==choices.length()){showToolMenu(id);return;}
-                try{
-                    Object value=type.equals("number")?choices.get(index):choices.getJSONArray(index).get(1);
-                    values.put(key,value);
-                    if(nativeAction(id,new JSONObject().put("settings",values).toString())){changed();rebuildQuickbar();}else message("Invalid settings");
-                }catch(JSONException e){message("Invalid parameter value");}
-            }).show();
+            popAction(body,"All settings",()->{closePopover(body);showToolMenu(id);});
+            showAnchored(anchor,body,180);
         }catch(Exception e){message("Unable to open quick settings");}
     }
     private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13, EXPORT_PDF=14;
