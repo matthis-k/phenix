@@ -62,11 +62,12 @@ pub struct ToolContext<'a> {
     pub selection: &'a mut BTreeSet<u64>,
     pub active_layer:&'a mut u64,
     pub settings:&'a mut Value,
+    pub focus:&'a mut Option<Attachment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
@@ -75,6 +76,7 @@ pub struct ToolRead<'a> {
     pub selection: &'a BTreeSet<u64>,
     pub active_layer:u64,
     pub settings:&'a Value,
+    pub focus:Option<&'a Attachment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {

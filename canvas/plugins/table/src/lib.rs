@@ -36,7 +36,7 @@ fn decode(schema:u32,p:&Value)->Result<Table>{
 fn slot(t:&Table,r:usize,c:usize)->LayoutSlot{
     let k=key(t.rows[r].id,t.columns[c].id);
     let a=t.alignment.get(&k).copied().unwrap_or_default();
-    LayoutSlot{key:k,rect:[offset(&t.columns,c)+PAD,offset(&t.rows,r)+PAD,t.columns[c].size-2.*PAD,t.rows[r].size-2.*PAD],horizontal:a.horizontal,vertical:a.vertical}
+    LayoutSlot{key:k,rect:[offset(&t.columns,c),offset(&t.rows,r),t.columns[c].size,t.rows[r].size],padding:PAD,horizontal:a.horizontal,vertical:a.vertical}
 }
 fn grid(t:&Table)->Vec<Primitive>{
     let w=total(&t.columns);let h=total(&t.rows);
@@ -71,12 +71,10 @@ impl ContainerLayout for TableType{
 fn glyph(lines:&[(f64,f64,f64,f64)])->Vec<PathCommand>{
     lines.iter().flat_map(|&(a,b,c,d)|[PathCommand::Move(Point::new(a,b)),PathCommand::Line(Point::new(c,d))]).collect()
 }
-fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),icon,gesture}}
+fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),icon,gesture,selected:false}}
 fn focus(ctx:&ToolRead<'_>,o:&Object,t:&Table)->(usize,usize){
-    if ctx.settings.get("table").and_then(Value::as_u64)==Some(o.id){
-        let r=ctx.settings.get("row").and_then(Value::as_u64);
-        let c=ctx.settings.get("col").and_then(Value::as_u64);
-        if let (Some(r),Some(c))=(t.rows.iter().position(|v|Some(v.id)==r),t.columns.iter().position(|v|Some(v.id)==c)){return(r,c);}
+    if let Some(focus)=ctx.focus.filter(|f|f.parent==o.id){
+        for (r,row) in t.rows.iter().enumerate(){for (c,col) in t.columns.iter().enumerate(){if key(row.id,col.id)==focus.slot{return(r,c);}}}
     }
     (0,0)
 }
@@ -120,6 +118,14 @@ impl ObjectControls for TableType{
         out.push(control(format!("vertical:{r}:{c}:3"),w+2.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-0.7,-1.,0.7,-1.),(-0.7,1.,0.7,1.),(0.,-1.,0.,1.)])));
         out.push(control(format!("align:{r}:{c}:3:3"),w+3.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-1.,0.,1.,0.),(0.,-1.,0.,1.),(-1.,-1.,1.,-1.),(1.,-1.,1.,1.),(1.,1.,-1.,1.),(-1.,1.,-1.,-1.)])));
         out.push(control(format!("align:{r}:{c}:4:4"),w+gap,5.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)])));
+        let a=t.alignment.get(&slot(&t,r,c).key).copied().unwrap_or_default();
+        let selected=|v:Alignment|match v{Alignment::Start=>0,Alignment::Center=>1,Alignment::End=>2,Alignment::Stretch=>3,Alignment::Free=>4};
+        for control in &mut out{
+            let hs=selected(a.horizontal);let vs=selected(a.vertical);
+            control.selected=control.key==format!("align:{r}:{c}:{hs}:{vs}")
+                ||(hs==3&&control.key==format!("horizontal:{r}:{c}:3"))
+                ||(vs==3&&control.key==format!("vertical:{r}:{c}:3"));
+        }
         let _=h;Ok(out)
     }
     fn edit(&self,ctx:&mut ToolContext<'_>,o:&Object,k:&str,delta:Point)->Result<()>{
@@ -157,11 +163,21 @@ impl ObjectControls for TableType{
             }
             _=>return Err("unknown control".into())
         }
-        validate(&t)?;ctx.document.set_payload(o.id,serde_json::to_value(t)?)
+        validate(&t)?;
+        if let Some(f)=ctx.focus.as_ref().filter(|f|f.parent==o.id){
+            if !t.rows.iter().any(|r|t.columns.iter().any(|c|key(r.id,c.id)==f.slot)){*ctx.focus=None;}
+        }
+        ctx.document.set_payload(o.id,serde_json::to_value(t)?)
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
+        let t=decode(o.schema,&o.payload)?;let(r,c)=focus(ctx,o,&t);let s=slot(&t,r,c);let [x,y,w,h]=s.rect;
+        let inset=2./ctx.view.scale;let (x,y,w,h)=(x+inset,y+inset,(w-2.*inset).max(0.),(h-2.*inset).max(0.));
+        let commands=vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close];
+        out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});Ok(())
     }
 }
 struct TableTool;
-fn params()->Vec<Parameter>{vec![Parameter::number("rows","Rows",2.,1.,8.,&[2.,3.,4.,5.]),Parameter::number("columns","Columns",2.,1.,8.,&[2.,3.,4.,5.])]}
+fn params()->Vec<Parameter>{vec![Parameter::number("rows","Rows",2.,1.,8.,&[2.,3.,4.,5.]).quick("M 3 4 L 21 4 M 3 12 L 21 12 M 3 20 L 21 20"),Parameter::number("columns","Columns",2.,1.,8.,&[2.,3.,4.,5.]).quick("M 4 3 L 4 21 M 12 3 L 12 21 M 20 3 L 20 21")]}
 fn dimensions(settings:&Value)->Result<(usize,usize)>{let v=resolve_parameters(&params(),settings.get("params").unwrap_or(&Value::Null))?;Ok((v["rows"].as_f64().unwrap_or(2.).round() as usize,v["columns"].as_f64().unwrap_or(2.).round() as usize))}
 fn target(ctx:&ToolRead<'_>,p:Point)->Option<(u64,u64,u64)>{
     for o in ctx.document.objects().iter().rev().filter(|o|o.type_id==TYPE&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
@@ -192,7 +208,7 @@ impl Tool for TableTool{
         let b:Point=serde_json::from_value(input["end"].clone())?;
         if ctx.settings.is_null(){*ctx.settings=json!({});}
         if let Some((id,r,c))=target(&ctx.read(),a){
-            ctx.selection.clear();ctx.selection.insert(id);ctx.settings["table"]=json!(id);ctx.settings["row"]=json!(r);ctx.settings["col"]=json!(c);
+            ctx.selection.clear();ctx.selection.insert(id);*ctx.focus=Some(Attachment{parent:id,slot:key(r,c)});
             let delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale>3.{ctx.document.translate(id,delta)?;}
             return Ok(());
@@ -201,16 +217,9 @@ impl Tool for TableTool{
         let (r,c)=dimensions(ctx.settings)?;let t=new_table(w,h,r,c);
         let id=ctx.document.insert(ctx.layer,TYPE,1,serde_json::to_value(&t)?)?;
         ctx.document.set_transform(id,Transform::translation(at))?;
-        ctx.selection.clear();ctx.selection.insert(id);ctx.settings["table"]=json!(id);ctx.settings["row"]=json!(t.rows[0].id);ctx.settings["col"]=json!(t.columns[0].id);Ok(())
+        ctx.selection.clear();ctx.selection.insert(id);*ctx.focus=Some(Attachment{parent:id,slot:key(t.rows[0].id,t.columns[0].id)});Ok(())
     }
-    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        for o in ctx.document.objects().iter().filter(|o|o.type_id==TYPE&&ctx.selection.contains(&o.id)){
-            let t=decode(o.schema,&o.payload)?;let(r,c)=focus(ctx,o,&t);let s=slot(&t,r,c);let [x,y,w,h]=s.rect;
-            let commands=vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close];
-            out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});
-        }
-        Ok(())
-    }
+
 }
 impl GestureTool for TableTool{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let(a,b)=gesture_points(samples,ctx)?;Ok(json!({"start":a,"end":b}))}

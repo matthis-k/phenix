@@ -596,3 +596,30 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(e.undo());assert_eq!(e.document().objects()[1],ink);
     assert!(e.redo());
 }
+
+#[test] fn table_alignment_stretch_is_reversible_and_track_ids_survive_insertion(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let table="phenix.table.create";let pen="phenix.ink.pen";
+    e.apply_gesture(table,0,&gesture((100.,100.),(300.,300.))).unwrap();
+    e.apply_gesture(pen,0,&gesture((225.,125.),(250.,145.))).unwrap();
+    let original=e.document().objects()[1].clone();
+    let intrinsic=original.layout_base.unwrap();
+    e.apply_gesture(table,0,&gesture((225.,125.),(225.,125.))).unwrap();
+    // Center and stretch both axes, then restore centered intrinsic size.
+    e.apply_gesture(table,0,&gesture((350.,150.),(350.,150.))).unwrap();
+    e.apply_gesture(table,0,&gesture((375.,200.),(375.,200.))).unwrap();
+    assert_ne!(e.document().objects()[1].transform.0[..4],original.transform.0[..4]);
+    e.apply_gesture(table,0,&gesture((350.,150.),(350.,150.))).unwrap();
+    assert_eq!(e.document().objects()[1].transform.0[..4],original.transform.0[..4]);
+    assert_eq!(e.document().objects()[1].layout_base,Some(intrinsic));
+    // Select first column, insert to its right: existing cell ID stays stable.
+    e.apply_gesture(table,0,&gesture((150.,125.),(150.,125.))).unwrap();
+    e.apply_gesture(table,0,&gesture((150.,50.),(150.,50.))).unwrap();
+    assert_eq!(e.document().objects()[1].attachment,original.attachment);
+    assert_eq!(e.document().objects()[1].payload,original.payload);
+    let before=e.document().objects().len();
+    // First column removal is atomic; existing ink belongs to a different cell.
+    e.apply_gesture(table,0,&gesture((150.,25.),(150.,25.))).unwrap();
+    assert_eq!(e.document().objects().len(),before);
+    assert!(e.undo());
+}

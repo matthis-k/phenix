@@ -10,8 +10,10 @@ pub enum Alignment{#[default] Free,Start,Center,End,Stretch}
 #[derive(Clone,Debug,PartialEq)]
 pub struct LayoutSlot{
     pub key:String,
-    /// Local left, top, width, height.
+    /// Local outer allocation and content padding. Hit routing uses the full
+    /// allocation; alignment uses the inset content rectangle.
     pub rect:[f64;4],
+    pub padding:f64,
     pub horizontal:Alignment,
     pub vertical:Alignment,
 }
@@ -24,7 +26,7 @@ fn slots(c:&Contributions,o:&Object)->Result<Vec<LayoutSlot>>{
     let slots=layout.slots(o.schema,&o.payload)?;
     let mut keys=BTreeSet::new();
     for s in &slots{
-        if s.key.is_empty()||!keys.insert(&s.key)||!s.rect.iter().all(|v|v.is_finite())||s.rect[2]<=0.||s.rect[3]<=0.{return Err("invalid layout slot".into());}
+        if s.key.is_empty()||!keys.insert(&s.key)||!s.rect.iter().all(|v|v.is_finite())||!s.padding.is_finite()||s.padding<0.||s.rect[2]<=2.*s.padding||s.rect[3]<=2.*s.padding{return Err("invalid layout slot".into());}
     }
     Ok(slots)
 }
@@ -49,15 +51,16 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
     Ok(None)
 }
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings}
+    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
 pub fn slot_content_bounds(ctx:&ToolRead<'_>,parent:&Object,key:&str)->Result<Option<[f64;4]>>{
     let inv=parent.transform.inverse().ok_or("invalid container transform")?;
+    let slot=slots(ctx.contributions,parent)?.into_iter().find(|s|s.key==key).ok_or("unknown slot")?;
     let mut bounds=None;
     for o in ctx.document.objects().iter().filter(|o|o.attachment.as_ref().is_some_and(|a|a.parent==parent.id&&a.slot==key)){
-        let mut local=o.clone();local.transform=o.transform.then(inv);
+        let mut local=o.clone();local.transform=o.layout_base.map(|b|b.then(slot_origin(&slot))).unwrap_or_else(||o.transform.then(inv));
         if let Some(b)=ctx.object_bounds(&local)?{bounds=merge(bounds,b);}
     }
     Ok(bounds)
@@ -75,9 +78,18 @@ fn axis(align:Alignment,start:f64,size:f64,min:f64,max:f64)->Result<(f64,f64)>{
     };
     Ok((scale,target-min*scale))
 }
+fn slot_origin(s:&LayoutSlot)->Transform{
+    Transform::translation(Point::new(s.rect[0]+s.padding,s.rect[1]+s.padding))
+}
+fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>{
+    Ok(match o.layout_base{
+        Some(base)=>base.then(slot_origin(slot)).then(parent.transform),
+        None=>o.transform,
+    })
+}
 /// World-space transforms are materialized for ordinary hit-testing and
-/// rendering. Stable ownership is independent of these derived positions.
-/// For now, automatic gesture attachment targets top-level containers only.
+/// rendering. Intrinsic transforms preserve content size even across stretch
+/// mode changes. Automatic attachment currently targets top-level containers.
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
@@ -98,30 +110,49 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
         for key in keys{
             let slot=current_slots.iter().find(|s|s.key==key).ok_or("slot removal must remove its contents")?;
             let prior=previous_slots.iter().find(|s|s.key==key);
-            let parent_inv=parent.transform.inverse().ok_or("invalid container transform")?;
             let group:Vec<_>=next.objects().iter().filter(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id&&a.slot==key)).map(|o|o.id).collect();
             let layout_changed=previous.is_none_or(|p|p.transform!=parent.transform)||prior!=Some(slot);
-            if layout_changed{
-                if let (Some(p),Some(prior))=(previous,prior){
-                    let inv=p.transform.inverse().ok_or("invalid prior frame")?;
-                    let delta=Point::new(slot.rect[0]-prior.rect[0],slot.rect[1]-prior.rect[1]);
-                    let movement=inv.then(Transform::translation(delta)).then(parent.transform);
-                    for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
-                        if old.objects().iter().any(|p|p.id==o.id){o.transform=o.transform.then(movement);}
-                    }
-                }
-            }
             let changed=layout_changed||group.iter().any(|id|old.objects().iter().find(|o|o.id==*id)!=next.objects().iter().find(|o|o.id==*id))
                 ||old.objects().iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==parent.id&&a.slot==key)&&!group.contains(&o.id));
             if !changed{continue;}
+            let world_to_base=slot_origin(slot).then(parent.transform).inverse().ok_or("invalid container transform")?;
+            // Recover the prior display-to-intrinsic transform once for new
+            // drawing and edits, rather than baking alignment/stretch into ink.
+            let prior_frame=match (previous,prior){
+                (Some(p),Some(s))=>Some((p,s,slot_origin(s).then(p.transform).inverse().ok_or("invalid prior frame")?)),
+                _=>None,
+            };
+            let mut display_to_base=world_to_base;
+            if let Some((p,s,inv))=prior_frame{
+                display_to_base=inv;
+                if let Some(o)=old.objects().iter().find(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id&&a.slot==key)&&o.layout_base.is_some()){
+                    if let Some(inverse)=o.transform.inverse(){display_to_base=inverse.then(intrinsic_world(o,p,s)?).then(inv);}
+                }
+            }
+            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+                let before=old.objects().iter().find(|p|p.id==o.id);
+                if let Some(old_child)=before{
+                    if old_child.transform==o.transform{
+                        if let Some(base)=old_child.layout_base{o.layout_base=Some(base);continue;}
+                    }
+                }
+                o.layout_base=Some(o.transform.then(display_to_base));
+            }
             let selection=BTreeSet::new();let settings=Value::Null;
             let ctx=read(c,next,&selection,&settings);
-            let Some(bounds)=slot_content_bounds(&ctx,&parent,&key)?else{continue;};
-            let [x,y,w,h]=slot.rect;
-            let (sx,dx)=axis(slot.horizontal,x,w,bounds[0],bounds[2])?;
-            let (sy,dy)=axis(slot.vertical,y,h,bounds[1],bounds[3])?;
-            let adjustment=parent_inv.then(Transform([sx,0.,0.,sy,dx,dy])).then(parent.transform);
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){o.transform=o.transform.then(adjustment);}
+            let mut bounds=None;
+            for o in next.objects().iter().filter(|o|group.contains(&o.id)){
+                let mut local=o.clone();local.transform=o.layout_base.ok_or("missing intrinsic transform")?;
+                if let Some(b)=ctx.object_bounds(&local)?{bounds=merge(bounds,b);}
+            }
+            let Some(bounds)=bounds else{continue;};
+            let w=slot.rect[2]-2.*slot.padding;let h=slot.rect[3]-2.*slot.padding;
+            let (sx,dx)=axis(slot.horizontal,0.,w,bounds[0],bounds[2])?;
+            let (sy,dy)=axis(slot.vertical,0.,h,bounds[1],bounds[3])?;
+            let adjustment=Transform([sx,0.,0.,sy,dx,dy]).then(slot_origin(slot)).then(parent.transform);
+            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+                o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(adjustment);
+            }
         }
     }
     Ok(())
@@ -137,10 +168,12 @@ pub struct CanvasControl{
     pub position:Point,
     pub icon:Vec<PathCommand>, // normalized [-1,1] coordinates
     pub gesture:ControlGesture,
+    pub selected:bool,
 }
 pub trait ObjectControls:Send+Sync{
     fn controls(&self,ctx:&ToolRead<'_>,object:&Object)->Result<Vec<CanvasControl>>;
     fn edit(&self,ctx:&mut ToolContext<'_>,object:&Object,key:&str,delta:Point)->Result<()>;
+    fn overlay(&self,_ctx:&ToolRead<'_>,_object:&Object,_out:&mut Vec<Primitive>)->Result<()>{Ok(())}
 }
 pub(crate) struct ControlHit{object:Object,control:CanvasControl}
 impl ControlHit{
@@ -176,11 +209,16 @@ pub(crate) fn apply_control(ctx:&mut ToolContext<'_>,hit:&ControlHit,delta:Point
     provider.edit(ctx,&hit.object,&hit.control.key,delta)
 }
 pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+    for &id in ctx.selection{
+        if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+            if let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls()){provider.overlay(ctx,o,out)?;}
+        }
+    }
     let radius=10./ctx.view.scale;
     for h in all_controls(ctx)?{
         let p=h.object.transform.apply(h.control.position);
         let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
-        out.push(Primitive::Path{commands:rect,fill:Some(Color(250,250,250)),stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});
+        out.push(Primitive::Path{commands:rect,fill:Some(if h.control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});
         let t=Transform([radius*0.65,0.,0.,radius*0.65,p.x,p.y]);
         out.push(Primitive::Path{commands:h.control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/ctx.view.scale,opacity:1.})});
     }

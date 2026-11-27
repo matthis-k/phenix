@@ -34,7 +34,9 @@ build_abi() {
 build_abi arm64-v8a aarch64-linux-android aarch64-linux-android
 build_abi x86_64 x86_64-linux-android x86_64-linux-android
 
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$android_jar" \
+# JDK's Java 8 API supplies LambdaMetafactory for compilation; D8 desugars
+# Java bytecode against the Android platform library below.
+javac -encoding UTF-8 --release 8 -classpath "$android_jar" \
     -d "$work/classes" apps/android/java/dev/phenix/canvas/*.java
 jar cf "$work/classes.jar" -C "$work/classes" .
 "$bt/d8" --min-api "$ANDROID_MIN_SDK" --lib "$android_jar" --output "$work/dex" "$work/classes.jar"
