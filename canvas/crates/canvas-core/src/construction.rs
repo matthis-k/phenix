@@ -105,12 +105,13 @@ fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primiti
         i=end;
     }
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Vec<Point>>{
+fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Vec<Point>,Option<SnapHit>)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
     let tap=dist(a,b)*ctx.view.scale<=3.;
-    let snap=|p|ctx.snap(p,8./ctx.view.scale);
+    let mut feedback=None;
+    let mut snap=|p|->Result<Point>{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;Ok(feedback.map_or(p,|h|h.point))};
     let mut start=0;
     for c in captures{
         let end=start+c.arity();
@@ -130,7 +131,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
                     points.push(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y));
                 }
             }
-            return Ok(points);
+            return Ok((points,feedback));
         }
         start=end;
     }
@@ -138,7 +139,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -204,7 +205,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             }
             offset=end;
         }
-        if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust boundaries, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
+        if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;Ok(draft_control_at(&self.draft_controls(&p,ctx)?,at,ctx.view).is_some())}
@@ -220,7 +221,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
             }
         }else if complete{
-            let p=self.preview(ctx,&json!({"construction":Command::Capture{points}}))?;
+            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
         }else{guides(&points,self.captures(ctx.settings)?,ctx.view,out);}
@@ -269,7 +270,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.object().id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
                 }
-                Command::Capture{points}=>{
+                Command::Capture{points,..}=>{
                     if points.len()>self.count(ctx.settings)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
                     if points.len()==self.count(ctx.settings)?&&!self.needs_confirm(ctx.settings)?{let shape=self.shape(&points,ctx.settings)?;self.insert(ctx,shape,true)}
                     else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
@@ -287,10 +288,26 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let controls=self.draft_controls(&prior,ctx)?;
-            let next=if dist(a,b)*ctx.view.scale<=3.{prior}else if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
-                let target=ctx.snap(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),8./ctx.view.scale)?;
-                self.0.edit_draft(&prior,&control.key,delta(anchor,target),&self.settings(ctx.settings)?)?
-            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next}})));
+            let mut snap=None;
+            let next=if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
+                if let Some(mut motion)=control.command(Transform::default(),anchor,a,b,ctx.view){
+                    match (control.gesture,control.target){
+                        (ControlGesture::DragAlong{axis},ControlTarget::Segment{end})=>{
+                            let shift=Transform::translation(motion);
+                            if let Some((correction,hit))=ctx.snap_segment_along(shift.apply(control.position),shift.apply(end),axis,8./ctx.view.scale)?{
+                                motion=Point::new(motion.x+correction.x,motion.y+correction.y);snap=Some(hit);
+                            }
+                        }
+                        (ControlGesture::Drag,_)=>{
+                            let target=Point::new(anchor.x+motion.x,anchor.y+motion.y);
+                            snap=ctx.snap_hit(target,8./ctx.view.scale)?;
+                            if let Some(hit)=snap{motion=delta(anchor,hit.point);}
+                        }
+                        _=>{}
+                    }
+                    self.0.edit_draft(&prior,&control.key,motion,&self.settings(ctx.settings)?)?
+                }else{prior}
+            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap}})));
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
@@ -303,7 +320,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }
             }
         }
-        Ok(Some(json!({"construction":Command::Capture{points:collect(self.captures(ctx.settings)?,prior,samples,ctx)?}})))
+        let (points,snap)=collect(self.captures(ctx.settings)?,prior,samples,ctx)?;
+        Ok(Some(json!({"construction":Command::Capture{points,snap}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
@@ -316,7 +334,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }}return Ok(p);
             },
             Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
-            Command::Capture{points}=>{
+            Command::Capture{points,snap}=>{
                 if points.len()==self.count(ctx.settings)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
@@ -335,6 +353,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
                 let controls=self.draft_controls(&points,ctx)?;
                 if controls.is_empty(){guides(&points,self.captures(ctx.settings)?,ctx.view,&mut preview.paths);}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
+                if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
             }
         }
         Ok(preview)

@@ -8,7 +8,7 @@ pub fn controls(p:&[Point],v:Viewport)->Vec<CanvasControl>{
         let (x,y)=if vertical{(1.,0.)}else{(0.,1.)};
         let at=|a:f64,c:f64|Point::new(x*a+y*c,y*a+x*c);
         CanvasControl{key:key.into(),position:a,target:ControlTarget::Segment{end:b},radius:9.,
-            icon:vec![PathCommand::Move(at(-0.8,0.)),PathCommand::Line(at(0.8,0.)),PathCommand::Move(at(-0.4,-0.4)),PathCommand::Line(at(-0.8,0.)),PathCommand::Line(at(-0.4,0.4)),PathCommand::Move(at(0.4,-0.4)),PathCommand::Line(at(0.8,0.)),PathCommand::Line(at(0.4,0.4))],gesture:ControlGesture::Drag,selected:false}
+            icon:vec![PathCommand::Move(at(-0.8,0.)),PathCommand::Line(at(0.8,0.)),PathCommand::Move(at(-0.4,-0.4)),PathCommand::Line(at(-0.8,0.)),PathCommand::Line(at(-0.4,0.4)),PathCommand::Move(at(0.4,-0.4)),PathCommand::Line(at(0.8,0.)),PathCommand::Line(at(0.4,0.4))],gesture:ControlGesture::DragAlong{axis:Point::new(x,y)},selected:false}
     };
     vec![control("left",Point::new(l,t-pad),Point::new(l,b+pad),true),control("right",Point::new(r,t-pad),Point::new(r,b+pad),true),
          control("top",Point::new(l-pad,t),Point::new(r+pad,t),false),control("bottom",Point::new(l-pad,b),Point::new(r+pad,b),false)]

@@ -130,9 +130,9 @@ impl CurveGuide<'_> {
     pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(if self.closed(){t.rem_euclid(1.)}else{t.clamp(0.,1.)}))}
     pub fn traversal_details(&self,start:f64,end:f64,view:Viewport,out:&mut Presentation){self.curve.traversal_details(start,end,self.transform,view,out)}
 }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub enum SnapKind{Anchor,Intersection,Curve}
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 pub struct SnapHit{pub point:Point,pub distance:f64,pub kind:SnapKind}
 /// Refine a nearby crossing in the parameters of two contributed curves.
 /// Bounded local solver: parallel/coincident and ill-conditioned crossings
@@ -155,7 +155,43 @@ fn crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,query:Point,
     }
     None
 }
+impl SnapHit{
+    /// Screen-sized diamond, cross or ring indicates the actual snap target.
+    pub fn draw(self,view:Viewport,out:&mut Vec<Primitive>){
+        let p=self.point;let r=5./view.scale;
+        let at=|x:f64,y:f64|Point::new(p.x+x*r,p.y+y*r);
+        let commands=match self.kind{
+            SnapKind::Anchor=>vec![PathCommand::Move(at(0.,-1.)),PathCommand::Line(at(1.,0.)),PathCommand::Line(at(0.,1.)),PathCommand::Line(at(-1.,0.)),PathCommand::Close],
+            SnapKind::Intersection=>vec![PathCommand::Move(at(-1.,-1.)),PathCommand::Line(at(1.,1.)),PathCommand::Move(at(-1.,1.)),PathCommand::Line(at(1.,-1.))],
+            SnapKind::Curve=>(0..=16).map(|i|{let a=i as f64*std::f64::consts::TAU/16.;let p=at(a.cos(),a.sin());if i==0{PathCommand::Move(p)}else{PathCommand::Line(p)}}).collect(),
+        };
+        out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(25,140,90),width:1.5/view.scale,opacity:1.})});
+    }
+}
 impl ToolRead<'_> {
+    /// Align a translated segment to a semantic anchor without leaving its axis.
+    pub fn snap_segment_along(&self,a:Point,b:Point,axis:Point,tolerance:f64)->Result<Option<(Point,SnapHit)>>{
+        let len=axis.x.hypot(axis.y);if !len.is_finite()||len<=0.||!tolerance.is_finite()||tolerance<0.{return Ok(None);}
+        let n=Point::new(axis.x/len,axis.y/len);let v=Point::new(b.x-a.x,b.y-a.y);
+        let det=n.x*v.y-n.y*v.x;let extent=v.x.hypot(v.y);
+        if !det.is_finite()||extent==0.||det.abs()<extent*1e-8{return Ok(None);}
+        let margin=tolerance/extent;
+        let mut best:Option<(Point,SnapHit)>=None;
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+            for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                let Some(geometry)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
+                for local in geometry.anchors(o.schema,&o.payload)?{
+                    let point=o.transform.apply(local);let d=Point::new(point.x-a.x,point.y-a.y);
+                    let shift=(d.x*v.y-d.y*v.x)/det;
+                    let t=(n.x*d.y-n.y*d.x)/det;
+                    if shift.abs()<=tolerance&&t>=-margin&&t<=1.+margin&&best.as_ref().is_none_or(|(_,hit)|shift.abs()<hit.distance){
+                        best=Some((Point::new(n.x*shift,n.y*shift),SnapHit{point,distance:shift.abs(),kind:SnapKind::Anchor}));
+                    }
+                }
+            }
+        }
+        Ok(best)
+    }
     /// Reference geometry is explicitly requested by a tool. Use the
     /// same local geometry and transform as normal objects, without paint.
     pub fn reference_overlay(&self,out:&mut Vec<Primitive>)->Result<()>{

@@ -1186,3 +1186,26 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let mut out=vec![];p.emit(canvas_core::Viewport::default(),canvas_core::MeasurementFormat::default(),&mut out);
     assert!(matches!(&out[0],Primitive::OverlayLabel{text,position,..} if text=="Column 3"&&*position==Point::new(100.,84.)));
 }
+
+#[test] fn boundary_snap_aligns_the_whole_segment_not_only_the_pointer(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply("phenix.geometry.line-tool",0,json!({"start":{"x":75.,"y":85.},"end":{"x":75.,"y":90.}})).unwrap();
+    let t="phenix.geometry.rectangle-tool";e.apply(t,0,json!({"settings":{"boundaries":true}})).unwrap();
+    e.apply_gesture(t,0,&gesture((100.,100.),(200.,180.))).unwrap();
+    let drag=gesture((100.,145.),(79.,150.));
+    let preview=e.preview(t,&drag).unwrap();
+    assert!(preview.paths.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),..} if s.color==canvas_core::Color(25,140,90))));
+    e.apply_gesture(t,0,&drag).unwrap();
+    let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
+    assert_eq!(e.document().objects().last().unwrap().payload["start"],json!({"x":75.,"y":100.}));
+}
+#[test] fn collision_layout_keeps_fixed_anchor_and_moves_flexible_label_outward(){
+    use canvas_core::{Presentation,MeasurementFormat,Viewport};
+    let mut p=Presentation::default();let anchor=Point::new(100.,100.);
+    p.label("outer",anchor,Point::new(0.,-1.),0.);
+    p.label("fixed",anchor,Point::new(0.,0.),0.);
+    let mut out=vec![];p.emit(Viewport::default(),MeasurementFormat::default(),&mut out);
+    assert_eq!(out.len(),2);
+    assert!(matches!(&out[0],Primitive::OverlayLabel{position,text,..} if *position==anchor&&text=="fixed"));
+    assert!(matches!(&out[1],Primitive::OverlayLabel{position,text,..} if position.y<80.&&text=="outer"));
+}

@@ -35,3 +35,5 @@ Object providers implement `present` for semantic details of a payload and its t
 `CanvasControl` is shared by draft controls, pure payload editing, and document-context object actions. `PayloadEditing` computes local replacement payloads; `ObjectControls` can perform broader document operations such as reflowing attached table cells. The distinction is transaction scope, not object category. Presentation labels support plain metadata as well as typed quantities.
 
 A gesture may return `None` to indicate a successful no-op without a document transaction. `Some(Value::Null)` is a legitimate plugin payload; no JSON value is reserved for cancellation.
+
+Control gesture resolution is shared between object and draft interactions. Plugins may declare a local movement axis; segment alignment moves only along that axis toward nearby semantic anchors. Snap feedback marks the actual resolved target, not the raw pointer. Label layout preserves fixed anchors and tries bounded outward offsets for flexible labels; unresolved overlaps are suppressed rather than stacked.

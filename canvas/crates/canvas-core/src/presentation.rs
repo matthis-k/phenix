@@ -28,16 +28,36 @@ impl Presentation{
     }
     pub fn emit(self,view:Viewport,format:MeasurementFormat,out:&mut Vec<Primitive>){
         out.extend(self.guides);
-        for l in self.labels{
+        let mut occupied:Vec<[f64;4]>=out.iter().filter_map(|p|match p{
+            Primitive::OverlayLabel{position,text,size,..}=>Some(label_bounds(*position,text,*size)),_=>None
+        }).collect();
+        let mut labels=self.labels;
+        labels.sort_by_key(|l|l.direction.x!=0.||l.direction.y!=0.);
+        for l in labels{
             let text=match l.content{LabelContent::Text(text)=>text,LabelContent::Measurement{value,prefix}=>{let Some(v)=format.format(value)else{continue;};format!("{prefix}{v}")}};
             if text.is_empty()||text.chars().count()>256{continue;}
             let len=l.direction.x.hypot(l.direction.y);
-            let shift=if len>0.{l.offset_dp/(len*view.scale)}else{0.};
-            let position=Point::new(l.anchor.x+l.direction.x*shift,l.anchor.y+l.direction.y*shift);
-            if position.x.is_finite()&&position.y.is_finite(){out.push(Primitive::OverlayLabel{position,text,size:12./view.scale,color:Color(35,90,145)});}
+            let size=12./view.scale;
+            let direction=if len>0.{Point::new(l.direction.x/len,l.direction.y/len)}else{Point::new(0.,0.)};
+            let offsets=if len>0.{&[0.,16.,32.,48.][..]}else{&[0.][..]};
+            for extra in offsets{
+                let shift=(l.offset_dp+extra)/view.scale;
+                let position=Point::new(l.anchor.x+direction.x*shift,l.anchor.y+direction.y*shift);
+                if !position.x.is_finite()||!position.y.is_finite(){continue;}
+                let bounds=label_bounds(position,&text,size);
+                if occupied.iter().all(|b|!overlap(*b,bounds)){
+                    occupied.push(bounds);out.push(Primitive::OverlayLabel{position,text,size,color:Color(35,90,145)});break;
+                }
+            }
         }
     }
 }
+// Conservative portable estimate; the frontend still measures glyphs for paint.
+fn label_bounds(p:Point,text:&str,size:f64)->[f64;4]{
+    let w=(text.chars().map(|c|if c.is_ascii(){0.75}else{1.2}).sum::<f64>()+0.6)*size/2.;
+    let h=size*0.85;[p.x-w,p.y-h,p.x+w,p.y+h]
+}
+fn overlap(a:[f64;4],b:[f64;4])->bool{a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3]}
 #[derive(Clone,Copy,Debug)]
 pub struct MeasurementFormat{pub radians:bool,pub document_units_per_unit:f64,pub unit:&'static str}
 impl Default for MeasurementFormat{fn default()->Self{Self{radians:false,document_units_per_unit:1.,unit:"u"}}}

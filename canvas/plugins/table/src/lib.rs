@@ -197,12 +197,12 @@ impl ObjectControls for TableType{
         if mode.is_empty(){
             for i in 0..t.columns.len(){
                 let x=offset(&t.columns,i+1);
-                let mut b=control(format!("width:{i}"),x,0.,ControlGesture::Drag,glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)]));
+                let mut b=control(format!("width:{i}"),x,0.,ControlGesture::DragAlong{axis:Point::new(1.,0.)},glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)]));
                 b.target=ControlTarget::Segment{end:Point::new(x,h)};out.push(b);
             }
             for i in 0..t.rows.len(){
                 let y=offset(&t.rows,i+1);
-                let mut b=control(format!("height:{i}"),0.,y,ControlGesture::Drag,glyph(&[(0.,-1.,0.,1.),(0.,-1.,-0.5,-0.4),(0.,-1.,0.5,-0.4),(0.,1.,-0.5,0.4),(0.,1.,0.5,0.4)]));
+                let mut b=control(format!("height:{i}"),0.,y,ControlGesture::DragAlong{axis:Point::new(0.,1.)},glyph(&[(0.,-1.,0.,1.),(0.,-1.,-0.5,-0.4),(0.,-1.,0.5,-0.4),(0.,1.,-0.5,0.4),(0.,1.,0.5,0.4)]));
                 b.target=ControlTarget::Segment{end:Point::new(w,y)};out.push(b);
             }
         }else if mode=="columns"||mode=="rows"{

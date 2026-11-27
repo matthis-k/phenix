@@ -179,8 +179,8 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
 
 /// Open object behavior, closed visual input vocabulary. The control's
 /// command key is opaque to core and never interpreted by the host.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ControlGesture{Tap,Drag,Position}
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub enum ControlGesture{Tap,Drag,DragAlong{axis:Point},Position}
 /// A point is always visible. A segment exposes a handle only near the
 /// pointer; the full segment remains an eligible contact target.
 #[derive(Clone,Copy,Debug)]
@@ -198,6 +198,30 @@ pub struct CanvasControl{
 impl CanvasControl{
     pub fn handle(key:impl Into<String>,position:Point)->Self{
         Self{key:key.into(),position,target:ControlTarget::Point,radius:6.,icon:vec![],gesture:ControlGesture::Drag,selected:false}
+    }
+    /// Resolve input in object-local coordinates, except screen-relative position controls.
+    pub fn command(&self,transform:Transform,anchor:Point,a:Point,b:Point,view:Viewport)->Option<Point>{
+        let moving=(a.x-b.x).hypot(a.y-b.y)*view.scale>3.;
+        match self.gesture{
+            ControlGesture::Tap=>if moving{None}else{Some(Point::new(0.,0.))},
+            ControlGesture::Drag|ControlGesture::DragAlong{..}=>{
+                if !moving{return None;}
+                let inv=transform.inverse()?;let a=inv.apply(a);let b=inv.apply(b);
+                let d=Point::new(b.x-a.x,b.y-a.y);
+                match self.gesture{
+                    ControlGesture::DragAlong{axis}=>{
+                        let len=axis.x.hypot(axis.y);if !len.is_finite()||len==0.{return None;}
+                        let n=Point::new(axis.x/len,axis.y/len);let u=d.x*n.x+d.y*n.y;
+                        Some(Point::new(n.x*u,n.y*u))
+                    }
+                    _=>Some(d)
+                }
+            }
+            ControlGesture::Position=>{
+                let r=self.radius/view.scale;if !r.is_finite()||r<=0.{return None;}
+                Some(Point::new(((b.x-anchor.x)/r).clamp(-1.,1.),((b.y-anchor.y)/r).clamp(-1.,1.)))
+            }
+        }
     }
     /// Resolve a point or segment to the nearest world-space contact.
     pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
@@ -239,20 +263,7 @@ pub(crate) struct ControlHit{object:Object,control:CanvasControl,anchor:Point}
 impl ControlHit{
     pub(crate) fn previews(&self)->bool{self.control.gesture!=ControlGesture::Tap}
     pub(crate) fn command(&self,a:Point,b:Point,view:Viewport)->Option<Point>{
-        let moving=(a.x-b.x).hypot(a.y-b.y)*view.scale>3.;
-        match self.control.gesture{
-            ControlGesture::Tap if moving=>None,
-            ControlGesture::Tap=>Some(Point::new(0.,0.)),
-            ControlGesture::Drag if moving=>{
-                let inv=self.object.transform.inverse()?;
-                let a=inv.apply(a);let b=inv.apply(b);Some(Point::new(b.x-a.x,b.y-a.y))
-            }
-            ControlGesture::Drag=>None,
-            ControlGesture::Position=>{
-                let r=self.control.radius/view.scale;
-                Some(Point::new(((b.x-self.anchor.x)/r).clamp(-1.,1.),((b.y-self.anchor.y)/r).clamp(-1.,1.)))
-            }
-        }
+        self.control.command(self.object.transform,self.anchor,a,b,view)
     }
 }
 fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
