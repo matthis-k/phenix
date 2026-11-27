@@ -7,9 +7,10 @@ pub fn document_samples(samples:&[PointerSample],view:Viewport)->Result<Vec<Poin
     let mut result=Vec::with_capacity(samples.len());
     for sample in samples{
         let position=view.to_document(sample.position);
-        if !position.x.is_finite()||!position.y.is_finite()||!(0. ..=1.).contains(&sample.pressure){return Err("invalid stroke sample".into());}
+        sample.validate()?;
+        if !position.x.is_finite()||!position.y.is_finite(){return Err("invalid document position".into());}
         if result.last().is_some_and(|last:&PointerSample|last.position==position){continue;}
-        result.push(PointerSample{position,pressure:sample.pressure});
+        result.push(PointerSample{position,..*sample});
     }
     Ok(result)
 }

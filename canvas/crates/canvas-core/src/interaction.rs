@@ -13,8 +13,61 @@ impl Viewport {
         if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct PointerSample { pub position: Point, pub pressure: f64 }
+/// Device-independent inclination in radians from the surface normal.
+/// Azimuth is clockwise from the negative Y axis, in canvas coordinates.
+/// Unknown azimuth is not equivalent to a pen pointing up.
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+pub struct PenTilt{
+    pub inclination:f64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub azimuth:Option<f64>,
+}
+impl PenTilt{
+    pub fn validate(self)->Result<()>{
+        if !(0. ..=std::f64::consts::FRAC_PI_2).contains(&self.inclination)
+            ||self.azimuth.is_some_and(|v|!v.is_finite()||v.abs()>std::f64::consts::PI+1e-6){
+            return Err("invalid pen tilt".into());
+        }
+        Ok(())
+    }
+    /// Interpolate angles by the shortest arc, including the -pi/pi seam.
+    pub fn interpolate(self,other:Self,t:f64)->Self{
+        let azimuth=match (self.azimuth,other.azimuth){
+            (Some(a),Some(b))=>{
+                let pi=std::f64::consts::PI;let tau=std::f64::consts::TAU;
+                let delta=(b-a+pi).rem_euclid(tau)-pi;
+                Some((a+t*delta+pi).rem_euclid(tau)-pi)
+            }
+            _=>None,
+        };
+        Self{inclination:self.inclination+(other.inclination-self.inclination)*t,azimuth}
+    }
+}
+/// Neutral pointer sample. Position is in the caller's coordinate frame;
+/// viewport conversion maps it to document space. Pressure is normalized
+/// [0,1]; devices without pressure use a platform-selected fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PointerSample {
+    pub position: Point,
+    pub pressure: f64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub tilt:Option<PenTilt>,
+}
+impl PointerSample{
+    pub fn new(position:Point,pressure:f64)->Self{Self{position,pressure,tilt:None}}
+    pub fn validate(self)->Result<()>{
+        if !self.position.x.is_finite()||!self.position.y.is_finite()||!(0. ..=1.).contains(&self.pressure){return Err("invalid pointer sample".into());}
+        if let Some(tilt)=self.tilt{tilt.validate()?;}
+        Ok(())
+    }
+    pub fn interpolate(self,other:Self,t:f64)->Self{
+        Self{
+            position:Point::new(self.position.x+(other.position.x-self.position.x)*t,self.position.y+(other.position.y-self.position.y)*t),
+            pressure:self.pressure+(other.pressure-self.pressure)*t,
+            tilt:match(self.tilt,other.tilt){(Some(a),Some(b))=>Some(a.interpolate(b,t)),_=>None},
+        }
+    }
+}
 pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
 impl GesturePreview {
     pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }

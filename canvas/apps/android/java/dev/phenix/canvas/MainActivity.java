@@ -1396,11 +1396,12 @@ public final class MainActivity extends Activity {
             else drawPaths(canvas,committed,true);
             drawPaths(canvas,preview);if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
         }
-        private void sample(float x, float y, float pressure) {
-            if (samples.length() >= 20000) return;
-            if (!Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(pressure)) return;
-            try { samples.put(new JSONObject().put("position", new JSONObject().put("x", x/density).put("y", y/density)).put("pressure", Math.max(0, Math.min(1, pressure)))); }
-            catch (JSONException e) { cancelGesture(); }
+        private void sample(MotionEvent event,int pointer,int history) {
+            if(samples.length()>=20000)return;
+            try{
+                JSONObject sample=PointerInput.sample(event,pointer,history,density);
+                if(sample!=null)samples.put(sample);
+            }catch(JSONException e){cancelGesture();}
         }
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
@@ -1457,7 +1458,7 @@ public final class MainActivity extends Activity {
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
             samples=new JSONArray();preview.clear();
             penSequence=stylus(event,i);
-            sample(event.getX(i),event.getY(i),event.getPressure(i));schedulePreview();
+            sample(event,i,-1);schedulePreview();
         }
         /** Translate only physical Android input into stable binding signals.
          * The generic router owns dispatch for every source. */
@@ -1546,12 +1547,12 @@ public final class MainActivity extends Activity {
             int index = event.findPointerIndex(pointer);
             if (index < 0) { cancelGesture(); return true; }
             if (action == MotionEvent.ACTION_MOVE) {
-                for (int h = 0; h < event.getHistorySize(); h++) sample(event.getHistoricalX(index,h), event.getHistoricalY(index,h), event.getHistoricalPressure(index,h));
-                sample(event.getX(index),event.getY(index),event.getPressure(index)); schedulePreview(); return true;
+                for (int h = 0; h < event.getHistorySize(); h++) sample(event,index,h);
+                sample(event,index,-1); schedulePreview(); return true;
             }
             if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && event.getPointerId(i) == pointer) {
                 if(canceled){cancelGesture();return true;}
-                sample(event.getX(i), event.getY(i), event.getPressure(i));
+                sample(event,i,-1);
                 boolean ok = samples.length() >= 1 && nativeCommit(gestureTool, samples.toString());
                 cancelGesture(); if (ok) changed(); else message("Tool could not complete the gesture"); return true;
             }

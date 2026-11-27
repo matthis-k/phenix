@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn scene_updates_only_render_changed_objects() -> Result<()>{
         let mut s=Session::open(std::env::temp_dir().join(format!("canvas-delta-test-{}.canvas",std::process::id())))?;
-        let samples=[PointerSample{position:Point::new(10.,20.),pressure:0.4},PointerSample{position:Point::new(30.,40.),pressure:0.8}];
+        let samples=[PointerSample::new(Point::new(10.,20.),0.4),PointerSample::new(Point::new(30.,40.),0.8)];
         for i in 1..=256{
             s.commit(canvas_ink::TOOL,&samples)?;
             let update=s.scene_update(canvas_ink::TOOL,false)?;
@@ -250,7 +250,7 @@ mod tests {
     #[test]
     fn composed_gestures_use_same_scene() -> Result<()> {
         let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;
-        let samples = [PointerSample { position: Point::new(10., 20.), pressure: 0.4 }, PointerSample { position: Point::new(30., 40.), pressure: 0.8 }];
+        let samples = [PointerSample::new(Point::new(10., 20.),0.4), PointerSample::new(Point::new(30., 40.),0.8)];
         for id in [canvas_ink::TOOL, canvas_geometry::TOOL] {
             assert!(!s.editor.preview(id,&samples)?.paths.is_empty());
             s.commit(id, &samples)?;

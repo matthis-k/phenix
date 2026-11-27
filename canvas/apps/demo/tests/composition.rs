@@ -99,7 +99,7 @@ impl phenix_plugin::PluginInstance for External {
 }
 
 fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
-    [canvas_core::PointerSample{position:Point::new(a.0,a.1),pressure:0.5},canvas_core::PointerSample{position:Point::new(b.0,b.1),pressure:0.5}]
+    [canvas_core::PointerSample::new(Point::new(a.0,a.1),0.5),canvas_core::PointerSample::new(Point::new(b.0,b.1),0.5)]
 }
 #[test] fn viewport_tools_do_not_modify_document_or_history() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
@@ -292,7 +292,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.ink.pen";
     let mut samples=gesture((0.,0.),(30.,20.)).to_vec();
-    samples.insert(1,canvas_core::PointerSample{position:Point::new(10.,20.),pressure:0.5});
+    samples.insert(1,canvas_core::PointerSample::new(Point::new(10.,20.),0.5));
     let smooth=e.preview(tool,&samples).unwrap();
     assert!(matches!(&smooth.paths[0],Primitive::Path{commands,..} if matches!(commands[1],PathCommand::Cubic(..))));
     e.apply(tool,0,json!({"settings":{"width":4.,"color":[0,0,0],"smoothing":0.}})).unwrap();
@@ -441,7 +441,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let mut samples=gesture((10.,10.),(50.,10.)).to_vec();
     samples[0].pressure=0.1;samples[1].pressure=0.9;
-    samples.insert(1,canvas_core::PointerSample{position:Point::new(30.,10.),pressure:0.3});
+    samples.insert(1,canvas_core::PointerSample::new(Point::new(30.,10.),0.3));
     for tool in ["phenix.ink.fineline","phenix.ink.pen","phenix.ink.pencil"]{
         let mut settings=json!({"width":4.,"color":[10,20,30],"opacity":0.8});
         if tool=="phenix.ink.pencil"{settings["texture_strength"]=json!(1.);}
@@ -532,7 +532,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.ink.pencil";
     e.apply(tool,0,json!({"settings":{"smoothing":0.,"pressure_opacity":0.,"base":0.,"texture_strength":1.}})).unwrap();
-    let sample=|x|canvas_core::PointerSample{position:Point::new(x,20.),pressure:1.};
+    let sample=|x|canvas_core::PointerSample::new(Point::new(x,20.),1.);
     let sparse=[sample(0.),sample(100.)];
     let dense=[sample(0.),sample(25.),sample(50.),sample(75.),sample(100.)];
     let a=e.preview(tool,&sparse).unwrap();
@@ -657,4 +657,36 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(std::sync::Arc::ptr_eq(&snapshot.objects()[0].payload,&e.document().objects()[0].payload));
     assert!(e.undo());
     assert_eq!(snapshot.objects()[0],e.document().objects()[0]);
+}
+
+#[test] fn neutral_pen_tilt_survives_viewport_and_serialization(){
+    let a=canvas_core::PointerSample{position:Point::new(20.,40.),pressure:0.4,tilt:Some(canvas_core::PenTilt{inclination:0.7,azimuth:Some(3.1)})};
+    let b=canvas_core::PointerSample{position:Point::new(40.,40.),pressure:0.8,tilt:Some(canvas_core::PenTilt{inclination:0.9,azimuth:Some(-3.1)})};
+    let mid=a.interpolate(b,0.5);
+    assert!(mid.tilt.unwrap().azimuth.unwrap().abs()>3.);
+    let decoded:canvas_core::PointerSample=serde_json::from_value(serde_json::to_value(a).unwrap()).unwrap();
+    assert_eq!(a,decoded);
+    let legacy:canvas_core::PointerSample=serde_json::from_value(json!({"position":{"x":10.,"y":20.},"pressure":0.5})).unwrap();
+    assert!(legacy.tilt.is_none());
+    let samples=canvas_core::document_samples(&[a,b],canvas_core::Viewport{offset:Point::new(0.,0.),scale:2.}).unwrap();
+    assert_eq!(samples[0].position,Point::new(10.,20.));
+    assert_eq!(samples[0].tilt,a.tilt);
+}
+#[test] fn graphite_side_shading_and_stationary_deposition(){
+    let e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pencil";
+    let sample=|x,tilt|canvas_core::PointerSample{position:Point::new(x,30.),pressure:0.85,tilt};
+    let upright=[sample(10.,None),sample(110.,None)];
+    let flat=Some(canvas_core::PenTilt{inclination:1.3,azimuth:Some(0.)});
+    let shaded=[sample(10.,flat),sample(110.,flat)];
+    let a=e.preview(tool,&upright).unwrap();
+    let b=e.preview(tool,&shaded).unwrap();
+    let height=|paths:&[Primitive]|{
+        let mut min=f64::INFINITY;let mut max=f64::NEG_INFINITY;
+        for p in paths{if let Primitive::Path{commands,..}=p{for c in commands{if let PathCommand::Move(p)=c{min=min.min(p.y);max=max.max(p.y);}}}}
+        max-min
+    };
+    assert!(height(&b.paths)>height(&a.paths)*1.5);
+    let stationary=[upright[0],upright[0],upright[0],upright[1]];
+    assert_eq!(e.preview(tool,&stationary).unwrap().paths,a.paths);
 }

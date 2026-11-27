@@ -6,8 +6,8 @@ use texture::Texture;
 
 pub const TYPE: &str = "phenix.ink.stroke";
 pub const TOOL: &str = "phenix.ink.pen";
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Sample { pub position: Point, pub pressure: f64 }
+/// Stored ink samples use the same device-neutral representation as input.
+pub type Sample=PointerSample;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ink {
     pub samples: Vec<Sample>, pub width: f64,
@@ -25,7 +25,7 @@ fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
-    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
+    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     if let Some(t)=ink.texture{t.validate()?;}
     Ok(ink)
 }
@@ -79,11 +79,11 @@ pub struct InkBrush{
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 13 L 15 3 L 21 9 L 11 19 Z M 5 13 L 11 19 M 13 5 L 19 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false,texture:None};
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
 const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,pressure:false,pressure_opacity:1.,flow:0.9,
-    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0}),..PEN};
+    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.}),..PEN};
 const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
-    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0}),..PEN};
+    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
 const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 16 16 13 18 13 20 C 13 24 21 24 21 20 C 21 18 18 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
-    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0}),..PEN};
+    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 16 L 12 7 L 20 15 L 11 24 L 3 24 Z M 12 7 L 16 3 L 24 11 L 20 15 M 2 22 L 9 22",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
 const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",icon:"M 3 20 L 17 6 L 21 10 L 7 24 L 3 24 Z M 3 9 C 6 2 14 2 19 5",smoothing:0.,guide:true,..PEN};
 static INK_TYPE:InkType=InkType;
@@ -110,6 +110,8 @@ impl Brush for InkBrush{
                 Parameter::number("base","Smooth base",t.base,0.,if t.base==0.{0.}else{1.},if t.base==0.{&[0.]}else{&[0.,0.25,0.5,0.75,1.]}),
                 Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]),
                 Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]),
+                Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]),
+                Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]),
             ]);
         }
         values
@@ -118,14 +120,15 @@ impl Brush for InkBrush{
         let guide=if self.guide{Some(ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?)}else{None};
         let samples=samples.iter().map(|s|{
             let position=if let Some(g)=&guide{g.project(s.position).ok_or("curve projection failed")?.point}else{s.position};
-            Ok(Sample{position,pressure:s.pressure})
+            Ok(Sample{position,..*s})
         }).collect::<Result<Vec<_>>>()?;
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
         let texture=if self.texture.is_some(){
             let first=samples.first().ok_or("empty texture stroke")?.position;
             Some(Texture{strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
                 base:number("base")?,edge:number("edge")?,variation:number("variation")?,
-                seed:first.x.to_bits().rotate_left(17)^first.y.to_bits()})
+                seed:first.x.to_bits().rotate_left(17)^first.y.to_bits(),
+                tilt_gain:number("tilt_gain")?,accumulation:number("accumulation")?})
         }else{None};
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
@@ -190,7 +193,7 @@ fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
 mod tests {
     use super::*;
     #[test] fn smoothing_preserves_endpoints_and_pressure() {
-        let samples=vec![Sample{position:Point::new(0.,0.),pressure:0.1},Sample{position:Point::new(1.,5.),pressure:0.9},Sample{position:Point::new(2.,0.),pressure:0.2}];
+        let samples=vec![Sample::new(Point::new(0.,0.),0.1),Sample::new(Point::new(1.,5.),0.9),Sample::new(Point::new(2.,0.),0.2)];
         let smoothed=smooth(&samples,0.5);
         assert_eq!(smoothed[0].position,samples[0].position);
         assert_eq!(smoothed[2].position,samples[2].position);
