@@ -55,6 +55,7 @@ impl Construction for EllipseType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag center to first radius"}else{"Choose perpendicular radius"})}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         ShapeDraft::axes(p[0],p[1],p[2],|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
@@ -124,6 +125,7 @@ impl Construction for OvalType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag center to first radius"}else{"Choose perpendicular radius"})}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         ShapeDraft::axes(p[0],p[1],p[2],|major,minor|{
             if minor>major{return Err("oval perpendicular radius exceeds first radius".into());}

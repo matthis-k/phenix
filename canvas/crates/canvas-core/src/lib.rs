@@ -338,6 +338,9 @@ impl Editor {
         result.view.validate()?;
         Ok(result)
     }
+    pub fn interaction_status(&self,id:&str)->Result<Option<InteractionStatus>>{
+        match self.contributions.tools.get(id){Some(t)=>t.0.interaction_status(&self.read(id)),None=>Ok(None)}
+    }
     pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
         let mut out = vec![];
         if let Some(tool) = self.contributions.tools.get(id) {

@@ -111,6 +111,7 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
             let mut value=scene_json(scene);
             value["view"]=serde_json::to_value(s.editor.view())?;
             value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
+            value["interaction"]=serde_json::to_value(s.editor.interaction_status(&id)?)?;
             Ok(value)
         })
     })

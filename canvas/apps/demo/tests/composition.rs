@@ -560,3 +560,18 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(width.quick&&width.logarithmic&&!width.percentage);
     assert!(opacity.quick&&!opacity.logarithmic&&opacity.percentage);
 }
+
+#[test] fn pending_shape_is_reversible_and_navigation_does_not_consume_captures(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.geometry.ellipse-tool";
+    assert!(!e.interaction_status(tool).unwrap().unwrap().pending);
+    assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(150.,100.))).unwrap());
+    let status=e.interaction_status(tool).unwrap().unwrap();
+    assert!(status.pending&&status.hint.contains("perpendicular"));
+    e.set_view(canvas_core::Viewport{offset:Point::new(20.,40.),scale:2.}).unwrap();
+    assert!(e.interaction_status(tool).unwrap().unwrap().pending);
+    e.apply(tool,0,status.back.unwrap()).unwrap();
+    assert!(!e.interaction_status(tool).unwrap().unwrap().pending);
+    assert!(e.document().objects().is_empty());
+    assert!(!e.undo());
+}

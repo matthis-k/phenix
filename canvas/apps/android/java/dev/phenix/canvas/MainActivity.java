@@ -73,6 +73,8 @@ public final class MainActivity extends Activity {
     private final java.util.LinkedHashSet<String> pinnedTools=new java.util.LinkedHashSet<>();
     private final java.util.Map<String,View> toolAnchors=new java.util.HashMap<>();
     private View settingsAnchor;
+    private LinearLayout guidance;
+    private JSONObject interactionStatus;
     private String activeTool;
     private boolean open;
     private boolean ready;
@@ -148,6 +150,11 @@ public final class MainActivity extends Activity {
         quickScroll=new HorizontalScrollView(this);quickScroll.setHorizontalScrollBarEnabled(false);
         quickScroll.addView(quickbar,new FrameLayout.LayoutParams(-2,-2));
         dockBody.addView(quickScroll,quickLayout);
+        guidance=new LinearLayout(this);guidance.setGravity(Gravity.CENTER_VERTICAL);
+        android.graphics.drawable.GradientDrawable hintBackground=new android.graphics.drawable.GradientDrawable();
+        hintBackground.setColor(Color.WHITE);hintBackground.setCornerRadius(dp(8));hintBackground.setStroke(dp(1),0xffdddddd);
+        guidance.setBackground(hintBackground);guidance.setVisibility(View.GONE);
+        dockBody.addView(guidance,new LinearLayout.LayoutParams(-2,-2));
         floatingDock=new FrameLayout(this);floatingDock.addView(dockBody,new FrameLayout.LayoutParams(-2,-2));
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         root.addView(floatingDock, dock);
@@ -340,7 +347,7 @@ public final class MainActivity extends Activity {
     private void rebuildDock() {
         toolbar.removeAllViews();toolAnchors.clear();settingsAnchor=null;
         addButton(open ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; savePreferences(); rebuildDock(); } }, false);
-        if (!open){quickScroll.setVisibility(View.GONE);return;}
+        if (!open){quickScroll.setVisibility(View.GONE);guidance.setVisibility(View.GONE);return;}
         Button grip=addButton("M 8 5 L 8 6 M 16 5 L 16 6 M 8 11 L 8 12 M 16 11 L 16 12 M 8 17 L 8 18 M 16 17 L 16 18","Move dock",new Runnable() { @Override public void run() {} },false);
         grip.setOnTouchListener(new View.OnTouchListener() {
             private float startX,startY,baseX,baseY;
@@ -399,9 +406,28 @@ public final class MainActivity extends Activity {
                 button.setOnLongClickListener(v->{showVariants(v,key,variants);return true;});
             }else button.setOnLongClickListener(v->{showToolOptions(v,tool,key);return true;});
         }
-        addButton("M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
+        addButton("M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); performUndo(); } }, false);
         addButton("M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
-        rebuildQuickbar();
+        rebuildQuickbar();rebuildGuidance();
+    }
+    private void rebuildGuidance(){
+        if(guidance==null)return;guidance.removeAllViews();guidance.setVisibility(View.GONE);
+        if(!open||interactionStatus==null)return;
+        android.widget.TextView hint=new android.widget.TextView(this);hint.setText(interactionStatus.optString("hint"));
+        hint.setTextColor(0xff444a52);hint.setTextSize(12);hint.setPadding(dp(10),0,dp(8),0);hint.setGravity(Gravity.CENTER_VERTICAL);
+        guidance.addView(hint,new LinearLayout.LayoutParams(-2,dp(34)));
+        if(interactionStatus.optBoolean("pending")){
+            Button cancel=addIcon(guidance,"M 6 6 L 18 18 M 18 6 L 6 18","Cancel construction",()->{
+                JSONObject status=interactionStatus;if(status!=null&&status.optJSONObject("cancel")!=null&&nativeAction(activeTool,status.optJSONObject("cancel").toString()))drawing.reload();
+            },false,false,null,null);
+            cancel.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
+        }
+        guidance.setVisibility(View.VISIBLE);
+    }
+    private void performUndo(){
+        if(interactionStatus!=null&&interactionStatus.optJSONObject("back")!=null){
+            if(nativeAction(activeTool,interactionStatus.optJSONObject("back").toString()))drawing.reload();
+        }else if(nativeUndo())changed();
     }
     private void activateTool(JSONObject t,String group){
         String id=t.optString("id");drawing.cancelGesture();
@@ -1051,10 +1077,33 @@ public final class MainActivity extends Activity {
         private Matrix view = new Matrix(), previewView = null;
         private int pointer = -1;
         private String gestureTool;
-        private boolean fingerDraw=getPreferences(MODE_PRIVATE).getBoolean("fingerDraw",true);
+        private boolean fingerDraw=getPreferences(MODE_PRIVATE).getBoolean("fingerDraw",false);
         private boolean navigating=false;
         private float navX,navY,navSpan;
         private Matrix navBase;
+        private final java.util.Map<Integer,float[]> touchOrigins=new java.util.HashMap<>();
+        private int navPeak;
+        private long navStart;
+        private boolean navTap,navCanceled;
+        private boolean penSequence;
+        private void startTouchSequence(MotionEvent e){
+            touchOrigins.clear();navPeak=0;navStart=e.getEventTime();navTap=true;navCanceled=false;
+            trackTouches(e);
+        }
+        private void trackTouches(MotionEvent e){
+            int count=0;
+            for(int k=0;k<e.getPointerCount();k++){
+                if(stylus(e,k)){navTap=false;continue;}
+                count++;
+                int id=e.getPointerId(k);float x=e.getX(k),y=e.getY(k);
+                float[] origin=touchOrigins.get(id);
+                if(origin==null)touchOrigins.put(id,new float[]{x,y});
+                else if(Math.hypot(x-origin[0],y-origin[1])>dp(12))navTap=false;
+            }
+            navPeak=Math.max(navPeak,count);
+            if(navPeak>3||e.getEventTime()-navStart>300)navTap=false;
+            if((e.getFlags()&MotionEvent.FLAG_CANCELED)!=0){navTap=false;navCanceled=true;}
+        }
         private boolean previewScheduled=false;
         private final Runnable previewFrame=new Runnable(){@Override public void run(){previewScheduled=false;if(pointer>=0&&!navigating)updatePreview();}};
         private final float density = getResources().getDisplayMetrics().density;
@@ -1064,7 +1113,7 @@ public final class MainActivity extends Activity {
             float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
-        void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
+        void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
         void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
@@ -1130,10 +1179,10 @@ public final class MainActivity extends Activity {
         private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }
         private float[] focus(MotionEvent e,int skip) {
             int n=0;float x=0,y=0;
-            for(int k=0;k<e.getPointerCount();k++)if(k!=skip){x+=e.getX(k)/density;y+=e.getY(k)/density;n++;}
+            for(int k=0;k<e.getPointerCount();k++)if(k!=skip&&!stylus(e,k)){x+=e.getX(k)/density;y+=e.getY(k)/density;n++;}
             if(n==0)return null;
             x/=n;y/=n;float span=0;
-            for(int k=0;k<e.getPointerCount();k++)if(k!=skip)span+=(float)Math.hypot(e.getX(k)/density-x,e.getY(k)/density-y);
+            for(int k=0;k<e.getPointerCount();k++)if(k!=skip&&!stylus(e,k))span+=(float)Math.hypot(e.getX(k)/density-x,e.getY(k)/density-y);
             return new float[]{x,y,n>1?span/n:0};
         }
         private void beginNav(MotionEvent e,int skip) {
@@ -1155,14 +1204,37 @@ public final class MainActivity extends Activity {
             catch(JSONException ignored){}
             cancelGesture();reload();
         }
+        private void startDrawing(MotionEvent event,int i){
+            pointer=event.getPointerId(i);gestureTool=activeTool;samples=new JSONArray();preview.clear();
+            penSequence=stylus(event,i);
+            sample(event.getX(i),event.getY(i),event.getPressure(i));schedulePreview();
+        }
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked(), i = event.getActionIndex();
+            if(action==MotionEvent.ACTION_DOWN){penSequence=false;startTouchSequence(event);}
+            else trackTouches(event);
+            boolean canceled=(event.getFlags()&MotionEvent.FLAG_CANCELED)!=0;
+            // A stylus always wins over incidental touch, including when the
+            // palm reached the screen first. Never commit a provisional finger stroke.
+            if(action==MotionEvent.ACTION_POINTER_DOWN&&stylus(event,i)&&!penSequence){
+                if(navigating){if(navTap){cancelGesture();}else finishNav();}
+                else cancelGesture();
+                if(activeTool!=null)startDrawing(event,i);
+                return true;
+            }
             if(navigating){
                 if(action==MotionEvent.ACTION_CANCEL){cancelGesture();return true;}
                 if(action==MotionEvent.ACTION_MOVE){updateNav(event);return true;}
                 if(action==MotionEvent.ACTION_POINTER_DOWN){beginNav(event,-1);return true;}
-                if(action==MotionEvent.ACTION_POINTER_UP){beginNav(event,i);return true;}
-                if(action==MotionEvent.ACTION_UP){finishNav();return true;}
+                if(action==MotionEvent.ACTION_POINTER_UP){if(!navCanceled)beginNav(event,i);return true;}
+                if(action==MotionEvent.ACTION_UP){
+                    if(navCanceled){cancelGesture();return true;}
+                    if(navTap&&navPeak>=2){
+                        cancelGesture();
+                        if(navPeak==2)performUndo();else if(navPeak==3&&nativeRedo())changed();
+                    }else finishNav();
+                    return true;
+                }
                 return true;
             }
             if(action==MotionEvent.ACTION_POINTER_DOWN && pointer>=0){
@@ -1172,9 +1244,7 @@ public final class MainActivity extends Activity {
             if (action == MotionEvent.ACTION_DOWN) {
                 if(!fingerDraw && !stylus(event,i)){beginNav(event,-1);return true;}
                 if (activeTool == null) return false;
-                pointer = event.getPointerId(i); gestureTool = activeTool; samples = new JSONArray(); preview.clear();
-                sample(event.getX(i), event.getY(i), event.getPressure(i));
-                schedulePreview();
+                startDrawing(event,i);
                 return true;
             }
             if (pointer < 0) return true;
@@ -1187,6 +1257,7 @@ public final class MainActivity extends Activity {
                 sample(event.getX(index),event.getY(index),event.getPressure(index)); schedulePreview(); return true;
             }
             if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && event.getPointerId(i) == pointer) {
+                if(canceled){cancelGesture();return true;}
                 sample(event.getX(i), event.getY(i), event.getPressure(i));
                 boolean ok = samples.length() >= 1 && nativeCommit(gestureTool, samples.toString());
                 cancelGesture(); if (ok) changed(); else message("Tool could not complete the gesture"); return true;

@@ -34,6 +34,7 @@ impl Construction for CircleType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
+    fn capture_hint(&self,_:usize)->Option<&'static str>{Some("Drag center to radius")}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         Ok(ShapeDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
     }

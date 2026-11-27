@@ -8,3 +8,12 @@
 - Keep note-taking responsive; no storage or expensive widget execution on the live input path.
 - Test actual behavior: core-only composition, external plugin symmetry, transactional rollback, preservation with absent providers.
 - Keep documentation concise and central. Add implementation details in code only where non-obvious.
+
+## Interaction rules
+
+- Stylus creates and edits; touch navigates by default, with opt-in finger drawing. Ignore incidental touch while a pen stroke owns the gesture. Never commit canceled input.
+- Pan/pinch preserve partial construction. Two-/three-finger taps undo/redo only if short, stationary and uncanceled; undo pending construction before undoing committed objects.
+- Shape tools specify semantic capture steps. Use the minimum necessary strokes, immediate valid previews, visible next-step hints, optional adjustment after creation, and a reversible pending state.
+- Reuse object-local handles and transform mechanics for construction and editing. Do not encode tool identities in the host.
+- Keep common parameters and palette in the dock. Prefer direct manipulation, compact anchored popovers, visible affordances, and accessible labels. Preserve tool settings and palettes independently of document history.
+- Verify interaction paths on real input when possible; distinguish automated tests from tablet usability validation.

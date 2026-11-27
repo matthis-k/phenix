@@ -25,6 +25,8 @@ pub trait Construction: ObjectType {
     fn icon(&self)->Option<&'static str>{None}
     fn group(&self)->Option<ToolGroup>{None}
     fn captures(&self)->&'static [Capture];
+    /// Optional semantic instruction per capture; generic wording is the fallback.
+    fn capture_hint(&self,_step:usize)->Option<&'static str>{None}
     fn build(&self,points:&[Point])->Result<ShapeDraft>;
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
@@ -96,7 +98,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Cancel }
+enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Back, Cancel }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -139,6 +141,26 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});
         Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices}))
     }
+    fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
+        let points=points(ctx)?;
+        let mut offset=0;
+        for (step,capture) in self.0.captures().iter().enumerate(){
+            let end=offset+capture.arity();
+            if points.len()<end{
+                let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
+                    self.0.capture_hint(step).unwrap_or(match capture{
+                        Capture::Point=>"Choose point",Capture::Endpoints=>"Drag between two points",Capture::Tangent=>"Drag from anchor in tangent direction"
+                    })
+                };
+                let pending=!points.is_empty();
+                return Ok(Some(InteractionStatus{hint:format!("{} · {}",step+1,hint),pending,
+                    cancel:pending.then(||json!({"construction":Command::Cancel})),
+                    back:pending.then(||json!({"construction":Command::Back}))}));
+            }
+            offset=end;
+        }
+        Ok(None)
+    }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         if points.is_empty(){
@@ -158,6 +180,19 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
                 Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");}ctx.selection.clear();Ok(())}
+                Command::Back=>{
+                    let mut prior=points(&ctx.read())?;
+                    let mut offset=0;
+                    for capture in self.0.captures(){
+                        let end=offset+capture.arity();
+                        if prior.len()<=end{prior.truncate(offset);break;}
+                        offset=end;
+                    }
+                    if let Some(s)=ctx.settings.as_object_mut(){
+                        if prior.is_empty(){s.remove("points");}else{s.insert("points".into(),serde_json::to_value(prior)?);}
+                    }
+                    Ok(())
+                }
                 Command::Adjust{edit}=>{
                     if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
@@ -189,13 +224,16 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit}=>return preview_adjustment(ctx,&edit),
-            Command::Cancel=>{},
+            Command::Cancel|Command::Back=>{},
             Command::Capture{points}=>{
                 if points.len()==self.count(){
-                    let shape=self.shape(&points)?;
-                    let mut paths=vec![];self.0.render(1,&shape.payload,&mut paths)?;
-                    if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
-                    preview.groups.push((shape.transform,paths));
+                    // Invalid intermediate geometry (e.g. zero radius) still
+                    // displays the construction guides and can be corrected.
+                    if let Ok(shape)=self.shape(&points){
+                        let mut paths=vec![];self.0.render(1,&shape.payload,&mut paths)?;
+                        if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
+                        preview.groups.push((shape.transform,paths));
+                    }
                 }
                 guides(&points,self.0.captures(),ctx.view,&mut preview.paths);
             }

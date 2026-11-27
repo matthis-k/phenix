@@ -14,6 +14,7 @@ trait Shape:Send+Sync+'static{
     const TOOL:&'static str;
     const LABEL:&'static str;
     const ICON:&'static str;
+    const HINT:&'static str;
     fn vertices(e:Ends)->Vec<Point>;
     fn closed()->bool;
     fn valid(e:Ends)->bool;
@@ -23,6 +24,7 @@ impl Shape for Line{
     const TYPE:&'static str="phenix.geometry.line";
     const TOOL:&'static str=LINE_TOOL;
     const LABEL:&'static str="Line";
+    const HINT:&'static str="Drag start to end";
     const ICON:&'static str="M 4 20 L 20 4";
     fn vertices(e:Ends)->Vec<Point>{vec![e.start,e.end]}
     fn closed()->bool{false}
@@ -33,6 +35,7 @@ impl Shape for Rectangle{
     const TYPE:&'static str="phenix.geometry.rectangle";
     const TOOL:&'static str=RECT_TOOL;
     const LABEL:&'static str="Rectangle";
+    const HINT:&'static str="Drag between opposite corners";
     const ICON:&'static str="M 3 5 L 21 5 L 21 19 L 3 19 Z";
     fn vertices(e:Ends)->Vec<Point>{
         vec![e.start,Point::new(e.end.x,e.start.y),e.end,Point::new(e.start.x,e.end.y)]
@@ -85,6 +88,7 @@ impl<S:Shape> Construction for Provider<S>{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
+    fn capture_hint(&self,_:usize)->Option<&'static str>{Some(S::HINT)}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         Ok(ShapeDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?))
     }

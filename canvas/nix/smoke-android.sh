@@ -6,6 +6,10 @@ apk="${1:?APK path required}"
 pkg=dev.phenix.canvas
 adb install "$apk"
 adb logcat -c
+# Emulator swipe is touch rather than a physical stylus. Set the
+# explicit finger-drawing preference before opening the activity.
+adb shell run-as "$pkg" mkdir -p shared_prefs
+printf '%s' '<?xml version="1.0" encoding="utf-8"?><map><boolean name="fingerDraw" value="true"/><boolean name="dockOpen" value="false"/></map>' | adb shell -T "run-as $pkg sh -c 'cat > shared_prefs/MainActivity.xml'"
 adb shell am start -W -n "$pkg/.MainActivity"
 sleep 2
 adb shell pidof "$pkg" || { adb logcat -d -b all | tail -500; false; }

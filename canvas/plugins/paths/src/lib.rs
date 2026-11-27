@@ -43,6 +43,7 @@ impl Construction for CubicType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor and tangent"})}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{
         let incoming=Point::new(2.*p[2].x-p[3].x,2.*p[2].y-p[3].y);
         Ok(ShapeDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],incoming,p[2]]})?))

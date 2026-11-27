@@ -39,7 +39,11 @@ pub trait Tool: Send + Sync {
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
     fn has_menu(&self)->bool {false}
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
+    fn interaction_status(&self,_ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(None)}
 }
+/// Optional transient guidance; actions are opaque tool commands.
+#[derive(Serialize)]
+pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>}
 pub trait GestureTool: Send + Sync {
     fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
