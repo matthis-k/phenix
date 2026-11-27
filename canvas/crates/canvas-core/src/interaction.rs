@@ -22,12 +22,16 @@ impl GesturePreview {
 
 /// Every tool has one contribution and may optionally support pointer gestures.
 /// The context provides mechanisms; tools decide how to change the document or view.
+#[derive(Clone,Copy,Serialize)]
+pub struct ToolGroup{pub id:&'static str,pub label:&'static str}
 pub trait Tool: Send + Sync {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
     /// Optional 24×24 outline icon, using absolute M/L/Q/C/Z path commands.
     /// Presentation data supplied by the contribution, not an ID-to-icon table.
     fn icon(&self)->Option<&'static str>{None}
+    /// Optional presentation-only grouping; IDs are open, namespaced values.
+    fn group(&self)->Option<ToolGroup>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
     fn file_input(&self) -> Option<&'static [&'static str]> { None }

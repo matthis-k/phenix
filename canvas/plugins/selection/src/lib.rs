@@ -24,6 +24,7 @@ fn outline(bounds:[f64;4],delta:Point,view:Viewport)->Primitive {
 impl Tool for Select {
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Select" }
+    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
@@ -93,6 +94,7 @@ fn pivot_marker(p:Point,view:Viewport)->Primitive{
 impl Tool for Rotate {
     fn id(&self)->&'static str{ROTATE}
     fn label(&self)->&'static str{"Rotate"}
+    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 20 9 C 18 1 6 1 3 9 C 0 18 12 24 18 17 M 20 3 L 20 9 L 14 9 M 9 10 L 15 10 L 15 16 L 9 16 Z")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{

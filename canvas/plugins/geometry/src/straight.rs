@@ -82,6 +82,7 @@ impl<S:Shape> Construction for Provider<S>{
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
     fn icon(&self)->Option<&'static str>{Some(S::ICON)}
+    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{

@@ -40,6 +40,7 @@ impl Construction for CubicType{
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Bézier"}
     fn icon(&self)->Option<&'static str>{Some("M 3 20 C 5 3 17 3 21 17 M 3 20 L 5 3 M 17 3 L 21 17 M 3 20 L 3 20 M 21 17 L 21 17")}
+    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{

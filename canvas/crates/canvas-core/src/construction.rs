@@ -23,6 +23,7 @@ pub trait Construction: ObjectType {
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
+    fn group(&self)->Option<ToolGroup>{None}
     fn captures(&self)->&'static [Capture];
     fn build(&self,points:&[Point])->Result<ShapeDraft>;
     /// Optional outline controls, not a requirement for arbitrary objects.
@@ -127,6 +128,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn id(&self)->&'static str{self.0.tool_id()}
     fn label(&self)->&'static str{self.0.label()}
     fn icon(&self)->Option<&'static str>{self.0.icon()}
+    fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{

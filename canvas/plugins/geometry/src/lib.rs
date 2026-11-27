@@ -31,6 +31,7 @@ impl Construction for CircleType{
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Circle"}
     fn icon(&self)->Option<&'static str>{Some("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z")}
+    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
     fn build(&self,p:&[Point])->Result<ShapeDraft>{

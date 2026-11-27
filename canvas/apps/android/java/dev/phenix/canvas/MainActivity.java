@@ -64,7 +64,9 @@ public final class MainActivity extends Activity {
     private String pendingImport;
 
     private CanvasView drawing;
-    private LinearLayout toolbar;
+    private LinearLayout toolbar, quickbar, dockBody;
+    private FrameLayout floatingDock;
+    private final java.util.Map<String,String> lastVariant=new java.util.HashMap<>();
     private String activeTool;
     private boolean open;
     private boolean ready;
@@ -125,14 +127,24 @@ public final class MainActivity extends Activity {
         dockBackground.setColor(Color.WHITE);dockBackground.setCornerRadius(dp(12));dockBackground.setStroke(dp(1),0xffdddddd);
         toolbar.setBackground(dockBackground);
         dockScroll.addView(toolbar, new FrameLayout.LayoutParams(-2, -2));
+        dockBody=new LinearLayout(this);dockBody.setOrientation(LinearLayout.VERTICAL);
+        dockBody.addView(dockScroll,new LinearLayout.LayoutParams(-2,-2));
+        quickbar=new LinearLayout(this);quickbar.setOrientation(LinearLayout.HORIZONTAL);
+        quickbar.setPadding(dp(4),dp(2),dp(4),dp(2));
+        android.graphics.drawable.GradientDrawable quickBackground=new android.graphics.drawable.GradientDrawable();
+        quickBackground.setColor(Color.WHITE);quickBackground.setCornerRadius(dp(10));quickBackground.setStroke(dp(1),0xffdddddd);
+        quickbar.setBackground(quickBackground);
+        LinearLayout.LayoutParams quickLayout=new LinearLayout.LayoutParams(-2,-2);quickLayout.topMargin=dp(4);
+        dockBody.addView(quickbar,quickLayout);
+        floatingDock=new FrameLayout(this);floatingDock.addView(dockBody,new FrameLayout.LayoutParams(-2,-2));
         FrameLayout.LayoutParams dock = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
-        root.addView(dockScroll, dock);
-        dockScroll.setElevation(dp(5));
+        root.addView(floatingDock, dock);
+        floatingDock.setElevation(dp(5));
         View.OnLayoutChangeListener relayout = new View.OnLayoutChangeListener() {
             @Override public void onLayoutChange(View v,int l,int t,int r,int b,int ol,int ot,int oright,int ob) { placeDock(); }
         };
         root.addOnLayoutChangeListener(relayout);
-        dockScroll.addOnLayoutChangeListener(relayout);
+        floatingDock.addOnLayoutChangeListener(relayout);
         setContentView(root);
         immersive();
         rebuildDock();
@@ -162,6 +174,9 @@ public final class MainActivity extends Activity {
         return path;
     }
     private Button addButton(String artwork, String description, Runnable action, boolean selected) {
+        return addIcon(toolbar,artwork,description,action,selected,false,null,null);
+    }
+    private Button addIcon(LinearLayout parent,String artwork,String description,Runnable action,boolean selected,boolean variants,Integer swatch,String value) {
         Path parsed;
         try{parsed=artwork==null||artwork.isEmpty()||artwork.equals("null")?null:iconPath(artwork);}catch(RuntimeException e){parsed=null;}
         final Path glyph=parsed;
@@ -171,12 +186,23 @@ public final class MainActivity extends Activity {
         Button button = new Button(this){
             @Override protected void onDraw(Canvas canvas){
                 super.onDraw(canvas);
-                if(glyph!=null){
-                    float size=dp(24);canvas.save();canvas.translate((getWidth()-size)/2f,(getHeight()-size)/2f);canvas.scale(size/24f,size/24f);canvas.drawPath(glyph,paint);canvas.restore();
+                if(swatch!=null){
+                    Paint fill=new Paint(Paint.ANTI_ALIAS_FLAG);fill.setColor(swatch);canvas.drawCircle(getWidth()/2f,getHeight()/2f,dp(10),fill);
+                    fill.setStyle(Paint.Style.STROKE);fill.setColor(0xff777777);fill.setStrokeWidth(dp(1));canvas.drawCircle(getWidth()/2f,getHeight()/2f,dp(10),fill);
+                }else if(glyph!=null){
+                    float size=dp(value==null?24:18);canvas.save();canvas.translate(value==null?(getWidth()-size)/2f:dp(7),(getHeight()-size)/2f);canvas.scale(size/24f,size/24f);canvas.drawPath(glyph,paint);canvas.restore();
+                }
+                if(value!=null){
+                    Paint textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);textPaint.setColor(0xff444a52);textPaint.setTextSize(dp(12));
+                    canvas.drawText(value,dp(29),getHeight()/2f-(textPaint.ascent()+textPaint.descent())/2,textPaint);
+                }
+                if(variants){
+                    Paint marker=new Paint(Paint.ANTI_ALIAS_FLAG);marker.setColor(0xff69736d);
+                    Path triangle=new Path();triangle.moveTo(getWidth()-dp(11),getHeight()-dp(8));triangle.lineTo(getWidth()-dp(5),getHeight()-dp(8));triangle.lineTo(getWidth()-dp(5),getHeight()-dp(14));triangle.close();canvas.drawPath(triangle,marker);
                 }
             }
         };
-        button.setText(glyph==null?(description.isEmpty()?"?":description.substring(0,Math.min(2,description.length()))):"");
+        button.setText(glyph==null&&swatch==null&&value==null?(description.isEmpty()?"?":description.substring(0,Math.min(2,description.length()))):"");
         button.setContentDescription(description);
         if(android.os.Build.VERSION.SDK_INT>=26)button.setTooltipText(description);
         button.setAllCaps(false);
@@ -187,18 +213,18 @@ public final class MainActivity extends Activity {
         bg.setColor(selected?0xffc9e7da:0xfffafafa);bg.setCornerRadius(dp(8));
         button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22445950),bg,null));
         button.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { action.run(); } });
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(48),dp(48));lp.setMargins(dp(2),0,dp(2),0);
-        toolbar.addView(button,lp);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dp(value==null?48:78),dp(48));lp.setMargins(dp(2),0,dp(2),0);
+        parent.addView(button,lp);
         return button;
     }
     private static float clamp(float n) { return Math.max(0f, Math.min(1f,n)); }
     private void placeDock() {
-        if (root==null || dockScroll==null) return;
+        if (root==null || floatingDock==null) return;
         float margin=dp(8);
-        float w=Math.max(0,root.getWidth()-dockScroll.getWidth()-2*margin);
-        float h=Math.max(0,root.getHeight()-dockScroll.getHeight()-2*margin);
-        dockScroll.setTranslationX(w*dockX+Math.min(margin,Math.max(0,root.getWidth()-dockScroll.getWidth())));
-        dockScroll.setTranslationY(h*dockY+Math.min(margin,Math.max(0,root.getHeight()-dockScroll.getHeight())));
+        float w=Math.max(0,root.getWidth()-floatingDock.getWidth()-2*margin);
+        float h=Math.max(0,root.getHeight()-floatingDock.getHeight()-2*margin);
+        floatingDock.setTranslationX(w*dockX+Math.min(margin,Math.max(0,root.getWidth()-floatingDock.getWidth())));
+        floatingDock.setTranslationY(h*dockY+Math.min(margin,Math.max(0,root.getHeight()-floatingDock.getHeight())));
     }
     private void savePreferences() {
         getPreferences(MODE_PRIVATE).edit().putStringSet("workspaces",new HashSet<>(enabled))
@@ -263,7 +289,7 @@ public final class MainActivity extends Activity {
     private void rebuildDock() {
         toolbar.removeAllViews();
         addButton(open ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19", open ? "Collapse tools" : "Expand tools", new Runnable() { @Override public void run() { open = !open; rebuildDock(); } }, false);
-        if (!open) return;
+        if (!open){quickbar.setVisibility(View.GONE);return;}
         Button grip=addButton("M 8 5 L 8 6 M 16 5 L 16 6 M 8 11 L 8 12 M 16 11 L 16 12 M 8 17 L 8 18 M 16 17 L 16 18","Move dock",new Runnable() { @Override public void run() {} },false);
         grip.setOnTouchListener(new View.OnTouchListener() {
             private float startX,startY,baseX,baseY;
@@ -272,11 +298,11 @@ public final class MainActivity extends Activity {
                     case MotionEvent.ACTION_DOWN:
                         v.getParent().requestDisallowInterceptTouchEvent(true);
                         startX=event.getRawX(); startY=event.getRawY();
-                        baseX=dockScroll.getTranslationX(); baseY=dockScroll.getTranslationY(); return true;
+                        baseX=floatingDock.getTranslationX(); baseY=floatingDock.getTranslationY(); return true;
                     case MotionEvent.ACTION_MOVE:
                         float margin=dp(8);
-                        float w=Math.max(1,root.getWidth()-dockScroll.getWidth()-2*margin);
-                        float h=Math.max(1,root.getHeight()-dockScroll.getHeight()-2*margin);
+                        float w=Math.max(1,root.getWidth()-floatingDock.getWidth()-2*margin);
+                        float h=Math.max(1,root.getHeight()-floatingDock.getHeight()-2*margin);
                         dockX=clamp((baseX+event.getRawX()-startX-margin)/w);
                         dockY=clamp((baseY+event.getRawY()-startY-margin)/h);
                         placeDock(); return true;
@@ -289,12 +315,99 @@ public final class MainActivity extends Activity {
         });
         addButton("M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z M 2 6 L 2 4 L 9 4 L 12 7 L 20 7 L 20 9","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
         addButton("M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
-        for (JSONObject t : visibleTools()) {
-            final String id=t.optString("id"), label=t.optString("label");
-            addButton(t.optString("icon",null), label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);}else{activeTool=id; savePreferences(); rebuildDock(); drawing.reload();} } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
+        java.util.Map<String,List<JSONObject>> groups=new java.util.LinkedHashMap<>();
+        for(JSONObject tool:visibleTools()){
+            JSONObject group=tool.optJSONObject("group");
+            String key=group==null?"tool:"+tool.optString("id"):"group:"+group.optString("id");
+            groups.computeIfAbsent(key,k->new ArrayList<>()).add(tool);
+        }
+        for(java.util.Map.Entry<String,List<JSONObject>> entry:groups.entrySet()){
+            final String key=entry.getKey();final List<JSONObject> variants=entry.getValue();
+            JSONObject chosen=variants.get(0);
+            for(JSONObject t:variants){if(t.optString("id").equals(lastVariant.get(key)))chosen=t;}
+            for(JSONObject t:variants){if(t.optString("id").equals(activeTool))chosen=t;}
+            final JSONObject tool=chosen;
+            Button button=addIcon(toolbar,tool.optString("icon",null),tool.optString("label"),
+                ()->activateTool(tool,key),tool.optString("id").equals(activeTool),variants.size()>1,null,null);
+            if(variants.size()>1)button.setOnLongClickListener(v->{showVariants(v,key,variants);return true;});
+            else if(tool.optBoolean("menu"))button.setOnLongClickListener(v->{showToolMenu(tool.optString("id"));return true;});
         }
         addButton("M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
+        rebuildQuickbar();
+    }
+    private void activateTool(JSONObject t,String group){
+        String id=t.optString("id");drawing.cancelGesture();
+        if(t.optBoolean("gesture")){
+            if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);return;}
+            activeTool=id;lastVariant.put(group,id);savePreferences();rebuildDock();drawing.reload();
+        }else if(t.optJSONArray("file_input")!=null)pickMedia(id,t.optJSONArray("file_input"));
+        else if(t.optBoolean("menu"))showToolMenu(id);
+        else if(nativeAction(id,"null"))changed();else message("Action failed");
+    }
+    private void showVariants(View anchor,String group,List<JSONObject> variants){
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(5),dp(5),dp(5),dp(5));
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(body,-2,-2,true);
+        popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.WHITE));popup.setElevation(dp(8));popup.setOutsideTouchable(true);
+        for(JSONObject t:variants){
+            LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+            Runnable select=()->{popup.dismiss();activateTool(t,group);};
+            addIcon(row,t.optString("icon",null),t.optString("label"),select,t.optString("id").equals(activeTool),false,null,null);
+            android.widget.TextView name=new android.widget.TextView(this);name.setText(t.optString("label"));name.setPadding(dp(8),0,dp(16),0);
+            row.addView(name);row.setOnClickListener(v->select.run());body.addView(row);
+        }
+        body.measure(View.MeasureSpec.UNSPECIFIED,View.MeasureSpec.UNSPECIFIED);
+        int[] location=new int[2];anchor.getLocationOnScreen(location);
+        int y=location[1]-body.getMeasuredHeight()-dp(4);
+        if(y<0)y=location[1]+anchor.getHeight()+dp(4);
+        popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,Math.max(0,Math.min(location[0],root.getWidth()-body.getMeasuredWidth())),y);
+    }
+    private void rebuildQuickbar(){
+        if(quickbar==null)return;quickbar.removeAllViews();quickbar.setVisibility(View.GONE);
+        if(!open||activeTool==null)return;
+        try{
+            String id=activeTool;
+            String raw=nativeMenu(id);if(raw==null)return;
+            JSONObject menu=new JSONObject(raw),panel=menu.optJSONObject("panel");if(panel==null)return;
+            JSONArray parameters=panel.getJSONArray("parameters");JSONObject values=panel.getJSONObject("values");
+            for(int i=0;i<parameters.length();i++){
+                JSONObject parameter=parameters.getJSONObject(i);
+                if(!parameter.optBoolean("quick"))continue;
+                String key=parameter.getString("key"),label=parameter.getString("label");
+                JSONObject kind=parameter.getJSONObject("kind");String type=kind.getString("type");
+                Integer swatch=null;String value=null;
+                if(type.equals("color")){JSONArray rgb=values.getJSONArray(key);swatch=Color.rgb(rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));}
+                else if(type.equals("number")){value=new java.text.DecimalFormat("0.##",java.text.DecimalFormatSymbols.getInstance(java.util.Locale.ROOT)).format(values.getDouble(key));}
+                else{value=values.get(key).toString();}
+                addIcon(quickbar,parameter.optString("icon",null),label,()->quickParameter(id,parameter),false,false,swatch,value);
+            }
+            if(quickbar.getChildCount()>0){
+                addIcon(quickbar,"M 4 6 L 20 6 M 4 12 L 20 12 M 4 18 L 20 18 M 8 3 L 8 9 M 16 9 L 16 15 M 10 15 L 10 21","All settings",()->showToolMenu(id),false,false,null,null);
+                quickbar.setVisibility(View.VISIBLE);
+            }
+        }catch(Exception e){android.util.Log.w("PhenixCanvas","Unable to render quick settings",e);}
+    }
+    private void quickParameter(String id,JSONObject parameter){
+        drawing.cancelGesture();
+        try{
+            JSONObject panel=new JSONObject(nativeMenu(id)).getJSONObject("panel");
+            JSONObject values=panel.getJSONObject("values");
+            String key=parameter.getString("key");JSONObject kind=parameter.getJSONObject("kind");
+            String type=kind.getString("type");JSONArray choices=kind.getJSONArray("choices");
+            String[] labels=new String[choices.length()+1];
+            for(int i=0;i<choices.length();i++){
+                labels[i]=type.equals("number")?choices.get(i).toString():choices.getJSONArray(i).getString(0);
+            }
+            labels[choices.length()]="Custom / all settings";
+            new AlertDialog.Builder(this).setTitle(parameter.getString("label")).setItems(labels,(d,index)->{
+                if(index==choices.length()){showToolMenu(id);return;}
+                try{
+                    Object value=type.equals("number")?choices.get(index):choices.getJSONArray(index).get(1);
+                    values.put(key,value);
+                    if(nativeAction(id,new JSONObject().put("settings",values).toString())){changed();rebuildQuickbar();}else message("Invalid settings");
+                }catch(JSONException e){message("Invalid parameter value");}
+            }).show();
+        }catch(Exception e){message("Unable to open quick settings");}
     }
     private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13, EXPORT_PDF=14;
     private void switchNotebook(File file) {
@@ -448,7 +561,7 @@ public final class MainActivity extends Activity {
                         }
                     }
                     for(String key:selectors.keySet())next.put(key,options.get(key).getJSONArray(selectors.get(key).getSelectedItemPosition()).get(1));
-                    if(nativeAction(id,new JSONObject().put("settings",next).toString())){dialog.dismiss();changed();}else message("Invalid settings");
+                    if(nativeAction(id,new JSONObject().put("settings",next).toString())){dialog.dismiss();changed();rebuildQuickbar();}else message("Invalid settings");
                 }catch(Exception ex){message("Invalid parameter value");}
             });
             for(int i=0;i<body.getChildCount();i++){

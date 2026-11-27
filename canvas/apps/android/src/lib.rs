@@ -94,7 +94,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"gesture":g.gesture().is_some(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES}))
     }))
