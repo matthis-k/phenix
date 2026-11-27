@@ -803,7 +803,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let tap=|e:&mut Editor,x:f64,y:f64|e.apply_gesture(table,0,&gesture((x,y),(x,y))).unwrap();
     assert!(!tap(&mut e,162.5,425.));
     let before=e.document().clone();
-    assert!(e.control_hit(table,Point::new(150.,150.)).unwrap());
+    assert!(e.touch_target(table,Point::new(150.,150.)).unwrap());
+    assert!(!e.control_hit(table,Point::new(150.,150.)).unwrap());
     let range=gesture((150.,150.),(250.,250.));
     let preview=e.preview(table,&range).unwrap();
     assert!(preview.replace_overlay&&!preview.paths.is_empty()&&preview.object_transforms.is_empty());

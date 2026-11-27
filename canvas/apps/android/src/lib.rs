@@ -170,7 +170,7 @@ pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
-    guard(false,||{let id=unsafe{string(id)}?;session(|s|s.editor.control_hit(&id,canvas_core::Point::new(x,y)))})
+    guard(false,||{let id=unsafe{string(id)}?;session(|s|s.editor.touch_target(&id,canvas_core::Point::new(x,y)))})
 }
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.

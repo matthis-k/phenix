@@ -501,9 +501,16 @@ impl Editor {
     }
     /// Pointer coordinates are screen-space, just like gesture samples.
     pub fn control_hit(&self,id:&str,screen:Point)->Result<bool>{
-        let at=self.view.to_document(screen);
-        if self.control_at(id,at)?.is_some(){return Ok(true);}
-        match self.contributions.tools.get(id){Some(t)=>t.0.touch_target(&self.read(id),at),None=>Ok(false)}
+        Ok(self.control_at(id,self.view.to_document(screen))?.is_some())
+    }
+    /// A host may route finger contact to an explicit editing affordance or
+    /// tool-defined interaction region instead of the navigation gesture.
+    pub fn touch_target(&self,id:&str,screen:Point)->Result<bool>{
+        if self.control_hit(id,screen)?{return Ok(true);}
+        match self.contributions.tools.get(id){
+            Some(t)=>t.0.touch_target(&self.read(id),self.view.to_document(screen)),
+            None=>Ok(false),
+        }
     }
     /// Hover is presentation-only. No document snapshot, undo or tool state.
     pub fn hover_overlay(&self,id:&str,screen:Point)->Result<Vec<Primitive>>{
