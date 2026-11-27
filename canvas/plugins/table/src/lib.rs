@@ -347,7 +347,7 @@ impl Tool for TableTool{
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(params(),ctx.settings.get("params").unwrap_or(&Value::Null))}
     fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Table dimensions".into(),choices:vec![]}))}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None}))}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None,confirm:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
             let p=resolve_parameters(&params(),p)?;
