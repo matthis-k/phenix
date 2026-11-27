@@ -35,10 +35,10 @@ impl ObjectType for InkType {
     fn erasable(&self)->bool{true}
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
-        render_ink(decode(schema,payload)?,out)
+        render_ink(decode(schema,payload)?,texture::COMMITTED_DABS,out)
     }
 }
-fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
+fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
         let samples = smooth(&ink.samples, ink.smoothing);
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
@@ -61,7 +61,7 @@ fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
         }
         }
         if let Some(t)=ink.texture{
-            texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,out)?;
+            texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,budget,out)?;
         }
         Ok(())
 }
@@ -125,7 +125,7 @@ impl Brush for InkBrush{
         if let Some(t)=&mut ink.texture{
             t.grain=t.grain.max((0.9/ctx.view.scale).min(20.));
         }
-        render_ink(ink,out)
+        render_ink(ink,texture::PREVIEW_DABS,out)
     }
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
         let guide=if self.guide{Some(ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?)}else{None};

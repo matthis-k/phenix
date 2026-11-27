@@ -372,6 +372,20 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], t
         Primitive::Path{commands,fill,stroke}=>(commands,fill.is_some(),stroke.as_ref()),
         Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,true,None)}
     };
+    // Independent straight segments (including dense pigment dabs) do
+    // not need thousands of separately allocated two-point polylines.
+    // Test the original segments exactly; no material-specific hit policy.
+    if !filled&&commands.len()%2==0{
+        if let Some(s)=stroke{
+            if commands.chunks_exact(2).all(|c|matches!(c,[PathCommand::Move(_),PathCommand::Line(_)])){
+                let threshold=tolerance+s.width*scale(transform)/2.;
+                return commands.chunks_exact(2).any(|c|{
+                    let [PathCommand::Move(a),PathCommand::Line(b)]=c else{unreachable!()};
+                    swept_segment(points,transform.apply(*a),transform.apply(*b),threshold)
+                });
+            }
+        }
+    }
     let paths=flatten(commands, transform);
     if let Some(s)=stroke {
         let threshold=tolerance+s.width*scale(transform)/2.;

@@ -50,6 +50,10 @@ Common target resolution and validation should be shared. Plugin-specific locati
 - Link directly to a PDF page/region. Opening the link can present a new reader instance over the same resource, without changing an existing reader's page. Moving that reader does not move the source-page anchor.
 - Link to an audio timestamp; navigation seeks the relevant view without automatically starting playback.
 
+### Explorative navigation as the primary use case
+
+References support a natural thinking process rather than a file-management workflow. A user studying a proof or designing a system can capture the current view, name it later, add a reference near related notes, follow it without losing their working position, branch into a separate pane, and return to the exact previous location. Prefer a small contextual capture/link action and an inline destination picker over modal sequences requiring the user to leave the canvas. Offer a lightweight preview and distinguish opening a reference from editing it. Back/forward should preserve spatial context (including zoom); explicit bookmarks should be more durable than transient navigation history. Creation and following should work equally for canvas regions, object references, and plugin-provided resource anchors. A link graph/backlinks/overview may support rediscovery, but must not be required for ordinary navigation. Avoid forcing a particular knowledge-management methodology or a separate link editing mode for every visit.
+
 ### Optional assistant integration
 
 If an AI assistant such as ChatGPT is added, treat it as an optional plugin/service consuming the same addressable locations and user-selected context across panes and notebooks. References should remain navigable and attributable to original sources; an assistant may return links or proposed edits through ordinary mechanisms. Pane visibility does not authorize sending notebook content to a remote service; explicitly scope external access and disclose what is sent. The assistant does not own navigation, identity, resource storage or the document model. No assistant integration, panes, or bookmarks are implemented yet.

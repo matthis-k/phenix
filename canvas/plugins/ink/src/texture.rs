@@ -30,6 +30,8 @@ impl Texture{
 
 const LEVELS:usize=16;
 const MAX_STATIONS:usize=65536;
+pub const PREVIEW_DABS:usize=16_000;
+pub const COMMITTED_DABS:usize=200_000;
 const MAX_LANES:usize=24;
 const SIZES:usize=3;
 /// Internal pigment record independent of the final drawing vocabulary.
@@ -66,7 +68,7 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
     color:Color,width:f64,width_at:impl Fn(f64)->f64,alpha_at:impl Fn(f64)->f64,
-    out:&mut Vec<Primitive>
+    budget:usize,out:&mut Vec<Primitive>
 )->Result<()>{
     texture.validate()?;
     if texture.strength==0.||texture.coverage==0.{return Ok(());}
@@ -90,9 +92,18 @@ pub fn render(
     let grain=texture.grain.min(width).max(0.05);
     // Fixed physical spacing: lengthening a stroke must not move deposited grain.
     // Wide brushes use coarser individual grains to keep the work bounded.
+    let max_side=samples.iter().map(|s|1.+texture.tilt_gain*s.tilt.map_or(0.,|t|t.inclination.sin().powi(2))).fold(1.,f64::max);
+    let contact_width=width*max_side;
+    // Keep normal strokes at fixed physical spacing. Very large strokes
+    // use a coarser deposition grid instead of failing to render after
+    // the document has already accepted them. Bound both stations and
+    // cross-stroke lanes, including worst-case tilt. Raw samples survive.
     let grain=grain.max(width/MAX_LANES as f64);
+    let budget=budget.max(MAX_LANES*8) as f64;
+    let grain=grain.max(total/(0.75*(MAX_STATIONS-1) as f64))
+        .max(total/(0.75*(budget/2.-1.)))
+        .max(total.sqrt()*contact_width.sqrt()/(0.75*budget/4.).sqrt());
     let step=grain*0.75;
-    if total/step>MAX_STATIONS as f64{return Err("texture stroke exceeds deposition budget".into());}
     let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
     let mut station=0usize;
     // Pigment is a device- and renderer-independent spatial representation.
@@ -112,11 +123,12 @@ pub fn render(
         let dab=grain.min(w).max(0.001);
         let radius=((w-dab)/2.).max(0.);
         let lanes=((w/grain).ceil() as usize).clamp(1,MAX_LANES*4);
+        let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
+        let pressure_alpha=alpha_at(pressure)*texture.strength/side.sqrt();
         for lane in 0..lanes{
             let seed=texture.seed ^ (station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
             let transverse=2.*((lane as f64+unit(seed))/lanes as f64)-1.;
             // Pressure recruits more paper contact sites; no time input.
-            let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
             let offset=transverse*radius;
             let jitter=(unit(seed^0x8ebc6af09c88c6e3)-0.5)*grain*0.35;
             let q=Point::new(p.x-dy*offset+dx*jitter,p.y+dx*offset+dy*jitter);
@@ -129,7 +141,7 @@ pub fn render(
             if unit(seed^0xe7037ed1a0b428db)>contact{continue;}
             let edge_factor=1.-texture.edge*transverse.abs();
             let noise=1.-texture.variation*(1.-tooth);
-            let alpha=(alpha_at(pressure)*texture.strength*edge_factor*noise/side.sqrt()).clamp(0.,1.);
+            let alpha=(pressure_alpha*edge_factor*noise).clamp(0.,1.);
             let level=(alpha*LEVELS as f64).round() as usize;
             if level==0&&texture.accumulation==0.{continue;}
             let size=((dab/grain* (0.35+0.65*unit(seed^0x589965cc75374cc3)))*SIZES as f64).ceil() as usize;
@@ -167,7 +179,7 @@ pub fn render(
     for (size,levels) in buckets.into_iter().enumerate(){
         for (i,commands) in levels.into_iter().enumerate(){
             if !commands.is_empty(){
-                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
+                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain.min(contact_width)*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
             }
         }
     }

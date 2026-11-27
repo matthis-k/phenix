@@ -976,3 +976,17 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(reopened.objects().is_empty());assert_eq!(reopened.assets().count(),1);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test] fn long_textured_strokes_stay_renderable_with_bounded_work(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pencil";
+    e.apply(tool,0,json!({"settings":{"width":40.,"smoothing":0.,"grain":0.1}})).unwrap();
+    let samples=[canvas_core::PointerSample::new(Point::new(0.,0.),1.),canvas_core::PointerSample::new(Point::new(150000.,0.),1.)];
+    let count=|paths:&[Primitive]|paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.len()/2,_=>0}).sum::<usize>();
+    let preview=e.preview(tool,&samples).unwrap();
+    assert!(count(&preview.paths)>0&&count(&preview.paths)<=16_000);
+    assert!(e.apply_gesture(tool,0,&samples).unwrap());
+    let scene=e.render().unwrap();
+    assert!(count(&scene.groups[0].1)>0&&count(&scene.groups[0].1)<=200_000);
+    assert_eq!(e.document().objects()[0].payload["samples"].as_array().unwrap().len(),2);
+}

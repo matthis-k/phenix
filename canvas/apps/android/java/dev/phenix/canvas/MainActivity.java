@@ -637,7 +637,7 @@ public final class MainActivity extends Activity {
         String id=t.optString("id");drawing.cancelGesture();
         if(t.optBoolean("gesture")){
             if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);return;}
-            activeTool=id;lastVariant.put(group,id);savePreferences();rebuildDock();drawing.reload();
+            activeTool=id;temporaryTool=null;lastVariant.put(group,id);savePreferences();rebuildDock();drawing.reload();
         }else if(t.optJSONArray("file_input")!=null)pickMedia(id,t.optJSONArray("file_input"));
         else if(t.optBoolean("menu"))showToolMenu(id);
         else if(nativeAction(id,"null"))changed();else message("Action failed");
@@ -651,7 +651,16 @@ public final class MainActivity extends Activity {
         popLabel(body,tool.optString("label"));
         popAction(body,pinnedTools.contains(id)?"Unpin shortcut":"Pin shortcut",()->{closePopover(body);togglePinned(id);});
         if(tool.optBoolean("menu"))popAction(body,"Settings",()->{closePopover(body);showToolMenu(id);});
-        showAnchored(anchor,body,200);
+        JSONObject info=tool.optJSONObject("group");
+        if(info!=null){
+            List<JSONObject> related=new ArrayList<>();
+            for(int i=0;i<tools.length();i++){
+                JSONObject t=tools.optJSONObject(i),g=t==null?null:t.optJSONObject("group");
+                if(g!=null&&info.optString("id").equals(g.optString("id")))related.add(t);
+            }
+            if(related.size()>1)popAction(body,"Choose "+info.optString("label"),()->{closePopover(body);showVariants(anchor,group,related);});
+        }
+        showAnchored(anchor,body,230);
     }
     private void showVariants(View anchor,String group,List<JSONObject> variants){
         LinearLayout body=popoverBody();
@@ -1493,26 +1502,22 @@ public final class MainActivity extends Activity {
                 if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 d.path = new Path();
-                JSONArray commands = data.getJSONArray("commands");
-                // Recognize generic point batches, not a brush ID.
-                boolean dots=data.isNull("fill")&&!data.isNull("stroke")&&commands.length()>=2&&commands.length()%2==0;
-                if(dots){
-                    float[] pts=new float[commands.length()];
-                    for(int j=0;j<commands.length();j+=2){
-                        JSONArray a=commands.getJSONArray(j),b=commands.getJSONArray(j+1);
-                        if(!"M".equals(a.getString(0))||!"L".equals(b.getString(0))||Math.hypot(a.getDouble(1)-b.getDouble(1),a.getDouble(2)-b.getDouble(2))>0.00101){dots=false;break;}
-                        pts[j]=(float)a.getDouble(1);pts[j+1]=(float)a.getDouble(2);
-                    }
-                    if(dots)d.points=pts;
-                }
-                if(!dots)for (int j = 0; j < commands.length(); j++) {
-                    JSONArray c = commands.getJSONArray(j);
-                    switch (c.getString(0)) {
-                        case "M": d.path.moveTo((float)c.getDouble(1),(float)c.getDouble(2)); break;
-                        case "L": d.path.lineTo((float)c.getDouble(1),(float)c.getDouble(2)); break;
-                        case "C": d.path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6)); break;
-                        case "Z": d.path.close(); break;
-                        default: throw new JSONException("Unknown graphics command");
+                JSONArray points=data.optJSONArray("points");
+                if(points!=null){
+                    if(points.length()==0||points.length()%2!=0)throw new JSONException("Invalid point batch");
+                    d.points=new float[points.length()];
+                    for(int j=0;j<points.length();j++)d.points[j]=(float)points.getDouble(j);
+                }else{
+                    JSONArray commands=data.getJSONArray("commands");
+                    for(int j=0;j<commands.length();j++){
+                        JSONArray c=commands.getJSONArray(j);
+                        switch(c.getString(0)){
+                            case "M":d.path.moveTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+                            case "L":d.path.lineTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+                            case "C":d.path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6));break;
+                            case "Z":d.path.close();break;
+                            default:throw new JSONException("Unknown graphics command");
+                        }
                     }
                 }
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }

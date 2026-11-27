@@ -90,6 +90,16 @@ fn scene_json(scene: Scene) -> Value {
         let paths: Vec<_> = primitives.into_iter().map(|p| match p {
             Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
             Primitive::Path { commands, fill, stroke } => {
+                let stroke=stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}));
+                // Transport compact point batches for generic round-cap
+                // microsegments, matching the existing Android renderer.
+                // The canonical scene and vector export stay unchanged.
+                if fill.is_none()&&stroke.is_some()&&!commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
+                    matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
+                }){
+                    let points:Vec<f64>=commands.chunks_exact(2).flat_map(|c|match c[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect();
+                    return json!({"points":points,"fill":null,"stroke":stroke});
+                }
                 let commands: Vec<_> = commands.into_iter().map(|c| match c {
                     PathCommand::Move(p) => json!(["M",p.x,p.y]),
                     PathCommand::Line(p) => json!(["L",p.x,p.y]),
@@ -97,7 +107,7 @@ fn scene_json(scene: Scene) -> Value {
                     PathCommand::Close => json!(["Z"]),
                 }).collect();
                 json!({"commands":commands,"fill":fill.map(|c| [c.0,c.1,c.2]),
-                    "stroke":stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))})
+                    "stroke":stroke})
             }
         }).collect();
         json!({"transform":transform.0,"paths":paths,"object":object})
@@ -261,6 +271,14 @@ mod tests {
         assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),2);
         assert_eq!(s.scene_update(canvas_ink::TOOL,true)?["groups"].as_array().unwrap().len(),257);
         Ok(())
+    }
+    #[test]
+    fn round_cap_microsegments_use_compact_wire_points(){
+        let stroke=canvas_core::Stroke{color:canvas_core::Color(1,2,3),width:0.5,opacity:0.4};
+        let commands=vec![PathCommand::Move(Point::new(1.,2.)),PathCommand::Line(Point::new(1.001,2.)),PathCommand::Move(Point::new(3.,4.)),PathCommand::Line(Point::new(3.,4.001))];
+        let scene=Scene{groups:vec![(Transform::default(),vec![Primitive::Path{commands,fill:None,stroke:Some(stroke)}],None)],unavailable:vec![]};
+        let wire=scene_json(scene);let p=&wire["groups"][0]["paths"][0];
+        assert_eq!(p["points"],json!([1.,2.,3.,4.]));assert!(p.get("commands").is_none());
     }
     #[test]
     fn composed_gestures_use_same_scene() -> Result<()> {
