@@ -425,7 +425,7 @@ public final class MainActivity extends Activity {
         if (!nativeSave()) message("Notebook save failed; retry on pause");
     }
     private static final class DrawPath {
-        Path path; Paint fill, stroke; Matrix transform; Long image; RectF rect;
+        Path path; Paint fill, stroke; Matrix transform; Long object, image; RectF rect;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -441,6 +441,7 @@ public final class MainActivity extends Activity {
             for (int p = 0; p < paths.length(); p++) {
                 JSONObject data = paths.getJSONObject(p);
                 DrawPath d = new DrawPath(); d.transform = matrix;
+                if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));result.add(d);continue;}
                 d.path = new Path();
                 JSONArray commands = data.getJSONArray("commands");
@@ -465,6 +466,7 @@ public final class MainActivity extends Activity {
     private final class CanvasView extends View {
         private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>();
         private JSONArray samples = new JSONArray();
+        private final Set<Long> hiddenObjects=new HashSet<>();
         private Matrix view = new Matrix(), previewView = null;
         private int pointer = -1;
         private String gestureTool;
@@ -482,9 +484,10 @@ public final class MainActivity extends Activity {
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
         void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
+        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); hiddenObjects.clear(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {
             for (DrawPath d : paths) {
+                if(d.object!=null && hiddenObjects.contains(d.object))continue;
                 canvas.save(); canvas.concat(d.transform);
                 if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
@@ -521,8 +524,12 @@ public final class MainActivity extends Activity {
         }
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
-            try { String text=nativePreview(gestureTool, samples.toString()); if(text==null) { preview.clear(); previewView=null; } else { preview=decodeScene(text); previewView=decodeView(text); } }
-            catch (JSONException e) { preview.clear(); previewView=null; }
+            try { String text=nativePreview(gestureTool, samples.toString()); hiddenObjects.clear(); if(text==null) { preview.clear(); previewView=null; } else {
+                preview=decodeScene(text); previewView=decodeView(text);
+                JSONArray hidden=new JSONObject(text).optJSONArray("hidden_objects");
+                if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
+            } }
+            catch (JSONException e) { preview.clear(); hiddenObjects.clear(); previewView=null; }
             invalidate();
         }
         private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }

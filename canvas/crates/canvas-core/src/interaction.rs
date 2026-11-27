@@ -15,9 +15,9 @@ impl Viewport {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PointerSample { pub position: Point, pub pressure: f64 }
-pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive> }
+pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![] } }
+    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new() } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -72,11 +72,18 @@ impl ToolRead<'_> {
         Ok(self.hits(point,tolerance)?.into_iter().next())
     }
     pub fn hits(&self, point: Point, tolerance: f64) -> Result<Vec<u64>> {
+        self.hits_along(&[point],tolerance)
+    }
+    /// Hit-test a swept pointer polyline against the scene without rendering
+    /// or flattening each object again for every pointer sample.
+    pub fn hits_along(&self,points:&[Point],tolerance:f64)->Result<Vec<u64>> {
+        if points.is_empty() {return Ok(vec![]);}
+        if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let mut hits=vec![];
         for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
             for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
                 let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, point, tolerance)) { hits.push(object.id); }
+                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
             }
         }
         Ok(hits)
@@ -145,7 +152,20 @@ fn distance(p: Point, a: Point, b: Point) -> f64 {
     let t=if length>0. { ((p.x-a.x)*dx+(p.y-a.y)*dy)/length } else { 0. }.clamp(0.,1.);
     (p.x-a.x-t*dx).hypot(p.y-a.y-t*dy)
 }
-fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tolerance: f64) -> bool {
+fn swept_segment(points:&[Point],a:Point,b:Point,r:f64)->bool {
+    let close=|p:Point|distance(p,a,b)<=r;
+    if points.len()==1 {return close(points[0]);}
+    let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
+    points.windows(2).any(|w| {
+        let (c,d)=(w[0],w[1]);
+        if a.x.min(b.x)>c.x.max(d.x)+r||c.x.min(d.x)>a.x.max(b.x)+r||
+           a.y.min(b.y)>c.y.max(d.y)+r||c.y.min(d.y)>a.y.max(b.y)+r {return false;}
+        if close(c)||close(d)||distance(a,c,d)<=r||distance(b,c,d)<=r {return true;}
+        // Proper intersection; collinear overlap is handled by distance above.
+        cross(a,b,c)*cross(a,b,d)<0.&&cross(c,d,a)*cross(c,d,b)<0.
+    })
+}
+fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
     let image_path;
     let (commands,filled,stroke)=match primitive {
         Primitive::Path{commands,fill,stroke}=>(commands,fill.is_some(),stroke.as_ref()),
@@ -154,10 +174,12 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tole
     let paths=flatten(commands, transform);
     if let Some(s)=stroke {
         let threshold=tolerance+s.width*scale(transform)/2.;
-        if paths.iter().any(|path| path.windows(2).any(|p| distance(point,p[0],p[1])<=threshold)) { return true; }
+        if paths.iter().any(|path| path.windows(2).any(|p| swept_segment(points,p[0],p[1],threshold))) { return true; }
     }
     if filled {
         // Non-zero winding across contours, including implicit closing segments.
+        if points.len()>1 && paths.iter().any(|path|path.iter().zip(path.iter().cycle().skip(1)).take(path.len()).any(|(a,b)|swept_segment(points,*a,*b,0.))) {return true;}
+        for &point in points {
         let mut winding=0i32;
         for path in &paths {
             if path.len()<2 { continue; }
@@ -168,6 +190,7 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, point: Point, tole
             }
         }
         if winding!=0 { return true; }
+        }
     }
     false
 }

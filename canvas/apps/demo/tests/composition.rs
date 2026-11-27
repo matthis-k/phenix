@@ -143,7 +143,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn technical_tools_snap_across_independent_plugins() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
-    e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((43.,51.),(100.,80.))).unwrap();
+    assert!(!e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((43.,51.),(60.,60.))).unwrap());
+    assert!(e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((100.,80.),(120.,80.))).unwrap());
     let path=&e.document().objects()[1].payload;
     assert_eq!(path["points"][0],json!({"x":40.,"y":50.}));
     // Trace a circle using the ink plugin without a dependency on geometry.
@@ -169,7 +170,12 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
     e.apply_gesture("phenix.ink.highlighter",0,&gesture((10.,50.),(50.,50.))).unwrap();
     assert_eq!(e.document().objects().len(),2);
-    e.apply_gesture("phenix.ink.eraser",0,&gesture((30.,40.),(30.,60.))).unwrap();
+    let samples=gesture((30.,40.),(30.,60.));
+    let ink=e.document().objects()[1].id;
+    let preview=e.preview("phenix.ink.eraser",&samples).unwrap();
+    assert_eq!(preview.hidden_objects.into_iter().collect::<Vec<_>>(),vec![ink]);
+    assert_eq!(e.document().objects().len(),2);
+    e.apply_gesture("phenix.ink.eraser",0,&samples).unwrap();
     assert_eq!(e.document().objects().len(),1);assert!(e.undo());
     assert_eq!(e.document().objects().len(),2);
     e.apply_gesture("phenix.selection.select",0,&gesture((40.,50.),(40.,50.))).unwrap();
@@ -255,4 +261,37 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(count,64);assert_eq!(e.document().objects().len(),6);
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
     assert!(e.document().objects().last().unwrap().id>last);
+}
+
+#[test] fn bezier_handles_are_independent_of_event_density(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.paths.cubic-tool";
+    let start=gesture((0.,0.),(20.,0.));
+    assert!(!e.apply_gesture(tool,0,&start).unwrap());
+    assert!(e.document().objects().is_empty());
+    let end=gesture((100.,50.),(100.,70.));
+    let dense=[end[0],end[0],end[1],end[1],end[1]];
+    let before=e.preview(tool,&end).unwrap();
+    let after=e.preview(tool,&dense).unwrap();
+    let curve=|p:&canvas_core::GesturePreview|match &p.paths[0]{
+        Primitive::Path{commands,..}=>format!("{:?}",commands),_=>panic!("expected curve")
+    };
+    assert_eq!(curve(&before),curve(&after));
+    assert!(e.apply_gesture(tool,0,&dense).unwrap());
+    assert_eq!(e.document().objects()[0].payload["points"],json!([
+        {"x":0.,"y":0.},{"x":20.,"y":0.},{"x":100.,"y":30.},{"x":100.,"y":50.}
+    ]));
+    assert!(e.undo());assert!(e.document().objects().is_empty());
+    assert!(!e.undo());
+}
+#[test] fn smoothing_emits_cubic_segments_but_raw_is_linear(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pen";
+    let mut samples=gesture((0.,0.),(30.,20.)).to_vec();
+    samples.insert(1,canvas_core::PointerSample{position:Point::new(10.,20.),pressure:0.5});
+    let smooth=e.preview(tool,&samples).unwrap();
+    assert!(matches!(&smooth.paths[0],Primitive::Path{commands,..} if matches!(commands[1],PathCommand::Cubic(..))));
+    e.apply(tool,0,json!({"settings":{"width":4.,"color":[0,0,0],"smoothing":0.}})).unwrap();
+    let raw=e.preview(tool,&samples).unwrap();
+    assert!(matches!(&raw.paths[0],Primitive::Path{commands,..} if matches!(commands[1],PathCommand::Line(..))));
 }

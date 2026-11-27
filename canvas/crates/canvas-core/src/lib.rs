@@ -336,7 +336,7 @@ impl Editor {
                             if !o.resources.contains(asset) || !rect.iter().all(|v|v.is_finite()) || rect[2]<=0. || rect[3]<=0. {return Err("invalid image primitive".into());}
                         }
                     }
-                    scene.groups.push((o.transform, primitives));
+                    scene.groups.push((o.transform, primitives,Some(o.id)));
                 } else { scene.unavailable.push(o.id); }
             }
         }
@@ -345,12 +345,12 @@ impl Editor {
 }
 
 #[derive(Default)]
-pub struct Scene { pub groups: Vec<(Transform, Vec<Primitive>)>, pub unavailable: Vec<u64> }
+pub struct Scene { pub groups: Vec<(Transform, Vec<Primitive>, Option<u64>)>, pub unavailable: Vec<u64> }
 /// SVG is an experimental rendering adapter, not the authoritative document format.
 pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
     let mut out = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n");
     fn color(c: Color) -> String { format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2) }
-    for (transform, primitives) in &scene.groups {
+    for (transform, primitives, _) in &scene.groups {
         let [a,b,c,d,e,f] = transform.0;
         let _ = writeln!(out, "<g transform=\"matrix({a} {b} {c} {d} {e} {f})\">");
         for primitive in primitives {

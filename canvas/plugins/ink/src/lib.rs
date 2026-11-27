@@ -38,13 +38,11 @@ impl ObjectType for InkType {
             let first=samples[0].position;
             let mut commands=vec![PathCommand::Move(first)];
             if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
-            else { commands.extend(samples.iter().skip(1).map(|s|PathCommand::Line(s.position))); }
+            else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:ink.opacity})});
         } else {
-            for pair in samples.windows(2) {
-                let mut end=pair[1].position;
-                if end==pair[0].position { end.x+=0.001; }
-                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),PathCommand::Line(end)], fill: None, stroke: Some(Stroke { color, width: ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure)), opacity:ink.opacity }) });
+            for (i,pair) in samples.windows(2).enumerate() {
+                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure)), opacity:ink.opacity }) });
             }
         }
         Ok(())
@@ -79,7 +77,7 @@ impl Tool for Pen {
             let mut next=current.clone();next.color=color;
             add(format!("{} {label}",if color==current.color{"✓"}else{""}),next);
         }
-        for (label,smoothing) in [("Raw",0.),("Light smoothing",0.35),("Strong smoothing",0.75)]{
+        for (label,smoothing) in [("Raw",0.),("Light smoothing",0.35),("Balanced smoothing",0.6),("Strong smoothing",1.)]{
             let mut next=current.clone();next.smoothing=smoothing;
             add(format!("{} {label}",if smoothing==current.smoothing{"✓"}else{""}),next);
         }
@@ -96,7 +94,9 @@ impl Tool for Pen {
 impl canvas_core::GestureTool for Pen {
     fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
         let view=ctx.view;
-        let samples = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
+        let mut samples:Vec<Sample> = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
+        // Repeated stationary events do not change the centerline or filter.
+        samples.dedup_by(|a,b|a.position==b.position);
         let settings=pen_settings(ctx.settings)?;
         let value = serde_json::to_value(Ink { samples, width: settings.width, smoothing: settings.smoothing, color:settings.color,opacity:1.,pressure:true })?;
         decode(1, &value)?;
@@ -123,6 +123,34 @@ impl phenix_plugin::PluginInstance for InkPlugin {
     }
 }
 
+// Interpolate the filtered centerline with shared tangents. Raw mode stays a
+// polyline. Limit handle length to avoid large overshoot at tight corners.
+fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
+    let a=samples[i].position;
+    let b=samples[i+1].position;
+    let len=(b.x-a.x).hypot(b.y-a.y);
+    if len==0. {return PathCommand::Line(Point::new(b.x+0.001,b.y));}
+    if strength==0. {return PathCommand::Line(b);}
+    let prev=samples[i.saturating_sub(1)].position;
+    let next=samples[(i+2).min(samples.len()-1)].position;
+    // A tangent at a shared sample depends only on its immediate neighbors.
+    // Normalize the tangent by adjacent segment lengths so uneven sampling
+    // cannot amplify the curve. Opposite directions produce a cusp.
+    let tangent=|before:Point,at:Point,after:Point| {
+        let l=(at.x-before.x).hypot(at.y-before.y);
+        let r=(after.x-at.x).hypot(after.y-at.y);
+        let sum=l+r;
+        if sum==0. {Point::new(0.,0.)} else {Point::new((after.x-before.x)/sum,(after.y-before.y)/sum)}
+    };
+    let ta=tangent(prev,a,b);
+    let tb=tangent(a,b,next);
+    let dx=(b.x-a.x)/3.;
+    let dy=(b.y-a.y)/3.;
+    let k=strength;
+    PathCommand::Cubic(
+        Point::new(a.x+dx*(1.-k)+ta.x*len*k/3.,a.y+dy*(1.-k)+ta.y*len*k/3.),
+        Point::new(b.x-dx*(1.-k)-tb.x*len*k/3.,b.y-dy*(1.-k)-tb.y*len*k/3.),b)
+}
 fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
     let mut result = samples.to_vec();
     // Symmetric local filter: endpoints stay fixed, pressure and raw samples survive.
@@ -198,6 +226,10 @@ impl canvas_core::GestureTool for Highlighter {
         InkType.render(1,input,&mut preview.paths)?; Ok(preview)
     }
 }
+fn erased(ctx:&canvas_core::ToolRead<'_>,points:&[Point])->Result<std::collections::BTreeSet<u64>> {
+    let hits=ctx.hits_along(points,10./ctx.view.scale)?;
+    Ok(ctx.document.objects().iter().filter(|o|o.type_id==TYPE&&hits.contains(&o.id)).map(|o|o.id).collect())
+}
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
@@ -205,21 +237,7 @@ impl Tool for Eraser {
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
         let points:Vec<Point>=serde_json::from_value(input)?;
-        let radius=10./ctx.view.scale;
-        let mut ids=std::collections::BTreeSet::new();
-        let read=ctx.read();
-        // Sample swept segments rather than relying on platform event density.
-        for (index,p) in points.iter().enumerate() {
-            let a=if index==0 {*p} else {points[index-1]};
-            let count=(((p.x-a.x).hypot(p.y-a.y)/radius).ceil() as usize).clamp(1,2048);
-            for step in 0..=count {
-                let t=step as f64/count as f64;
-                let q=Point::new(a.x+(p.x-a.x)*t,a.y+(p.y-a.y)*t);
-                for id in read.hits(q,radius)? {
-                    if read.document.objects().iter().any(|o|o.id==id && o.type_id==TYPE) { ids.insert(id); }
-                }
-            }
-        }
+        let ids=erased(&ctx.read(),&points)?;
         for id in ids { ctx.document.remove(id)?; }
         Ok(())
     }
@@ -231,6 +249,7 @@ impl canvas_core::GestureTool for Eraser {
     fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
         let points:Vec<Point>=serde_json::from_value(input.clone())?;
         let mut p=canvas_core::GesturePreview::new(ctx.view);
+        p.hidden_objects=erased(ctx,&points)?;
         if let Some(&last)=points.last() {
             let radius=10./ctx.view.scale;
             let commands=(0..=24).map(|n| {

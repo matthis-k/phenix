@@ -40,27 +40,67 @@ impl Tool for CubicTool {
     fn id(&self)-> &'static str { TOOL }
     fn label(&self)-> &'static str { "Bézier" }
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
+    fn has_menu(&self)->bool { true }
+    fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>> {
+        Ok(Some(canvas_core::ToolMenu{title:"Bézier: drag start, then drag end".into(),choices:vec![
+            canvas_core::MenuChoice{label:"Cancel pending curve".into(),input:serde_json::json!({"cancel":true})}
+        ]}))
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
+        if let Some(handle)=pending(ctx)? { draw_handle(handle,ctx.view.scale,out); }
+        Ok(())
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
-        decode(1,&input)?; ctx.document.insert(ctx.layer,TYPE,1,input)?; Ok(())
+        if input.get("cancel").and_then(Value::as_bool)==Some(true) {
+            *ctx.settings=Value::Null; return Ok(());
+        }
+        if let Some(start)=input.get("start") {
+            let handle:Handle=serde_json::from_value(start.clone())?;
+            if ![handle.anchor,handle.tip].iter().all(|p|p.x.is_finite()&&p.y.is_finite()) {return Err("invalid handle".into());}
+            *ctx.settings=serde_json::to_value(handle)?; return Ok(());
+        }
+        decode(1,&input)?; ctx.document.insert(ctx.layer,TYPE,1,input)?;
+        *ctx.settings=Value::Null;
+        Ok(())
+    }
+}
+#[derive(Clone,Copy,Debug,Serialize,Deserialize)]
+struct Handle { anchor:Point, tip:Point }
+fn pending(ctx:&ToolRead<'_>)->Result<Option<Handle>> {
+    if ctx.settings.is_null() {Ok(None)} else {Ok(Some(serde_json::from_value(ctx.settings.clone())?))}
+}
+fn draw_handle(h:Handle,scale:f64,out:&mut Vec<Primitive>) {
+    let color=Color(115,115,125);
+    out.push(Primitive::Path{commands:vec![PathCommand::Move(h.anchor),PathCommand::Line(h.tip)],fill:None,stroke:Some(Stroke{color,width:1./scale,opacity:1.})});
+    for point in [h.anchor,h.tip] {
+        out.push(Primitive::Path{commands:vec![PathCommand::Move(point),PathCommand::Line(Point::new(point.x+0.001/scale,point.y))],fill:None,stroke:Some(Stroke{color,width:6./scale,opacity:1.})});
     }
 }
 impl GestureTool for CubicTool {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value> {
-        if samples.len()<2 { return Err("need a gesture".into()); }
-        let last=samples.len()-1;
-        let world=|index:usize|ctx.view.to_document(samples[index].position);
-        let a=ctx.snap(world(0),8./ctx.view.scale)?;
-        let d=ctx.snap(world(last),8./ctx.view.scale)?;
-        // Experimental sketch-to-control-polygon interaction. Exact controls
-        // are also accepted as ordinary command input.
-        let (b,c)=if samples.len()>=4 { (world(last/3),world(last*2/3)) }
-            else { (Point::new(a.x+(d.x-a.x)/3.,a.y+(d.y-a.y)/3.),Point::new(a.x+2.*(d.x-a.x)/3.,a.y+2.*(d.y-a.y)/3.)) };
-        let value=serde_json::to_value(Cubic{points:[a,b,c,d]})?;
-        decode(1,&value)?; Ok(value)
+        let first=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
+        let last=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
+        let anchor=ctx.snap(first,8./ctx.view.scale)?;
+        // Snapping moves the anchor, not the direction or length of its handle.
+        let tip=Point::new(anchor.x+last.x-first.x,anchor.y+last.y-first.y);
+        let handle=Handle{anchor,tip};
+        if let Some(start)=pending(ctx)? {
+            // Classical pen interaction: drag in the outgoing direction at both
+            // anchors; the incoming handle at the end is its reflection.
+            let incoming=Point::new(2.*anchor.x-tip.x,2.*anchor.y-tip.y);
+            let value=serde_json::to_value(Cubic{points:[start.anchor,start.tip,incoming,anchor]})?;
+            decode(1,&value)?; Ok(value)
+        } else { Ok(serde_json::json!({"start":handle})) }
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
         let mut preview=GesturePreview::new(ctx.view);
-        CubicType.render(1,input,&mut preview.paths)?;
+        if let Some(start)=input.get("start") {
+            draw_handle(serde_json::from_value(start.clone())?,ctx.view.scale,&mut preview.paths);
+        } else {
+            CubicType.render(1,input,&mut preview.paths)?;
+            let [_,_,incoming,anchor]=decode(1,input)?.points;
+            draw_handle(Handle{anchor,tip:Point::new(2.*anchor.x-incoming.x,2.*anchor.y-incoming.y)},ctx.view.scale,&mut preview.paths);
+        }
         Ok(preview)
     }
 }

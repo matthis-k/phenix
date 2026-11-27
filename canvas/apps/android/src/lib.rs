@@ -59,7 +59,7 @@ fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
 fn scene_json(scene: Scene) -> Value {
-    let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives)| {
+    let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives, object)| {
         let paths: Vec<_> = primitives.into_iter().map(|p| match p {
             Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
             Primitive::Path { commands, fill, stroke } => {
@@ -73,7 +73,7 @@ fn scene_json(scene: Scene) -> Value {
                     "stroke":stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))})
             }
         }).collect();
-        json!({"transform":transform.0,"paths":paths})
+        json!({"transform":transform.0,"paths":paths,"object":object})
     }).collect();
     json!({"groups":groups,"unavailable":scene.unavailable})
 }
@@ -107,7 +107,7 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
         let id=unsafe { string(id) }?;
         session(|s| {
             let mut scene=s.editor.render()?;
-            scene.groups.push((Transform::default(),s.editor.overlay(&id)?));
+            scene.groups.push((Transform::default(),s.editor.overlay(&id)?,None));
             let mut value=scene_json(scene);
             value["view"]=serde_json::to_value(s.editor.view())?;
             value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
@@ -124,8 +124,9 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
         session(|s| {
             let preview=s.editor.preview(&id,&samples)?;
-            let mut value=scene_json(Scene { groups: vec![(Transform::default(), preview.paths)], unavailable: vec![] });
+            let mut value=scene_json(Scene { groups: vec![(Transform::default(), preview.paths,None)], unavailable: vec![] });
             value["view"]=serde_json::to_value(preview.view)?;
+            value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             Ok(value)
         })
     })
