@@ -100,9 +100,15 @@ pub fn render(
     // cross-stroke lanes, including worst-case tilt. Raw samples survive.
     let grain=grain.max(width/MAX_LANES as f64);
     let budget=budget.max(MAX_LANES*8) as f64;
-    let grain=grain.max(total/(0.75*(MAX_STATIONS-1) as f64))
-        .max(total/(0.75*(budget/2.-1.)))
-        .max(total.sqrt()*contact_width.sqrt()/(0.75*budget/4.).sqrt());
+    let stations=(total/(grain*0.75)).floor()+1.;
+    let lanes=(contact_width/grain).ceil().clamp(1.,(MAX_LANES*4) as f64);
+    // Do not alter the normal grain merely because the conservative
+    // fallback estimate would be larger. Only apply it when needed.
+    let grain=if stations>MAX_STATIONS as f64||stations*lanes>budget{
+        grain.max(total/(0.75*(MAX_STATIONS-1) as f64))
+            .max(total/(0.75*(budget/2.-1.)))
+            .max(total.sqrt()*contact_width.sqrt()/(0.75*budget/4.).sqrt())
+    }else{grain};
     let step=grain*0.75;
     let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
     let mut station=0usize;
