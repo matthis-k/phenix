@@ -291,9 +291,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "canvas-table"
+version = "0.1.0"
+dependencies = [
+ "canvas-core",
+ "phenix-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "canvas-standard"
 version = "0.1.0"
 dependencies = [
+ "canvas-table",
  "canvas-layers",
  "canvas-media",
  "canvas-paths",

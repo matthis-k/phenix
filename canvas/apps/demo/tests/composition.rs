@@ -575,3 +575,24 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(e.document().objects().is_empty());
     assert!(!e.undo());
 }
+
+#[test] fn table_attachment_resize_and_undo_use_generic_controls(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let table="phenix.table.create";let pen="phenix.ink.pen";
+    assert!(e.apply_gesture(table,0,&gesture((100.,100.),(300.,300.))).unwrap());
+    let table_id=e.document().objects()[0].id;
+    assert!(e.apply_gesture(pen,0,&gesture((225.,125.),(250.,145.))).unwrap());
+    let ink=e.document().objects()[1].clone();
+    assert_eq!(ink.attachment.as_ref().unwrap().parent,table_id);
+    // First column resize: second column's contents translate, not scale.
+    let drag=gesture((200.,75.),(240.,75.));
+    assert!(!e.preview(table,&drag).unwrap().groups.is_empty());
+    assert!(e.apply_gesture(table,0,&drag).unwrap());
+    let moved=&e.document().objects()[1];
+    assert_eq!(moved.attachment,ink.attachment);
+    assert!((moved.transform.0[4]-ink.transform.0[4]-40.).abs()<1e-8);
+    assert_eq!(&moved.transform.0[..4],&ink.transform.0[..4]);
+    assert_eq!(moved.payload,ink.payload);
+    assert!(e.undo());assert_eq!(e.document().objects()[1],ink);
+    assert!(e.redo());
+}

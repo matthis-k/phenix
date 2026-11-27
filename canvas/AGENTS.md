@@ -18,3 +18,4 @@
 - Keep common parameters and palette in the dock. Prefer direct manipulation, compact anchored popovers, visible affordances, and accessible labels. Preserve tool settings and palettes independently of document history.
 - Verify interaction paths on real input when possible; distinguish automated tests from tablet usability validation.
 - Input bindings are data mapping normalized physical signals to ordinary registered tool IDs and command payloads. Defaults, custom bindings, hold, toggle and action use one resolver; no tool-specific event branches. Latch a gesture's tool until lift/cancel to preserve preview and commit symmetry.
+- Structured objects contribute generic canvas controls and stable layout slots. Keep cell/track commands in their plugin; core owns attachment, transforms, hit routing and transactional previews. Resizing must preserve content size unless stretch was explicitly selected.

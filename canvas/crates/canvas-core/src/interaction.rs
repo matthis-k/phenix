@@ -114,7 +114,7 @@ impl ToolRead<'_> {
         let mut proposed=object.clone();proposed.transform=transform;
         self.object_bounds(&proposed)
     }
-    pub(crate) fn object_bounds(&self,object:&Object)->Result<Option<[f64;4]>>{
+    pub fn object_bounds(&self,object:&Object)->Result<Option<[f64;4]>>{
         let transform=object.transform;
         let Some(paths) = self.paths(object)? else { return Ok(None); };
         let mut bounds: Option<[f64;4]> = None;

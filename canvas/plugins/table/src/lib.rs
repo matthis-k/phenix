@@ -1,0 +1,236 @@
+//! Interactive table geometry and commands. The editor owns child attachment,
+//! transform reconciliation, preview transactions and generic canvas controls.
+use canvas_core::*;
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::collections::BTreeMap;
+pub const TOOL:&str="phenix.table.create";
+pub const TYPE:&str="phenix.table.grid";
+const MAX:usize=32;
+const MIN:f64=24.;
+const PAD:f64=4.;
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Track{id:u64,size:f64}
+#[derive(Clone,Copy,Debug,Default,Serialize,Deserialize)]
+struct CellAlign{horizontal:Alignment,vertical:Alignment}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Table{rows:Vec<Track>,columns:Vec<Track>,next:u64,#[serde(default)]alignment:BTreeMap<String,CellAlign>}
+fn key(row:u64,col:u64)->String{format!("{row}:{col}")}
+fn total(tracks:&[Track])->f64{tracks.iter().map(|t|t.size).sum()}
+fn offset(tracks:&[Track],i:usize)->f64{total(&tracks[..i])}
+fn validate(t:&Table)->Result<()>{
+    if t.rows.is_empty()||t.columns.is_empty()||t.rows.len()>MAX||t.columns.len()>MAX{return Err("invalid table dimensions".into());}
+    let mut ids=std::collections::BTreeSet::new();
+    for track in t.rows.iter().chain(&t.columns){
+        if !track.size.is_finite()||!(MIN..=100000.).contains(&track.size)||track.id>=t.next||!ids.insert(track.id){return Err("invalid table track".into());}
+    }
+    for k in t.alignment.keys(){
+        if !t.rows.iter().any(|r|t.columns.iter().any(|c|key(r.id,c.id)==*k)){return Err("invalid aligned cell".into());}
+    }
+    Ok(())
+}
+fn decode(schema:u32,p:&Value)->Result<Table>{
+    if schema!=1{return Err("invalid table schema".into());}
+    let t=serde_json::from_value(p.clone())?;validate(&t)?;Ok(t)
+}
+fn slot(t:&Table,r:usize,c:usize)->LayoutSlot{
+    let k=key(t.rows[r].id,t.columns[c].id);
+    let a=t.alignment.get(&k).copied().unwrap_or_default();
+    LayoutSlot{key:k,rect:[offset(&t.columns,c)+PAD,offset(&t.rows,r)+PAD,t.columns[c].size-2.*PAD,t.rows[r].size-2.*PAD],horizontal:a.horizontal,vertical:a.vertical}
+}
+fn grid(t:&Table)->Vec<Primitive>{
+    let w=total(&t.columns);let h=total(&t.rows);
+    let mut commands=vec![];
+    for c in 0..=t.columns.len(){let x=offset(&t.columns,c);commands.extend([PathCommand::Move(Point::new(x,0.)),PathCommand::Line(Point::new(x,h))]);}
+    for r in 0..=t.rows.len(){let y=offset(&t.rows,r);commands.extend([PathCommand::Move(Point::new(0.,y)),PathCommand::Line(Point::new(w,y))]);}
+    vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(65,75,82),width:1.2,opacity:1.})}]
+}
+fn tracks(n:usize,size:f64,next:&mut u64)->Vec<Track>{
+    (0..n).map(|_|{let id=*next;*next+=1;Track{id,size}}).collect()
+}
+fn new_table(w:f64,h:f64,rows:usize,cols:usize)->Table{
+    let mut next=1;let rows=tracks(rows,(h/rows as f64).max(MIN),&mut next);
+    let columns=tracks(cols,(w/cols as f64).max(MIN),&mut next);
+    Table{rows,columns,next,alignment:BTreeMap::new()}
+}
+struct TableType;
+impl ObjectType for TableType{
+    fn id(&self)->&'static str{TYPE}
+    fn validate(&self,s:u32,v:&Value)->Result<()>{decode(s,v).map(|_|())}
+    fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{out.extend(grid(&decode(s,v)?));Ok(())}
+    fn container(&self)->Option<&dyn ContainerLayout>{Some(self)}
+    fn controls(&self)->Option<&dyn ObjectControls>{Some(self)}
+}
+impl ContainerLayout for TableType{
+    fn slots(&self,s:u32,v:&Value)->Result<Vec<LayoutSlot>>{
+        let t=decode(s,v)?;let mut out=vec![];
+        for r in 0..t.rows.len(){for c in 0..t.columns.len(){out.push(slot(&t,r,c));}}
+        Ok(out)
+    }
+}
+fn glyph(lines:&[(f64,f64,f64,f64)])->Vec<PathCommand>{
+    lines.iter().flat_map(|&(a,b,c,d)|[PathCommand::Move(Point::new(a,b)),PathCommand::Line(Point::new(c,d))]).collect()
+}
+fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),icon,gesture}}
+fn focus(ctx:&ToolRead<'_>,o:&Object,t:&Table)->(usize,usize){
+    if ctx.settings.get("table").and_then(Value::as_u64)==Some(o.id){
+        let r=ctx.settings.get("row").and_then(Value::as_u64);
+        let c=ctx.settings.get("col").and_then(Value::as_u64);
+        if let (Some(r),Some(c))=(t.rows.iter().position(|v|Some(v.id)==r),t.columns.iter().position(|v|Some(v.id)==c)){return(r,c);}
+    }
+    (0,0)
+}
+fn align_glyph(h:usize,v:usize)->Vec<PathCommand>{
+    let x=(h as f64-1.)*0.6;let y=(v as f64-1.)*0.6;
+    glyph(&[(-1.,-1.,1.,-1.),(1.,-1.,1.,1.),(1.,1.,-1.,1.),(-1.,1.,-1.,-1.),(x-0.28,y,x+0.28,y),(x,y-0.28,x,y+0.28)])
+}
+fn alignment(i:usize)->Result<Alignment>{match i{0=>Ok(Alignment::Start),1=>Ok(Alignment::Center),2=>Ok(Alignment::End),3=>Ok(Alignment::Stretch),4=>Ok(Alignment::Free),_=>Err("invalid alignment".into())}}
+fn minimum(ctx:&ToolRead<'_>,o:&Object,t:&Table,row:bool,i:usize)->Result<f64>{
+    let mut min=MIN;
+    let n=if row{t.columns.len()}else{t.rows.len()};
+    for j in 0..n{
+        let s=if row{slot(t,i,j)}else{slot(t,j,i)};
+        if let Some(b)=slot_content_bounds(ctx,o,&s.key)?{
+            let a=if row{s.vertical}else{s.horizontal};
+            let span=if row{b[3]-b[1]}else{b[2]-b[0]};
+            if a!=Alignment::Stretch{min=min.max(span+2.*PAD+0.01);}
+        }
+    }
+    Ok(min)
+}
+impl ObjectControls for TableType{
+    fn controls(&self,ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
+        let t=decode(o.schema,&o.payload)?;let (r,c)=focus(ctx,o,&t);
+        let gap=25./ctx.view.scale;let w=total(&t.columns);let h=total(&t.rows);
+        let plus=||glyph(&[(-0.8,0.,0.8,0.),(0.,-0.8,0.,0.8)]);
+        let minus=||glyph(&[(-0.8,0.,0.8,0.)]);
+        let mut out=vec![];
+        // All divider endpoints are direct drag handles. Row/column commands
+        // act on the focused track; their positions are outside content.
+        for i in 0..t.columns.len(){out.push(control(format!("width:{i}"),offset(&t.columns,i+1),-gap,ControlGesture::Drag,glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)])));}
+        for i in 0..t.rows.len(){out.push(control(format!("height:{i}"),-gap,offset(&t.rows,i+1),ControlGesture::Drag,glyph(&[(0.,-1.,0.,1.),(0.,-1.,-0.5,-0.4),(0.,-1.,0.5,-0.4),(0.,1.,-0.5,0.4),(0.,1.,0.5,0.4)])));}
+        if t.columns.len()<MAX{out.push(control(format!("add_col:{c}"),offset(&t.columns,c)+t.columns[c].size/2.,-2.*gap,ControlGesture::Tap,plus()));}
+        if t.columns.len()>1{out.push(control(format!("del_col:{c}"),offset(&t.columns,c)+t.columns[c].size/2.,-3.*gap,ControlGesture::Tap,minus()));}
+        if t.rows.len()<MAX{out.push(control(format!("add_row:{r}"),-2.*gap,offset(&t.rows,r)+t.rows[r].size/2.,ControlGesture::Tap,plus()));}
+        if t.rows.len()>1{out.push(control(format!("del_row:{r}"),-3.*gap,offset(&t.rows,r)+t.rows[r].size/2.,ControlGesture::Tap,minus()));}
+        for v in 0..3{for a in 0..3{
+            out.push(control(format!("align:{r}:{c}:{a}:{v}"),w+(a+1) as f64*gap,(v+1) as f64*gap,ControlGesture::Tap,align_glyph(a,v)));
+        }}
+        out.push(control(format!("horizontal:{r}:{c}:3"),w+gap,4.*gap,ControlGesture::Tap,glyph(&[(-1.,-0.7,-1.,0.7),(1.,-0.7,1.,0.7),(-1.,0.,1.,0.)])));
+        out.push(control(format!("vertical:{r}:{c}:3"),w+2.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-0.7,-1.,0.7,-1.),(-0.7,1.,0.7,1.),(0.,-1.,0.,1.)])));
+        out.push(control(format!("align:{r}:{c}:3:3"),w+3.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-1.,0.,1.,0.),(0.,-1.,0.,1.),(-1.,-1.,1.,-1.),(1.,-1.,1.,1.),(1.,1.,-1.,1.),(-1.,1.,-1.,-1.)])));
+        out.push(control(format!("align:{r}:{c}:4:4"),w+gap,5.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)])));
+        let _=h;Ok(out)
+    }
+    fn edit(&self,ctx:&mut ToolContext<'_>,o:&Object,k:&str,delta:Point)->Result<()>{
+        let mut t=decode(o.schema,&o.payload)?;
+        let parts:Vec<_>=k.split(':').collect();
+        let index=|i:usize|->Result<usize>{Ok(parts.get(i).ok_or("missing control argument")?.parse()?)};
+        match parts[0]{
+            "width"|"height"=>{
+                let i=index(1)?;let row=parts[0]=="height";
+                let min=minimum(&ctx.read(),o,&t,row,i)?;
+                let track=if row{t.rows.get_mut(i)}else{t.columns.get_mut(i)}.ok_or("unknown track")?;
+                track.size=(track.size+if row{delta.y}else{delta.x}).clamp(min,100000.);
+            }
+            "add_row"|"add_col"=>{
+                let i=index(1)?;let tracks=if parts[0]=="add_row"{&mut t.rows}else{&mut t.columns};
+                if tracks.len()>=MAX{return Err("track limit".into());}
+                let size=tracks.get(i).ok_or("unknown track")?.size;let id=t.next;t.next=t.next.checked_add(1).ok_or("track ID exhausted")?;
+                tracks.insert(i+1,Track{id,size});
+            }
+            "del_row"|"del_col"=>{
+                let i=index(1)?;let row=parts[0]=="del_row";let tracks=if row{&mut t.rows}else{&mut t.columns};
+                if tracks.len()<=1{return Err("cannot delete last track".into());}
+                let id=tracks.get(i).ok_or("unknown track")?.id;tracks.remove(i);
+                let removed=|k:&str|{let mut p=k.split(':');let r=p.next().and_then(|v|v.parse::<u64>().ok());let c=p.next().and_then(|v|v.parse::<u64>().ok());if row{r==Some(id)}else{c==Some(id)}};
+                let children:Vec<_>=ctx.document.objects().iter().filter(|v|v.attachment.as_ref().is_some_and(|a|a.parent==o.id&&removed(&a.slot))).map(|v|v.id).collect();
+                for child in children{ctx.document.remove(child)?;}
+                t.alignment.retain(|k,_|!removed(k));
+            }
+            "align"|"horizontal"|"vertical"=>{
+                let r=index(1)?;let c=index(2)?;
+                let k=slot(&t,r,c).key;
+                let a=t.alignment.entry(k).or_default();
+                match parts[0]{"align"=>{a.horizontal=alignment(index(3)?)?;a.vertical=alignment(index(4)?)?;},
+                    "horizontal"=>a.horizontal=alignment(index(3)?)?,_=>a.vertical=alignment(index(3)?)?}
+            }
+            _=>return Err("unknown control".into())
+        }
+        validate(&t)?;ctx.document.set_payload(o.id,serde_json::to_value(t)?)
+    }
+}
+struct TableTool;
+fn params()->Vec<Parameter>{vec![Parameter::number("rows","Rows",2.,1.,8.,&[2.,3.,4.,5.]),Parameter::number("columns","Columns",2.,1.,8.,&[2.,3.,4.,5.])]}
+fn dimensions(settings:&Value)->Result<(usize,usize)>{let v=resolve_parameters(&params(),settings.get("params").unwrap_or(&Value::Null))?;Ok((v["rows"].as_f64().unwrap_or(2.).round() as usize,v["columns"].as_f64().unwrap_or(2.).round() as usize))}
+fn target(ctx:&ToolRead<'_>,p:Point)->Option<(u64,u64,u64)>{
+    for o in ctx.document.objects().iter().rev().filter(|o|o.type_id==TYPE&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+        let q=o.transform.inverse()?.apply(p);let t=decode(o.schema,&o.payload).ok()?;
+        let r=(0..t.rows.len()).find(|&i|q.y>=offset(&t.rows,i)&&q.y<offset(&t.rows,i+1));
+        let c=(0..t.columns.len()).find(|&i|q.x>=offset(&t.columns,i)&&q.x<offset(&t.columns,i+1));
+        if let (Some(r),Some(c))=(r,c){return Some((o.id,t.rows[r].id,t.columns[c].id));}
+    }
+    None
+}
+fn bounds(a:Point,b:Point)->(Point,f64,f64){(Point::new(a.x.min(b.x),a.y.min(b.y)),(a.x-b.x).abs(),(a.y-b.y).abs())}
+impl Tool for TableTool{
+    fn id(&self)->&'static str{TOOL}
+    fn label(&self)->&'static str{"Table"}
+    fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(params(),ctx.settings.get("params").unwrap_or(&Value::Null))}
+    fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Table dimensions".into(),choices:vec![]}))}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · tap cell to focus".into(),pending:false,cancel:None,back:None}))}
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(p)=input.get("settings"){
+            let p=resolve_parameters(&params(),p)?;
+            if ctx.settings.is_null(){*ctx.settings=json!({});}
+            ctx.settings["params"]=p;return Ok(());
+        }
+        let a:Point=serde_json::from_value(input["start"].clone())?;
+        let b:Point=serde_json::from_value(input["end"].clone())?;
+        if ctx.settings.is_null(){*ctx.settings=json!({});}
+        if let Some((id,r,c))=target(&ctx.read(),a){
+            ctx.selection.clear();ctx.selection.insert(id);ctx.settings["table"]=json!(id);ctx.settings["row"]=json!(r);ctx.settings["col"]=json!(c);
+            let delta=Point::new(b.x-a.x,b.y-a.y);
+            if delta.x.hypot(delta.y)*ctx.view.scale>3.{ctx.document.translate(id,delta)?;}
+            return Ok(());
+        }
+        let (at,w,h)=bounds(a,b);if w*ctx.view.scale<3.||h*ctx.view.scale<3.{ctx.selection.clear();return Ok(());}
+        let (r,c)=dimensions(ctx.settings)?;let t=new_table(w,h,r,c);
+        let id=ctx.document.insert(ctx.layer,TYPE,1,serde_json::to_value(&t)?)?;
+        ctx.document.set_transform(id,Transform::translation(at))?;
+        ctx.selection.clear();ctx.selection.insert(id);ctx.settings["table"]=json!(id);ctx.settings["row"]=json!(t.rows[0].id);ctx.settings["col"]=json!(t.columns[0].id);Ok(())
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        for o in ctx.document.objects().iter().filter(|o|o.type_id==TYPE&&ctx.selection.contains(&o.id)){
+            let t=decode(o.schema,&o.payload)?;let(r,c)=focus(ctx,o,&t);let s=slot(&t,r,c);let [x,y,w,h]=s.rect;
+            let commands=vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close];
+            out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});
+        }
+        Ok(())
+    }
+}
+impl GestureTool for TableTool{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{let(a,b)=gesture_points(samples,ctx)?;Ok(json!({"start":a,"end":b}))}
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let a:Point=serde_json::from_value(input["start"].clone())?;let b:Point=serde_json::from_value(input["end"].clone())?;
+        let mut p=GesturePreview::new(ctx.view);
+        if let Some((id,_,_))=target(ctx,a){
+            if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){p.object_transforms.insert(id,o.transform.then(Transform::translation(Point::new(b.x-a.x,b.y-a.y))));}
+        }else{
+            let (at,w,h)=bounds(a,b);let(r,c)=dimensions(ctx.settings)?;
+            if w*ctx.view.scale>=3.&&h*ctx.view.scale>=3.{p.groups.push((Transform::translation(at),grid(&new_table(w,h,r,c))));}
+        }
+        Ok(p)
+    }
+}
+pub struct TablePlugin;
+impl phenix_plugin::PluginInstance for TablePlugin{
+    fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+        r.add(ObjectContribution(Box::new(TableType)))?;
+        r.add(ToolContribution(Box::new(TableTool)))?;
+        r.add(Workspace::new("phenix.table.workspace","Tables",&[TOOL]))
+    }
+}

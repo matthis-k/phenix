@@ -27,6 +27,7 @@ pub struct Object {
     pub payload: Value,
     #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,13 +89,23 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, outline:None, resources });
+        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, outline:None, resources,attachment:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
         let index=self.objects.iter().position(|o| o.id==id).ok_or("unknown object")?;
         if self.layers.iter().any(|l| l.id==self.objects[index].layer && l.locked) { return Err("layer locked".into()); }
-        self.objects.remove(index);
+        // An owning container and its descendants form one deletion.
+        let mut removed=BTreeSet::from([id]);
+        loop {
+            let n=removed.len();
+            for o in &self.objects {
+                if o.attachment.as_ref().is_some_and(|a|removed.contains(&a.parent)){removed.insert(o.id);}
+            }
+            if removed.len()==n{break;}
+        }
+        if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
+        self.objects.retain(|o|!removed.contains(&o.id));
         Ok(())
     }
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
@@ -127,6 +138,13 @@ impl Document {
             if let Some(style)=&o.outline{style.validate()?;}
             if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
+        for o in &self.objects{
+            let mut seen=BTreeSet::from([o.id]);let mut current=o;
+            while let Some(a)=&current.attachment{
+                if a.slot.is_empty()||!seen.insert(a.parent){return Err("invalid container ownership".into());}
+                current=self.objects.iter().find(|p|p.id==a.parent&&p.layer==o.layer).ok_or("missing container parent")?;
+            }
+        }
         Ok(())
     }
 }
@@ -151,6 +169,8 @@ pub trait ObjectType: Send + Sync {
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
     fn editing(&self) -> Option<&dyn ShapeEditing> { None }
+    fn container(&self)->Option<&dyn ContainerLayout>{None}
+    fn controls(&self)->Option<&dyn ObjectControls>{None}
     fn erasable(&self)->bool{false}
     fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
 }
@@ -164,6 +184,8 @@ mod parameters;
 pub use parameters::*;
 mod brush;
 pub use brush::*;
+mod layout;
+pub use layout::*;
 fn render_object(provider:&dyn ObjectType,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
     let start=out.len();
     provider.render(o.schema,&o.payload,out)?;
@@ -252,6 +274,7 @@ impl Contributions {
         for o in doc.objects() {
             if let Some(provider) = self.objects.get(o.type_id.as_str()) { provider.0.validate(o.schema, &o.payload)?; }
         }
+        validate_attachments(self,doc)?;
         Ok(())
     }
 }
@@ -304,13 +327,17 @@ impl Editor {
         }
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
+        self.apply_transaction(id,layer,None,|tool,ctx|tool.apply(ctx,input))
+    }
+    fn apply_transaction(&mut self,id:&str,layer:u64,origin:Option<Point>,edit:impl FnOnce(&dyn Tool,&mut ToolContext<'_>)->Result<()>)->Result<bool>{
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
         let mut next = self.document.clone();
         let mut view = self.view;
         let mut selection = self.selection.clone();
         let mut active_layer=self.active_layer;
         let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);
-        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings }, input)?;
+        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings })?;
+        reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
         self.contributions.validate_known(&next)?;
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
@@ -328,13 +355,49 @@ impl Editor {
         Ok(changed)
     }
     pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
+        let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(hit)=control_at(&self.read(id),a)?{
+            let command=hit.command(a,b,self.view);
+            if let Some(command)=command{
+                return self.apply_transaction(id,layer,None,|_,ctx|apply_control(ctx,&hit,command));
+            }
+            return Ok(false);
+        }
         let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read(id))?;
-        self.apply(id, layer, input)
+        self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
     pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
+        let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(hit)=control_at(&self.read(id),a)?{
+            let mut result=GesturePreview::new(self.view);
+            if let Some(command)=hit.command(a,b,self.view){
+                let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
+                let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);
+                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings},&hit,command).is_ok()
+                    && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
+                    let scene=render_document(&next,&self.contributions)?;
+                    result.hidden_objects.extend(self.document.objects().iter().map(|o|o.id));
+                    result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
+                    result.replace_overlay=true;
+                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings};
+                    draw_controls(&read,&mut result.paths)?;
+                }
+            }
+            return Ok(result);
+        }
         let gesture = self.contributions.gesture(id).ok_or("unknown gesture tool")?;
         let input = gesture.input(samples, &self.read(id))?;
-        let result = gesture.preview(&self.read(id), &input)?;
+        let mut result = gesture.preview(&self.read(id), &input)?;
+        // Moving a container previews the same transform for its descendants.
+        for o in self.document.objects(){
+            if let Some(a)=&o.attachment{
+                if let Some(t)=result.object_transforms.get(&a.parent).copied(){
+                    if let Some(parent)=self.document.objects().iter().find(|p|p.id==a.parent){
+                        if let Some(inv)=parent.transform.inverse(){result.object_transforms.insert(o.id,o.transform.then(inv).then(t));}
+                    }
+                }
+            }
+        }
         result.view.validate()?;
         Ok(result)
     }
@@ -346,6 +409,7 @@ impl Editor {
         if let Some(tool) = self.contributions.tools.get(id) {
             tool.0.overlay(&self.read(id), &mut out)?;
         }
+        draw_controls(&self.read(id),&mut out)?;
         Ok(out)
     }
     pub fn undo(&mut self) -> bool {
@@ -360,11 +424,13 @@ impl Editor {
             self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.reconcile_layer(); true
         } else { false }
     }
-    pub fn render(&self) -> Result<Scene> {
+    pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
+}
+fn render_document(document:&Document,contributions:&Contributions)->Result<Scene>{
         let mut scene = Scene::default();
-        for layer in self.document.layers().iter().filter(|l| l.visible) {
-            for o in self.document.objects().iter().filter(|o| o.layer == layer.id) {
-                if let Some(provider) = self.contributions.objects.get(o.type_id.as_str()) {
+        for layer in document.layers().iter().filter(|l| l.visible) {
+            for o in document.objects().iter().filter(|o| o.layer == layer.id) {
+                if let Some(provider) = contributions.objects.get(o.type_id.as_str()) {
                     let mut primitives = vec![];
                     render_object(provider.0.as_ref(),o,&mut primitives)?;
                     for p in &primitives {
@@ -377,7 +443,6 @@ impl Editor {
             }
         }
         Ok(scene)
-    }
 }
 
 #[derive(Default)]

@@ -11,6 +11,7 @@ pub fn plugins() -> Result<PluginSet> {
     let paths = catalog.register("phenix.paths", |()| Ok(canvas_paths::PathsPlugin))?;
     let media = catalog.register("phenix.media", |()| Ok(canvas_media::MediaPlugin))?;
     let layers = catalog.register("phenix.layers", |()| Ok(canvas_layers::LayersPlugin))?;
+    let table = catalog.register("phenix.table", |()| Ok(canvas_table::TablePlugin))?;
     let mut set = catalog.instance();
     set.load(&ink, ())?;
     set.load(&geometry, ())?;
@@ -19,6 +20,7 @@ pub fn plugins() -> Result<PluginSet> {
     set.load(&paths, ())?;
     set.load(&media, ())?;
     set.load(&layers, ())?;
+    set.load(&table, ())?;
     Ok(set)
 }
 
@@ -27,7 +29,7 @@ pub fn contributions() -> Result<Contributions> {
 }
 
 /// Initial workspace preference, ordinary configuration rather than special registration.
-pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace", "phenix.media.workspace", "phenix.layers.workspace"];
+pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace", "phenix.media.workspace", "phenix.layers.workspace","phenix.table.workspace"];
 
 /// Input profile values are ordinary configuration. The platform resolves
 /// them against contributed tools using the same routing as user bindings.

@@ -14,3 +14,4 @@ canvas-selection.workspace = true
 canvas-paths.workspace = true
 canvas-media.workspace = true
 canvas-layers.workspace = true
+canvas-table.workspace = true
