@@ -980,39 +980,105 @@ public final class MainActivity extends Activity {
         }catch(Exception e){message("Unable to open quick settings");}
     }
     private static final int IMPORT_NOTE=11, EXPORT_NOTE=12, IMPORT_MEDIA=13, EXPORT_PDF=14;
-    private void switchNotebook(File file) {
+    private String currentNotebook(){return getPreferences(MODE_PRIVATE).getString("notebook","notebook.canvas");}
+    private String notebookTitle(String filename){
+        String title=getPreferences(MODE_PRIVATE).getString("title:"+filename,null);
+        if(title!=null&&!title.trim().isEmpty())return title;
+        if(filename.equals("notebook.canvas"))return "Notebook";
+        return filename.replaceFirst("\\.canvas$","");
+    }
+    private void saveTitle(String filename,String title){
+        getPreferences(MODE_PRIVATE).edit().putString("title:"+filename,title.trim()).apply();
+    }
+    private void titlePrompt(String label,String initial,java.util.function.Consumer<String> accept){
+        android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(initial);field.selectAll();field.setHint("Notebook title");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(label).setView(field).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+            String name=field.getText().toString().trim();
+            if(name.isEmpty()||name.length()>120){field.setError("Enter a title (1–120 characters)");return;}
+            dialog.dismiss();accept.accept(name);
+        }));dialog.show();
+    }
+    private void newNotebook(){
+        titlePrompt("New notebook","Untitled notebook",title->{
+            File file=new File(getFilesDir(),"note-"+java.util.UUID.randomUUID()+".canvas");
+            if(switchNotebook(file)){saveTitle(file.getName(),title);scheduleSave();}
+        });
+    }
+    private void notebookLibrary(){
+        if(!nativeSave()){message("Unable to save notebook");return;}
+        File[] found=getFilesDir().listFiles((dir,name)->name.endsWith(".canvas"));
+        File[] files=found==null?new File[0]:found;
+        java.util.Arrays.sort(files,java.util.Comparator.comparingLong(File::lastModified).reversed());
+        LinearLayout body=popoverBody();android.widget.EditText search=new android.widget.EditText(this);search.setSingleLine(true);search.setHint("Find notebook");
+        body.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));
+        LinearLayout rows=new LinearLayout(this);rows.setOrientation(LinearLayout.VERTICAL);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(rows);
+        body.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(420),root.getHeight()/2)));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Notebooks").setView(body).setPositiveButton("New",(d,w)->newNotebook()).setNegativeButton("Close",null).create();
+        Runnable refresh=()->{
+            rows.removeAllViews();
+            String q=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            for(File file:files){
+                String title=notebookTitle(file.getName());if(!title.toLowerCase(java.util.Locale.ROOT).contains(q))continue;
+                LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+                boolean current=file.getName().equals(currentNotebook());
+                row.setBackgroundColor(current?0xffd8e8e1:0xfffafafa);
+                android.widget.TextView name=new android.widget.TextView(this);name.setText(title+(current?"  · Open":"")+"\n"+java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM,java.text.DateFormat.SHORT).format(new java.util.Date(file.lastModified())));
+                name.setTextColor(0xff30353d);name.setPadding(dp(10),dp(8),dp(6),dp(8));name.setGravity(Gravity.CENTER_VERTICAL);
+                row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+                name.setOnClickListener(v->{dialog.dismiss();if(!current)switchNotebook(file);});
+                Button rename=new Button(this);rename.setAllCaps(false);rename.setText("Rename");
+                rename.setOnClickListener(v->titlePrompt("Rename notebook",title,next->{saveTitle(file.getName(),next);dialog.dismiss();notebookLibrary();}));
+                row.addView(rename,new LinearLayout.LayoutParams(dp(90),dp(48)));rows.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            }
+            if(rows.getChildCount()==0)popLabel(rows,"No matching notebooks");
+        };
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int a,int c,int f){}
+            public void onTextChanged(CharSequence s,int a,int b,int c){refresh.run();}
+            public void afterTextChanged(android.text.Editable e){}
+        });
+        refresh.run();dialog.show();dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+    private boolean switchNotebook(File file) {
         drawing.cancelGesture();
-        if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return; }
+        if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return false; }
         images.evictAll();drawing.resetScene();
         getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
-        restoreToolParameters();rebuildQuickbar();drawing.reload();
+        restoreToolParameters();rebuildQuickbar();drawing.reload();refreshRowsPanel();return true;
     }
     private void fileMenu() {
-        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Export PDF","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off"),"Pen input bindings"};
-        new AlertDialog.Builder(this).setTitle("Notebook").setItems(actions,new DialogInterface.OnClickListener(){
-            @Override public void onClick(DialogInterface dialog,int which) {
-                if(which==0) switchNotebook(new File(getFilesDir(),"note-"+java.util.UUID.randomUUID()+".canvas"));
-                else if(which==1) {
-                    final File[] files=getFilesDir().listFiles(new java.io.FilenameFilter(){ @Override public boolean accept(File d,String name){return name.endsWith(".canvas");} });
-                    if(files==null || files.length==0){message("No saved notebooks");return;}
-                    String[] names=new String[files.length]; for(int i=0;i<files.length;i++)names[i]=files[i].getName();
-                    new AlertDialog.Builder(MainActivity.this).setTitle("Open notebook").setItems(names,new DialogInterface.OnClickListener(){@Override public void onClick(DialogInterface d,int i){switchNotebook(files[i]);}}).show();
-                } else if(which==2) {
-                    Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("*/*"); startActivityForResult(intent,IMPORT_NOTE);
-                } else if(which==3) {
-                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");intent.putExtra(Intent.EXTRA_TITLE,"notebook.canvas");startActivityForResult(intent,EXPORT_NOTE);
-                } else if(which==4){
-                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/pdf");intent.putExtra(Intent.EXTRA_TITLE,"notebook.pdf");startActivityForResult(intent,EXPORT_PDF);
-                } else if(which==5) {
-                    drawing.cancelGesture(); if(nativeView("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}"))drawing.reload();
-                } else if(which==7){inputSettings();
-                } else {
-                    drawing.fingerDraw=!drawing.fingerDraw;
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("fingerDraw",drawing.fingerDraw).apply();
-                    message(drawing.fingerDraw?"Finger drawing enabled":"Fingers navigate; stylus draws");
-                }
-            }
+        final String[] actions={"Notebooks","New notebook","Rename current notebook","Import notebook","Export notebook","Export PDF","View & input settings"};
+        new AlertDialog.Builder(this).setTitle(notebookTitle(currentNotebook())).setItems(actions,(dialog,which)->{
+            if(which==0)notebookLibrary();
+            else if(which==1)newNotebook();
+            else if(which==2)titlePrompt("Rename notebook",notebookTitle(currentNotebook()),title->saveTitle(currentNotebook(),title));
+            else if(which==3){
+                Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("*/*");startActivityForResult(intent,IMPORT_NOTE);
+            }else if(which==4||which==5){
+                Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType(which==5?"application/pdf":"application/octet-stream");
+                intent.putExtra(Intent.EXTRA_TITLE,notebookTitle(currentNotebook())+(which==5?".pdf":".canvas"));
+                startActivityForResult(intent,which==5?EXPORT_PDF:EXPORT_NOTE);
+            }else viewSettings();
         }).show();
+    }
+    private void viewSettings(){
+        String[] labels={"Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off"),"Pen input bindings"};
+        new AlertDialog.Builder(this).setTitle("View & input").setItems(labels,(dialog,which)->{
+            if(which==0){drawing.cancelGesture();if(nativeView("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}"))drawing.reload();}
+            else if(which==1){drawing.fingerDraw=!drawing.fingerDraw;getPreferences(MODE_PRIVATE).edit().putBoolean("fingerDraw",drawing.fingerDraw).apply();message(drawing.fingerDraw?"Finger drawing enabled":"Fingers navigate; stylus draws");}
+            else inputSettings();
+        }).show();
+    }
+    private String importedTitle(Uri uri){
+        try(android.database.Cursor c=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(c!=null&&c.moveToFirst()){
+                String name=c.getString(0);if(name!=null&&!name.trim().isEmpty()){name=name.replaceFirst("\\.canvas$","");return name.substring(0,Math.min(120,name.length()));}
+            }
+        }catch(Exception ignored){}
+        return "Imported notebook";
     }
     private static void copy(InputStream in,OutputStream out) throws IOException {
         byte[] buffer=new byte[65536]; long size=0; int n;
@@ -1031,7 +1097,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e){target.delete();message("Import failed");return;}
             drawing.cancelGesture();
             if(nativeSave() && nativeOpen(target.getAbsolutePath())){
-                images.evictAll();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
+                images.evictAll();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();saveTitle(target.getName(),importedTitle(uri));drawing.reload();refreshRowsPanel();
             }else{target.delete();message("Invalid notebook; current notebook retained");}
         } else if(request==EXPORT_NOTE) {
             File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
@@ -1087,22 +1153,44 @@ public final class MainActivity extends Activity {
             }).show();
         }catch(Exception e){message("Unable to open tool menu");}
     }
+    private String openPanelTool;
+    private FrameLayout openPanel;
+    private LinearLayout openPanelBody;
+    private String openPanelData;
+    private void closeRowsPanel(){
+        if(openPanel!=null)root.removeView(openPanel);
+        openPanel=null;openPanelBody=null;openPanelTool=null;openPanelData=null;
+    }
+    private void refreshRowsPanel(){
+        if(openPanelTool==null)return;
+        try{
+            JSONObject panel=new JSONObject(nativeMenu(openPanelTool)).getJSONObject("rows_panel");
+            String data=panel.toString();if(data.equals(openPanelData))return;
+            openPanelData=data;
+            populateRows(openPanelTool,openPanelBody,panel,()->{});
+        }catch(Exception e){closeRowsPanel();message("Unable to refresh panel");}
+    }
     private void showRowsPanel(String id,JSONObject panel)throws JSONException{
         drawing.cancelGesture();
-        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(8),dp(4),dp(8),dp(4));
-        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(panel.getString("title")).setView(scroll).setPositiveButton("Done",null).create();
-        Runnable refresh=()->{
-            try{populateRows(id,body,new JSONObject(nativeMenu(id)).getJSONObject("rows_panel"),()->{changed();});}
-            catch(Exception e){message("Unable to refresh actions");}
-        };
-        populateRows(id,body,panel,refresh);
-        dialog.show();
-        if(dialog.getWindow()!=null)dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(24),dp(560)),-2);
+        if(id.equals(openPanelTool)){closeRowsPanel();return;}
+        closeRowsPanel();openPanelTool=id;
+        LinearLayout shell=popoverBody();
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setColor(Color.WHITE);bg.setCornerRadius(dp(10));bg.setStroke(dp(1),0xffdddddd);shell.setBackground(bg);shell.setElevation(dp(5));
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        android.widget.TextView title=new android.widget.TextView(this);title.setText(panel.getString("title"));title.setTextColor(0xff30353d);title.setTextSize(16);
+        header.addView(title,new LinearLayout.LayoutParams(0,dp(40),1));
+        Button close=new Button(this);close.setText("×");close.setContentDescription("Close panel");close.setOnClickListener(v->closeRowsPanel());header.addView(close,new LinearLayout.LayoutParams(dp(44),dp(44)));shell.addView(header);
+        openPanelBody=new LinearLayout(this);openPanelBody.setOrientation(LinearLayout.VERTICAL);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(openPanelBody);
+        shell.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(260),Math.max(dp(96),root.getHeight()/3))));
+        openPanel=new FrameLayout(this);openPanel.addView(shell,new FrameLayout.LayoutParams(-1,-2));openPanel.setClickable(true);
+        FrameLayout.LayoutParams pos=new FrameLayout.LayoutParams(Math.min(root.getWidth()-dp(16),dp(400)),-2,Gravity.TOP|Gravity.RIGHT);pos.setMargins(dp(8),dp(8),dp(8),0);
+        root.addView(openPanel,pos);openPanel.bringToFront();refreshRowsPanel();
     }
     private void populateRows(String id,LinearLayout body,JSONObject panel,Runnable refresh)throws JSONException{
         body.removeAllViews();
-        Runnable next=()->{changed();try{populateRows(id,body,new JSONObject(nativeMenu(id)).getJSONObject("rows_panel"),refresh);}catch(Exception e){message("Unable to refresh actions");}};
+        Runnable next=()->{changed();refreshRowsPanel();};
         JSONArray actions=panel.getJSONArray("actions");
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.END);body.addView(header);
         for(int i=0;i<actions.length();i++)rowAction(header,id,actions.getJSONObject(i),next);
@@ -1262,8 +1350,17 @@ public final class MainActivity extends Activity {
         if(id==null)return;
         pendingImport=null;getPreferences(MODE_PRIVATE).edit().remove("pendingImport").apply();
         drawing.cancelGesture();
+        final String notebook=currentNotebook();
+        LinearLayout wait=popoverBody();
+        android.widget.ProgressBar progress=new android.widget.ProgressBar(this);wait.addView(progress,new LinearLayout.LayoutParams(dp(44),dp(44)));
+        popLabel(wait,"Preparing media and page previews…");
+        AlertDialog busy=new AlertDialog.Builder(this).setTitle("Import media").setView(wait).setCancelable(false).create();busy.show();
+        new Thread(()->prepareMedia(uri,id,notebook,busy),"canvas-media-prepare").start();
+    }
+    private void prepareMedia(Uri uri,String id,String notebook,AlertDialog busy){
         File source=new File(getCacheDir(),"media-"+java.util.UUID.randomUUID());
         ArrayList<File> temporary=new ArrayList<>();temporary.add(source);
+        boolean posted=false;
         try {
             try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(source)){
                 if(in==null)throw new IOException("No input");copy(in,out);
@@ -1302,10 +1399,18 @@ public final class MainActivity extends Activity {
             }else throw new IOException("Unsupported type");
             JSONObject request=new JSONObject().put("source",source.getAbsolutePath()).put("mime",mime).put("previews",pages)
                 .put("origin",new JSONObject().put("x",24).put("y",24));
-            if(!nativeAction(id,request.toString()))throw new IOException("Media insertion failed");
-            changed();message("Media embedded");
-        }catch(Exception e){message("Import failed: "+e.getMessage());}
-        finally{for(File file:temporary)file.delete();}
+            runOnUiThread(()->{
+                try{
+                    if(isDestroyed()||isFinishing()||!notebook.equals(currentNotebook()))return;
+                    if(!nativeAction(id,request.toString()))throw new IOException("Media insertion failed");
+                    changed();message("Media embedded");
+                }catch(Exception e){message("Import failed: "+e.getMessage());}
+                finally{if(!isDestroyed())busy.dismiss();for(File file:temporary)file.delete();}
+            });
+            posted=true;
+        }catch(Exception|OutOfMemoryError e){
+            runOnUiThread(()->{if(!isDestroyed()&&!isFinishing()){busy.dismiss();message("Import failed: "+e.getMessage());}});
+        }finally{if(!posted)for(File file:temporary)file.delete();}
     }
     private JSONObject writePreview(Bitmap b,float w,float h,Integer page,ArrayList<File> temporary)throws IOException,JSONException{
         File path=new File(getCacheDir(),"preview-"+java.util.UUID.randomUUID()+".png");temporary.add(path);
@@ -1314,6 +1419,7 @@ public final class MainActivity extends Activity {
     }
     private void changed() {
         drawing.reload();
+        refreshRowsPanel();
         scheduleSave();
     }
     private static final class DrawPath {
@@ -1376,7 +1482,9 @@ public final class MainActivity extends Activity {
         private List<Long> paintOrder=new ArrayList<>();
         private List<DrawPath> overlay=new ArrayList<>();
         private boolean needsFullScene=true;
-        void resetScene(){retained.clear();paintOrder.clear();committed.clear();overlay.clear();dropRaster();needsFullScene=true;}
+        void resetScene(){retained.clear();groupBounds.clear();paintOrder.clear();committed.clear();overlay.clear();dropRaster();needsFullScene=true;}
+        private final java.util.Map<Long,RectF> groupBounds=new java.util.HashMap<>();
+        private final Paint bitmapFilter=new Paint(Paint.FILTER_BITMAP_FLAG);
         private Bitmap retainedBitmap,editedBitmap;
         private final Set<Long> rasterHidden=new HashSet<>();
         private void dropEdited(){editedBitmap=null;rasterHidden.clear();}
@@ -1400,7 +1508,7 @@ public final class MainActivity extends Activity {
                 if(!first&&dirty.intersect(0,0,w,h)){
                     Canvas c=new Canvas(editedBitmap);c.save();c.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
                     c.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);c.scale(density,density);c.concat(view);
-                    for(Long id:paintOrder){if(hiddenObjects.contains(id))continue;List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(c,paths,false);}
+                    drawGroups(c,0,true);
                     c.restore();
                 }
                 rasterHidden.clear();rasterHidden.addAll(hiddenObjects);
@@ -1436,13 +1544,37 @@ public final class MainActivity extends Activity {
             if(append)for(Long id:changed.keySet())if(retained.containsKey(id)){append=false;break;}
             Matrix nextView=decodeView(text);
             if(!append||!view.equals(nextView))invalidateRaster();
-            retained.keySet().retainAll(new HashSet<>(nextOrder));
+            Set<Long> live=new HashSet<>(nextOrder);retained.keySet().retainAll(live);groupBounds.keySet().retainAll(live);
             retained.putAll(changed);
+            for(java.util.Map.Entry<Long,List<DrawPath>> entry:changed.entrySet()){
+                RectF bounds=new RectF();boolean first=true;
+                for(DrawPath d:entry.getValue()){if(d.bounds==null)continue;RectF b=new RectF(d.bounds);d.transform.mapRect(b);if(first){bounds.set(b);first=false;}else bounds.union(b);}
+                if(first)groupBounds.remove(entry.getKey());else groupBounds.put(entry.getKey(),bounds);
+            }
             paintOrder=nextOrder;overlay=nextOverlay;view=nextView;
             // Flatten only references. Paths and Paints are retained unchanged.
             committed=new ArrayList<>();
             for(Long id:paintOrder){List<DrawPath> group=retained.get(id);if(group!=null)committed.addAll(group);}
             committed.addAll(overlay);
+        }
+        private void drawGroups(Canvas canvas,int start,boolean omitHidden){
+            for(int i=start;i<paintOrder.size();i++){
+                Long id=paintOrder.get(i);if(omitHidden&&hiddenObjects.contains(id))continue;
+                RectF b=groupBounds.get(id);if(b!=null&&canvas.quickReject(b,Canvas.EdgeType.AA))continue;
+                List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(canvas,paths,false);
+            }
+        }
+        private boolean drawNavigationPreview(Canvas canvas){
+            if(!navigating||previewView==null||retainedBitmap==null||rasterView==null||!rasterView.equals(view)||rasterCount!=paintOrder.size())return false;
+            Matrix inverse=new Matrix();if(!view.invert(inverse))return false;
+            Matrix ratio=new Matrix();ratio.setConcat(previewView,inverse);
+            float[] v=new float[9];ratio.getValues(v);v[2]*=density;v[5]*=density;ratio.setValues(v);
+            RectF covered=new RectF(0,0,retainedBitmap.getWidth(),retainedBitmap.getHeight());ratio.mapRect(covered);
+            canvas.drawBitmap(retainedBitmap,ratio,bitmapFilter);
+            // Render newly exposed canvas, retaining the old viewport for
+            // the overlapping area. Full-resolution vector redraw on release.
+            canvas.save();canvas.clipOutRect(covered);canvas.scale(density,density);canvas.concat(previewView);
+            drawGroups(canvas,0,false);canvas.restore();return true;
         }
         private boolean drawRetained(Canvas screen){
             int w=getWidth(),h=getHeight();
@@ -1457,10 +1589,7 @@ public final class MainActivity extends Activity {
             }
             if(rasterCount<paintOrder.size()){
                 Canvas cache=new Canvas(retainedBitmap);cache.scale(density,density);cache.concat(view);
-                for(int i=rasterCount;i<paintOrder.size();i++){
-                    List<DrawPath> paths=retained.get(paintOrder.get(i));
-                    if(paths!=null)drawPaths(cache,paths,false);
-                }
+                drawGroups(cache,rasterCount,false);
                 rasterCount=paintOrder.size();
             }
             screen.drawBitmap(retainedBitmap,0f,0f,null);
@@ -1597,7 +1726,7 @@ public final class MainActivity extends Activity {
                                 }
                             }
                         }
-                        if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,new Paint(Paint.FILTER_BITMAP_FLAG));
+                        if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,bitmapFilter);
                     }
                 }else if(d.points!=null&&d.stroke!=null){canvas.drawPoints(d.points,d.stroke);}
                 else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
@@ -1610,6 +1739,7 @@ public final class MainActivity extends Activity {
             // live ink stroke only draws the cached background and its preview.
             boolean stable=hiddenObjects.isEmpty()&&objectTransforms.isEmpty()&&(previewView==null||previewView.equals(view));
             boolean cached=stable?drawRetained(canvas):(!hiddenObjects.isEmpty()&&drawHiddenPreview(canvas));
+            if(!cached&&hiddenObjects.isEmpty()&&objectTransforms.isEmpty())cached=drawNavigationPreview(canvas);
             if(stable&&editedBitmap!=null)dropEdited();
             canvas.save();canvas.scale(density,density);canvas.concat(previewView==null?view:previewView);
             if(cached){if(!replaceOverlay)drawPaths(canvas,overlay);}

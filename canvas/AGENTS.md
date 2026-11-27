@@ -36,3 +36,5 @@
 - Global context providers compose into routed sections, with local active-tool menus taking precedence. Preserve provider identity for every action; platform code only renders the returned sections. See docs/interactions.md for the shared plugin interaction contract.
 
 - Preserve resource identity independent of placements. Stateful views are future ordinary plugin objects with separate persisted instance state and disposable runtime state. Do not implement speculative widget APIs; see docs/architecture.md for the required extension seams. Keep derived geometry caches bounded and avoid unrelated layout reconciliation.
+
+- Notebook titles are local presentation metadata, separate from stable file identities; media preparation runs off the UI thread. Row action panels remain nonmodal and refresh from plugin descriptors. Navigation previews reuse the retained raster and redraw exposed areas, followed by an exact vector redraw at release.
