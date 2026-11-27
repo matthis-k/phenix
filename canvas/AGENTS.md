@@ -34,3 +34,5 @@
 - Tool discovery is independent of shortcut configuration: all registered tools are searchable, and defaults are ordinary pins. Optional context providers can contribute globally routed actions on deliberate holds; pen drawing does not invoke global menus. Region hit testing, selection roots and bounds are shared core mechanisms, with rectangle/lasso selection behavior in plugins.
 
 - Global context providers compose into routed sections, with local active-tool menus taking precedence. Preserve provider identity for every action; platform code only renders the returned sections. See docs/interactions.md for the shared plugin interaction contract.
+
+- Preserve resource identity independent of placements. Stateful views are future ordinary plugin objects with separate persisted instance state and disposable runtime state. Do not implement speculative widget APIs; see docs/architecture.md for the required extension seams. Keep derived geometry caches bounded and avoid unrelated layout reconciliation.

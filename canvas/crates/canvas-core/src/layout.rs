@@ -101,7 +101,23 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
         }
     }
     let parent_ids:BTreeSet<_>=next.objects().iter().filter_map(|o|o.attachment.as_ref().map(|a|a.parent)).collect();
-    for id in parent_ids{
+    if parent_ids.is_empty(){return Ok(());}
+    let before:BTreeMap<_,_>=old.objects().iter().map(|o|(o.id,o)).collect();
+    let after:BTreeMap<_,_>=next.objects().iter().map(|o|(o.id,o)).collect();
+    let mut dirty=BTreeSet::new();
+    for o in next.objects(){
+        if before.get(&o.id).is_none_or(|p|*p!=o){
+            if parent_ids.contains(&o.id){dirty.insert(o.id);}
+            if let Some(a)=&o.attachment{dirty.insert(a.parent);}
+            if let Some(a)=before.get(&o.id).and_then(|p|p.attachment.as_ref()){dirty.insert(a.parent);}
+        }
+    }
+    for o in old.objects(){
+        if !after.contains_key(&o.id){if let Some(a)=&o.attachment{dirty.insert(a.parent);}}
+    }
+    // Do not decode slots or calculate bounds for unrelated tables when
+    // drawing elsewhere. Only affected parents enter layout reconciliation.
+    for id in parent_ids.into_iter().filter(|id|dirty.contains(id)){
         let parent=next.objects().iter().find(|o|o.id==id).ok_or("missing parent")?.clone();
         if !c.objects.contains_key(&parent.type_id){continue;}
         let current_slots=slots(c,&parent)?;

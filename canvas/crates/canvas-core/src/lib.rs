@@ -49,6 +49,11 @@ impl Document {
     pub fn objects(&self) -> &[Object] { &self.objects }
     pub fn layers(&self) -> &[Layer] { &self.layers }
     pub fn asset(&self,id:u64)->Option<&Asset> { self.assets.get(&id) }
+    /// Document resources are independent of any one placement. Enumerating
+    /// them does not decode or copy the bytes.
+    pub fn assets(&self)->impl Iterator<Item=(u64,&Asset)>{
+        self.assets.iter().map(|(id,asset)|(*id,asset))
+    }
     pub fn add_asset(&mut self,mime:&str,bytes:Vec<u8>)->Result<u64> {
         if bytes.is_empty() || bytes.len()>128*1024*1024 || mime.is_empty() { return Err("invalid asset".into()); }
         if let Some((id,_))=self.assets.iter().find(|(_,a)|a.mime==mime && a.bytes.as_ref()==bytes.as_slice()) {return Ok(*id);}
@@ -263,6 +268,35 @@ pub struct Contributions {
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
     hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
+    geometry_cache:std::sync::Mutex<GeometryCache>,
+}
+// Derived local render geometry is disposable. The object payload remains
+// authoritative, and transformed placements can share the same local paths.
+const GEOMETRY_CACHE_BUDGET:usize=32*1024*1024;
+const GEOMETRY_CACHE_ENTRIES:usize=1024;
+struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>,bytes:usize,used:u64}
+#[derive(Default)]
+struct GeometryCache{entries:BTreeMap<u64,CachedGeometry>,bytes:usize,clock:u64}
+impl GeometryCache{
+    fn get(&mut self,o:&Object)->Option<std::sync::Arc<Vec<Primitive>>>{
+        let entry=self.entries.get_mut(&o.id)?;
+        if !entry.object.same_geometry(o){return None;}
+        self.clock=self.clock.saturating_add(1);entry.used=self.clock;
+        Some(entry.paths.clone())
+    }
+    fn remove(&mut self,id:u64){if let Some(e)=self.entries.remove(&id){self.bytes-=e.bytes;}}
+    fn insert(&mut self,o:&Object,paths:std::sync::Arc<Vec<Primitive>>){
+        self.remove(o.id);
+        let bytes=paths.capacity().saturating_mul(std::mem::size_of::<Primitive>()).saturating_add(
+            paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),_=>0}).fold(0usize,usize::saturating_add));
+        if bytes>GEOMETRY_CACHE_BUDGET{return;}
+        while self.bytes.saturating_add(bytes)>GEOMETRY_CACHE_BUDGET||self.entries.len()>=GEOMETRY_CACHE_ENTRIES{
+            let Some(id)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(id,_)|*id)else{break;};
+            self.remove(id);
+        }
+        self.clock=self.clock.saturating_add(1);self.bytes+=bytes;
+        self.entries.insert(o.id,CachedGeometry{object:o.clone(),paths,bytes,used:self.clock});
+    }
 }
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
@@ -296,6 +330,14 @@ impl Contributions {
     }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
+    fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
+        if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
+        let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
+        let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
+        let paths=std::sync::Arc::new(paths);
+        self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.insert(o,paths.clone());
+        Ok(Some(paths))
+    }
     fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
         let bounds=interaction::conservative_bounds(paths,o.transform);
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
@@ -305,8 +347,7 @@ impl Contributions {
         if let Some((_,bounds))=self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).filter(|(p,_)|p.same_render(o)){
             return Ok(*bounds);
         }
-        let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
-        let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
+        let Some(paths)=self.object_paths(o)?else{return Ok(None);};
         let bounds=interaction::conservative_bounds(&paths,o.transform);
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(bounds)
@@ -314,6 +355,10 @@ impl Contributions {
     fn prune_hit_bounds(&self,doc:&Document){
         let ids:BTreeSet<_>=doc.objects().iter().map(|o|o.id).collect();
         if let Ok(mut cache)=self.hit_bounds.lock(){cache.retain(|id,_|ids.contains(id));}
+        if let Ok(mut cache)=self.geometry_cache.lock(){
+            let removed:Vec<_>=cache.entries.keys().filter(|id|!ids.contains(id)).copied().collect();
+            for id in removed{cache.remove(id);}
+        }
     }
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
@@ -558,7 +603,10 @@ impl Object{
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.
     pub fn same_render(&self,other:&Self)->bool{
-        self.id==other.id&&self.type_id==other.type_id&&self.schema==other.schema&&self.transform==other.transform&&self.outline==other.outline&&self.resources==other.resources&&std::sync::Arc::ptr_eq(&self.payload,&other.payload)
+        self.transform==other.transform&&self.same_geometry(other)
+    }
+    fn same_geometry(&self,other:&Self)->bool{
+        self.id==other.id&&self.type_id==other.type_id&&self.schema==other.schema&&self.outline==other.outline&&self.resources==other.resources&&std::sync::Arc::ptr_eq(&self.payload,&other.payload)
     }
 }
 fn render_document(document:&Document,contributions:&Contributions)->Result<Scene>{render_filtered(document,contributions,None)}
@@ -567,16 +615,14 @@ fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&B
         for layer in document.layers().iter().filter(|l| l.visible) {
             for o in document.objects().iter().filter(|o| o.layer == layer.id) {
                 if ids.is_some_and(|ids|!ids.contains(&o.id)){continue;}
-                if let Some(provider) = contributions.objects.get(o.type_id.as_str()) {
-                    let mut primitives = vec![];
-                    render_object(provider.0.as_ref(),o,&mut primitives)?;
-                    for p in &primitives {
+                if let Some(primitives)=contributions.object_paths(o)? {
+                    for p in primitives.iter() {
                         if let Primitive::Image{asset,rect}=p {
                             if !o.resources.contains(asset) || !rect.iter().all(|v|v.is_finite()) || rect[2]<=0. || rect[3]<=0. {return Err("invalid image primitive".into());}
                         }
                     }
                     contributions.remember_hit_bounds(o,&primitives)?;
-                    scene.groups.push((o.transform, primitives,Some(o.id)));
+                    scene.groups.push((o.transform, primitives.as_ref().clone(),Some(o.id)));
                 } else { scene.unavailable.push(o.id); }
             }
         }

@@ -256,12 +256,13 @@ impl ToolRead<'_> {
         let transform=object.transform;
         let Some(paths) = self.paths(object)? else { return Ok(None); };
         let mut bounds: Option<[f64;4]> = None;
-        for primitive in paths {
+        for primitive in paths.iter() {
+            let image_path;
             let (commands,pad)=match primitive {
                 Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(transform)/2.)),
-                Primitive::Image{rect,..}=>(rect_path(rect),0.),
+                Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,0.)},
             };
-            for path in flatten(&commands, transform) {
+            for path in flatten(commands, transform) {
                 for p in path {
                     bounds = Some(match bounds {
                         None => [p.x-pad,p.y-pad,p.x+pad,p.y+pad],
@@ -272,11 +273,8 @@ impl ToolRead<'_> {
         }
         Ok(bounds)
     }
-    fn paths(&self, object: &Object) -> Result<Option<Vec<Primitive>>> {
-        let Some(provider) = self.contributions.objects.get(object.type_id.as_str()) else { return Ok(None); };
-        let mut out = vec![];
-        render_object(provider.0.as_ref(),object,&mut out)?;
-        Ok(Some(out))
+    fn paths(&self,object:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
+        self.contributions.object_paths(object)
     }
 }
 fn transform(t: Transform, p: Point) -> Point {

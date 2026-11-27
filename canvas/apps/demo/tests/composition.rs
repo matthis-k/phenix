@@ -906,3 +906,66 @@ impl phenix_plugin::PluginInstance for ContextPlugin{
     let menu=e.routed_context_menu("external.context.a",at,true).unwrap().unwrap();
     assert_eq!(menu.sections.len(),1);assert_eq!(menu.sections[0].tool,"external.context.a");
 }
+
+static CACHE_RENDER_COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
+struct CachedTestObject;
+impl ObjectType for CachedTestObject{
+    fn id(&self)->&'static str{"external.cache.object"}
+    fn validate(&self,_:u32,_:&Value)->Result<()>{Ok(())}
+    fn render(&self,_:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
+        CACHE_RENDER_COUNT.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let x=p.as_f64().unwrap_or(20.);
+        out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(x,0.)),PathCommand::Line(Point::new(x,100.))],fill:None,stroke:Some(canvas_core::Stroke{color:Color(0,0,0),width:2.,opacity:1.})});Ok(())
+    }
+}
+struct CachedTestTool;
+impl Tool for CachedTestTool{
+    fn id(&self)->&'static str{"external.cache.tool"}
+    fn label(&self)->&'static str{"Cache test"}
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(id)=input["id"].as_u64(){
+            if let Some(x)=input["x"].as_f64(){ctx.document.set_payload(id,json!(x))?;}
+            else{ctx.document.translate(id,Point::new(10.,0.))?;}
+        }else{ctx.document.insert(ctx.layer,"external.cache.object",1,json!(20.))?;}
+        Ok(())
+    }
+}
+struct CachedTestPlugin;
+impl phenix_plugin::PluginInstance for CachedTestPlugin{
+    fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+        r.add(canvas_core::ObjectContribution(Box::new(CachedTestObject)))?;
+        r.add(canvas_core::ToolContribution(Box::new(CachedTestTool)))
+    }
+}
+#[test] fn geometry_is_reused_and_invalidates_on_payload_change(){
+    use std::sync::atomic::Ordering::Relaxed;
+    CACHE_RENDER_COUNT.store(0,Relaxed);
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let plugin=catalog.register("external.cache",|()|Ok(CachedTestPlugin)).unwrap();
+    let mut set=catalog.instance();set.load(&plugin,()).unwrap();
+    let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
+    let tool="external.cache.tool";
+    e.apply(tool,0,Value::Null).unwrap();
+    e.render().unwrap();e.render().unwrap();
+    assert_eq!(CACHE_RENDER_COUNT.load(Relaxed),1);
+    let id=e.document().objects()[0].id;
+    e.apply(tool,0,json!({"id":id})).unwrap();e.render().unwrap();
+    assert_eq!(CACHE_RENDER_COUNT.load(Relaxed),1);
+    e.apply(tool,0,json!({"id":id,"x":50.})).unwrap();e.render().unwrap();
+    assert_eq!(CACHE_RENDER_COUNT.load(Relaxed),2);
+    assert!(e.undo());e.render().unwrap();assert_eq!(CACHE_RENDER_COUNT.load(Relaxed),3);
+}
+#[test] fn document_resources_can_have_multiple_independent_placements(){
+    let mut d=Document::default();
+    let asset=d.add_asset("application/pdf",vec![1,2,3]).unwrap();
+    assert_eq!(d.add_asset("application/pdf",vec![1,2,3]).unwrap(),asset);
+    let a=d.insert_with_resources(0,"external.reader",1,json!({"page":3}),vec![asset]).unwrap();
+    let b=d.insert_with_resources(0,"external.reader",1,json!({"page":8}),vec![asset]).unwrap();
+    d.set_payload(a,json!({"page":4})).unwrap();
+    assert_eq!(d.objects()[1].id,b);assert_eq!(d.objects()[1].payload["page"],8);
+    assert_eq!(d.assets().count(),1);
+    d.remove(a).unwrap();d.remove(b).unwrap();assert_eq!(d.assets().count(),1);
+    let path=std::env::temp_dir().join(format!("canvas-resource-{}.canvas",std::process::id()));
+    canvas_core::save(&path,&d).unwrap();let loaded=canvas_core::load(&path).unwrap();
+    assert_eq!(loaded.asset(asset).unwrap().bytes.as_ref(),&[1,2,3]);std::fs::remove_file(path).unwrap();
+}
