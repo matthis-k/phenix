@@ -28,3 +28,10 @@ pub fn contributions() -> Result<Contributions> {
 
 /// Initial workspace preference, ordinary configuration rather than special registration.
 pub const DEFAULT_WORKSPACES: &[&str] = &["phenix.ink.notes", "phenix.navigation.workspace", "phenix.selection.workspace", "phenix.media.workspace", "phenix.layers.workspace"];
+
+/// Input profile values are ordinary configuration. The platform resolves
+/// them against contributed tools using the same routing as user bindings.
+pub const DEFAULT_INPUT_BINDINGS:&[(&str,&str,&str)]=&[
+    ("stylus.primary","hold",canvas_ink::ERASE),
+    ("stylus.inverted","hold",canvas_ink::ERASE),
+];

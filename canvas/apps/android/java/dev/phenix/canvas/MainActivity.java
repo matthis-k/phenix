@@ -76,6 +76,10 @@ public final class MainActivity extends Activity {
     private LinearLayout guidance;
     private JSONObject interactionStatus;
     private String activeTool;
+    private final InputBindings inputBindings=new InputBindings();
+    // Stable physical input names, independent of configured tools.
+    private static final String[] INPUT_SOURCES={"stylus.primary","stylus.secondary","stylus.inverted"};
+    private static final String[] INPUT_LABELS={"Primary pen button","Secondary pen button","Inverted pen tip"};
     private boolean open;
     private boolean ready;
     private JSONArray tools, workspaces;
@@ -110,6 +114,7 @@ public final class MainActivity extends Activity {
             JSONObject config = new JSONObject(nativeTools());
             tools = config.getJSONArray("tools");
             workspaces = config.getJSONArray("workspaces");
+            loadInputBindings(config.optJSONArray("default_input_bindings"));
             SharedPreferences prefs = getPreferences(MODE_PRIVATE);
             Set<String> stored = prefs.getStringSet("workspaces", null);
             if (stored != null) enabled.addAll(stored);
@@ -172,7 +177,7 @@ public final class MainActivity extends Activity {
         rebuildDock();
         drawing.reload();
     }
-    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) immersive(); }
+    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if (focused) immersive(); else inputBindings.resetSignals(); }
     @Override protected void onPause() { if (ready && !nativeSave()) message("Notebook save failed"); super.onPause(); }
     /** Only this closed vector drawing vocabulary is understood by the host.
      * The icon's meaning and artwork belong to the contribution. */
@@ -316,6 +321,124 @@ public final class MainActivity extends Activity {
         }
         return result;
     }
+    private JSONObject registeredTool(String id){
+        if(id==null||tools==null)return null;
+        for(int i=0;i<tools.length();i++){
+            JSONObject t=tools.optJSONObject(i);
+            if(t!=null&&id.equals(t.optString("id")))return t;
+        }
+        return null;
+    }
+    private boolean gestureTarget(String id){JSONObject t=registeredTool(id);return t!=null&&t.optBoolean("gesture");}
+    private boolean actionTarget(String id){JSONObject t=registeredTool(id);return t!=null&&t.optJSONArray("file_input")==null;}
+    private final InputBindings.Sink bindingSink=new InputBindings.Sink(){
+        public String activeTool(){return MainActivity.this.activeTool;}
+        public void select(String id){
+            if(!gestureTarget(id))return;
+            MainActivity.this.activeTool=id;
+            JSONObject t=registeredTool(id),group=t.optJSONObject("group");
+            if(group!=null)lastVariant.put("group:"+group.optString("id"),id);
+            savePreferences();rebuildDock();drawing.reload();
+        }
+        public void action(String id,String input){
+            if(nativeAction(id,input))changed();else message("Bound action unavailable");
+        }
+    };
+    private void loadInputBindings(JSONArray defaults){
+        java.util.Map<String,JSONObject> bySource=new java.util.HashMap<>();
+        if(defaults!=null)for(int i=0;i<defaults.length();i++){
+            JSONObject b=defaults.optJSONObject(i);if(b!=null)bySource.put(b.optString("source"),b);
+        }
+        try{
+            JSONArray saved=new JSONArray(getPreferences(MODE_PRIVATE).getString("inputBindings","[]"));
+            for(int i=0;i<saved.length();i++){
+                JSONObject b=saved.optJSONObject(i);if(b!=null)bySource.put(b.optString("source"),b);
+            }
+        }catch(JSONException e){android.util.Log.w("PhenixCanvas","Invalid input bindings",e);}
+        for(String source:INPUT_SOURCES){
+            JSONObject b=bySource.get(source);if(b==null)continue;
+            try{
+                InputBindings.Mode mode=InputBindings.Mode.valueOf(b.getString("mode").toUpperCase(java.util.Locale.ROOT));
+                inputBindings.set(source,new InputBindings.Binding(mode,b.optString("target",null),b.optString("input",null)));
+            }catch(Exception e){android.util.Log.w("PhenixCanvas","Invalid binding "+source,e);}
+        }
+    }
+    private void saveInputBinding(String source,InputBindings.Binding binding){
+        inputBindings.set(source,binding);
+        try{
+            JSONArray saved=new JSONArray();
+            for(String key:INPUT_SOURCES){
+                InputBindings.Binding b=inputBindings.get(key);
+                saved.put(new JSONObject().put("source",key).put("mode",b.mode.name().toLowerCase(java.util.Locale.ROOT)).put("target",b.target).put("input",b.input));
+            }
+            getPreferences(MODE_PRIVATE).edit().putString("inputBindings",saved.toString()).apply();
+        }catch(JSONException e){message("Unable to save input binding");}
+    }
+    private String describeBinding(InputBindings.Binding binding){
+        if(binding.mode==InputBindings.Mode.DISABLED)return "Unassigned";
+        JSONObject t=registeredTool(binding.target);
+        return (binding.mode==InputBindings.Mode.HOLD?"Hold":binding.mode==InputBindings.Mode.TOGGLE?"Toggle":"Action")+" · "+(t==null?"Unavailable tool":t.optString("label"));
+    }
+    private void inputSettings(){
+        drawing.cancelGesture();inputBindings.resetSignals();
+        String[] labels=new String[INPUT_SOURCES.length];
+        for(int i=0;i<labels.length;i++)labels[i]=INPUT_LABELS[i]+" — "+describeBinding(inputBindings.get(INPUT_SOURCES[i]));
+        new AlertDialog.Builder(this).setTitle("Pen input bindings").setItems(labels,(d,i)->configureBinding(INPUT_SOURCES[i],INPUT_LABELS[i])).setNegativeButton("Close",null).show();
+    }
+    private void configureBinding(String source,String label){
+        String[] labels={"Unassigned","Temporary tool (hold)","Toggle tool","Run plugin action"};
+        InputBindings.Mode[] modes=InputBindings.Mode.values();
+        new AlertDialog.Builder(this).setTitle(label).setItems(labels,(d,i)->{
+            InputBindings.Mode mode=modes[i];
+            if(mode==InputBindings.Mode.DISABLED){saveInputBinding(source,new InputBindings.Binding(mode,null,null));inputSettings();}
+            else chooseBindingTarget(source,mode);
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseBindingTarget(String source,InputBindings.Mode mode){
+        List<JSONObject> candidates=new ArrayList<>();
+        List<String> labels=new ArrayList<>();
+        for(int i=0;i<tools.length();i++){
+            JSONObject t=tools.optJSONObject(i);if(t==null)continue;
+            String id=t.optString("id");
+            if(mode==InputBindings.Mode.ACTION?!actionTarget(id):!gestureTarget(id))continue;
+            candidates.add(t);labels.add(t.optString("label"));
+        }
+        new AlertDialog.Builder(this).setTitle("Choose contributed tool").setItems(labels.toArray(new String[0]),(d,i)->{
+            String id=candidates.get(i).optString("id");
+            if(mode==InputBindings.Mode.ACTION)chooseBindingAction(source,id);
+            else{saveInputBinding(source,new InputBindings.Binding(mode,id,null));inputSettings();}
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseBindingAction(String source,String id){
+        List<String> labels=new ArrayList<>(),inputs=new ArrayList<>();
+        JSONObject tool=registeredTool(id);
+        if(tool!=null&&!tool.optBoolean("gesture")&&!tool.optBoolean("menu")){labels.add("Run tool");inputs.add("null");}
+        try{
+            JSONObject menu=new JSONObject(nativeMenu(id));
+            JSONArray choices=menu.optJSONArray("choices");
+            if(choices!=null)for(int i=0;i<choices.length();i++){
+                JSONObject choice=choices.getJSONObject(i);Object input=choice.get("input");
+                // Settings are ordinary actions too; payload is retained unchanged.
+                labels.add(choice.getString("label"));inputs.add(input.toString());
+            }
+        }catch(Exception ignored){}
+        labels.add("Custom JSON command");
+        new AlertDialog.Builder(this).setTitle("Choose plugin action").setItems(labels.toArray(new String[0]),(d,i)->{
+            if(i<inputs.size()){
+                saveInputBinding(source,new InputBindings.Binding(InputBindings.Mode.ACTION,id,inputs.get(i)));inputSettings();
+            }else{
+                android.widget.EditText field=new android.widget.EditText(this);field.setText("null");
+                AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Plugin command payload").setView(field).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+                dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b->{
+                    String json=field.getText().toString().trim();
+                    try{
+                        org.json.JSONTokener parser=new org.json.JSONTokener(json);parser.nextValue();if(parser.nextClean()!=0)throw new JSONException("Trailing input");
+                        saveInputBinding(source,new InputBindings.Binding(InputBindings.Mode.ACTION,id,json));dialog.dismiss();inputSettings();
+                    }catch(JSONException e){field.setError("Enter a JSON value");}
+                }));dialog.show();
+            }
+        }).setNegativeButton("Cancel",null).show();
+    }
     private void ensureVisibleTool() {
         List<JSONObject> visible=visibleTools();
         for(JSONObject t:visible) if(t.optBoolean("gesture") && t.optString("id").equals(activeTool)) return;
@@ -374,6 +497,9 @@ public final class MainActivity extends Activity {
         addButton("M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z M 2 6 L 2 4 L 9 4 L 12 7 L 20 7 L 20 9","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
         addButton("M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         List<JSONObject> visible=visibleTools();
+        // A binding may select a registered tool outside enabled workspaces.
+        // Keep its active slot visible without changing the workspace or pins.
+        if(gestureTarget(activeTool)&&visible.stream().noneMatch(t->activeTool.equals(t.optString("id"))))visible.add(registeredTool(activeTool));
         // Pinned tools remain one-tap shortcuts, independent of workspace.
         for(String id:pinnedTools)for(JSONObject t:visible){
             if(!id.equals(t.optString("id")))continue;
@@ -784,7 +910,7 @@ public final class MainActivity extends Activity {
         restoreToolParameters();rebuildQuickbar();drawing.reload();
     }
     private void fileMenu() {
-        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Export PDF","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off")};
+        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Export PDF","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off"),"Pen input bindings"};
         new AlertDialog.Builder(this).setTitle("Notebook").setItems(actions,new DialogInterface.OnClickListener(){
             @Override public void onClick(DialogInterface dialog,int which) {
                 if(which==0) switchNotebook(new File(getFilesDir(),"note-"+java.util.UUID.randomUUID()+".canvas"));
@@ -801,6 +927,7 @@ public final class MainActivity extends Activity {
                     Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/pdf");intent.putExtra(Intent.EXTRA_TITLE,"notebook.pdf");startActivityForResult(intent,EXPORT_PDF);
                 } else if(which==5) {
                     drawing.cancelGesture(); if(nativeView("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}"))drawing.reload();
+                } else if(which==7){inputSettings();
                 } else {
                     drawing.fingerDraw=!drawing.fingerDraw;
                     getPreferences(MODE_PRIVATE).edit().putBoolean("fingerDraw",drawing.fingerDraw).apply();
@@ -1205,12 +1332,51 @@ public final class MainActivity extends Activity {
             cancelGesture();reload();
         }
         private void startDrawing(MotionEvent event,int i){
-            pointer=event.getPointerId(i);gestureTool=activeTool;samples=new JSONArray();preview.clear();
+            pointer=event.getPointerId(i);
+            gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
+            samples=new JSONArray();preview.clear();
             penSequence=stylus(event,i);
             sample(event.getX(i),event.getY(i),event.getPressure(i));schedulePreview();
         }
+        /** Translate only physical Android input into stable binding signals.
+         * The generic router owns dispatch for every source. */
+        private void updatePenSignals(MotionEvent event,boolean contact){
+            int action=event.getActionMasked(),index=event.getActionIndex();
+            boolean hasPen=false,inverted=false;
+            for(int k=0;k<event.getPointerCount();k++){
+                if(stylus(event,k)){
+                    hasPen=true;
+                    if(event.getToolType(k)==MotionEvent.TOOL_TYPE_ERASER&&contact&&
+                        !((action==MotionEvent.ACTION_POINTER_UP||action==MotionEvent.ACTION_UP)&&k==index))inverted=true;
+                }
+            }
+            if(!hasPen)return;
+            int buttons=event.getButtonState();
+            if(action==MotionEvent.ACTION_BUTTON_PRESS)buttons|=event.getActionButton();
+            if(action==MotionEvent.ACTION_BUTTON_RELEASE)buttons&=~event.getActionButton();
+            List<String> signals=new ArrayList<>();
+            if(inverted)signals.add("stylus.inverted");
+            if((buttons&MotionEvent.BUTTON_STYLUS_SECONDARY)!=0)signals.add("stylus.secondary");
+            if((buttons&MotionEvent.BUTTON_STYLUS_PRIMARY)!=0)signals.add("stylus.primary");
+            inputBindings.update(signals,pointer<0&&!navigating,MainActivity.this::gestureTarget,MainActivity.this::actionTarget,bindingSink);
+        }
+        @Override public boolean onHoverEvent(MotionEvent event){
+            if(event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT)updatePenSignals(event,false);
+            return super.onHoverEvent(event);
+        }
+        @Override public boolean onGenericMotionEvent(MotionEvent event){
+            int action=event.getActionMasked();
+            if(action==MotionEvent.ACTION_BUTTON_PRESS||action==MotionEvent.ACTION_BUTTON_RELEASE){
+                boolean hasPen=false;
+                for(int k=0;k<event.getPointerCount();k++)hasPen|=stylus(event,k);
+                if(hasPen){updatePenSignals(event,pointer>=0);return true;}
+            }
+            return super.onGenericMotionEvent(event);
+        }
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked(), i = event.getActionIndex();
+            if(action==MotionEvent.ACTION_CANCEL){inputBindings.resetSignals();}
+            else if((event.getFlags()&MotionEvent.FLAG_CANCELED)==0)updatePenSignals(event,true);
             if(action==MotionEvent.ACTION_DOWN){penSequence=false;startTouchSequence(event);}
             else trackTouches(event);
             boolean canceled=(event.getFlags()&MotionEvent.FLAG_CANCELED)!=0;

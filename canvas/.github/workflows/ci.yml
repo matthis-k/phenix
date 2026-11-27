@@ -12,6 +12,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace --locked
+      - name: Test platform-independent input bindings
+        run: |
+          mkdir -p /tmp/canvas-input-tests
+          javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
+          java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
   android:
     runs-on: ubuntu-latest
     steps:
