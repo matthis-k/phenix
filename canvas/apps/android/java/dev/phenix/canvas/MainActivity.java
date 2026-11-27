@@ -93,6 +93,7 @@ public final class MainActivity extends Activity {
         if(!notebook.matches("[a-zA-Z0-9_-]+\\.canvas")) notebook="notebook.canvas";
         ready = nativeOpen(new File(getFilesDir(), notebook).getAbsolutePath());
         if (!ready) { message("Unable to open notebook; original file retained"); finish(); return; }
+        images.evictAll();
         try {
             JSONObject config = new JSONObject(nativeTools());
             tools = config.getJSONArray("tools");
@@ -329,7 +330,8 @@ public final class MainActivity extends Activity {
     }
     private void exportPdf(Uri uri) {
         drawing.cancelGesture();
-        try(PdfDocument pdf=new PdfDocument()){
+        PdfDocument pdf=new PdfDocument();
+        try {
             String scene=nativeScene("");
             if(scene==null)throw new IOException("No scene");
             JSONObject data=new JSONObject(scene);
@@ -351,6 +353,7 @@ public final class MainActivity extends Activity {
             try(OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException("No output");pdf.writeTo(out);}
             message("PDF exported");
         }catch(Exception e){message("PDF export failed: "+e.getMessage());}
+        finally{try{pdf.close();}catch(IllegalStateException ignored){}}
     }
     private void pickMedia(String id,JSONArray types){
         pendingImport=id;
@@ -393,12 +396,13 @@ public final class MainActivity extends Activity {
                 BitmapFactory.Options options=new BitmapFactory.Options();options.inJustDecodeBounds=true;
                 BitmapFactory.decodeFile(source.getAbsolutePath(),options);
                 if(options.outWidth<1||options.outHeight<1)throw new IOException("Invalid image");
-                int sample=1;while(Math.max(options.outWidth,options.outHeight)/sample>2048)sample*=2;
-                float fit=Math.min(1f,720f/Math.max(options.outWidth,options.outHeight));
+                int width=options.outWidth,height=options.outHeight;
+                int sample=1;while(Math.max(width,height)/sample>2048)sample*=2;
+                float fit=Math.min(1f,720f/Math.max(width,height));
                 options.inJustDecodeBounds=false;options.inSampleSize=sample;
                 Bitmap bitmap=BitmapFactory.decodeFile(source.getAbsolutePath(),options);
                 if(bitmap==null)throw new IOException("Unsupported image");
-                try{pages.put(writePreview(bitmap,Math.max(1,options.outWidth*fit*sample),Math.max(1,options.outHeight*fit*sample),null,temporary));}
+                try{pages.put(writePreview(bitmap,Math.max(1,width*fit),Math.max(1,height*fit),null,temporary));}
                 finally{bitmap.recycle();}
             }else throw new IOException("Unsupported type");
             JSONObject request=new JSONObject().put("source",source.getAbsolutePath()).put("mime",mime).put("previews",pages)

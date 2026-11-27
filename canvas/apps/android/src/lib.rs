@@ -16,8 +16,8 @@ impl Session {
         let contributions = canvas_standard::contributions()?;
         Ok(Self {
             editor: Editor::new(document, contributions)?,
+            dirty: !file.exists(),
             file,
-            dirty: false,
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
@@ -69,9 +69,10 @@ fn scene_json(scene: Scene) -> Value {
 #[no_mangle]
 pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
     guard(false, || {
-        let opened = Session::open(PathBuf::from(unsafe { string(path) }?))?;
+        let path=PathBuf::from(unsafe { string(path) }?);
         let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
         if let Some(old)=session.as_mut() { old.save()?; }
+        let opened=Session::open(path)?;
         *session = Some(opened);
         Ok(true)
     })
