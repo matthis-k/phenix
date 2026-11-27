@@ -58,6 +58,7 @@ impl ObjectType for Triangle {
     }
 }
 impl canvas_core::Construction for Triangle {
+    fn object(&self)->&dyn canvas_core::ObjectType{self}
     fn tool_id(&self)->&'static str{"external.test.stamp"}
     fn label(&self)->&'static str{"Triangle"}
     fn captures(&self)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
