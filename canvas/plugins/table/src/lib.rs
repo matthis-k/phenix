@@ -71,18 +71,27 @@ impl ContainerLayout for TableType{
 fn glyph(lines:&[(f64,f64,f64,f64)])->Vec<PathCommand>{
     lines.iter().flat_map(|&(a,b,c,d)|[PathCommand::Move(Point::new(a,b)),PathCommand::Line(Point::new(c,d))]).collect()
 }
-fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),icon,gesture,selected:false}}
+fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),target:ControlTarget::Point,radius:10.,icon,gesture,selected:false}}
 fn focus(ctx:&ToolRead<'_>,o:&Object,t:&Table)->(usize,usize){
     if let Some(focus)=ctx.focus.filter(|f|f.parent==o.id){
         for (r,row) in t.rows.iter().enumerate(){for (c,col) in t.columns.iter().enumerate(){if key(row.id,col.id)==focus.slot{return(r,c);}}}
     }
     (0,0)
 }
-fn align_glyph(h:usize,v:usize)->Vec<PathCommand>{
-    let x=(h as f64-1.)*0.6;let y=(v as f64-1.)*0.6;
-    glyph(&[(-1.,-1.,1.,-1.),(1.,-1.,1.,1.),(1.,1.,-1.,1.),(-1.,1.,-1.,-1.),(x-0.28,y,x+0.28,y),(x,y-0.28,x,y+0.28)])
+fn rect_glyph(x:f64,y:f64,w:f64,h:f64)->Vec<PathCommand>{glyph(&[(x,y,x+w,y),(x+w,y,x+w,y+h),(x+w,y+h,x,y+h),(x,y+h,x,y)])}
+fn alignment_glyph(a:CellAlign)->Vec<PathCommand>{
+    let axis=|a|match a{Alignment::Start=>(-0.80,0.42),Alignment::End=>(0.38,0.42),Alignment::Stretch=>(-0.80,1.60),_=>(-0.21,0.42)};
+    let (x,w)=axis(a.horizontal);let(y,h)=axis(a.vertical);
+    let mut icon=rect_glyph(-1.,-1.,2.,2.);
+    // A visual miniature of the content's allocation, not arrows.
+    icon.extend(rect_glyph(x,y,w,h));
+    for n in 1..4{let yy=y+h*n as f64/4.;icon.extend(glyph(&[(x,yy,x+w,yy)]));}
+    icon
 }
-fn alignment(i:usize)->Result<Alignment>{match i{0=>Ok(Alignment::Start),1=>Ok(Alignment::Center),2=>Ok(Alignment::End),3=>Ok(Alignment::Stretch),4=>Ok(Alignment::Free),_=>Err("invalid alignment".into())}}
+fn mode<'a>(ctx:&'a ToolRead<'_>,o:&Object)->&'a str{
+    ctx.control_state.get(&o.id).and_then(Value::as_str).unwrap_or("normal")
+}
+fn directional(v:f64)->Alignment{if v< -0.33{Alignment::Start}else if v>0.33{Alignment::End}else{Alignment::Center}}
 fn minimum(ctx:&ToolRead<'_>,o:&Object,t:&Table,row:bool,i:usize)->Result<f64>{
     let mut min=MIN;
     let n=if row{t.columns.len()}else{t.rows.len()};
@@ -100,39 +109,69 @@ impl ObjectControls for TableType{
     fn controls(&self,ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
         let t=decode(o.schema,&o.payload)?;let (r,c)=focus(ctx,o,&t);
         let gap=25./ctx.view.scale;let w=total(&t.columns);let h=total(&t.rows);
+        let mode=mode(ctx,o);
         let plus=||glyph(&[(-0.8,0.,0.8,0.),(0.,-0.8,0.,0.8)]);
         let minus=||glyph(&[(-0.8,0.,0.8,0.)]);
         let mut out=vec![];
-        // All divider endpoints are direct drag handles. Row/column commands
-        // act on the focused track; their positions are outside content.
-        for i in 0..t.columns.len(){out.push(control(format!("width:{i}"),offset(&t.columns,i+1),-gap,ControlGesture::Drag,glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)])));}
-        for i in 0..t.rows.len(){out.push(control(format!("height:{i}"),-gap,offset(&t.rows,i+1),ControlGesture::Drag,glyph(&[(0.,-1.,0.,1.),(0.,-1.,-0.5,-0.4),(0.,-1.,0.5,-0.4),(0.,1.,-0.5,0.4),(0.,1.,0.5,0.4)])));}
-        if t.columns.len()<MAX{out.push(control(format!("add_col:{c}"),offset(&t.columns,c)+t.columns[c].size/2.,-2.*gap,ControlGesture::Tap,plus()));}
-        if t.columns.len()>1{out.push(control(format!("del_col:{c}"),offset(&t.columns,c)+t.columns[c].size/2.,-3.*gap,ControlGesture::Tap,minus()));}
-        if t.rows.len()<MAX{out.push(control(format!("add_row:{r}"),-2.*gap,offset(&t.rows,r)+t.rows[r].size/2.,ControlGesture::Tap,plus()));}
-        if t.rows.len()>1{out.push(control(format!("del_row:{r}"),-3.*gap,offset(&t.rows,r)+t.rows[r].size/2.,ControlGesture::Tap,minus()));}
-        for v in 0..3{for a in 0..3{
-            out.push(control(format!("align:{r}:{c}:{a}:{v}"),w+(a+1) as f64*gap,(v+1) as f64*gap,ControlGesture::Tap,align_glyph(a,v)));
-        }}
-        out.push(control(format!("horizontal:{r}:{c}:3"),w+gap,4.*gap,ControlGesture::Tap,glyph(&[(-1.,-0.7,-1.,0.7),(1.,-0.7,1.,0.7),(-1.,0.,1.,0.)])));
-        out.push(control(format!("vertical:{r}:{c}:3"),w+2.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-0.7,-1.,0.7,-1.),(-0.7,1.,0.7,1.),(0.,-1.,0.,1.)])));
-        out.push(control(format!("align:{r}:{c}:3:3"),w+3.*gap,4.*gap,ControlGesture::Tap,glyph(&[(-1.,0.,1.,0.),(0.,-1.,0.,1.),(-1.,-1.,1.,-1.),(1.,-1.,1.,1.),(1.,1.,-1.,1.),(-1.,1.,-1.,-1.)])));
-        out.push(control(format!("align:{r}:{c}:4:4"),w+gap,5.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)])));
-        let a=t.alignment.get(&slot(&t,r,c).key).copied().unwrap_or_default();
-        let selected=|v:Alignment|match v{Alignment::Start=>0,Alignment::Center=>1,Alignment::End=>2,Alignment::Stretch=>3,Alignment::Free=>4};
-        for control in &mut out{
-            let hs=selected(a.horizontal);let vs=selected(a.vertical);
-            control.selected=control.key==format!("align:{r}:{c}:{hs}:{vs}")
-                ||(hs==3&&control.key==format!("horizontal:{r}:{c}:3"))
-                ||(vs==3&&control.key==format!("vertical:{r}:{c}:3"));
+        // Compact mode selector below the grid; structural controls only in
+        // their explicit mode. Positions are in table-local coordinates.
+        let mode_icons=[
+            ("rows",glyph(&[(-0.9,-0.65,0.9,-0.65),(-0.9,0.,0.9,0.),(-0.9,0.65,0.9,0.65)])),
+            ("columns",glyph(&[(-0.65,-0.9,-0.65,0.9),(0.,-0.9,0.,0.9),(0.65,-0.9,0.65,0.9)])),
+            ("alignment",alignment_glyph(CellAlign{horizontal:Alignment::Center,vertical:Alignment::Center})),
+        ];
+        for (i,(name,icon)) in mode_icons.into_iter().enumerate(){
+            let mut b=control(format!("mode:{name}"),gap*(i as f64+0.5),h+gap,ControlGesture::Tap,icon);
+            b.selected=mode==name;out.push(b);
         }
-        let _=h;Ok(out)
+        if mode=="normal"{
+            for i in 0..t.columns.len(){
+                let x=offset(&t.columns,i+1);
+                let mut b=control(format!("width:{i}"),x,0.,ControlGesture::Drag,glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)]));
+                b.target=ControlTarget::Segment{end:Point::new(x,h)};out.push(b);
+            }
+            for i in 0..t.rows.len(){
+                let y=offset(&t.rows,i+1);
+                let mut b=control(format!("height:{i}"),0.,y,ControlGesture::Drag,glyph(&[(0.,-1.,0.,1.),(0.,-1.,-0.5,-0.4),(0.,-1.,0.5,-0.4),(0.,1.,-0.5,0.4),(0.,1.,0.5,0.4)]));
+                b.target=ControlTarget::Segment{end:Point::new(w,y)};out.push(b);
+            }
+        }else if mode=="columns"||mode=="rows"{
+            let rows=mode=="rows";let tracks=if rows{&t.rows}else{&t.columns};
+            let (add,del)=if rows{("add_row","del_row")}else{("add_col","del_col")};
+            let mut button=|k:String,pos:f64,icon:Vec<PathCommand>|{
+                let(x,y)=if rows{(-gap,pos)}else{(pos,-gap)};
+                out.push(control(k,x,y,ControlGesture::Tap,icon));
+            };
+            if tracks.len()<MAX{for i in 0..=tracks.len(){button(format!("{add}:{i}"),offset(tracks,i),plus());}}
+            if tracks.len()>1{for i in 0..tracks.len(){button(format!("{del}:{i}"),offset(tracks,i)+tracks[i].size/2.,minus());}}
+        }else if mode=="alignment"{
+            let a=t.alignment.get(&slot(&t,r,c).key).copied().unwrap_or_default();
+            let [_,y,_,height]=slot(&t,r,c).rect;
+            let cx=w+2.*gap;let cy=y+height/2.;
+            let mut joystick=control(format!("position:{r}:{c}"),cx,cy,ControlGesture::Position,alignment_glyph(a));
+            joystick.radius=29.;out.push(joystick);
+            let mut horizontal=control(format!("stretch_x:{r}:{c}"),cx-gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.8,-0.7,-0.8,0.7),(0.8,-0.7,0.8,0.7),(-0.8,0.,0.8,0.)]));
+            horizontal.selected=a.horizontal==Alignment::Stretch;out.push(horizontal);
+            let mut vertical=control(format!("stretch_y:{r}:{c}"),cx+gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.8,0.7,-0.8),(-0.7,0.8,0.7,0.8),(0.,-0.8,0.,0.8)]));
+            vertical.selected=a.vertical==Alignment::Stretch;out.push(vertical);
+            let mut free=control(format!("free:{r}:{c}"),cx,cy+2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)]));
+            free.selected=a.horizontal==Alignment::Free&&a.vertical==Alignment::Free;out.push(free);
+        }
+        Ok(out)
     }
     fn edit(&self,ctx:&mut ToolContext<'_>,o:&Object,k:&str,delta:Point)->Result<()>{
         let mut t=decode(o.schema,&o.payload)?;
         let parts:Vec<_>=k.split(':').collect();
         let index=|i:usize|->Result<usize>{Ok(parts.get(i).ok_or("missing control argument")?.parse()?)};
         match parts[0]{
+            "mode"=>{
+                let selected=*parts.get(1).ok_or("missing mode")?;
+                if !matches!(selected,"rows"|"columns"|"alignment"){return Err("invalid table mode".into());}
+                let read=ctx.read();let current=mode(&read,o);
+                let next=if current==selected{Value::Null}else{json!(selected)};
+                if next.is_null(){ctx.control_state.remove(&o.id);}else{ctx.control_state.insert(o.id,next);}
+                return Ok(());
+            }
             "width"|"height"=>{
                 let i=index(1)?;let row=parts[0]=="height";
                 let min=minimum(&ctx.read(),o,&t,row,i)?;
@@ -142,8 +181,9 @@ impl ObjectControls for TableType{
             "add_row"|"add_col"=>{
                 let i=index(1)?;let tracks=if parts[0]=="add_row"{&mut t.rows}else{&mut t.columns};
                 if tracks.len()>=MAX{return Err("track limit".into());}
-                let size=tracks.get(i).ok_or("unknown track")?.size;let id=t.next;t.next=t.next.checked_add(1).ok_or("track ID exhausted")?;
-                tracks.insert(i+1,Track{id,size});
+                if i>tracks.len(){return Err("invalid insertion boundary".into());}
+                let size=tracks.get(i).or_else(||tracks.last()).ok_or("unknown track")?.size;let id=t.next;t.next=t.next.checked_add(1).ok_or("track ID exhausted")?;
+                tracks.insert(i,Track{id,size});
             }
             "del_row"|"del_col"=>{
                 let i=index(1)?;let row=parts[0]=="del_row";let tracks=if row{&mut t.rows}else{&mut t.columns};
@@ -154,12 +194,19 @@ impl ObjectControls for TableType{
                 for child in children{ctx.document.remove(child)?;}
                 t.alignment.retain(|k,_|!removed(k));
             }
-            "align"|"horizontal"|"vertical"=>{
+            "position"|"stretch_x"|"stretch_y"|"free"=>{
                 let r=index(1)?;let c=index(2)?;
                 let k=slot(&t,r,c).key;
                 let a=t.alignment.entry(k).or_default();
-                match parts[0]{"align"=>{a.horizontal=alignment(index(3)?)?;a.vertical=alignment(index(4)?)?;},
-                    "horizontal"=>a.horizontal=alignment(index(3)?)?,_=>a.vertical=alignment(index(3)?)?}
+                match parts[0]{
+                    "position"=>{
+                        if a.horizontal!=Alignment::Stretch{a.horizontal=directional(delta.x);}
+                        if a.vertical!=Alignment::Stretch{a.vertical=directional(delta.y);}
+                    }
+                    "stretch_x"=>a.horizontal=if a.horizontal==Alignment::Stretch{Alignment::Center}else{Alignment::Stretch},
+                    "stretch_y"=>a.vertical=if a.vertical==Alignment::Stretch{Alignment::Center}else{Alignment::Stretch},
+                    _=>*a=CellAlign::default(),
+                }
             }
             _=>return Err("unknown control".into())
         }
@@ -194,10 +241,11 @@ impl Tool for TableTool{
     fn label(&self)->&'static str{"Table"}
     fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn object_controls(&self)->bool{true}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(params(),ctx.settings.get("params").unwrap_or(&Value::Null))}
     fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Table dimensions".into(),choices:vec![]}))}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · tap cell to focus".into(),pending:false,cancel:None,back:None}))}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · tap cell · hover divider · choose edit mode below".into(),pending:false,cancel:None,back:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
             let p=resolve_parameters(&params(),p)?;

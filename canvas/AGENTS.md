@@ -19,3 +19,4 @@
 - Verify interaction paths on real input when possible; distinguish automated tests from tablet usability validation.
 - Input bindings are data mapping normalized physical signals to ordinary registered tool IDs and command payloads. Defaults, custom bindings, hold, toggle and action use one resolver; no tool-specific event branches. Latch a gesture's tool until lift/cancel to preserve preview and commit symmetry.
 - Structured objects contribute generic canvas controls and stable layout slots. Keep cell/track commands in their plugin; core owns attachment, transforms, hit routing and transactional previews. Resizing must preserve content size unless stretch was explicitly selected.
+- Object editing controls use shared hoverable segment targets, point targets, and normalized directional gestures. Only editing tools opt into object controls. Keep transient control mode state out of document history; reveal destructive track actions only in explicit structural mode.

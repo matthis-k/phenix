@@ -286,12 +286,12 @@ impl Contributions {
 /// Snapshot transactions are intentionally a small experimental implementation.
 /// Bound retained history until incremental document changes replace snapshots.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment> }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None })
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new() })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -299,7 +299,7 @@ impl Editor {
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
-    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref() } }
+    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state } }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
@@ -341,7 +341,8 @@ impl Editor {
         let mut active_layer=self.active_layer;
         let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);
         let mut focus=self.focus.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus })?;
+        let mut control_state=self.control_state.clone();
+        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state })?;
         reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
         self.contributions.validate_known(&next)?;
         view.validate()?;
@@ -355,6 +356,8 @@ impl Editor {
         self.view = view;
         self.selection = selection;
         self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.objects().iter().any(|o|o.id==f.parent));
+        control_state.retain(|id,_|self.selection.contains(id));
+        self.control_state=control_state;
         self.active_layer=active_layer;
         if settings.is_null(){self.settings.remove(id);}else{self.settings.insert(id.into(),settings);}
         self.reconcile_layer();
@@ -362,7 +365,7 @@ impl Editor {
     }
     pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
         let (a,b)=gesture_points(samples,&self.read(id))?;
-        if let Some(hit)=control_at(&self.read(id),a)?{
+        if let Some(hit)=self.control_at(id,a)?{
             let command=hit.command(a,b,self.view);
             if let Some(command)=command{
                 return self.apply_transaction(id,layer,None,|_,ctx|apply_control(ctx,&hit,command));
@@ -374,20 +377,23 @@ impl Editor {
     }
     pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
         let (a,b)=gesture_points(samples,&self.read(id))?;
-        if let Some(hit)=control_at(&self.read(id),a)?{
+        if let Some(hit)=self.control_at(id,a)?{
             let mut result=GesturePreview::new(self.view);
-            if let Some(command)=hit.command(a,b,self.view){
+            if hit.previews() {
+              if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
-                let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();
-                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus},&hit,command).is_ok()
+                let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();
+                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
                     let scene=render_document(&next,&self.contributions)?;
                     result.hidden_objects.extend(self.document.objects().iter().map(|o|o.id));
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref()};
+                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state};
                     draw_controls(&read,&mut result.paths)?;
+                    draw_hover(&read,b,&mut result.paths)?;
                 }
+              }
             }
             return Ok(result);
         }
@@ -415,19 +421,36 @@ impl Editor {
         if let Some(tool) = self.contributions.tools.get(id) {
             tool.0.overlay(&self.read(id), &mut out)?;
         }
-        draw_controls(&self.read(id),&mut out)?;
+        if self.controls_enabled(id){draw_controls(&self.read(id),&mut out)?;}
+        Ok(out)
+    }
+    fn controls_enabled(&self,id:&str)->bool{
+        self.contributions.tools.get(id).is_some_and(|t|t.0.object_controls())
+    }
+    fn control_at(&self,id:&str,at:Point)->Result<Option<ControlHit>>{
+        if !self.controls_enabled(id){return Ok(None);}
+        control_at(&self.read(id),at)
+    }
+    /// Pointer coordinates are screen-space, just like gesture samples.
+    pub fn control_hit(&self,id:&str,screen:Point)->Result<bool>{
+        Ok(self.control_at(id,self.view.to_document(screen))?.is_some())
+    }
+    /// Hover is presentation-only. No document snapshot, undo or tool state.
+    pub fn hover_overlay(&self,id:&str,screen:Point)->Result<Vec<Primitive>>{
+        let mut out=vec![];
+        if self.controls_enabled(id){draw_hover(&self.read(id),self.view.to_document(screen),&mut out)?;}
         Ok(out)
     }
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.reconcile_layer(); true
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.reconcile_layer(); true
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}

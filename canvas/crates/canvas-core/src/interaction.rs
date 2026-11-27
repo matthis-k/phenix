@@ -34,6 +34,9 @@ pub trait Tool: Send + Sync {
     fn group(&self)->Option<ToolGroup>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
+    /// Editing tools opt into object-contributed controls; drawing tools do
+    /// not accidentally resize a selected object's boundary while inking.
+    fn object_controls(&self)->bool{false}
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -63,11 +66,12 @@ pub struct ToolContext<'a> {
     pub active_layer:&'a mut u64,
     pub settings:&'a mut Value,
     pub focus:&'a mut Option<Attachment>,
+    pub control_state:&'a mut BTreeMap<u64,Value>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref() }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state }
     }
 }
 pub struct ToolRead<'a> {
@@ -77,6 +81,7 @@ pub struct ToolRead<'a> {
     pub active_layer:u64,
     pub settings:&'a Value,
     pub focus:Option<&'a Attachment>,
+    pub control_state:&'a BTreeMap<u64,Value>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {

@@ -50,6 +50,8 @@ public final class MainActivity extends Activity {
     private static native boolean nativeOpen(String path);
     private static native String nativeTools();
     private static native String nativeScene(String tool);
+    private static native String nativeHover(String tool,double x,double y);
+    private static native boolean nativeControlHit(String tool,double x,double y);
     private static native String nativePreview(String tool, String samples);
     private static native boolean nativeCommit(String tool, String samples);
     private static native boolean nativeUndo();
@@ -1195,7 +1197,19 @@ public final class MainActivity extends Activity {
         return result;
     }
     private final class CanvasView extends View {
-        private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>();
+        private List<DrawPath> committed = new ArrayList<>(), preview = new ArrayList<>(), hover = new ArrayList<>();
+        private boolean hoverScheduled=false;
+        private float hoverX,hoverY;
+        private final Runnable hoverFrame=()->{
+            hoverScheduled=false;
+            if(this.pointer>=0||this.navigating||activeTool==null)return;
+            try{String scene=nativeHover(inputBindings.resolve(activeTool,MainActivity.this::gestureTarget),hoverX/this.density,hoverY/this.density);
+                hover=scene==null?new ArrayList<>():decodeScene(scene);
+            }catch(JSONException e){hover.clear();}
+            invalidate();
+        };
+        private void clearHover(){removeCallbacks(hoverFrame);hoverScheduled=false;hover.clear();invalidate();}
+        private void scheduleHover(float x,float y){hoverX=x;hoverY=y;if(!hoverScheduled){hoverScheduled=true;postOnAnimation(hoverFrame);}}
         private JSONArray samples = new JSONArray();
         private final Set<Long> hiddenObjects=new HashSet<>();
         private final java.util.Map<Long,Matrix> objectTransforms=new java.util.HashMap<>();
@@ -1240,8 +1254,8 @@ public final class MainActivity extends Activity {
             float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
-        void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        void reload() { clearHover();try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); interactionStatus=new JSONObject(text).optJSONObject("interaction");rebuildGuidance();invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
+        void cancelGesture() { clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {
@@ -1273,7 +1287,7 @@ public final class MainActivity extends Activity {
             }
         }
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed,true); drawPaths(canvas, preview); canvas.restore();
+            super.onDraw(canvas); canvas.save(); canvas.scale(density, density); canvas.concat(previewView==null ? view : previewView); drawPaths(canvas, committed,true); drawPaths(canvas, preview); if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
         }
         private void sample(float x, float y, float pressure) {
             if (samples.length() >= 20000) return;
@@ -1332,7 +1346,7 @@ public final class MainActivity extends Activity {
             cancelGesture();reload();
         }
         private void startDrawing(MotionEvent event,int i){
-            pointer=event.getPointerId(i);
+            clearHover();pointer=event.getPointerId(i);
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
             samples=new JSONArray();preview.clear();
             penSequence=stylus(event,i);
@@ -1361,8 +1375,10 @@ public final class MainActivity extends Activity {
             inputBindings.update(signals,pointer<0&&!navigating,MainActivity.this::gestureTarget,MainActivity.this::actionTarget,bindingSink);
         }
         @Override public boolean onHoverEvent(MotionEvent event){
-            if(event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT)updatePenSignals(event,false);
-            return super.onHoverEvent(event);
+            if(event.getActionMasked()==MotionEvent.ACTION_HOVER_EXIT){clearHover();return true;}
+            updatePenSignals(event,false);
+            if(pointer<0&&!navigating)scheduleHover(event.getX(),event.getY());
+            return true;
         }
         @Override public boolean onGenericMotionEvent(MotionEvent event){
             int action=event.getActionMasked();
@@ -1408,7 +1424,11 @@ public final class MainActivity extends Activity {
                 if(original>=0 && !stylus(event,original) && !stylus(event,i)){cancelGesture();beginNav(event,-1);return true;}
             }
             if (action == MotionEvent.ACTION_DOWN) {
-                if(!fingerDraw && !stylus(event,i)){beginNav(event,-1);return true;}
+                if(!fingerDraw && !stylus(event,i)){
+                    // Interactive canvas affordances remain touchable even
+                    // when finger drawing is disabled. Other touch pans.
+                    if(activeTool==null||!nativeControlHit(activeTool,event.getX(i)/density,event.getY(i)/density)){clearHover();beginNav(event,-1);return true;}
+                }
                 if (activeTool == null) return false;
                 startDrawing(event,i);
                 return true;

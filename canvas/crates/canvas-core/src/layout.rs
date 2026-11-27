@@ -50,8 +50,9 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
     }
     Ok(None)
 }
+static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None}
+    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
@@ -161,22 +162,31 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
 /// Open object behavior, closed visual input vocabulary. The control's
 /// command key is opaque to core and never interpreted by the host.
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum ControlGesture{Tap,Drag}
+pub enum ControlGesture{Tap,Drag,Position}
+/// A point is always visible. A segment exposes a handle only near the
+/// pointer; the full segment remains an eligible contact target.
+#[derive(Clone,Copy,Debug)]
+pub enum ControlTarget{Point,Segment{end:Point}}
 #[derive(Clone,Debug)]
 pub struct CanvasControl{
     pub key:String,
     pub position:Point,
+    pub target:ControlTarget,
+    pub radius:f64, // screen-space dp
     pub icon:Vec<PathCommand>, // normalized [-1,1] coordinates
     pub gesture:ControlGesture,
     pub selected:bool,
 }
 pub trait ObjectControls:Send+Sync{
     fn controls(&self,ctx:&ToolRead<'_>,object:&Object)->Result<Vec<CanvasControl>>;
+    /// Tap returns zero, Drag returns object-local displacement, Position
+    /// returns normalized endpoint coordinates relative to the control.
     fn edit(&self,ctx:&mut ToolContext<'_>,object:&Object,key:&str,delta:Point)->Result<()>;
     fn overlay(&self,_ctx:&ToolRead<'_>,_object:&Object,_out:&mut Vec<Primitive>)->Result<()>{Ok(())}
 }
-pub(crate) struct ControlHit{object:Object,control:CanvasControl}
+pub(crate) struct ControlHit{object:Object,control:CanvasControl,anchor:Point}
 impl ControlHit{
+    pub(crate) fn previews(&self)->bool{self.control.gesture!=ControlGesture::Tap}
     pub(crate) fn command(&self,a:Point,b:Point,view:Viewport)->Option<Point>{
         let moving=(a.x-b.x).hypot(a.y-b.y)*view.scale>3.;
         match self.control.gesture{
@@ -187,6 +197,10 @@ impl ControlHit{
                 let a=inv.apply(a);let b=inv.apply(b);Some(Point::new(b.x-a.x,b.y-a.y))
             }
             ControlGesture::Drag=>None,
+            ControlGesture::Position=>{
+                let r=self.control.radius/view.scale;
+                Some(Point::new(((b.x-self.anchor.x)/r).clamp(-1.,1.),((b.y-self.anchor.y)/r).clamp(-1.,1.)))
+            }
         }
     }
 }
@@ -195,18 +209,53 @@ fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     for &id in ctx.selection{
         let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
-        controls.extend(provider.controls(ctx,o)?.into_iter().map(|control|ControlHit{object:o.clone(),control}));
+        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|control|ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}));
     }
     Ok(controls)
 }
+fn nearest_on_segment(p:Point,a:Point,b:Point)->Point{
+    let dx=b.x-a.x;let dy=b.y-a.y;let len=dx*dx+dy*dy;
+    let t=if len>0.{((p.x-a.x)*dx+(p.y-a.y)*dy)/len}else{0.}.clamp(0.,1.);
+    Point::new(a.x+t*dx,a.y+t*dy)
+}
 pub(crate) fn control_at(ctx:&ToolRead<'_>,at:Point)->Result<Option<ControlHit>>{
-    let distance=|h:&ControlHit|{let p=h.object.transform.apply(h.control.position);(p.x-at.x).hypot(p.y-at.y)*ctx.view.scale};
-    Ok(all_controls(ctx)?.into_iter().filter(|h|distance(h)<=11.).min_by(|a,b|distance(a).total_cmp(&distance(b))))
+    let mut best:Option<(f64,ControlHit)>=None;
+    for mut h in all_controls(ctx)?{
+        let segment=matches!(h.control.target,ControlTarget::Segment{..});
+        if let ControlTarget::Segment{end}=h.control.target{
+            h.anchor=nearest_on_segment(at,h.anchor,h.object.transform.apply(end));
+        }
+        let dx=(h.anchor.x-at.x).abs()*ctx.view.scale;let dy=(h.anchor.y-at.y).abs()*ctx.view.scale;
+        let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
+        let tolerance=if segment{7.}else{h.control.radius+1.};
+        if distance>tolerance{continue;}
+        // Explicit buttons outrank incidental boundary proximity.
+        let score=distance/tolerance+if segment{2.}else{0.};
+        if best.as_ref().is_none_or(|(d,_)|score<*d){best=Some((score,h));}
+    }
+    Ok(best.map(|(_,h)|h))
 }
 pub(crate) fn apply_control(ctx:&mut ToolContext<'_>,hit:&ControlHit,delta:Point)->Result<()>{
     let c=ctx.contributions;
     let provider=c.objects.get(&hit.object.type_id).and_then(|p|p.0.controls()).ok_or("missing control provider")?;
     provider.edit(ctx,&hit.object,&hit.control.key,delta)
+}
+fn draw_control(h:&ControlHit,view:Viewport,out:&mut Vec<Primitive>){
+    let radius=h.control.radius/view.scale;
+    let p=h.anchor;
+    let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
+    out.push(Primitive::Path{commands:rect,fill:Some(if h.control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
+    let t=Transform([radius*0.82,0.,0.,radius*0.82,p.x,p.y]);
+    out.push(Primitive::Path{commands:h.control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/view.scale,opacity:1.})});
+}
+pub(crate) fn draw_hover(ctx:&ToolRead<'_>,at:Point,out:&mut Vec<Primitive>)->Result<()>{
+    if let Some(mut h)=control_at(ctx,at)?{
+        if let ControlTarget::Segment{end}=h.control.target{
+            out.push(Primitive::Path{commands:vec![PathCommand::Move(h.object.transform.apply(h.control.position)),PathCommand::Line(h.object.transform.apply(end))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./ctx.view.scale,opacity:1.})});
+            h.control.selected=true;draw_control(&h,ctx.view,out);
+        }
+    }
+    Ok(())
 }
 pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
     for &id in ctx.selection{
@@ -214,13 +263,8 @@ pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<(
             if let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls()){provider.overlay(ctx,o,out)?;}
         }
     }
-    let radius=10./ctx.view.scale;
     for h in all_controls(ctx)?{
-        let p=h.object.transform.apply(h.control.position);
-        let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
-        out.push(Primitive::Path{commands:rect,fill:Some(if h.control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});
-        let t=Transform([radius*0.65,0.,0.,radius*0.65,p.x,p.y]);
-        out.push(Primitive::Path{commands:h.control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/ctx.view.scale,opacity:1.})});
+        if matches!(h.control.target,ControlTarget::Point){draw_control(&h,ctx.view,out);}
     }
     Ok(())
 }

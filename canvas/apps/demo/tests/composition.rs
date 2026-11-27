@@ -585,7 +585,10 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let ink=e.document().objects()[1].clone();
     assert_eq!(ink.attachment.as_ref().unwrap().parent,table_id);
     // First column resize: second column's contents translate, not scale.
-    let drag=gesture((200.,75.),(240.,75.));
+    let drag=gesture((200.,150.),(240.,150.));
+    assert!(e.hover_overlay(table,Point::new(200.,150.)).unwrap().len()>0);
+    assert!(e.hover_overlay(table,Point::new(160.,150.)).unwrap().is_empty());
+    assert!(!e.control_hit(pen,Point::new(200.,150.)).unwrap());
     assert!(!e.preview(table,&drag).unwrap().groups.is_empty());
     assert!(e.apply_gesture(table,0,&drag).unwrap());
     let moved=&e.document().objects()[1];
@@ -605,21 +608,42 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let original=e.document().objects()[1].clone();
     let intrinsic=original.layout_base.unwrap();
     e.apply_gesture(table,0,&gesture((225.,125.),(225.,125.))).unwrap();
-    // Center and stretch both axes, then restore centered intrinsic size.
-    e.apply_gesture(table,0,&gesture((350.,150.),(350.,150.))).unwrap();
-    e.apply_gesture(table,0,&gesture((375.,200.),(375.,200.))).unwrap();
+    // Enter alignment mode below the grid. The visual joystick is centered
+    // beside the focused cell, with independent stretch toggles above it.
+    let tap=|e:&mut Editor,x:f64,y:f64|e.apply_gesture(table,0,&gesture((x,y),(x,y))).unwrap();
+    assert!(!tap(&mut e,162.5,325.));
+    assert!(!e.control_hit(table,Point::new(200.,150.)).unwrap());
+    tap(&mut e,350.,150.);
+    tap(&mut e,337.5,100.);
+    tap(&mut e,362.5,100.);
     assert_ne!(e.document().objects()[1].transform.0[..4],original.transform.0[..4]);
-    e.apply_gesture(table,0,&gesture((350.,150.),(350.,150.))).unwrap();
+    tap(&mut e,337.5,100.);
+    tap(&mut e,362.5,100.);
     assert_eq!(e.document().objects()[1].transform.0[..4],original.transform.0[..4]);
     assert_eq!(e.document().objects()[1].layout_base,Some(intrinsic));
-    // Select first column, insert to its right: existing cell ID stays stable.
-    e.apply_gesture(table,0,&gesture((150.,125.),(150.,125.))).unwrap();
-    e.apply_gesture(table,0,&gesture((150.,50.),(150.,50.))).unwrap();
+    // Column mode has insert buttons at boundaries and delete at centers.
+    tap(&mut e,137.5,325.);
+    assert!(e.hover_overlay(table,Point::new(200.,150.)).unwrap().is_empty());
+    tap(&mut e,200.,75.);
     assert_eq!(e.document().objects()[1].attachment,original.attachment);
     assert_eq!(e.document().objects()[1].payload,original.payload);
     let before=e.document().objects().len();
-    // First column removal is atomic; existing ink belongs to a different cell.
-    e.apply_gesture(table,0,&gesture((150.,25.),(150.,25.))).unwrap();
+    tap(&mut e,150.,75.);
     assert_eq!(e.document().objects().len(),before);
     assert!(e.undo());
+}
+
+#[test] fn table_position_selector_snaps_only_unstretched_axes(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let table="phenix.table.create";
+    e.apply_gesture(table,0,&gesture((100.,100.),(300.,300.))).unwrap();
+    let tap=|e:&mut Editor,x:f64,y:f64|e.apply_gesture(table,0,&gesture((x,y),(x,y))).unwrap();
+    assert!(!tap(&mut e,162.5,325.));
+    tap(&mut e,337.5,100.); // stretch x
+    e.apply_gesture(table,0,&gesture((350.,150.),(372.,171.))).unwrap();
+    let align=&e.document().objects()[0].payload["alignment"]["1:3"];
+    assert_eq!(align["horizontal"],"stretch");
+    assert_eq!(align["vertical"],"end");
+    assert!(e.undo());
+    assert_eq!(e.document().objects()[0].payload["alignment"]["1:3"]["horizontal"],"stretch");
 }

@@ -119,6 +119,25 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
     })
 }
 /// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        session(|s|{
+            let at=canvas_core::Point::new(x,y);
+            let paths=s.editor.hover_overlay(&id,at)?;
+            Ok(scene_json(Scene{groups:vec![(Transform::default(),paths,None)],unavailable:vec![]}))
+        })
+    })
+}
+/// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
+    guard(false,||{let id=unsafe{string(id)}?;session(|s|s.editor.control_hit(&id,canvas_core::Point::new(x,y)))})
+}
+/// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_char) -> *mut c_char {
