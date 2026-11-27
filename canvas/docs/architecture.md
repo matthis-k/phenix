@@ -27,6 +27,33 @@ Existing resource references and per-object payloads are sufficient to represent
 
 Do not add a generic Widget enum, separate privileged PDF code path, or universal interaction graph before a concrete use case requires it. A future first slice should be two PDF placements over one asset, independent page navigation and persistence, visible-only page decoding, shared cache, bounded pointer focus, and a regression demonstrating both view states survive save/load. Audio should then extend the same mechanisms, not introduce a parallel document model.
 
+## Planned panes and cross-notebook references
+
+A bounded content placement and a pane are different concepts. A pane is a presentation of a document or content location in the surrounding UI; it need not be a canvas object. Multiple panes may display the same notebook with independent navigation, selection and focus, or different notebooks side by side. Share one authoritative open document model per notebook, not independent mutable copies per pane. Edits propagate to all panes showing that document; each pane has independent viewport and gesture state. Separate document lifetime from pane lifetime: closing one pane must not unload a document still in use. Keep independent history per document and route actions through the focused pane/document; changing the active pane is not a document edit.
+
+The current Editor and Android Session combine document and viewport/selection state and the host holds one open session. Before implementing split panes, separate these responsibilities at the relevant boundary. Avoid splitting every subsystem speculatively. Derived geometry and resource caches can be shared across panes, with viewport raster caches scoped to a pane. Expensive runtime work must be visibility-driven and cancellable.
+
+### Addressable locations and navigation
+
+Use a stable notebook identity independent of filename/title, with document-local object and resource IDs qualified by notebook identity. Keep the following concepts distinct:
+- A target identifies a durable location: a notebook/canvas region, an object, or a plugin-defined resource location (PDF page + page coordinates, audio timestamp, etc.).
+- A bookmark or waypoint is a named, saved target. A canvas waypoint captures a viewport in document coordinates (center/extent or region and intended zoom); reopening on another screen should fit the saved region predictably rather than restoring raw device pixels. Bookmarks may have stable IDs so links to them survive renaming and moving the bookmarked region.
+- A link is a reference to a target or bookmark, not a new copy of content. It can be placed on the canvas, attached to existing content, or listed in a panel. Links may point within the current notebook or across notebooks.
+- Navigation is a caller-selected policy: jump in this pane, open in another pane, or create a new pane. The policy is not part of target identity. Back/forward history is local to each pane; following a link does not create document undo entries.
+
+Common target resolution and validation should be shared. Plugin-specific location semantics should be extensible via contributed resolvers, not a closed object-kind enum with a custom escape hatch. Resolve missing notebooks/resources/objects/bookmarks explicitly and preserve unresolved references; never silently redirect to a different item. Notebook rename/move must not break links. Define fresh identity on an explicit independent notebook copy and handle duplicate imported identities before implementing cross-notebook links. Embedded resources remain self-contained by default; cross-notebook links do not imply copying assets or unrestricted access to another notebook. Backlinks can be derived from declared references rather than separately authoritative state.
+
+### Example journeys
+
+- Open a textbook notebook in a right pane while writing in a left pane; pan and zoom independently. Two panes showing the same notebook observe the same edits.
+- Save the visible proof as a named waypoint. Link to it from a note elsewhere on the infinite canvas or in another notebook; open the target beside the note instead of losing the current reading position.
+- Link directly to a PDF page/region. Opening the link can present a new reader instance over the same resource, without changing an existing reader's page. Moving that reader does not move the source-page anchor.
+- Link to an audio timestamp; navigation seeks the relevant view without automatically starting playback.
+
+### Optional assistant integration
+
+If an AI assistant such as ChatGPT is added, treat it as an optional plugin/service consuming the same addressable locations and user-selected context across panes and notebooks. References should remain navigable and attributable to original sources; an assistant may return links or proposed edits through ordinary mechanisms. Pane visibility does not authorize sending notebook content to a remote service; explicitly scope external access and disclose what is sent. The assistant does not own navigation, identity, resource storage or the document model. No assistant integration, panes, or bookmarks are implemented yet.
+
 ## Performance policy
 
 Static geometry caches are bounded, keyed by immutable payload identity and style, independent of placement transform. Derived data is evictable and never persisted as canonical state. Only affected container layouts are reconciled. Keep rendering work proportional to visible/changed content, not notebook size; runtime widgets should invalidate their own regions rather than force entire scene regeneration.
