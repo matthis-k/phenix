@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     private static native String nativeSceneUpdate(String tool,boolean reset);
     private static native String nativeHover(String tool,double x,double y);
     private static native boolean nativeControlHit(String tool,double x,double y);
-    private static native String nativePreview(String tool, String samples);
+    private static native String nativePreview(String tool, String samples,long epoch,int start);
     private static native boolean nativeCommit(String tool, String samples);
     private static native boolean nativeUndo();
     private static native boolean nativeRedo();
@@ -331,6 +331,7 @@ public final class MainActivity extends Activity {
             if(items!=null) for(int k=0;k<items.length();k++) ids.add(items.optString(k));
         }
         ids.addAll(pinnedTools);
+        if(activeTool!=null)ids.add(activeTool);
         List<JSONObject> result=new ArrayList<>();
         for(String id:ids) for(int i=0;i<tools.length();i++) {
             JSONObject t=tools.optJSONObject(i);
@@ -995,6 +996,7 @@ public final class MainActivity extends Activity {
     private void showToolMenu(final String id){
         try {
             JSONObject menu=new JSONObject(nativeMenu(id));
+            if(menu.optJSONObject("rows_panel")!=null){showRowsPanel(id,menu.getJSONObject("rows_panel"));return;}
             if(menu.optJSONObject("panel")!=null){showParameterPanel(id,menu);return;}
             final JSONArray choices=menu.getJSONArray("choices");
             String[] labels=new String[choices.length()];for(int i=0;i<labels.length;i++)labels[i]=choices.getJSONObject(i).getString("label");
@@ -1005,6 +1007,58 @@ public final class MainActivity extends Activity {
                 }
             }).show();
         }catch(Exception e){message("Unable to open tool menu");}
+    }
+    private void showRowsPanel(String id,JSONObject panel)throws JSONException{
+        drawing.cancelGesture();
+        LinearLayout body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(8),dp(4),dp(8),dp(4));
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(panel.getString("title")).setView(scroll).setPositiveButton("Done",null).create();
+        Runnable refresh=()->{
+            try{populateRows(id,body,new JSONObject(nativeMenu(id)).getJSONObject("rows_panel"),()->{changed();});}
+            catch(Exception e){message("Unable to refresh actions");}
+        };
+        populateRows(id,body,panel,refresh);
+        dialog.show();
+        if(dialog.getWindow()!=null)dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(24),dp(560)),-2);
+    }
+    private void populateRows(String id,LinearLayout body,JSONObject panel,Runnable refresh)throws JSONException{
+        body.removeAllViews();
+        Runnable next=()->{changed();try{populateRows(id,body,new JSONObject(nativeMenu(id)).getJSONObject("rows_panel"),refresh);}catch(Exception e){message("Unable to refresh actions");}};
+        JSONArray actions=panel.getJSONArray("actions");
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.END);body.addView(header);
+        for(int i=0;i<actions.length();i++)rowAction(header,id,actions.getJSONObject(i),next);
+        JSONArray rows=panel.getJSONArray("rows");
+        for(int i=0;i<rows.length();i++){
+            JSONObject item=rows.getJSONObject(i);
+            LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackgroundColor(item.optBoolean("selected")?0xffd8e8e1:0xfff3f3f3);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(52));lp.bottomMargin=dp(3);body.addView(row,lp);
+            android.widget.TextView name=new android.widget.TextView(this);name.setText(item.getString("label"));name.setTextColor(0xff292e34);
+            name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);name.setPadding(dp(8),0,dp(4),0);
+            row.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            JSONObject primary=item.optJSONObject("primary");
+            if(primary!=null)name.setOnClickListener(v->{if(nativeAction(id,primary.toString()))next.run();else message("Action failed");});
+            JSONArray buttons=item.getJSONArray("actions");
+            for(int k=0;k<buttons.length();k++)rowAction(row,id,buttons.getJSONObject(k),next);
+        }
+    }
+    private void rowAction(LinearLayout row,String id,JSONObject action,Runnable refresh)throws JSONException{
+        String label=action.getString("label");
+        Runnable apply=()->{if(nativeAction(id,action.opt("input").toString()))refresh.run();else message("Action failed");};
+        Runnable click=()->{
+            JSONObject text=action.optJSONObject("text");
+            if(text!=null){
+                android.widget.EditText field=new android.widget.EditText(this);field.setSingleLine(true);field.setText(text.optString("initial"));field.selectAll();
+                new AlertDialog.Builder(this).setTitle(label).setView(field).setNegativeButton("Cancel",null).setPositiveButton("OK",(d,w)->{
+                    try{JSONObject input=new JSONObject(action.getJSONObject("input").toString()).put(text.getString("key"),field.getText().toString());
+                        if(nativeAction(id,input.toString()))refresh.run();else message("Action failed");
+                    }catch(Exception e){message("Action failed");}
+                }).show();
+            }else if(!action.isNull("confirm"))new AlertDialog.Builder(this).setMessage(action.optString("confirm")).setNegativeButton("Cancel",null).setPositiveButton(label,(d,w)->apply.run()).show();
+            else apply.run();
+        };
+        Button b=addIcon(row,action.getString("icon"),label,click,action.optBoolean("selected"),false,null,null);
+        b.setLayoutParams(new LinearLayout.LayoutParams(dp(40),dp(48)));b.setEnabled(action.optBoolean("enabled",true));b.setAlpha(b.isEnabled()?1f:0.35f);
     }
     private static String hexColor(JSONArray rgb)throws JSONException{
         return String.format(java.util.Locale.ROOT,"#%02X%02X%02X",rgb.getInt(0),rgb.getInt(1),rgb.getInt(2));
@@ -1184,7 +1238,7 @@ public final class MainActivity extends Activity {
         scheduleSave();
     }
     private static final class DrawPath {
-        Path path; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
+        Path path; float[] points; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -1204,7 +1258,18 @@ public final class MainActivity extends Activity {
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 d.path = new Path();
                 JSONArray commands = data.getJSONArray("commands");
-                for (int j = 0; j < commands.length(); j++) {
+                // Recognize generic point batches, not a brush ID.
+                boolean dots=data.isNull("fill")&&!data.isNull("stroke")&&commands.length()>=2&&commands.length()%2==0;
+                if(dots){
+                    float[] pts=new float[commands.length()];
+                    for(int j=0;j<commands.length();j+=2){
+                        JSONArray a=commands.getJSONArray(j),b=commands.getJSONArray(j+1);
+                        if(!"M".equals(a.getString(0))||!"L".equals(b.getString(0))||Math.hypot(a.getDouble(1)-b.getDouble(1),a.getDouble(2)-b.getDouble(2))>0.00101){dots=false;break;}
+                        pts[j]=(float)a.getDouble(1);pts[j+1]=(float)a.getDouble(2);
+                    }
+                    if(dots)d.points=pts;
+                }
+                if(!dots)for (int j = 0; j < commands.length(); j++) {
                     JSONArray c = commands.getJSONArray(j);
                     switch (c.getString(0)) {
                         case "M": d.path.moveTo((float)c.getDouble(1),(float)c.getDouble(2)); break;
@@ -1217,7 +1282,9 @@ public final class MainActivity extends Activity {
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
                 if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
-                d.bounds=new RectF();d.path.computeBounds(d.bounds,true);
+                d.bounds=new RectF();
+                if(d.points!=null){d.bounds.set(d.points[0],d.points[1],d.points[0],d.points[1]);for(int j=2;j<d.points.length;j+=2){d.bounds.left=Math.min(d.bounds.left,d.points[j]);d.bounds.right=Math.max(d.bounds.right,d.points[j]);d.bounds.top=Math.min(d.bounds.top,d.points[j+1]);d.bounds.bottom=Math.max(d.bounds.bottom,d.points[j+1]);}}
+                else d.path.computeBounds(d.bounds,true);
                 float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
@@ -1231,10 +1298,39 @@ public final class MainActivity extends Activity {
         private List<DrawPath> overlay=new ArrayList<>();
         private boolean needsFullScene=true;
         void resetScene(){retained.clear();paintOrder.clear();committed.clear();overlay.clear();dropRaster();needsFullScene=true;}
-        private Bitmap retainedBitmap;
+        private Bitmap retainedBitmap,editedBitmap;
+        private final Set<Long> rasterHidden=new HashSet<>();
+        private void dropEdited(){editedBitmap=null;rasterHidden.clear();}
+        private boolean drawHiddenPreview(Canvas screen){
+            int w=getWidth(),h=getHeight();
+            if(w<=0||h<=0||(long)w*h>8000000L||!objectTransforms.isEmpty()||replaceOverlay||(previewView!=null&&!previewView.equals(view)))return false;
+            if(retainedBitmap==null||rasterView==null||!rasterView.equals(view)||rasterCount!=paintOrder.size())return false;
+            if(editedBitmap==null||editedBitmap.getWidth()!=w||editedBitmap.getHeight()!=h){
+                try{editedBitmap=retainedBitmap.copy(Bitmap.Config.ARGB_8888,true);}catch(OutOfMemoryError e){return false;}
+                if(editedBitmap==null)return false;rasterHidden.clear();
+            }
+            Set<Long> changed=new HashSet<>(hiddenObjects);changed.removeAll(rasterHidden);
+            Set<Long> restored=new HashSet<>(rasterHidden);restored.removeAll(hiddenObjects);changed.addAll(restored);
+            if(!changed.isEmpty()){
+                RectF dirty=new RectF();boolean first=true;
+                for(Long id:changed){
+                    List<DrawPath> paths=retained.get(id);if(paths==null)continue;
+                    for(DrawPath d:paths){if(d.bounds==null)continue;RectF b=new RectF(d.bounds);d.transform.mapRect(b);view.mapRect(b);b.left*=density;b.top*=density;b.right*=density;b.bottom*=density;b.inset(-3,-3);
+                        if(first){dirty.set(b);first=false;}else dirty.union(b);}
+                }
+                if(!first&&dirty.intersect(0,0,w,h)){
+                    Canvas c=new Canvas(editedBitmap);c.save();c.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
+                    c.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);c.scale(density,density);c.concat(view);
+                    for(Long id:paintOrder){if(hiddenObjects.contains(id))continue;List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(c,paths,false);}
+                    c.restore();
+                }
+                rasterHidden.clear();rasterHidden.addAll(hiddenObjects);
+            }
+            screen.drawBitmap(editedBitmap,0,0,null);return true;
+        }
         private Matrix rasterView;
         private int rasterCount=0;
-        private void invalidateRaster(){rasterView=null;rasterCount=0;}
+        private void invalidateRaster(){rasterView=null;rasterCount=0;dropEdited();}
         private void dropRaster(){
             // Do not recycle an image still referenced by a hardware display list.
             retainedBitmap=null;invalidateRaster();
@@ -1306,6 +1402,8 @@ public final class MainActivity extends Activity {
         private void clearHover(){removeCallbacks(hoverFrame);hoverScheduled=false;hover.clear();invalidate();}
         private void scheduleHover(float x,float y){hoverX=x;hoverY=y;if(!hoverScheduled){hoverScheduled=true;postOnAnimation(hoverFrame);}}
         private JSONArray samples = new JSONArray();
+        private long gestureEpoch=0;
+        private int previewSent=0;
         private final Set<Long> hiddenObjects=new HashSet<>();
         private final java.util.Map<Long,Matrix> objectTransforms=new java.util.HashMap<>();
         private boolean replaceOverlay=false;
@@ -1350,6 +1448,12 @@ public final class MainActivity extends Activity {
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
         void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool,needsFullScene); if (text == null) throw new JSONException("No scene"); updateScene(text);needsFullScene=false;
+            String requested=new JSONObject(text).optString("requested_tool","");
+            if(gestureTarget(requested)&&!requested.equals(activeTool)){
+                activeTool=requested;JSONObject t=registeredTool(requested),group=t.optJSONObject("group");
+                if(group!=null)lastVariant.put("group:"+group.optString("id"),requested);
+                savePreferences();rebuildDock();
+            }
             JSONObject nextStatus=new JSONObject(text).optJSONObject("interaction");
             if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
             invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
@@ -1381,7 +1485,8 @@ public final class MainActivity extends Activity {
                         }
                         if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,new Paint(Paint.FILTER_BITMAP_FLAG));
                     }
-                }else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
+                }else if(d.points!=null&&d.stroke!=null){canvas.drawPoints(d.points,d.stroke);}
+                else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
                 canvas.restore();
             }
         }
@@ -1390,7 +1495,8 @@ public final class MainActivity extends Activity {
             // Static content is composited once at the current viewport. A
             // live ink stroke only draws the cached background and its preview.
             boolean stable=hiddenObjects.isEmpty()&&objectTransforms.isEmpty()&&(previewView==null||previewView.equals(view));
-            boolean cached=stable&&drawRetained(canvas);
+            boolean cached=stable?drawRetained(canvas):(!hiddenObjects.isEmpty()&&drawHiddenPreview(canvas));
+            if(stable&&editedBitmap!=null)dropEdited();
             canvas.save();canvas.scale(density,density);canvas.concat(previewView==null?view:previewView);
             if(cached){if(!replaceOverlay)drawPaths(canvas,overlay);}
             else drawPaths(canvas,committed,true);
@@ -1405,7 +1511,9 @@ public final class MainActivity extends Activity {
         }
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
-            try { String text=nativePreview(gestureTool, samples.toString()); clearPreviewEdits(); if(text==null) { preview.clear(); previewView=null; } else {
+            try { JSONArray delta=new JSONArray();for(int i=previewSent;i<samples.length();i++)delta.put(samples.get(i));
+                String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){previewSent=0;preview.clear();previewView=null;}else{
+                previewSent=samples.length();
                 preview=decodeScene(text); previewView=decodeView(text);
                 JSONObject changes=new JSONObject(text);
                 JSONArray hidden=changes.optJSONArray("hidden_objects");
@@ -1456,7 +1564,7 @@ public final class MainActivity extends Activity {
         private void startDrawing(MotionEvent event,int i){
             clearHover();pointer=event.getPointerId(i);
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
-            samples=new JSONArray();preview.clear();
+            samples=new JSONArray();preview.clear();gestureEpoch++;previewSent=0;
             penSequence=stylus(event,i);
             sample(event,i,-1);schedulePreview();
         }

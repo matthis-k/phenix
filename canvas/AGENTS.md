@@ -24,3 +24,5 @@
 - Dry pigment uses spatial deposition, pressure-controlled contact and paper tooth, not elapsed time or a solid underlying outline. Bound work without resampling already deposited grain. Keep broad-phase hit bounds conservative and invalidate on object changes. Scene delta consumers must request a full snapshot after reset.
 
 - Device adapters normalize pointer samples and report optional sensor channels honestly. Brush material logic and stored pigment parameters are backend-independent; never branch on device models in a brush. Dry pigment accumulation is spatial, bounded and independent of timestamps.
+
+- Incremental gesture streams transfer only new samples; tool previews may reuse prior hidden objects within the same gesture. Full fidelity is retained at commit. Row panels expose opaque actions, selection-editor activation is capability-based, and imported editable objects use existing shared adjustment handles.

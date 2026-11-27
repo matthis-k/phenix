@@ -690,3 +690,42 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let stationary=[upright[0],upright[0],upright[0],upright[1]];
     assert_eq!(e.preview(tool,&stationary).unwrap().paths,a.paths);
 }
+
+#[test] fn incremental_eraser_matches_full_sweep(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let pen="phenix.ink.pen";let eraser="phenix.ink.eraser";
+    for i in 0..20{let x=20.+i as f64*25.;e.apply_gesture(pen,0,&gesture((x,20.),(x,70.))).unwrap();}
+    let samples:Vec<_>=(0..21).map(|i|canvas_core::PointerSample::new(Point::new(10.+i as f64*25.,45.),0.5)).collect();
+    let first=e.preview(eraser,&samples[..10]).unwrap();
+    let history=canvas_core::PreviewHistory{sample_count:10,hidden_objects:first.hidden_objects};
+    let incremental=e.preview_incremental(eraser,&samples,Some(&history)).unwrap();
+    assert_eq!(incremental.hidden_objects,e.preview(eraser,&samples).unwrap().hidden_objects);
+    e.apply_gesture(eraser,0,&samples).unwrap();assert!(e.document().objects().is_empty());
+    assert!(e.undo());assert_eq!(e.document().objects().len(),20);
+}
+#[test] fn layer_rows_expose_actions_and_reorder(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.layers.manage";
+    e.apply(tool,0,json!({"op":"add","name":"Ink"})).unwrap();
+    let layer=e.active_layer();
+    let panel=e.row_panel(tool).unwrap().unwrap();
+    assert_eq!(panel.rows.len(),2);assert!(panel.rows[0].selected);
+    e.apply(tool,0,json!({"op":"move","id":layer,"direction":-1})).unwrap();
+    assert_eq!(e.document().layers()[0].id,layer);
+    e.apply(tool,0,json!({"op":"delete","id":layer})).unwrap();
+    assert_eq!(e.document().layers().len(),1);assert!(e.undo());
+}
+#[test] fn imported_image_selects_and_exposes_resize(){
+    let root=std::env::temp_dir().join(format!("canvas-image-select-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let source=root.join("source");let preview=root.join("preview");
+    std::fs::write(&source,b"original").unwrap();std::fs::write(&preview,b"preview").unwrap();
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply("phenix.media.import",0,json!({"source":source,"mime":"image/png","origin":{"x":0.,"y":0.},"previews":[{"path":preview,"width":100.,"height":200.,"page":null}]})).unwrap();
+    let id=e.document().objects()[0].id;
+    assert!(e.selection().contains(&id));assert_eq!(e.take_requested_tool().as_deref(),Some("phenix.selection.select"));
+    e.apply_gesture("phenix.selection.select",0,&gesture((100.,200.),(150.,300.))).unwrap();
+    let rect=&e.document().objects()[0].payload["rect"];
+    assert_eq!(rect[2],json!(150.));assert_eq!(rect[3],json!(300.));
+    std::fs::remove_dir_all(root).unwrap();
+}

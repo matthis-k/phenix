@@ -35,7 +35,10 @@ impl ObjectType for InkType {
     fn erasable(&self)->bool{true}
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
-        let ink = decode(schema, payload)?;
+        render_ink(decode(schema,payload)?,out)
+    }
+}
+fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
         let samples = smooth(&ink.samples, ink.smoothing);
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
@@ -61,7 +64,6 @@ impl ObjectType for InkType {
             texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,out)?;
         }
         Ok(())
-    }
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
@@ -115,6 +117,15 @@ impl Brush for InkBrush{
             ]);
         }
         values
+    }
+    fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
+        let mut ink=decode(1,input)?;
+        // Display-resolution preview only. Commit retains exact pigment
+        // parameters and raw input; there is no lower-quality saved stroke.
+        if let Some(t)=&mut ink.texture{
+            t.grain=t.grain.max((0.9/ctx.view.scale).min(20.)).max((ink.width/10.).min(20.));
+        }
+        render_ink(ink,out)
     }
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
         let guide=if self.guide{Some(ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?.ok_or("start close to a geometry guide")?)}else{None};
@@ -206,8 +217,11 @@ pub const GUIDE:&str="phenix.ink.guide-pen";
 pub const HIGHLIGHT:&str="phenix.ink.highlighter";
 pub const ERASE:&str="phenix.ink.eraser";
 fn erased(ctx:&canvas_core::ToolRead<'_>,points:&[Point])->Result<std::collections::BTreeSet<u64>> {
-    let hits=ctx.hits_along(points,10./ctx.view.scale)?;
-    Ok(ctx.document.objects().iter().filter(|o|ctx.erasable(o.id)&&hits.contains(&o.id)).map(|o|o.id).collect())
+    erased_excluding(ctx,points,&std::collections::BTreeSet::new())
+}
+fn erased_excluding(ctx:&canvas_core::ToolRead<'_>,points:&[Point],excluded:&std::collections::BTreeSet<u64>)->Result<std::collections::BTreeSet<u64>>{
+    let hits=ctx.hits_along_excluding(points,10./ctx.view.scale,excluded)?;
+    Ok(hits.into_iter().filter(|id|ctx.erasable(*id)).collect())
 }
 pub struct Eraser;
 impl Tool for Eraser {
@@ -218,7 +232,7 @@ impl Tool for Eraser {
     fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
         let points:Vec<Point>=serde_json::from_value(input)?;
         let ids=erased(&ctx.read(),&points)?;
-        for id in ids { ctx.document.remove(id)?; }
+        ctx.document.remove_many(&ids)?;
         Ok(())
     }
 }
@@ -226,11 +240,22 @@ impl canvas_core::GestureTool for Eraser {
     fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
         Ok(serde_json::to_value(samples.iter().map(|s|ctx.view.to_document(s.position)).collect::<Vec<_>>())?)
     }
+    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
+        let previous=previous.filter(|p|p.sample_count>0&&p.sample_count<=samples.len());
+        let start=previous.map_or(0,|p|p.sample_count-1);
+        let points:Vec<_>=samples[start..].iter().map(|s|ctx.view.to_document(s.position)).collect();
+        let mut hidden=previous.map_or_else(std::collections::BTreeSet::new,|p|p.hidden_objects.clone());
+        hidden.extend(erased_excluding(ctx,&points,&hidden)?);
+        eraser_preview(ctx,points.last().copied(),hidden)
+    }
     fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
         let points:Vec<Point>=serde_json::from_value(input.clone())?;
-        let mut p=canvas_core::GesturePreview::new(ctx.view);
-        p.hidden_objects=erased(ctx,&points)?;
-        if let Some(&last)=points.last() {
+        eraser_preview(ctx,points.last().copied(),erased(ctx,&points)?)
+    }
+}
+fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::BTreeSet<u64>)->Result<canvas_core::GesturePreview>{
+        let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
+        if let Some(last)=last {
             let radius=10./ctx.view.scale;
             let commands=(0..=24).map(|n| {
                 let theta=n as f64/24.*std::f64::consts::TAU;
@@ -240,5 +265,4 @@ impl canvas_core::GestureTool for Eraser {
             p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
         }
         Ok(p)
-    }
 }

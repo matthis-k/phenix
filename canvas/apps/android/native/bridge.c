@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <stdbool.h>
+#include <stddef.h>
 
 extern bool canvas_open(const char *path);
 extern char *canvas_tools(void);
@@ -7,7 +8,7 @@ extern char *canvas_scene(const char *id);
 extern char *canvas_scene_update(const char *id,bool reset);
 extern char *canvas_hover(const char *id,double x,double y);
 extern bool canvas_control_hit(const char *id,double x,double y);
-extern char *canvas_preview(const char *id, const char *samples);
+extern char *canvas_preview(const char *id, const char *samples,long long epoch,size_t start);
 extern bool canvas_commit(const char *id, const char *samples);
 extern bool canvas_undo(void);
 extern bool canvas_redo(void);
@@ -49,12 +50,12 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeControlHit(
     (void)cls;const char *i=(*env)->GetStringUTFChars(env,id,NULL);if(!i)return JNI_FALSE;
     bool ok=canvas_control_hit(i,x,y);(*env)->ReleaseStringUTFChars(env,id,i);return ok?JNI_TRUE:JNI_FALSE;
 }
-JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativePreview(JNIEnv *env, jclass cls, jstring id, jstring samples) {
+JNIEXPORT jstring JNICALL Java_dev_phenix_canvas_MainActivity_nativePreview(JNIEnv *env, jclass cls, jstring id, jstring samples,jlong epoch,jint start) {
     (void)cls;
     const char *i = (*env)->GetStringUTFChars(env, id, NULL);
     if (!i) return NULL;
     const char *s = (*env)->GetStringUTFChars(env, samples, NULL);
-    jstring result = s ? to_java(env, canvas_preview(i, s)) : NULL;
+    jstring result = s ? to_java(env, canvas_preview(i, s,(long long)epoch,(size_t)start)) : NULL;
     if (s) (*env)->ReleaseStringUTFChars(env, samples, s);
     (*env)->ReleaseStringUTFChars(env, id, i);
     return result;

@@ -10,8 +10,10 @@ struct Session {
     file: PathBuf,
     dirty: bool,
     published:BTreeMap<u64,Object>,
+    live:Option<LivePreview>,
 }
 
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -19,16 +21,19 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),
+            published:BTreeMap::new(),live:None,
             file,
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
+        self.live=None;
         self.dirty |= self.editor.apply_gesture(id, self.editor.active_layer(), samples)?;
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
         if reset{self.published.clear();}
+        let requested=self.editor.take_requested_tool();
+        let id=requested.as_deref().unwrap_or(id);
         let visible:Vec<_>=self.editor.visible_objects().collect();
         let order:Vec<_>=visible.iter().map(|o|o.id).collect();
         let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
@@ -36,6 +41,7 @@ impl Session {
         scene.groups.push((Transform::default(),self.editor.overlay(id)?,None));
         let mut value=scene_json(scene);
         value["order"]=json!(order);
+        value["requested_tool"]=json!(requested);
         value["view"]=serde_json::to_value(self.editor.view())?;
         value["interaction"]=serde_json::to_value(self.editor.interaction_status(id)?)?;
         self.published=visible.into_iter().map(|o|(o.id,o.clone())).collect();
@@ -167,12 +173,19 @@ pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_char,epoch:i64,start:usize) -> *mut c_char {
     result_string(|| {
         let id = unsafe { string(id) }?;
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
         session(|s| {
-            let preview=s.editor.preview(&id,&samples)?;
+            if start==0{
+                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None});
+            }
+            let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
+            if start!=live.samples.len(){live.history=None;}
+            live.samples.truncate(start);live.samples.extend(samples);
+            let preview=s.editor.preview_incremental(&id,&live.samples,live.history.as_ref())?;
+            live.history=Some(canvas_core::PreviewHistory{sample_count:live.samples.len(),hidden_objects:preview.hidden_objects.clone()});
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let mut value=scene_json(Scene { groups, unavailable: vec![] });
@@ -305,6 +318,7 @@ pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
+        if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
         if let Some(panel)=s.editor.parameter_panel(&id)?{
             menu["panel"]=serde_json::to_value(panel)?;
         }

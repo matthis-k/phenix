@@ -25,6 +25,9 @@ pub trait Brush:Send+Sync{
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>;
+    fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
+        let _=ctx;self.object_type().render(1,input,out)
+    }
 }
 pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> Tool for BrushTool<B>{
@@ -55,6 +58,6 @@ impl<B:Brush> GestureTool for BrushTool<B>{
         self.0.object_type().validate(1,&payload)?;Ok(payload)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
-        let mut p=GesturePreview::new(ctx.view);self.0.object_type().render(1,input,&mut p.paths)?;Ok(p)
+        let mut p=GesturePreview::new(ctx.view);self.0.render_preview(ctx,input,&mut p.paths)?;Ok(p)
     }
 }

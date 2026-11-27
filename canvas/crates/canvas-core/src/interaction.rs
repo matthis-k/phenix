@@ -90,6 +90,9 @@ pub trait Tool: Send + Sync {
     /// Editing tools opt into object-contributed controls; drawing tools do
     /// not accidentally resize a selected object's boundary while inking.
     fn object_controls(&self)->bool{false}
+    fn selection_editor(&self)->bool{false}
+    fn edit_selection_after_action(&self)->bool{false}
+    fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -100,7 +103,13 @@ pub trait Tool: Send + Sync {
 /// Optional transient guidance; actions are opaque tool commands.
 #[derive(Serialize)]
 pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>}
+/// The host supplies history only within a single uninterrupted gesture.
+#[derive(Clone,Debug,Default)]
+pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>}
 pub trait GestureTool: Send + Sync {
+    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
+        self.preview(ctx,&self.input(samples,ctx)?)
+    }
     fn input(&self, samples: &[PointerSample], ctx: &ToolRead<'_>) -> Result<Value>;
     fn preview(&self, ctx: &ToolRead<'_>, _input: &Value) -> Result<GesturePreview> { Ok(GesturePreview::new(ctx.view)) }
 }
@@ -110,6 +119,18 @@ pub trait GestureTool: Send + Sync {
 pub struct ToolMenu {pub title:String,pub choices:Vec<MenuChoice>}
 #[derive(Serialize)]
 pub struct MenuChoice {pub label:String,pub input:Value}
+/// Generic row-based action panel; no semantic layer IDs or operations in host.
+#[derive(Serialize)]
+pub struct RowPanel{pub title:String,pub actions:Vec<RowAction>,pub rows:Vec<ActionRow>}
+#[derive(Serialize)]
+pub struct ActionRow{pub label:String,pub selected:bool,pub primary:Option<Value>,pub actions:Vec<RowAction>}
+#[derive(Serialize)]
+pub struct RowAction{
+    pub label:String,pub icon:String,pub input:Value,pub enabled:bool,
+    pub selected:bool,pub text:Option<TextPrompt>,pub confirm:Option<String>,
+}
+#[derive(Serialize)]
+pub struct TextPrompt{pub key:String,pub initial:String}
 
 pub struct ToolContext<'a> {
     pub document: &'a mut Document,
@@ -154,12 +175,16 @@ impl ToolRead<'_> {
     /// Hit-test a swept pointer polyline against the scene without rendering
     /// or flattening each object again for every pointer sample.
     pub fn hits_along(&self,points:&[Point],tolerance:f64)->Result<Vec<u64>> {
+        self.hits_along_excluding(points,tolerance,&BTreeSet::new())
+    }
+    pub fn hits_along_excluding(&self,points:&[Point],tolerance:f64,exclude:&BTreeSet<u64>)->Result<Vec<u64>>{
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
         for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
             for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
+                if exclude.contains(&object.id){continue;}
                 let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
                 if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
                 let Some(paths) = self.paths(object)? else { continue };

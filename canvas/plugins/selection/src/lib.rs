@@ -28,6 +28,7 @@ impl Tool for Select {
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn object_controls(&self)->bool{true}
+    fn selection_editor(&self)->bool{true}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
         let (a,b)=decode(&input)?;
         if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
@@ -147,7 +148,7 @@ impl Tool for Delete {
     fn label(&self)-> &'static str { "Delete" }
     fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 M 8 6 L 8 3 L 16 3 L 16 6 M 5 6 L 7 21 L 17 21 L 19 6 M 10 9 L 10 17 M 14 9 L 14 17")}
     fn apply(&self,ctx:&mut ToolContext<'_>,_:Value)->Result<()> {
-        for id in ctx.selection.clone() { ctx.document.remove(id)?; }
+        ctx.document.remove_many(ctx.selection)?;
         ctx.selection.clear(); Ok(())
     }
 }

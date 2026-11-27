@@ -63,6 +63,17 @@ impl Document {
         self.layers.insert(0,Layer{id,name:name.into(),visible:true,locked:false});
         Ok(id)
     }
+    pub fn move_layer(&mut self,id:u64,direction:i32)->Result<()>{
+        let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
+        let next=(i as i64+direction as i64).clamp(0,self.layers.len() as i64-1) as usize;
+        self.layers.swap(i,next);Ok(())
+    }
+    pub fn remove_layer(&mut self,id:u64)->Result<()>{
+        if self.layers.len()<=1{return Err("cannot remove last layer".into());}
+        let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
+        if self.layers[i].locked{return Err("layer locked".into());}
+        self.objects.retain(|o|o.layer!=id);self.layers.remove(i);Ok(())
+    }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
         self.layers.iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
         Ok(())
@@ -96,10 +107,13 @@ impl Document {
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
-        let index=self.objects.iter().position(|o| o.id==id).ok_or("unknown object")?;
-        if self.layers.iter().any(|l| l.id==self.objects[index].layer && l.locked) { return Err("layer locked".into()); }
-        // An owning container and its descendants form one deletion.
-        let mut removed=BTreeSet::from([id]);
+        self.remove_many(&BTreeSet::from([id]))
+    }
+    /// Atomic bulk removal, including descendants. One scan/retain per batch.
+    pub fn remove_many(&mut self,ids:&BTreeSet<u64>)->Result<()>{
+        if ids.is_empty(){return Ok(());}
+        if self.objects.iter().filter(|o|ids.contains(&o.id)).count()!=ids.len(){return Err("unknown object".into());}
+        let mut removed=ids.clone();
         loop {
             let n=removed.len();
             for o in &self.objects {
@@ -309,12 +323,12 @@ impl Contributions {
 /// Snapshot transactions are intentionally a small experimental implementation.
 /// Bound retained history until incremental document changes replace snapshots.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value> }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new() })
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -326,6 +340,10 @@ impl Editor {
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
+    pub fn row_panel(&self,id:&str)->Result<Option<RowPanel>>{
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.row_panel(&self.read(id))
+    }
+    pub fn take_requested_tool(&mut self)->Option<String>{self.requested_tool.take()}
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
     }
@@ -354,7 +372,11 @@ impl Editor {
         }
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
-        self.apply_transaction(id,layer,None,|tool,ctx|tool.apply(ctx,input))
+        let changed=self.apply_transaction(id,layer,None,|tool,ctx|tool.apply(ctx,input))?;
+        if changed&&!self.selection.is_empty()&&self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action()){
+            self.requested_tool=self.contributions.tools().find(|t|t.selection_editor()&&t.gesture().is_some()).map(|t|t.id().to_owned());
+        }
+        Ok(changed)
     }
     fn apply_transaction(&mut self,id:&str,layer:u64,origin:Option<Point>,edit:impl FnOnce(&dyn Tool,&mut ToolContext<'_>)->Result<()>)->Result<bool>{
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
@@ -399,7 +421,8 @@ impl Editor {
         let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read(id))?;
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
-    pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
+    pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
+    pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
         if let Some(hit)=self.control_at(id,a)?{
             let mut result=GesturePreview::new(self.view);
@@ -422,8 +445,7 @@ impl Editor {
             return Ok(result);
         }
         let gesture = self.contributions.gesture(id).ok_or("unknown gesture tool")?;
-        let input = gesture.input(samples, &self.read(id))?;
-        let mut result = gesture.preview(&self.read(id), &input)?;
+        let mut result=gesture.preview_samples(&self.read(id),samples,previous)?;
         // Moving a container previews the same transform for its descendants.
         if !result.object_transforms.is_empty(){for o in self.document.objects(){
             if let Some(a)=&o.attachment{
