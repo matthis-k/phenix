@@ -57,3 +57,25 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeCommit(JNIE
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeUndo(JNIEnv *env, jclass cls) { (void)env; (void)cls; return canvas_undo(); }
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeRedo(JNIEnv *env, jclass cls) { (void)env; (void)cls; return canvas_redo(); }
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeSave(JNIEnv *env, jclass cls) { (void)env; (void)cls; return canvas_save(); }
+
+extern bool canvas_action(const char *,const char *);
+extern bool canvas_view(const char *);
+extern bool canvas_export(const char *);
+JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeAction(JNIEnv *env,jclass cls,jstring id,jstring value) {
+    (void)cls;
+    const char *i=(*env)->GetStringUTFChars(env,id,NULL); if(!i)return JNI_FALSE;
+    const char *v=(*env)->GetStringUTFChars(env,value,NULL);
+    bool ok=v && canvas_action(i,v);
+    if(v)(*env)->ReleaseStringUTFChars(env,value,v);
+    (*env)->ReleaseStringUTFChars(env,id,i); return ok;
+}
+JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeView(JNIEnv *env,jclass cls,jstring value) {
+    (void)cls;
+    const char *v=(*env)->GetStringUTFChars(env,value,NULL); if(!v)return JNI_FALSE;
+    bool ok=canvas_view(v); (*env)->ReleaseStringUTFChars(env,value,v); return ok;
+}
+JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeExport(JNIEnv *env,jclass cls,jstring value) {
+    (void)cls;
+    const char *v=(*env)->GetStringUTFChars(env,value,NULL); if(!v)return JNI_FALSE;
+    bool ok=canvas_export(v); (*env)->ReleaseStringUTFChars(env,value,v); return ok;
+}

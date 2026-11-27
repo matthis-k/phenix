@@ -7,11 +7,20 @@ pub const TOOL: &str = "phenix.ink.pen";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sample { pub position: Point, pub pressure: f64 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Ink { pub samples: Vec<Sample>, pub width: f64, #[serde(default)] pub smoothing: f64 }
+pub struct Ink {
+    pub samples: Vec<Sample>, pub width: f64,
+    #[serde(default)] pub smoothing: f64,
+    #[serde(default = "default_color")] pub color: [u8;3],
+    #[serde(default = "opaque")] pub opacity: f64,
+    #[serde(default = "yes")] pub pressure: bool,
+}
+fn default_color()->[u8;3] { [39,72,108] }
+fn opaque()->f64 { 1. }
+fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
-    if ink.samples.len() < 2 || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
+    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
     Ok(ink)
 }
 pub struct InkType;
@@ -21,8 +30,22 @@ impl ObjectType for InkType {
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
         let ink = decode(schema, payload)?;
         let samples = smooth(&ink.samples, ink.smoothing);
-        for pair in samples.windows(2) {
-            out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),PathCommand::Line(pair[1].position)], fill: None, stroke: Some(Stroke { color: Color(39,72,108), width: ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure)) }) });
+        let [r,g,b]=ink.color;
+        let color=Color(r,g,b);
+        // Constant-width translucent ink uses one path, preventing dark overlap
+        // at the joins of adjacent sample segments.
+        if !ink.pressure || samples.len()==1 {
+            let first=samples[0].position;
+            let mut commands=vec![PathCommand::Move(first)];
+            if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
+            else { commands.extend(samples.iter().skip(1).map(|s|PathCommand::Line(s.position))); }
+            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:ink.opacity})});
+        } else {
+            for pair in samples.windows(2) {
+                let mut end=pair[1].position;
+                if end==pair[0].position { end.x+=0.001; }
+                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),PathCommand::Line(end)], fill: None, stroke: Some(Stroke { color, width: ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure)), opacity:ink.opacity }) });
+            }
         }
         Ok(())
     }
@@ -43,7 +66,7 @@ impl canvas_core::GestureTool for Pen {
     fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
         let view=ctx.view;
         let samples = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
-        let value = serde_json::to_value(Ink { samples, width: 4., smoothing: 0.35 })?;
+        let value = serde_json::to_value(Ink { samples, width: 4., smoothing: 0.35, color:default_color(),opacity:1.,pressure:true })?;
         decode(1, &value)?;
         Ok(value)
     }
@@ -60,7 +83,9 @@ impl phenix_plugin::PluginInstance for InkPlugin {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
         into.add(canvas_core::ToolContribution(Box::new(Pen)))?;
         into.add(canvas_core::ToolContribution(Box::new(GuidePen)))?;
-        into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL]))?;
+        into.add(canvas_core::ToolContribution(Box::new(Highlighter)))?;
+        into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
+        into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,HIGHLIGHT,ERASE]))?;
         into.add(canvas_core::Workspace::new("phenix.ink.guides", "Guide drawing", &[GUIDE]))?;
         Ok(())
     }
@@ -110,7 +135,7 @@ impl canvas_core::GestureTool for GuidePen {
             let p=guide.project(ctx.view.to_document(sample.position)).ok_or("curve projection failed")?;
             projected.push(Sample { position:p.point,pressure:sample.pressure });
         }
-        let value=serde_json::to_value(Ink { samples:projected,width:4.,smoothing:0. })?;
+        let value=serde_json::to_value(Ink { samples:projected,width:4.,smoothing:0.,color:default_color(),opacity:1.,pressure:true })?;
         decode(1,&value)?;
         Ok(value)
     }
@@ -118,5 +143,71 @@ impl canvas_core::GestureTool for GuidePen {
         let mut preview=canvas_core::GesturePreview::new(ctx.view);
         InkType.render(1,input,&mut preview.paths)?;
         Ok(preview)
+    }
+}
+
+pub const HIGHLIGHT:&str="phenix.ink.highlighter";
+pub const ERASE:&str="phenix.ink.eraser";
+pub struct Highlighter;
+impl Tool for Highlighter {
+    fn id(&self)-> &'static str { HIGHLIGHT }
+    fn label(&self)-> &'static str { "Highlight" }
+    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> { Pen.apply(ctx,input) }
+}
+impl canvas_core::GestureTool for Highlighter {
+    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
+        let samples=samples.iter().map(|s|Sample{position:ctx.view.to_document(s.position),pressure:s.pressure}).collect();
+        let value=serde_json::to_value(Ink{samples,width:16.,smoothing:0.35,color:[244,207,45],opacity:0.32,pressure:false})?;
+        decode(1,&value)?; Ok(value)
+    }
+    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
+        let mut preview=canvas_core::GesturePreview::new(ctx.view);
+        InkType.render(1,input,&mut preview.paths)?; Ok(preview)
+    }
+}
+pub struct Eraser;
+impl Tool for Eraser {
+    fn id(&self)-> &'static str { ERASE }
+    fn label(&self)-> &'static str { "Erase" }
+    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> {
+        let points:Vec<Point>=serde_json::from_value(input)?;
+        let radius=10./ctx.view.scale;
+        let mut ids=std::collections::BTreeSet::new();
+        let read=ctx.read();
+        // Sample swept segments rather than relying on platform event density.
+        for (index,p) in points.iter().enumerate() {
+            let a=if index==0 {*p} else {points[index-1]};
+            let count=(((p.x-a.x).hypot(p.y-a.y)/radius).ceil() as usize).clamp(1,2048);
+            for step in 0..=count {
+                let t=step as f64/count as f64;
+                let q=Point::new(a.x+(p.x-a.x)*t,a.y+(p.y-a.y)*t);
+                for id in read.hits(q,radius)? {
+                    if read.document.objects().iter().any(|o|o.id==id && o.type_id==TYPE) { ids.insert(id); }
+                }
+            }
+        }
+        for id in ids { ctx.document.remove(id)?; }
+        Ok(())
+    }
+}
+impl canvas_core::GestureTool for Eraser {
+    fn input(&self,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>)->Result<Value> {
+        Ok(serde_json::to_value(samples.iter().map(|s|ctx.view.to_document(s.position)).collect::<Vec<_>>())?)
+    }
+    fn preview(&self,ctx:&canvas_core::ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview> {
+        let points:Vec<Point>=serde_json::from_value(input.clone())?;
+        let mut p=canvas_core::GesturePreview::new(ctx.view);
+        if let Some(&last)=points.last() {
+            let radius=10./ctx.view.scale;
+            let commands=(0..=24).map(|n| {
+                let theta=n as f64/24.*std::f64::consts::TAU;
+                let q=Point::new(last.x+radius*theta.cos(),last.y+radius*theta.sin());
+                if n==0 {PathCommand::Move(q)} else {PathCommand::Line(q)}
+            }).collect();
+            p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
+        }
+        Ok(p)
     }
 }

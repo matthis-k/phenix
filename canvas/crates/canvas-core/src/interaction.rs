@@ -55,13 +55,17 @@ impl ToolRead<'_> {
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
+        Ok(self.hits(point,tolerance)?.into_iter().next())
+    }
+    pub fn hits(&self, point: Point, tolerance: f64) -> Result<Vec<u64>> {
+        let mut hits=vec![];
         for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
             for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
                 let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, point, tolerance)) { return Ok(Some(object.id)); }
+                if paths.iter().any(|p| primitive_hit(p, object.transform, point, tolerance)) { hits.push(object.id); }
             }
         }
-        Ok(None)
+        Ok(hits)
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
         let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };

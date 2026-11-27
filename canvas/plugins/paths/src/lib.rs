@@ -24,7 +24,7 @@ impl ObjectType for CubicType {
     fn geometry(&self)->Option<&dyn GeometryProvider> { Some(self) }
     fn render(&self,schema:u32,payload:&Value,out:&mut Vec<Primitive>)->Result<()> {
         let [a,b,c,d]=decode(schema,payload)?.points;
-        out.push(Primitive::Path { commands:vec![PathCommand::Move(a),PathCommand::Cubic(b,c,d)],fill:None,stroke:Some(Stroke{color:Color(100,72,160),width:2.}) });
+        out.push(Primitive::Path { commands:vec![PathCommand::Move(a),PathCommand::Cubic(b,c,d)],fill:None,stroke:Some(Stroke {color:Color(100,72,160),width:2., opacity: 1. }) });
         Ok(())
     }
 }

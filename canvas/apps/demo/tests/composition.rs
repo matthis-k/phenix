@@ -137,7 +137,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),7);
+    assert_eq!(c.tool_ids().count(),10);
 }
 
 #[test] fn technical_tools_snap_across_independent_plugins() {
@@ -162,4 +162,17 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,5.),(80.,-4.))).unwrap();
     let stroke=&e.document().objects()[1].payload;
     assert!(stroke["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
+}
+
+#[test] fn eraser_is_ink_only_and_undoable() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    e.apply_gesture("phenix.ink.highlighter",0,&gesture((10.,50.),(50.,50.))).unwrap();
+    assert_eq!(e.document().objects().len(),2);
+    e.apply_gesture("phenix.ink.eraser",0,&gesture((30.,40.),(30.,60.))).unwrap();
+    assert_eq!(e.document().objects().len(),1);assert!(e.undo());
+    assert_eq!(e.document().objects().len(),2);
+    e.apply_gesture("phenix.selection.select",0,&gesture((40.,50.),(40.,50.))).unwrap();
+    e.apply("phenix.selection.delete",0,Value::Null).unwrap();
+    assert_eq!(e.document().objects().len(),1);
 }

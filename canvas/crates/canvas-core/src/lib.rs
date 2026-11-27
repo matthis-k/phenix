@@ -58,6 +58,12 @@ impl Document {
         self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload });
         Ok(id)
     }
+    pub fn remove(&mut self, id: u64) -> Result<()> {
+        let index=self.objects.iter().position(|o| o.id==id).ok_or("unknown object")?;
+        if self.layers.iter().any(|l| l.id==self.objects[index].layer && l.locked) { return Err("layer locked".into()); }
+        self.objects.remove(index);
+        Ok(())
+    }
     pub fn translate(&mut self, id: u64, delta: Point) -> Result<()> {
         let object = self.objects.iter_mut().find(|o| o.id == id).ok_or("unknown object")?;
         if self.layers.iter().any(|l| l.id == object.layer && l.locked) { return Err("layer locked".into()); }
@@ -82,7 +88,7 @@ pub enum PathCommand { Move(Point), Line(Point), Cubic(Point, Point, Point), Clo
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color(pub u8, pub u8, pub u8);
 #[derive(Clone, Debug, PartialEq)]
-pub struct Stroke { pub color: Color, pub width: f64 }
+pub struct Stroke { pub color: Color, pub width: f64, pub opacity: f64 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Primitive { Path { commands: Vec<PathCommand>, fill: Option<Color>, stroke: Option<Stroke> } }
 
@@ -172,7 +178,7 @@ impl Contributions {
     pub fn workspace_tools<'a>(&self, workspaces: impl IntoIterator<Item = &'a Workspace>) -> Vec<&'a str> {
         Workspace::compose(workspaces).into_iter().filter(|id| self.tools.contains_key(*id)).collect()
     }
-    pub fn gestures(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()).filter(|t| t.gesture().is_some()) }
+    pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
     fn validate_known(&self, doc: &Document) -> Result<()> {
         doc.validate()?;
@@ -194,6 +200,7 @@ impl Editor {
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
+    pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     fn read(&self) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection } }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
         let tool = self.contributions.tools.get(id).ok_or("unknown tool")?;
@@ -280,8 +287,8 @@ pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
                         }
                     }
                     let fill = fill.map(color).unwrap_or_else(|| "none".into());
-                    let (stroke_color, stroke_width) = stroke.as_ref().map(|s| (color(s.color),s.width)).unwrap_or(("none".into(),0.));
-                    let _ = writeln!(out, "<path d=\"{data}\" fill=\"{fill}\" stroke=\"{stroke_color}\" stroke-width=\"{stroke_width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>");
+                    let (stroke_color, stroke_width, opacity) = stroke.as_ref().map(|s| (color(s.color),s.width,s.opacity)).unwrap_or(("none".into(),0.,1.));
+                    let _ = writeln!(out, "<path d=\"{data}\" fill=\"{fill}\" stroke=\"{stroke_color}\" stroke-width=\"{stroke_width}\" stroke-opacity=\"{opacity}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>");
                 }
             }
         }

@@ -56,7 +56,7 @@ fn scene_json(scene: Scene) -> Value {
                     PathCommand::Close => json!(["Z"]),
                 }).collect();
                 json!({"commands":commands,"fill":fill.map(|c| [c.0,c.1,c.2]),
-                    "stroke":stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width}))})
+                    "stroke":stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))})
             }
         }).collect();
         json!({"transform":transform.0,"paths":paths})
@@ -69,7 +69,9 @@ fn scene_json(scene: Scene) -> Value {
 pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
     guard(false, || {
         let opened = Session::open(PathBuf::from(unsafe { string(path) }?))?;
-        *SESSION.lock().map_err(|_| "session poisoned")? = Some(opened);
+        let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
+        if let Some(old)=session.as_mut() { old.save()?; }
+        *session = Some(opened);
         Ok(true)
     })
 }
@@ -77,7 +79,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.gestures().map(|g| json!({"id":g.id(),"label":g.label()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"gesture":g.gesture().is_some()})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES}))
     }))
@@ -153,4 +155,27 @@ mod tests {
         assert!(s.editor.redo());
         Ok(())
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bool {
+    guard(false,||{
+        let id=unsafe{string(id)}?;
+        let input=serde_json::from_str(&unsafe{string(input)}?)?;
+        session(|s|{s.dirty|=s.editor.apply(&id,0,input)?; Ok(true)})
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
+    guard(false,||{
+        let view=serde_json::from_str(&unsafe{string(input)}?)?;
+        session(|s|{s.editor.set_view(view)?; Ok(true)})
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_export(path:*const c_char)->bool {
+    guard(false,||{
+        let path=unsafe{string(path)}?;
+        session(|s|{canvas_core::save(path,s.editor.document())?; Ok(true)})
+    })
 }

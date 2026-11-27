@@ -8,7 +8,7 @@ fn decode(input:&Value)->Result<(Point,Point)> {
 fn outline(bounds:[f64;4],delta:Point,view:Viewport)->Primitive {
     let [x,y,max_x,max_y]=bounds; let pad=4./view.scale;
     let p=|a,b|Point::new(a+delta.x,b+delta.y);
-    Primitive::Path { commands:vec![PathCommand::Move(p(x-pad,y-pad)),PathCommand::Line(p(max_x+pad,y-pad)),PathCommand::Line(p(max_x+pad,max_y+pad)),PathCommand::Line(p(x-pad,max_y+pad)),PathCommand::Close],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale}) }
+    Primitive::Path { commands:vec![PathCommand::Move(p(x-pad,y-pad)),PathCommand::Line(p(max_x+pad,y-pad)),PathCommand::Line(p(max_x+pad,max_y+pad)),PathCommand::Line(p(x-pad,max_y+pad)),PathCommand::Close],fill:None,stroke:Some(Stroke {color:Color(70,140,230),width:1.5/view.scale, opacity: 1. }) }
 }
 impl Tool for Select {
     fn id(&self)-> &'static str { SELECT }
@@ -52,6 +52,18 @@ pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT]))
+        r.add(ToolContribution(Box::new(Delete)))?;
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,DELETE]))
+    }
+}
+
+pub const DELETE:&str="phenix.selection.delete";
+pub struct Delete;
+impl Tool for Delete {
+    fn id(&self)-> &'static str { DELETE }
+    fn label(&self)-> &'static str { "Delete" }
+    fn apply(&self,ctx:&mut ToolContext<'_>,_:Value)->Result<()> {
+        for id in ctx.selection.clone() { ctx.document.remove(id)?; }
+        ctx.selection.clear(); Ok(())
     }
 }

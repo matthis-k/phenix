@@ -52,4 +52,6 @@ Core contains no standard tool or semantic object implementations. Built-in and 
 
 The current renderer is a path experiment, not a production GPU backend. Preview serialization and autosaving on the UI thread need profiling. No dynamic plugin loading yet; the document format is experimental. Device testing is pending.
 
+MVP pass: ink eraser, translucent highlighter, selection delete, two-finger navigation, optional finger drawing, multiple local notebooks and native container import/export. PDF and media not yet implemented. Development signing identity is not stable across builds.
+
 MIT licensed.

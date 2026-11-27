@@ -4,6 +4,13 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.content.Intent;
+import android.net.Uri;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import android.os.Bundle;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -41,6 +48,9 @@ public final class MainActivity extends Activity {
     private static native boolean nativeUndo();
     private static native boolean nativeRedo();
     private static native boolean nativeSave();
+    private static native boolean nativeAction(String tool,String input);
+    private static native boolean nativeView(String input);
+    private static native boolean nativeExport(String path);
 
     private CanvasView drawing;
     private LinearLayout toolbar;
@@ -68,7 +78,9 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         immersive();
-        ready = nativeOpen(new File(getFilesDir(), "notebook.canvas").getAbsolutePath());
+        String notebook=getPreferences(MODE_PRIVATE).getString("notebook","notebook.canvas");
+        if(!notebook.matches("[a-zA-Z0-9_-]+\\.canvas")) notebook="notebook.canvas";
+        ready = nativeOpen(new File(getFilesDir(), notebook).getAbsolutePath());
         if (!ready) { message("Unable to open notebook; original file retained"); finish(); return; }
         try {
             JSONObject config = new JSONObject(nativeTools());
@@ -167,8 +179,9 @@ public final class MainActivity extends Activity {
     }
     private void ensureVisibleTool() {
         List<JSONObject> visible=visibleTools();
-        for(JSONObject t:visible) if(t.optString("id").equals(activeTool)) return;
-        activeTool=visible.isEmpty()?null:visible.get(0).optString("id");
+        for(JSONObject t:visible) if(t.optBoolean("gesture") && t.optString("id").equals(activeTool)) return;
+        activeTool=null;
+        for(JSONObject t:visible) if(t.optBoolean("gesture")) { activeTool=t.optString("id"); break; }
     }
     private void chooseModes() {
         final int count=workspaces.length();
@@ -219,13 +232,71 @@ public final class MainActivity extends Activity {
                 }
             }
         });
+        addButton("Files","Notebooks and export",new Runnable(){ @Override public void run(){ fileMenu(); } },false);
         addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         for (JSONObject t : visibleTools()) {
             final String id=t.optString("id"), label=t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);
+    }
+    private static final int IMPORT_NOTE=11, EXPORT_NOTE=12;
+    private void switchNotebook(File file) {
+        drawing.cancelGesture();
+        if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return; }
+        getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
+        drawing.reload();
+    }
+    private void fileMenu() {
+        final String[] actions={"New notebook","Open notebook","Import notebook","Export notebook","Reset view","Finger drawing: "+(drawing.fingerDraw?"on":"off")};
+        new AlertDialog.Builder(this).setTitle("Notebook").setItems(actions,new DialogInterface.OnClickListener(){
+            @Override public void onClick(DialogInterface dialog,int which) {
+                if(which==0) switchNotebook(new File(getFilesDir(),"note-"+java.util.UUID.randomUUID()+".canvas"));
+                else if(which==1) {
+                    final File[] files=getFilesDir().listFiles(new java.io.FilenameFilter(){ @Override public boolean accept(File d,String name){return name.endsWith(".canvas");} });
+                    if(files==null || files.length==0){message("No saved notebooks");return;}
+                    String[] names=new String[files.length]; for(int i=0;i<files.length;i++)names[i]=files[i].getName();
+                    new AlertDialog.Builder(MainActivity.this).setTitle("Open notebook").setItems(names,new DialogInterface.OnClickListener(){@Override public void onClick(DialogInterface d,int i){switchNotebook(files[i]);}}).show();
+                } else if(which==2) {
+                    Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.addCategory(Intent.CATEGORY_OPENABLE); intent.setType("*/*"); startActivityForResult(intent,IMPORT_NOTE);
+                } else if(which==3) {
+                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/octet-stream");intent.putExtra(Intent.EXTRA_TITLE,"notebook.canvas");startActivityForResult(intent,EXPORT_NOTE);
+                } else if(which==4) {
+                    drawing.cancelGesture(); if(nativeView("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}"))drawing.reload();
+                } else {
+                    drawing.fingerDraw=!drawing.fingerDraw;
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("fingerDraw",drawing.fingerDraw).apply();
+                    message(drawing.fingerDraw?"Finger drawing enabled":"Fingers navigate; stylus draws");
+                }
+            }
+        }).show();
+    }
+    private static void copy(InputStream in,OutputStream out) throws IOException {
+        byte[] buffer=new byte[65536]; long size=0; int n;
+        while((n=in.read(buffer))!=-1){size+=n;if(size>256L*1024*1024)throw new IOException("File exceeds limit");out.write(buffer,0,n);}
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK || data==null || data.getData()==null)return;
+        Uri uri=data.getData();
+        if(request==IMPORT_NOTE) {
+            File target=new File(getFilesDir(),"import-"+java.util.UUID.randomUUID()+".canvas");
+            try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(target)){
+                if(in==null)throw new IOException("No input");copy(in,out);
+            } catch(Exception e){target.delete();message("Import failed");return;}
+            drawing.cancelGesture();
+            if(nativeSave() && nativeOpen(target.getAbsolutePath())){
+                getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();drawing.reload();
+            }else{target.delete();message("Invalid notebook; current notebook retained");}
+        } else if(request==EXPORT_NOTE) {
+            File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
+            try {
+                if(!nativeExport(temp.getAbsolutePath()))throw new IOException("Export failed");
+                try(InputStream in=new FileInputStream(temp);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){if(out==null)throw new IOException("No output");copy(in,out);}
+                message("Notebook exported");
+            }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
+        }
     }
     private void changed() {
         drawing.reload();
@@ -261,7 +332,7 @@ public final class MainActivity extends Activity {
                 }
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
-                if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
+                if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
                 result.add(d);
             }
         }
@@ -273,6 +344,10 @@ public final class MainActivity extends Activity {
         private Matrix view = new Matrix(), previewView = null;
         private int pointer = -1;
         private String gestureTool;
+        private boolean fingerDraw=getPreferences(MODE_PRIVATE).getBoolean("fingerDraw",true);
+        private boolean navigating=false;
+        private float navX,navY,navSpan;
+        private Matrix navBase;
         private final float density = getResources().getDisplayMetrics().density;
         CanvasView() { super(MainActivity.this); setBackgroundColor(0xfffaf9f4); }
         private Matrix decodeView(String text) throws JSONException {
@@ -281,7 +356,7 @@ public final class MainActivity extends Activity {
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
         void reload() { try { String text = nativeScene(activeTool == null ? "" : activeTool); if (text == null) throw new JSONException("No scene"); committed = decodeScene(text); view=decodeView(text); invalidate(); } catch (JSONException e) { message("Scene rendering failed"); } }
-        void cancelGesture() { pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
+        void cancelGesture() { navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {
             for (DrawPath d : paths) { canvas.save(); canvas.concat(d.transform); if (d.fill != null) canvas.drawPath(d.path, d.fill); if (d.stroke != null) canvas.drawPath(d.path, d.stroke); canvas.restore(); }
         }
@@ -299,9 +374,50 @@ public final class MainActivity extends Activity {
             catch (JSONException e) { preview.clear(); previewView=null; }
             invalidate();
         }
+        private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }
+        private float[] focus(MotionEvent e,int skip) {
+            int n=0;float x=0,y=0;
+            for(int k=0;k<e.getPointerCount();k++)if(k!=skip){x+=e.getX(k)/density;y+=e.getY(k)/density;n++;}
+            if(n==0)return null;
+            x/=n;y/=n;float span=0;
+            for(int k=0;k<e.getPointerCount();k++)if(k!=skip)span+=(float)Math.hypot(e.getX(k)/density-x,e.getY(k)/density-y);
+            return new float[]{x,y,n>1?span/n:0};
+        }
+        private void beginNav(MotionEvent e,int skip) {
+            float[] p=focus(e,skip);if(p==null)return;
+            navBase=new Matrix(previewView==null?view:previewView);navX=p[0];navY=p[1];navSpan=p[2];navigating=true;
+        }
+        private void updateNav(MotionEvent e) {
+            float[] p=focus(e,-1);if(p==null)return;
+            float[] m=new float[9];navBase.getValues(m);
+            float z=m[0],next=navSpan>1&&p[2]>0?Math.max(.01f,Math.min(100f,z*p[2]/navSpan)):z;
+            float ratio=next/z;
+            previewView=new Matrix();previewView.setValues(new float[]{next,0,p[0]-(navX-m[2])*ratio,0,next,p[1]-(navY-m[5])*ratio,0,0,1});
+            invalidate();
+        }
+        private void finishNav() {
+            Matrix m=previewView==null?view:previewView;
+            float[] v=new float[9];m.getValues(v);
+            try{nativeView(new JSONObject().put("scale",v[0]).put("offset",new JSONObject().put("x",v[2]).put("y",v[5])).toString());}
+            catch(JSONException ignored){}
+            cancelGesture();reload();
+        }
         @Override public boolean onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked(), i = event.getActionIndex();
+            if(navigating){
+                if(action==MotionEvent.ACTION_CANCEL){cancelGesture();return true;}
+                if(action==MotionEvent.ACTION_MOVE){updateNav(event);return true;}
+                if(action==MotionEvent.ACTION_POINTER_DOWN){beginNav(event,-1);return true;}
+                if(action==MotionEvent.ACTION_POINTER_UP){beginNav(event,i);return true;}
+                if(action==MotionEvent.ACTION_UP){finishNav();return true;}
+                return true;
+            }
+            if(action==MotionEvent.ACTION_POINTER_DOWN && pointer>=0){
+                int original=event.findPointerIndex(pointer);
+                if(original>=0 && !stylus(event,original) && !stylus(event,i)){cancelGesture();beginNav(event,-1);return true;}
+            }
             if (action == MotionEvent.ACTION_DOWN) {
+                if(!fingerDraw && !stylus(event,i)){beginNav(event,-1);return true;}
                 if (activeTool == null) return false;
                 pointer = event.getPointerId(i); gestureTool = activeTool; samples = new JSONArray(); preview.clear();
                 sample(event.getX(i), event.getY(i), event.getPressure(i));
@@ -318,7 +434,7 @@ public final class MainActivity extends Activity {
             }
             if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && event.getPointerId(i) == pointer) {
                 sample(event.getX(i), event.getY(i), event.getPressure(i));
-                boolean ok = samples.length() >= 2 && nativeCommit(gestureTool, samples.toString());
+                boolean ok = samples.length() >= 1 && nativeCommit(gestureTool, samples.toString());
                 cancelGesture(); if (ok) changed(); return true;
             }
             return true;
