@@ -127,6 +127,14 @@ impl<S:Shape> PayloadEditing for Provider<S>{
         let e=decode::<S>(s,v)?;
         Ok(vec![CanvasControl::handle("start",e.start),CanvasControl::handle("end",e.end)])
     }
+    fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
+        let e=decode::<S>(s,v)?;
+        if S::oriented(){if let Some(m)=method{
+            if m["free_orientation"].as_bool()==Some(true){let x=e.start.x/2.+e.end.x/2.;return Ok(vec![(e.start,Point::new(e.end.x,e.start.y)),(Point::new(x,e.start.y),Point::new(x,e.end.y))]);}
+            if crate::boundaries::enabled(m){let p=S::vertices(e);return Ok((0..p.len()).map(|i|(p[i],p[(i+1)%p.len()])).collect());}
+        }}
+        self.guide_lines(s,v)
+    }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let e=decode::<S>(s,v)?;Ok(vec![(e.start,e.end)])
     }

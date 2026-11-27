@@ -80,6 +80,8 @@ pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registra
 pub trait PayloadEditing:Send+Sync{
     fn handles(&self,schema:u32,payload:&Value)->Result<Vec<CanvasControl>>;
     fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
+    /// Method-aware local guides; absent method information uses the ordinary editing guides.
+    fn method_guides(&self,schema:u32,payload:&Value,_method:Option<&Value>)->Result<Vec<(Point,Point)>>{self.guide_lines(schema,payload)}
     /// Optional local construction lines, visible only during editing.
     fn guide_lines(&self,_schema:u32,_payload:&Value)->Result<Vec<(Point,Point)>>{Ok(vec![])}
 }
@@ -173,6 +175,11 @@ impl<S:Construction> ConstructionTool<S>{
         self.0.object().validate(1,&shape.payload)?;
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
+        if select{
+            let settings=self.settings(ctx.settings)?;
+            let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
+            ctx.document.set_construction(id,Value::Object(method))?;
+        }
         if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");}
         if select{ctx.selection.clear();ctx.selection.insert(id);}
@@ -507,7 +514,7 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);frame.draw(ctx.view,out);
     if let Some(edit)=provider(ctx,o).and_then(|p|p.editing()){
-        for (a,b) in edit.guide_lines(o.schema,&o.payload)?{
+        for (a,b) in edit.method_guides(o.schema,&o.payload,o.construction.as_ref())?{
             let a=o.transform.apply(a);let b=o.transform.apply(b);let len=dist(a,b);
             let dash=5./ctx.view.scale;
             let count=(len/dash).ceil().min(2048.) as usize;

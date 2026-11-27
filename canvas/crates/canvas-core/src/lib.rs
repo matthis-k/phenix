@@ -25,6 +25,8 @@ pub struct Object {
     pub schema: u32,
     pub transform: Transform,
     pub payload: std::sync::Arc<Value>,
+    /// Opaque construction method settings, independent of geometry and placement.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub construction:Option<Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
@@ -117,7 +119,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, resources,attachment:None,layout_base:None });
+        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -143,6 +145,11 @@ impl Document {
         let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.payload=std::sync::Arc::new(payload);Ok(())
+    }
+    pub fn set_construction(&mut self,id:u64,method:Value)->Result<()>{
+        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        object.construction=Some(method);Ok(())
     }
     pub fn set_outline(&mut self,id:u64,outline:OutlineStyle)->Result<()>{
         outline.validate()?;
