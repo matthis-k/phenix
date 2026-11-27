@@ -1686,7 +1686,7 @@ public final class MainActivity extends Activity {
         scheduleSave();
     }
     private static final class DrawPath {
-        Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
+        String label; float labelX,labelY; Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -1705,6 +1705,7 @@ public final class MainActivity extends Activity {
                 JSONObject data = paths.getJSONObject(p);
                 DrawPath d = new DrawPath(); d.transform = matrix;
                 if(!group.isNull("object"))d.object=group.getLong("object");
+                if(data.has("label")){JSONArray xy=data.getJSONArray("position");d.label=data.getString("label");d.labelX=(float)xy.getDouble(0);d.labelY=(float)xy.getDouble(1);d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor(color(data.getJSONArray("color")));d.fill.setTextAlign(Paint.Align.CENTER);d.fill.setTextSize((float)data.getDouble("size"));result.add(d);continue;}
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 JSONArray ribbon=data.optJSONArray("ribbon");
                 if(ribbon!=null){
@@ -2008,7 +2009,13 @@ public final class MainActivity extends Activity {
                 Matrix matrix=applyPreview&&d.object!=null?objectTransforms.get(d.object):null;
                 canvas.save(); canvas.concat(matrix==null?d.transform:matrix);
                 if(d.bounds!=null&&canvas.quickReject(d.bounds,Canvas.EdgeType.AA)){canvas.restore();continue;}
-                if(d.image!=null){
+                if(d.label!=null){
+                    float y=d.labelY-(d.fill.ascent()+d.fill.descent())/2f;
+                    float half=d.fill.measureText(d.label)/2f,pad=d.fill.getTextSize()*.25f;
+                    Paint bg=new Paint(Paint.ANTI_ALIAS_FLAG);bg.setColor(0xeeffffff);
+                    canvas.drawRoundRect(d.labelX-half-pad,y+d.fill.ascent()-pad,d.labelX+half+pad,y+d.fill.descent()+pad,pad,pad,bg);
+                    canvas.drawText(d.label,d.labelX,y,d.fill);
+                }else if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
                         Bitmap bitmap=images.get(d.image);

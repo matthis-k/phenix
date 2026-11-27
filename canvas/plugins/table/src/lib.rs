@@ -55,6 +55,10 @@ fn new_table(w:f64,h:f64,rows:usize,cols:usize)->Table{
 }
 struct TableType;
 impl ObjectType for TableType{
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
+        let t=decode(s.schema,s.payload)?;let w=total(&t.columns);let h=total(&t.rows);let a=s.transform.apply(Point::new(0.,0.));let b=s.transform.apply(Point::new(w,0.));let c=s.transform.apply(Point::new(0.,h));
+        out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(a,c,"",Point::new(a.y-c.y,c.x-a.x));Ok(())
+    }
     fn id(&self)->&'static str{TYPE}
     fn validate(&self,s:u32,v:&Value)->Result<()>{decode(s,v).map(|_|())}
     fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{out.extend(grid(&decode(s,v)?));Ok(())}
@@ -171,6 +175,7 @@ fn minimum(ctx:&ToolRead<'_>,o:&Object,t:&Table,row:bool,i:usize)->Result<f64>{
     Ok(min)
 }
 impl ObjectControls for TableType{
+    fn show_details(&self,ctx:&ToolRead<'_>,o:&Object)->bool{state(ctx,o).mode.is_empty()}
     fn controls(&self,ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
         let t=decode(o.schema,&o.payload)?;let (r,c,r1,c1)=selected_rect(ctx,o,&t);
         let gap=25./ctx.view.scale;let w=total(&t.columns);let h=total(&t.rows);

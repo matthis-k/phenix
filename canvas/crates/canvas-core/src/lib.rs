@@ -193,6 +193,8 @@ pub enum Primitive {
     Ribbon { sections: Vec<RibbonSection>, color:Color },
     Path { commands: Vec<PathCommand>, fill: Option<Color>, stroke: Option<Stroke> },
     Image { asset:u64, rect:[f64;4] },
+    /// Transient UI text, never part of object rendering or export.
+    OverlayLabel {position:Point,text:String,size:f64,color:Color},
 }
 
 #[derive(Clone,Copy,Debug,PartialEq)]
@@ -212,6 +214,8 @@ pub trait ObjectType: Send + Sync {
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
+    /// Object-specific semantic details for either a draft or committed payload.
+    fn present(&self,_subject:PresentationSubject<'_>,_out:&mut Presentation)->Result<()>{Ok(())}
     /// Optional editor-only reference geometry. Never part of document
     /// rendering, export, or ordinary paint hit tests.
     fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
@@ -233,6 +237,8 @@ mod geometry;
 pub use geometry::*;
 mod construction;
 pub use construction::*;
+mod presentation;
+pub use presentation::*;
 mod parameters;
 pub use parameters::*;
 mod brush;
@@ -244,6 +250,7 @@ pub use clipboard::*;
 fn render_object(provider:&dyn ObjectType,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
     let start=out.len();
     provider.render(o.schema,&o.payload,out)?;
+    if out[start..].iter().any(|p|matches!(p,Primitive::OverlayLabel{..})){return Err("overlay labels are not document content".into());}
     if let Some(style)=&o.outline{style.apply(&mut out[start..]);}
     Ok(())
 }
@@ -669,6 +676,7 @@ pub fn svg(scene: &Scene, width: u32, height: u32) -> String {
         let _ = writeln!(out, "<g transform=\"matrix({a} {b} {c} {d} {e} {f})\">");
         for primitive in primitives {
             match primitive {
+                Primitive::OverlayLabel{..}=>{},
                 // The standalone SVG experiment has no asset resolver; export a
                 // visible placeholder rather than implying raster round-trip.
                 Primitive::Image { rect:[x,y,w,h], .. } => {

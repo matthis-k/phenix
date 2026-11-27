@@ -1104,3 +1104,15 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.apply_gesture(t,0,&gesture((784.,112.),(784.,112.))).unwrap());
     assert_eq!(e.document().objects().len(),4);
 }
+
+#[test] fn semantic_details_are_shared_by_geometry_and_tables_but_not_quick_shapes_or_exports(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let has=|p:&[Primitive]|p.iter().any(|p|matches!(p,Primitive::OverlayLabel{..}));
+    let g=gesture((100.,100.),(150.,100.));
+    assert!(!has(&e.preview(canvas_geometry::TOOL,&g).unwrap().paths));
+    let guide="phenix.geometry.construct.circle";assert!(has(&e.preview(guide,&g).unwrap().paths));
+    e.apply_gesture(guide,0,&g).unwrap();assert!(has(&e.overlay(guide).unwrap()));
+    let table="phenix.table.create";e.apply_gesture(table,0,&gesture((300.,300.),(450.,450.))).unwrap();
+    assert!(has(&e.overlay(table).unwrap()));
+    assert!(e.render().unwrap().groups.iter().all(|(_,p,_)|!has(p)));
+}

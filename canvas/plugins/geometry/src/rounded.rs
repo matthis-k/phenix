@@ -43,6 +43,10 @@ impl Curve for Ellipse{
 struct EllipseType;
 impl ObjectType for EllipseType{
     fn id(&self)->&'static str{ELLIPSE}
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
+        let e=ellipse(s.schema,s.payload)?;let a=s.transform.apply(e.center);let b=s.transform.apply(e.at(1.,0.));let c=s.transform.apply(e.at(0.,1.));
+        out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));out.distance(a,c,"R ",Point::new(c.y-a.y,a.x-c.x));Ok(())
+    }
     fn validate(&self,s:u32,v:&Value)->Result<()>{ellipse(s,v).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
     fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
@@ -127,6 +131,10 @@ impl Curve for Stadium{
 struct OvalType;
 impl ObjectType for OvalType{
     fn id(&self)->&'static str{OVAL}
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
+        let o=stadium(s.schema,s.payload)?;let a=s.transform.apply(o.at(-o.half-o.r,0.));let b=s.transform.apply(o.at(o.half+o.r,0.));let c=s.transform.apply(o.at(0.,-o.r));let d=s.transform.apply(o.at(0.,o.r));
+        out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(c,d,"",Point::new(d.y-c.y,c.x-d.x));Ok(())
+    }
     fn validate(&self,s:u32,v:&Value)->Result<()>{stadium(s,v).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
     fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}

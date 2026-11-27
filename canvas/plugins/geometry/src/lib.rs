@@ -18,6 +18,10 @@ impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
     fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
+        let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));
+        out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));Ok(())
+    }
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
         let c = decode(schema, payload)?;

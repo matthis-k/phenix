@@ -65,6 +65,13 @@ impl<S:Shape> ObjectType for Provider<S>{
     fn id(&self)-> &'static str{S::TYPE}
     fn validate(&self,schema:u32,p:&Value)->Result<()>{decode::<S>(schema,p).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
+    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
+        let points=S::vertices(decode::<S>(s.schema,s.payload)?);let a=s.transform.apply(points[0]);let b=s.transform.apply(points[1]);
+        out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));
+        if S::closed(){let c=s.transform.apply(points[2]);out.distance(b,c,"",Point::new(c.y-b.y,b.x-c.x));}
+        else{out.measure(canvas_core::Quantity::Angle((b.y-a.y).atan2(b.x-a.x)),"",a,Point::new(0.,-1.),20.);}
+        Ok(())
+    }
     fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
     fn render(&self,schema:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let points=S::vertices(decode::<S>(schema,p)?);
