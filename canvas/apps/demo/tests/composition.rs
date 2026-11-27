@@ -1225,5 +1225,26 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let saved=serde_json::to_vec(e.document()).unwrap();let doc:Document=serde_json::from_slice(&saved).unwrap();
     assert_eq!(doc.measurement(),e.document().measurement());assert_eq!(doc.objects()[0].payload["units_per_mm"],json!(2.));
     assert!(e.apply(cal,0,json!({"scale":"0"})).is_err());
-    assert!(e.undo());assert_eq!(e.document().objects()[0].payload["units_per_mm"],json!(1.));
+    assert!(e.undo());assert!(e.document().objects()[0].payload["units_per_mm"].is_null());
+}
+
+#[test] fn reference_calibration_changes_only_target_region_and_inherits_until_overridden(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let c="phenix.geometry.calibrate";let f="phenix.geometry.measurement-frame-tool";
+    e.apply(c,0,json!({"unit":"cm"})).unwrap();e.apply(c,0,json!({"scale":5.})).unwrap();
+    e.apply_gesture(f,0,&gesture((100.,100.),(300.,300.))).unwrap();
+    let id=e.document().objects()[0].id;
+    let t="phenix.geometry.construct.circle";let g=gesture((170.,170.),(210.,170.));
+    let has=|p:&[Primitive],v:&str|p.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text==v));
+    assert!(has(&e.preview(t,&g).unwrap().paths,"R 8.00 cm"));
+    assert!(!e.apply_gesture(c,0,&gesture((150.,150.),(250.,150.))).unwrap());
+    assert_eq!(e.document().measurement().units_per_mm,0.5);
+    assert!(e.apply(c,0,json!({"calibrate_reference":true,"known":"5"})).unwrap());
+    assert_eq!(e.document().objects()[0].payload["units_per_mm"],json!(2.));
+    assert_eq!(e.document().measurement().units_per_mm,0.5);
+    assert!(has(&e.preview(t,&g).unwrap().paths,"R 2.00 cm"));
+    e.apply(c,0,json!({"unit":"mm"})).unwrap();
+    assert!(has(&e.preview(t,&g).unwrap().paths,"R 20.00 mm"));
+    e.apply(c,0,json!({"reset_frame":id})).unwrap();
+    assert!(has(&e.preview(t,&g).unwrap().paths,"R 80.00 mm"));
 }

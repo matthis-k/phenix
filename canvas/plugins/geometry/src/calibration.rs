@@ -7,11 +7,11 @@ const FRAME:&str="phenix.geometry.measurement-frame";
 const FRAME_TOOL:&str="phenix.geometry.measurement-frame-tool";
 const CALIBRATE:&str="phenix.geometry.calibrate";
 #[derive(Serialize,Deserialize)]
-struct Frame{rect:[f64;4],units_per_mm:f64}
+struct Frame{rect:[f64;4],units_per_mm:Option<f64>}
 fn decode(s:u32,p:&Value)->Result<Frame>{
     if s!=1{return Err("unsupported frame schema".into());}
     let f:Frame=serde_json::from_value(p.clone())?;
-    validate_scale(f.units_per_mm)?;
+    if let Some(scale)=f.units_per_mm{validate_scale(scale)?;}
     if !f.rect.iter().all(|v|v.is_finite())||f.rect[2]<=0.||f.rect[3]<=0.{return Err("invalid frame bounds".into());}Ok(f)
 }
 struct FrameType;
@@ -36,44 +36,94 @@ impl Construction for FrameType{
     fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 8 L 7 8 M 3 13 L 7 13 M 3 18 L 7 18")}
     fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints]}
     fn capture_hint(&self,_:usize,_:&Value)->Option<&'static str>{Some("Drag the frame bounds; set scale in Calibration")}
-    fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{let(a,b)=(p[0],p[1]);Ok(ObjectDraft::local(json!({"rect":[a.x.min(b.x),a.y.min(b.y),(a.x-b.x).abs(),(a.y-b.y).abs()],"units_per_mm":1.})))}
+    fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{let(a,b)=(p[0],p[1]);Ok(ObjectDraft::local(json!({"rect":[a.x.min(b.x),a.y.min(b.y),(a.x-b.x).abs(),(a.y-b.y).abs()],"units_per_mm":null})))}
 }
 struct Calibration;
+#[derive(Clone,Copy,Serialize,Deserialize)]
+struct Reference{start:Point,end:Point,frame:Option<u64>}
+impl Reference{fn length(self)->f64{(self.end.x-self.start.x).hypot(self.end.y-self.start.y)}}
+fn reference(ctx:&ToolRead<'_>)->Result<Option<Reference>>{Ok(serde_json::from_value(ctx.settings.get("reference").cloned().unwrap_or(Value::Null))?)}
 fn action(label:&str,input:Value,selected:bool)->RowAction{RowAction{label:label.into(),icon:"M 3 12 L 21 12 M 5 8 L 5 16 M 12 8 L 12 16 M 19 8 L 19 16".into(),input,enabled:true,selected,text:None,confirm:None}}
 impl Tool for Calibration{
     fn id(&self)->&'static str{CALIBRATE}
     fn label(&self)->&'static str{"Calibration"}
     fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 L 21 18 L 3 18 Z M 7 6 L 7 12 M 12 6 L 12 10 M 17 6 L 17 12")}
     fn has_menu(&self)->bool{true}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
+        let pending=reference(ctx)?.is_some();let physical=ctx.document.measurement().unit!=LengthUnit::Canvas;
+        Ok(Some(InteractionStatus{hint:if !physical{"Open Calibration settings and choose a unit"}else if pending{"Open Calibration settings · enter known length"}else{"Drag a known distance · then open Calibration settings"}.into(),pending,cancel:pending.then(||json!({"clear_reference":true})),back:None,confirm:None}))
+    }
     fn row_panel(&self,ctx:&ToolRead<'_>)->Result<Option<RowPanel>>{
         let m=ctx.document.measurement();
         let unit=m.unit.millimeters().unwrap_or(1.);
-        let unit_actions=[LengthUnit::Canvas,LengthUnit::Mm,LengthUnit::Cm,LengthUnit::M,LengthUnit::In].into_iter().map(|u|action(u.suffix(),json!({"unit":u}),m.unit==u)).collect();
-        let scale_action=|id:Option<u64>,scale:f64|{let mut a=action("Set units per displayed unit",json!({"frame":id}),false);a.enabled=m.unit!=LengthUnit::Canvas;a.text=Some(TextPrompt{key:"scale".into(),initial:format!("{}",scale*unit)});a};
-        let mut rows=vec![ActionRow{key:json!("unit"),label:format!("Unit: {}",m.unit.suffix()),selected:false,primary:None,actions:unit_actions},
-            ActionRow{key:json!("document"),label:format!("Document: {:.3} u / {}",m.units_per_mm*unit,m.unit.suffix()),selected:false,primary:None,actions:vec![scale_action(None,m.units_per_mm)]}];
-        for o in ctx.document.objects().iter().filter(|o|o.type_id==FRAME){
-            let f=decode(o.schema,&o.payload)?;
-            let mut a=scale_action(Some(o.id),f.units_per_mm);a.enabled &=ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked);
-            rows.push(ActionRow{key:json!(o.id),label:format!("Frame {}: {:.3} u / {}",o.id,f.units_per_mm*unit,m.unit.suffix()),selected:ctx.selection.contains(&o.id),primary:Some(json!({"select":o.id})),actions:vec![a]});
+        let scale_action=|id:Option<u64>,scale:f64|{let mut a=action("Set canvas units per displayed unit",json!({"frame":id}),false);a.enabled=m.unit!=LengthUnit::Canvas;a.text=Some(TextPrompt{key:"scale".into(),initial:format!("{}",scale*unit)});a};
+        let mut rows=vec![];
+        if let Some(r)=reference(ctx)?{
+            let mut a=action("Enter known length",json!({"calibrate_reference":true}),false);a.enabled=m.unit!=LengthUnit::Canvas;
+            a.text=Some(TextPrompt{key:"known".into(),initial:String::new()});
+            rows.push(ActionRow{key:json!("reference"),label:format!("Known length ({}) · {}",m.unit.suffix(),r.frame.map_or("document".into(),|id|format!("frame {id}"))),selected:true,primary:None,actions:vec![a,action("Clear reference",json!({"clear_reference":true}),false)]});
         }
-        Ok(Some(RowPanel{title:"Measurement calibration".into(),actions:vec![],rows,reorder:None}))
+        rows.push(ActionRow{key:json!("document"),label:if m.unit==LengthUnit::Canvas{"Document · canvas units".into()}else{format!("Document: {:.3} u / {}",m.units_per_mm*unit,m.unit.suffix())},selected:false,primary:None,actions:vec![scale_action(None,m.units_per_mm)]});
+        for o in ctx.document.objects().iter().filter(|o|o.type_id==FRAME){
+            let f=decode(o.schema,&o.payload)?;let editable=ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked);
+            let mut a=scale_action(Some(o.id),f.units_per_mm.unwrap_or(m.units_per_mm));a.enabled &=editable;
+            let mut reset=action("Inherit document scale",json!({"reset_frame":o.id}),false);reset.enabled=editable&&f.units_per_mm.is_some();
+            rows.push(ActionRow{key:json!(o.id),label:format!("Frame {}: {}",o.id,if m.unit==LengthUnit::Canvas||f.units_per_mm.is_none(){"inherits document".into()}else{format!("{:.3} u / {}",f.units_per_mm.unwrap_or(m.units_per_mm)*unit,m.unit.suffix())}),selected:ctx.selection.contains(&o.id),primary:Some(json!({"select":o.id})),actions:vec![a,reset]});
+        }
+        for (u,label) in [(LengthUnit::Canvas,"Canvas units"),(LengthUnit::Mm,"Millimeters (mm)"),(LengthUnit::Cm,"Centimeters (cm)"),(LengthUnit::M,"Meters (m)"),(LengthUnit::In,"Inches (in)")]{rows.push(ActionRow{key:json!(u),label:label.into(),selected:m.unit==u,primary:Some(json!({"unit":u})),actions:vec![]});}
+        Ok(Some(RowPanel{title:format!("Calibration ({})",m.unit.suffix()),actions:vec![],rows,reorder:None}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let mut m=ctx.document.measurement();
+        if input["clear_reference"].as_bool()==Some(true){*ctx.settings=Value::Null;return Ok(());}
+        if let Some(value)=input.get("reference"){
+            let r:Reference=serde_json::from_value(value.clone())?;
+            if !r.length().is_finite()||r.length()<=0.{return Err("invalid reference distance".into());}
+            *ctx.settings=json!({"reference":r});return Ok(());
+        }
+        if let Some(id)=input["reset_frame"].as_u64(){let o=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==FRAME).ok_or("unknown frame")?;let mut f=decode(o.schema,&o.payload)?;f.units_per_mm=None;return ctx.document.set_payload(id,serde_json::to_value(f)?);}
         if let Some(unit)=input.get("unit"){m.unit=serde_json::from_value(unit.clone())?;return ctx.document.set_measurement(m);}
         if let Some(id)=input["select"].as_u64(){if !ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==FRAME){return Err("unknown frame".into());}ctx.selection.clear();ctx.selection.insert(id);return Ok(());}
-        let n=match input.get("scale"){Some(Value::String(s))=>s.trim().parse::<f64>()?,Some(v)=>v.as_f64().ok_or("invalid scale")?,None=>return Err("missing scale".into())};
-        let scale=n/m.unit.millimeters().ok_or("choose a physical length unit first")?;validate_scale(scale)?;
-        if let Some(id)=input["frame"].as_u64(){let o=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==FRAME).ok_or("unknown frame")?;let mut f=decode(o.schema,&o.payload)?;f.units_per_mm=scale;ctx.document.set_payload(id,serde_json::to_value(f)?)}
-        else{m.units_per_mm=scale;ctx.document.set_measurement(m)}
+        let calibrating=input["calibrate_reference"].as_bool()==Some(true);
+        let field=if calibrating{"known"}else{"scale"};
+        let n=match input.get(field){Some(Value::String(s))=>s.trim().parse::<f64>()?,Some(v)=>v.as_f64().ok_or("invalid scale")?,None=>return Err("missing scale".into())};
+        if !n.is_finite()||n<=0.{return Err("positive distance required".into());}
+        let mm=m.unit.millimeters().ok_or("choose a physical length unit first")?;
+        let (scale,frame)=if calibrating{
+            let r=reference(&ctx.read())?.ok_or("no reference distance")?;(r.length()/n/mm,r.frame)
+        }else{(n/mm,input["frame"].as_u64())};validate_scale(scale)?;
+        if let Some(id)=frame{let o=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==FRAME).ok_or("unknown frame")?;let mut f=decode(o.schema,&o.payload)?;f.units_per_mm=Some(scale);ctx.document.set_payload(id,serde_json::to_value(f)?)?;}
+        else{m.units_per_mm=scale;ctx.document.set_measurement(m)?;}
+        if calibrating{*ctx.settings=Value::Null;}Ok(())
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let mut p=Presentation::default();let m=ctx.document.measurement();
         for o in ctx.document.objects().iter().filter(|o|o.type_id==FRAME&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible)){
             let f=decode(o.schema,&o.payload)?;let [x,y,_,_]=f.rect;let at=o.transform.apply(Point::new(x,y));
-            p.label(format!("Frame {} · {:.3} u / {}",o.id,f.units_per_mm*m.unit.millimeters().unwrap_or(1.),m.unit.suffix()),at,Point::new(0.,-1.),14.);
-        }p.emit(ctx.view,m.format(m.units_per_mm,false),out);Ok(())
+            p.label(format!("Frame {} · {:.3} u / {}",o.id,f.units_per_mm.unwrap_or(m.units_per_mm)*m.unit.millimeters().unwrap_or(1.),m.unit.suffix()),at,Point::new(0.,-1.),14.);
+        }p.emit(ctx.view,m.format(m.units_per_mm,false),out);
+        if let Some(r)=reference(ctx)?{draw_reference(ctx,r,out)?;}Ok(())
+    }
+}
+fn draw_reference(ctx:&ToolRead<'_>,r:Reference,out:&mut Vec<Primitive>)->Result<()>{
+    let a=r.start;let b=r.end;
+    out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./ctx.view.scale,opacity:1.})});
+    let mut p=Presentation::default();p.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));p.emit(ctx.view,ctx.measurement_format_at(a,false)?,out);Ok(())
+}
+impl GestureTool for Calibration{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+        let(a,b)=gesture_points(samples,ctx)?;
+        if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{return Ok(None);}
+        let a=ctx.snap(a,8./ctx.view.scale)?;let b=ctx.snap(b,8./ctx.view.scale)?;
+        if a==b{return Ok(None);}
+        let frame=ctx.measurement_region_at(a)?.map(|(id,_)|id);
+        if frame.is_some_and(|id|!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==FRAME)){return Err("region calibration is owned by its provider".into());}
+        Ok(Some(json!({"reference":Reference{start:a,end:b,frame}})))
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let r:Reference=serde_json::from_value(input["reference"].clone())?;
+        let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;draw_reference(ctx,r,&mut p.paths)?;Ok(p)
     }
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{

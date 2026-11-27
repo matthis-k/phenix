@@ -472,10 +472,12 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         }
         let handles=handle_positions(ctx,o)?;
         if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact(o.transform,a,ctx.view).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
-            if moving{
+            if let Some(d)=h.command(o.transform,anchor,a,b,ctx.view){
                 let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
-                let target=anchor;let d=delta(a,b);
-                let local=inverse.apply(Point::new(target.x+d.x,target.y+d.y));
+                let target=inverse.apply(anchor);
+                // Payload editing consumes absolute local positions; the same
+                // gesture resolver supplies the local displacement.
+                let local=Point::new(target.x+d.x,target.y+d.y);
                 let p=provider(ctx,o).ok_or("missing provider")?;
                 let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,&h.key,local)?;
                 p.validate(o.schema,&payload)?;

@@ -56,7 +56,7 @@ fn new_table(w:f64,h:f64,rows:usize,cols:usize)->Table{
 struct TableType;
 impl ObjectType for TableType{
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
-        let t=decode(s.schema,s.payload)?;let w=total(&t.columns);let h=total(&t.rows);let a=s.transform.apply(Point::new(0.,0.));let b=s.transform.apply(Point::new(w,0.));let c=s.transform.apply(Point::new(0.,h));
+        let t=decode(s.schema,s.payload)?;let w=total(&t.columns);let h=total(&t.rows);let a=s.transform.apply(Point::new(0.,0.));let b=s.transform.apply(Point::new(w,0.));let c=s.transform.apply(Point::new(0.,h));out.measurement_origin=Some(s.transform.apply(Point::new(w/2.,h/2.)));
         out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(a,c,"",Point::new(a.y-c.y,c.x-a.x));Ok(())
     }
     fn id(&self)->&'static str{TYPE}

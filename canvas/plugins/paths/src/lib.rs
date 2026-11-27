@@ -23,7 +23,7 @@ impl ObjectType for CubicType {
         let c=decode(s.schema,s.payload)?;let [a,b,d,e]=c.points.map(|p|s.transform.apply(p));
         out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(e,d,"",Point::new(e.y-d.y,d.x-e.x));
         let at=|t|s.transform.apply(c.point_at(t));let mut len=0.;let mut prev=at(0.);for i in 1..=128{let p=at(i as f64/128.);len+=(p.x-prev.x).hypot(p.y-prev.y);prev=p;}
-        let mid=at(0.5);let before=at(0.49);let after=at(0.51);out.measure(canvas_core::Quantity::Length(len),"L ",mid,Point::new(after.y-before.y,before.x-after.x),14.);Ok(())
+        let mid=at(0.5);out.measurement_origin=Some(mid);let before=at(0.49);let after=at(0.51);out.measure(canvas_core::Quantity::Length(len),"L ",mid,Point::new(after.y-before.y,before.x-after.x),14.);Ok(())
     }
     fn id(&self)-> &'static str { TYPE }
     fn validate(&self,schema:u32,payload:&Value)->Result<()> { decode(schema,payload).map(|_|()) }

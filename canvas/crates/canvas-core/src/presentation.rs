@@ -78,13 +78,11 @@ impl MeasurementSettings{
 }
 pub fn validate_scale(scale:f64)->Result<()>{if (1e-9..=1e9).contains(&scale){Ok(())}else{Err("invalid measurement scale".into())}}
 #[derive(Clone,Copy,Debug)]
-pub struct MeasurementRegion{pub rect:[f64;4],pub units_per_mm:f64}
+pub struct MeasurementRegion{pub rect:[f64;4],pub units_per_mm:Option<f64>}
 impl ToolRead<'_>{
     /// Resolve a single context for an entire presentation/gesture. Visible
     /// overlapping regions follow document paint order (topmost wins).
-    pub fn measurement_format_at(&self,at:Point,radians:bool)->Result<MeasurementFormat>{
-        let settings=self.document.measurement();
-        if settings.unit==LengthUnit::Canvas{return Ok(settings.format(settings.units_per_mm,radians));}
+    pub fn measurement_region_at(&self,at:Point)->Result<Option<(u64,MeasurementRegion)>>{
         for layer in self.document.layers().iter().rev().filter(|l|l.visible){
             for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
@@ -92,11 +90,16 @@ impl ToolRead<'_>{
                 let Some(inv)=o.transform.inverse()else{continue;};
                 let p=inv.apply(at);let [x,y,w,h]=region.rect;
                 if [x,y,w,h].iter().all(|v|v.is_finite())&&w>0.&&h>0.&&p.x>=x&&p.x<=x+w&&p.y>=y&&p.y<=y+h{
-                    validate_scale(region.units_per_mm)?;return Ok(settings.format(region.units_per_mm,radians));
+                    if let Some(scale)=region.units_per_mm{validate_scale(scale)?;}return Ok(Some((o.id,region)));
                 }
             }
         }
-        Ok(settings.format(settings.units_per_mm,radians))
+        Ok(None)
+    }
+    pub fn measurement_format_at(&self,at:Point,radians:bool)->Result<MeasurementFormat>{
+        let settings=self.document.measurement();
+        let scale=if settings.unit==LengthUnit::Canvas{settings.units_per_mm}else{self.measurement_region_at(at)?.and_then(|(_,r)|r.units_per_mm).unwrap_or(settings.units_per_mm)};
+        Ok(settings.format(scale,radians))
     }
 }
 #[derive(Clone,Copy,Debug)]
