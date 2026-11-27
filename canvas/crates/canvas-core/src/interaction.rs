@@ -52,12 +52,19 @@ pub struct PointerSample {
     pub pressure: f64,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub tilt:Option<PenTilt>,
+    /// Elapsed gesture time in milliseconds, when the host provides it.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub time_ms:Option<f64>,
+    /// Unprojected document-space speed, in units per second.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub input_speed:Option<f64>,
 }
 impl PointerSample{
-    pub fn new(position:Point,pressure:f64)->Self{Self{position,pressure,tilt:None}}
+    pub fn new(position:Point,pressure:f64)->Self{Self{position,pressure,tilt:None,time_ms:None,input_speed:None}}
     pub fn validate(self)->Result<()>{
         if !self.position.x.is_finite()||!self.position.y.is_finite()||!(0. ..=1.).contains(&self.pressure){return Err("invalid pointer sample".into());}
         if let Some(tilt)=self.tilt{tilt.validate()?;}
+        if [self.time_ms,self.input_speed].into_iter().flatten().any(|v|!v.is_finite()||v<0.){return Err("invalid pointer dynamics".into());}
         Ok(())
     }
     pub fn interpolate(self,other:Self,t:f64)->Self{
@@ -65,6 +72,8 @@ impl PointerSample{
             position:Point::new(self.position.x+(other.position.x-self.position.x)*t,self.position.y+(other.position.y-self.position.y)*t),
             pressure:self.pressure+(other.pressure-self.pressure)*t,
             tilt:match(self.tilt,other.tilt){(Some(a),Some(b))=>Some(a.interpolate(b,t)),_=>None},
+            time_ms:match(self.time_ms,other.time_ms){(Some(a),Some(b))=>Some(a+(b-a)*t),_=>None},
+            input_speed:match(self.input_speed,other.input_speed){(Some(a),Some(b))=>Some(a+(b-a)*t),_=>None},
         }
     }
 }

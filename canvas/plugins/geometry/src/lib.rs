@@ -74,6 +74,24 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
 }
 
 impl canvas_core::Curve for Circle {
+    fn closed(&self)->bool{true}
+    fn traversal_details(&self,start:f64,end:f64,t:canvas_core::Transform,view:canvas_core::Viewport,out:&mut canvas_core::Presentation){
+        use canvas_core::{Quantity,Curve};
+        let at=|u:f64|t.apply(self.point_at(u));let center=t.apply(self.center);let mid=at((start+end)/2.);let radial=Point::new(mid.x-center.x,mid.y-center.y);
+        let [a,b,c,d,_,_]=t.0;let u=a.hypot(b);let v=c.hypot(d);
+        let uniform=u>0.&&(u-v).abs()<=1e-10*u.max(v)&&(a*c+b*d).abs()<=1e-10*u*v;
+        let sweep=(end-start).abs()*std::f64::consts::TAU;
+        let len=if uniform{self.radius*u*sweep}else{canvas_core::curve_length(self,start,end,t)};
+        out.measure(Quantity::Length(len),"",mid,radial,18.);
+        if uniform&&sweep>1e-6{
+            let r=self.radius*u;let inner=(22./view.scale).min(r*0.35);let label_r=(inner+11./view.scale).min(r*0.75);
+            let to=|p:Point,r:f64|Point::new(center.x+(p.x-center.x)*r/(self.radius*u),center.y+(p.y-center.y)*r/(self.radius*u));
+            out.measure(Quantity::Angle(sweep),"",to(mid,label_r),Point::new(0.,0.),0.);
+            let a=at(start);let b=at(end);let mut commands=vec![PathCommand::Move(a),PathCommand::Line(center),PathCommand::Line(b),PathCommand::Move(to(a,inner))];
+            let n=(sweep*16.).ceil().clamp(2.,512.) as usize;for i in 1..=n{commands.push(PathCommand::Line(to(at(start+(end-start)*i as f64/n as f64),inner)));}
+            out.guides.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:0.7})});
+        }
+    }
     fn point_at(&self,t:f64)->Point {
         let angle=t*std::f64::consts::TAU;
         Point::new(self.center.x+self.radius*angle.cos(),self.center.y+self.radius*angle.sin())
@@ -88,7 +106,8 @@ impl canvas_core::Curve for Circle {
             let length=dx.hypot(dy);
             let r=self.radius*u;
             let p=if length>0. { Point::new(center.x+dx/length*r,center.y+dy/length*r) } else { Point::new(center.x+r,center.y) };
-            Some(canvas_core::Projection::new(p,query))
+            let local=transform.inverse()?.apply(p);let parameter=((local.y-self.center.y).atan2(local.x-self.center.x)/std::f64::consts::TAU).rem_euclid(1.);
+            Some(canvas_core::Projection::new(p,query,parameter))
         } else { canvas_core::sampled_projection(self,query,transform) }
     }
 }

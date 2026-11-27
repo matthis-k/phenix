@@ -39,6 +39,7 @@ fn ellipse(schema:u32,value:&Value)->Result<Ellipse>{
     Ok(e)
 }
 impl Curve for Ellipse{
+    fn closed(&self)->bool{true}
     fn point_at(&self,t:f64)->Point{let angle=t*std::f64::consts::TAU;self.at(angle.cos(),angle.sin())}
 }
 struct EllipseType;
@@ -125,6 +126,7 @@ fn stadium(s:u32,v:&Value)->Result<Stadium>{
     Ok(Stadium{center:Point::new(o.start.x/2.+o.end.x/2.,o.start.y/2.+o.end.y/2.),half:(w-h).abs(),r:w.min(h),vertical:h>w})
 }
 impl Curve for Stadium{
+    fn closed(&self)->bool{true}
     fn point_at(&self,t:f64)->Point{
         let t=t.clamp(0.,1.)*4.;let h=self.half;let r=self.r;
         if t<1.{self.at(-h+2.*h*t,-r)}

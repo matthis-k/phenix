@@ -21,7 +21,8 @@ final class PointerInput {
         float pressure=axis(e,MotionEvent.AXIS_PRESSURE,index,history);
         if(!Float.isFinite(x)||!Float.isFinite(y)||!Float.isFinite(pressure))return null;
         JSONObject value=new JSONObject().put("position",new JSONObject().put("x",x/density).put("y",y/density))
-            .put("pressure",Math.max(0,Math.min(1,pressure)));
+            .put("pressure",Math.max(0,Math.min(1,pressure)))
+            .put("time_ms",history<0?e.getEventTime():e.getHistoricalEventTime(history));
         int type=e.getToolType(index);
         if((type==MotionEvent.TOOL_TYPE_STYLUS||type==MotionEvent.TOOL_TYPE_ERASER)&&supports(e,MotionEvent.AXIS_TILT)){
             float angle=axis(e,MotionEvent.AXIS_TILT,index,history);

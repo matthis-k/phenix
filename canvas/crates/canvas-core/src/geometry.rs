@@ -56,10 +56,10 @@ impl PathCommand {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Projection { pub point: Point, pub distance: f64 }
+pub struct Projection { pub point: Point, pub distance: f64, pub parameter:f64 }
 impl Projection {
-    pub fn new(point: Point, query: Point) -> Self {
-        Self { point, distance: (point.x-query.x).hypot(point.y-query.y) }
+    pub fn new(point: Point, query: Point,parameter:f64) -> Self {
+        Self { point, distance: (point.x-query.x).hypot(point.y-query.y),parameter }
     }
 }
 
@@ -67,15 +67,27 @@ impl Projection {
 /// projection with exact algorithms; the common fallback works after transforms.
 pub trait Curve: Send + Sync {
     fn point_at(&self, t: f64) -> Point;
+    fn closed(&self)->bool{false}
+    fn traversal_details(&self,start:f64,end:f64,t:Transform,_view:Viewport,out:&mut Presentation){
+        let at=|u:f64|t.apply(self.point_at(if self.closed(){u.rem_euclid(1.)}else{u.clamp(0.,1.)}));
+        let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
+        out.measure(Quantity::Length(curve_length(self,start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
+    }
     fn project(&self, query: Point, transform: Transform) -> Option<Projection> {
         sampled_projection(self, query, transform)
     }
 }
 
+pub fn curve_length<C:Curve+?Sized>(curve:&C,start:f64,end:f64,t:Transform)->f64{
+    let at=|u:f64|t.apply(curve.point_at(if curve.closed(){u.rem_euclid(1.)}else{u.clamp(0.,1.)}));
+    let n=((end-start).abs()*256.).ceil().clamp(8.,4096.) as usize;
+    let mut p=at(start);let mut len=0.;for i in 1..=n{let q=at(start+(end-start)*i as f64/n as f64);len+=(q.x-p.x).hypot(q.y-p.y);p=q;}len
+}
+
 /// Numerical fallback for arbitrary smooth curves. Not an exact CAD solver:
 /// high-frequency or discontinuous curves should provide their own projection.
 pub fn sampled_projection<C: Curve + ?Sized>(curve:&C,query:Point,transform:Transform)->Option<Projection> {
-    let at=|t:f64| Projection::new(transform.apply(curve.point_at(t)),query);
+    let at=|t:f64| Projection::new(transform.apply(curve.point_at(t)),query,t);
     let mut best=at(0.);
     let mut index=0;
     if !best.distance.is_finite() { return None; }
@@ -114,6 +126,9 @@ pub struct CurveGuide<'a> {
 }
 impl CurveGuide<'_> {
     pub fn project(&self,query:Point)->Option<Projection> { self.curve.project(query,self.transform) }
+    pub fn closed(&self)->bool{self.curve.closed()}
+    pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(if self.closed(){t.rem_euclid(1.)}else{t.clamp(0.,1.)}))}
+    pub fn traversal_details(&self,start:f64,end:f64,view:Viewport,out:&mut Presentation){self.curve.traversal_details(start,end,self.transform,view,out)}
 }
 impl ToolRead<'_> {
     /// Reference geometry is explicitly requested by a tool. Use the
@@ -158,18 +173,18 @@ impl ToolRead<'_> {
     /// a tolerance in document units (e.g. screen pixels / viewport scale).
     pub fn snap(&self,query:Point,tolerance:f64)->Result<Point> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
-        let mut best:Option<Projection>=None;
+        let mut best:Option<(Point,f64)>=None;
         for layer in self.document.layers().iter().rev().filter(|l|l.visible) {
             for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id) {
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str()) else { continue; };
                 let Some(geometry)=provider.0.geometry() else { continue; };
                 for anchor in geometry.anchors(object.schema,&object.payload)? {
-                    let hit=Projection::new(object.transform.apply(anchor),query);
-                    if hit.distance<=tolerance && best.is_none_or(|p|hit.distance<p.distance) { best=Some(hit); }
+                    let point=object.transform.apply(anchor);let distance=(point.x-query.x).hypot(point.y-query.y);
+                    if distance<=tolerance && best.is_none_or(|(_,d)|distance<d) { best=Some((point,distance)); }
                 }
             }
         }
-        if let Some(hit)=best { return Ok(hit.point); }
+        if let Some((point,_))=best { return Ok(point); }
         Ok(self.nearest_curve(query,tolerance)?.and_then(|g|g.project(query)).map_or(query,|p|p.point))
     }
 }

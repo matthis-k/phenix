@@ -5,12 +5,16 @@ use super::*;
 pub fn document_samples(samples:&[PointerSample],view:Viewport)->Result<Vec<PointerSample>>{
     if samples.is_empty()||samples.len()>20000{return Err("invalid stroke sample count".into());}
     let mut result=Vec::with_capacity(samples.len());
+    let origin=samples[0].time_ms;let mut previous:Option<PointerSample>=None;
     for sample in samples{
         let position=view.to_document(sample.position);
         sample.validate()?;
         if !position.x.is_finite()||!position.y.is_finite(){return Err("invalid document position".into());}
+        let time_ms=match (origin,sample.time_ms){(Some(a),Some(b))=>Some((b-a).max(0.)),_=>None};
+        let input_speed=previous.and_then(|p|{let dt=time_ms?-p.time_ms?;if dt>0.{Some((position.x-p.position.x).hypot(position.y-p.position.y)*1000./dt)}else{None}}).or(sample.input_speed);
+        let next=PointerSample{position,time_ms,input_speed,..*sample};previous=Some(next);
         if result.last().is_some_and(|last:&PointerSample|last.position==position){continue;}
-        result.push(PointerSample{position,..*sample});
+        result.push(next);
     }
     Ok(result)
 }
@@ -34,6 +38,8 @@ impl<B:Brush> BrushTool<B>{
     fn parameters(&self)->Vec<Parameter>{
         let mut p=self.0.parameters();
         p.push(Parameter::toggle("follow_guides","Follow construction guides",false));
+        p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true));
+        p.push(Parameter::toggle("angle_radians","Angles in radians",false));
         p
     }
 }
@@ -62,29 +68,68 @@ impl<B:Brush> Tool for BrushTool<B>{
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
     }
 }
-impl<B:Brush> GestureTool for BrushTool<B>{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+/// Parameter-domain tracking, independent of brush payloads or rendering.
+/// The stack contains only the retained path, not the discarded retrace.
+fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible:bool)->Result<(Vec<PointerSample>,f64,f64)>{
+    let first=guide.project(samples[0].position).ok_or("curve projection failed")?;
+    let mut last_t=first.parameter;let origin=last_t;let mut direction=0.;
+    let mut stack=vec![(origin,PointerSample{position:first.point,..samples[0]})];
+    let length:f64=samples.windows(2).map(|w|(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y)).sum();
+    // Bound the dense interpolation independently of the raw event rate.
+    let step=(2./view.scale).max(length/(20000usize.saturating_sub(samples.len()).max(1) as f64));
+    for w in samples.windows(2){
+        let len=(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y);
+        let count=(len/step).ceil().max(1.) as usize;
+        for i in 1..=count{
+            let mut s=w[0].interpolate(w[1],i as f64/count as f64);
+            let p=guide.project(s.position).ok_or("curve projection failed")?;
+            let t=if guide.closed(){last_t+(p.parameter-last_t+0.5).rem_euclid(1.)-0.5}else{p.parameter};
+            last_t=t;s.position=p.point;
+            if !reversible{if stack.len()<20000{stack.push((t,s));}continue;}
+            if (t-origin).abs()<1e-9{stack.truncate(1);continue;}
+            let sign=(t-origin).signum();
+            if direction==0.||direction!=sign{stack.truncate(1);direction=sign;}
+            let progress=|u:f64|(u-origin)*direction;
+            let target=progress(t);
+            if target>progress(stack.last().unwrap().0)+1e-9{
+                if stack.len()<20000{stack.push((t,s));}
+            }else{
+                let mut removed=None;
+                while stack.len()>1&&progress(stack.last().unwrap().0)>target+1e-9{removed=stack.pop();}
+                if let Some((u,old))=removed{
+                    let (v,base)=*stack.last().unwrap();
+                    if (t-v).abs()>1e-9&&(u-v).abs()>1e-9{
+                        let mut tip=base.interpolate(old,((t-v)/(u-v)).clamp(0.,1.));tip.position=guide.point_at(t);stack.push((t,tip));
+                    }
+                }
+            }
+        }
+    }
+    let end=stack.last().unwrap().0;
+    Ok((stack.into_iter().map(|(_,s)|s).collect(),origin,end))
+}
+impl<B:Brush> BrushTool<B>{
+    fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Value,Presentation,MeasurementFormat)>{
         let mut settings=resolve_parameters(&self.parameters(),ctx.settings)?;
-        let mut samples=document_samples(samples,ctx.view)?;
+        let mut samples=document_samples(raw,ctx.view)?;let mut details=Presentation::default();
+        let format=MeasurementFormat{radians:settings["angle_radians"].as_bool().unwrap_or(false),..MeasurementFormat::default()};
         if settings["follow_guides"].as_bool().unwrap_or(false){
             if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
-                // Project intermediate positions too. Otherwise sparse fast
-                // samples on a circle would be joined by a straight chord.
-                let length:f64=samples.windows(2).map(|w|(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y)).sum();
-                let step=(2./ctx.view.scale).max(length/((20000-samples.len()).max(1) as f64));
-                let mut projected=Vec::with_capacity(samples.len());
-                let project=|mut s:PointerSample|->Result<PointerSample>{s.position=guide.project(s.position).ok_or("curve projection failed")?.point;Ok(s)};
-                projected.push(project(samples[0])?);
-                for w in samples.windows(2){
-                    let len=(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y);
-                    let count=(len/step).ceil().max(1.) as usize;
-                    for i in 1..=count{projected.push(project(w[0].interpolate(w[1],i as f64/count as f64))?);}
-                }
+                let reversible=settings["reversible_guides"].as_bool().unwrap_or(true);
+                let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible)?;
                 samples=projected;
+                if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
             }else{settings["follow_guides"]=serde_json::json!(false);}
         }
         let payload=self.0.build(&samples,&settings,ctx)?;
-        self.0.object_type().validate(1,&payload)?;Ok(payload)
+        self.0.object_type().validate(1,&payload)?;Ok((payload,details,format))
+    }
+}
+impl<B:Brush> GestureTool for BrushTool<B>{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{Ok(self.prepare(samples,ctx)?.0)}
+    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
+        let (input,details,format)=self.prepare(samples,ctx)?;
+        let mut p=self.preview(ctx,&input)?;details.emit(ctx.view,format,&mut p.paths);Ok(p)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let mut p=GesturePreview::new(ctx.view);self.0.render_preview(ctx,input,&mut p.paths)?;Ok(p)

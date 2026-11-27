@@ -681,8 +681,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 }
 
 #[test] fn neutral_pen_tilt_survives_viewport_and_serialization(){
-    let a=canvas_core::PointerSample{position:Point::new(20.,40.),pressure:0.4,tilt:Some(canvas_core::PenTilt{inclination:0.7,azimuth:Some(3.1)})};
-    let b=canvas_core::PointerSample{position:Point::new(40.,40.),pressure:0.8,tilt:Some(canvas_core::PenTilt{inclination:0.9,azimuth:Some(-3.1)})};
+    let a=canvas_core::PointerSample{position:Point::new(20.,40.),pressure:0.4,time_ms:None,input_speed:None,tilt:Some(canvas_core::PenTilt{inclination:0.7,azimuth:Some(3.1)})};
+    let b=canvas_core::PointerSample{position:Point::new(40.,40.),pressure:0.8,time_ms:None,input_speed:None,tilt:Some(canvas_core::PenTilt{inclination:0.9,azimuth:Some(-3.1)})};
     let mid=a.interpolate(b,0.5);
     assert!(mid.tilt.unwrap().azimuth.unwrap().abs()>3.);
     let decoded:canvas_core::PointerSample=serde_json::from_value(serde_json::to_value(a).unwrap()).unwrap();
@@ -696,7 +696,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 #[test] fn graphite_side_shading_and_stationary_deposition(){
     let e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.ink.pencil";
-    let sample=|x,tilt|canvas_core::PointerSample{position:Point::new(x,30.),pressure:0.85,tilt};
+    let sample=|x,tilt|canvas_core::PointerSample{position:Point::new(x,30.),pressure:0.85,tilt,time_ms:None,input_speed:None};
     let upright=[sample(10.,None),sample(110.,None)];
     let flat=Some(canvas_core::PenTilt{inclination:1.3,azimuth:Some(0.)});
     let shaded=[sample(10.,flat),sample(110.,flat)];
@@ -1126,4 +1126,16 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let drag=gesture((100.,140.),(75.,150.));assert!(!e.apply_gesture(t,0,&drag).unwrap());
     let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
     let o=&e.document().objects()[0];assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
+}
+
+#[test] fn reversible_guide_traversal_trims_and_retains_dynamics(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.geometry.construct.circle",0,&gesture((100.,100.),(150.,100.))).unwrap();
+    let t=canvas_ink::TOOL;e.apply(t,0,json!({"settings":{"follow_guides":true,"reversible_guides":true}})).unwrap();
+    let sample=|angle:f64,pressure,time|{let a=angle.to_radians();let mut s=canvas_core::PointerSample::new(Point::new(100.+50.*a.cos(),100.+50.*a.sin()),pressure);s.time_ms=Some(time);s};
+    let samples=[sample(0.,0.2,100.),sample(45.,0.4,150.),sample(90.,0.8,200.),sample(45.,1.,250.)];
+    let preview=e.preview(t,&samples).unwrap();assert!(preview.paths.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="45.00°")));
+    e.apply_gesture(t,0,&samples).unwrap();let o=e.document().objects().last().unwrap();let s=o.payload["samples"].as_array().unwrap();
+    let last=s.last().unwrap();assert!((last["pressure"].as_f64().unwrap()-0.4).abs()<1e-8);assert!(last["time_ms"].as_f64().unwrap()<=50.001);assert!(last["input_speed"].as_f64().is_some());
+    assert!((last["position"]["x"].as_f64().unwrap()-samples[1].position.x).abs()<1e-8);
 }

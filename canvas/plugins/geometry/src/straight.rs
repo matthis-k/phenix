@@ -57,7 +57,7 @@ impl Curve for Edge{
     fn project(&self,q:Point,t:Transform)->Option<Projection>{
         let a=t.apply(self.0);let b=t.apply(self.1);let dx=b.x-a.x;let dy=b.y-a.y;
         let len=dx*dx+dy*dy;let u=if len>0.{((q.x-a.x)*dx+(q.y-a.y)*dy)/len}else{0.}.clamp(0.,1.);
-        Some(Projection::new(Point::new(a.x+u*dx,a.y+u*dy),q))
+        Some(Projection::new(Point::new(a.x+u*dx,a.y+u*dy),q,u))
     }
 }
 struct Provider<S:Shape>(PhantomData<S>);
