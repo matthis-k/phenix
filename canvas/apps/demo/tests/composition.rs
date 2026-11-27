@@ -964,8 +964,15 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     d.set_payload(a,json!({"page":4})).unwrap();
     assert_eq!(d.objects()[1].id,b);assert_eq!(d.objects()[1].payload["page"],8);
     assert_eq!(d.assets().count(),1);
-    d.remove(a).unwrap();d.remove(b).unwrap();assert_eq!(d.assets().count(),1);
     let path=std::env::temp_dir().join(format!("canvas-resource-{}.canvas",std::process::id()));
-    canvas_core::save(&path,&d).unwrap();let loaded=canvas_core::load(&path).unwrap();
-    assert_eq!(loaded.asset(asset).unwrap().bytes.as_ref(),&[1,2,3]);std::fs::remove_file(path).unwrap();
+    canvas_core::save(&path,&d).unwrap();let mut loaded=canvas_core::load(&path).unwrap();
+    assert_eq!(loaded.assets().count(),1);
+    assert_eq!(loaded.asset(asset).unwrap().bytes.as_ref(),&[1,2,3]);
+    assert_eq!(loaded.objects()[0].payload["page"],4);
+    assert_eq!(loaded.objects()[1].payload["page"],8);
+    assert!(loaded.objects().iter().all(|o|o.resources==vec![asset]));
+    loaded.remove(a).unwrap();loaded.remove(b).unwrap();assert_eq!(loaded.assets().count(),1);
+    canvas_core::save(&path,&loaded).unwrap();let reopened=canvas_core::load(&path).unwrap();
+    assert!(reopened.objects().is_empty());assert_eq!(reopened.assets().count(),1);
+    std::fs::remove_file(path).unwrap();
 }
