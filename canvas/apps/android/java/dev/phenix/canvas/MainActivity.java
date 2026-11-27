@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
     private void message(String text) { Toast.makeText(this, text, Toast.LENGTH_SHORT).show(); }
     private void immersive() {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
-            WindowInsetsController controller = getWindow().getInsetsController();
+            WindowInsetsController controller = getWindow().getDecorView().getWindowInsetsController();
             if (controller != null) {
                 controller.hide(WindowInsets.Type.systemBars());
                 controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -88,7 +88,6 @@ public final class MainActivity extends Activity {
     }
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        immersive();
         String notebook=getPreferences(MODE_PRIVATE).getString("notebook","notebook.canvas");
         if(!notebook.matches("[a-zA-Z0-9_-]+\\.canvas")) notebook="notebook.canvas";
         ready = nativeOpen(new File(getFilesDir(), notebook).getAbsolutePath());
@@ -132,6 +131,7 @@ public final class MainActivity extends Activity {
         root.addOnLayoutChangeListener(relayout);
         dockScroll.addOnLayoutChangeListener(relayout);
         setContentView(root);
+        immersive();
         rebuildDock();
         drawing.reload();
     }
