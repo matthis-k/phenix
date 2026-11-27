@@ -22,6 +22,8 @@ pub trait Construction: Send + Sync {
     fn confirm_required(&self,_settings:&Value)->bool{false}
     fn draft_controls(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Vec<CanvasControl>{vec![]}
     fn edit_draft(&self,_points:&[Point],_key:&str,_delta:Point,_settings:&Value)->Result<Vec<Point>>{Err("unknown draft control".into())}
+    /// Method-specific capture guides in document coordinates; default to raw capture marks.
+    fn capture_guides(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Option<Vec<Primitive>>{None}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
@@ -56,6 +58,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn confirm_required(&self,s:&Value)->bool{self.shape.confirm_required(s)}
     fn draft_controls(&self,p:&[Point],s:&Value,v:Viewport)->Vec<CanvasControl>{self.shape.draft_controls(p,s,v)}
     fn edit_draft(&self,p:&[Point],k:&str,d:Point,s:&Value)->Result<Vec<Point>>{self.shape.edit_draft(p,k,d,s)}
+    fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
@@ -155,6 +158,10 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>)->Result<Vec<CanvasControl>>{Ok(self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view))}
+    fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        if let Some(paths)=self.0.capture_guides(p,&self.settings(ctx.settings)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings)?,ctx.view,out);}
+        Ok(())
+    }
     fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
     fn shape(&self,points:&[Point],s:&Value)->Result<ObjectDraft>{
         let shape=self.0.build(points,&self.settings(s)?)?;
@@ -224,7 +231,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
-        }else{guides(&points,self.captures(ctx.settings)?,ctx.view,out);}
+        }else{self.draw_capture_guides(&points,ctx,out)?;}
         Ok(())
     }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
@@ -352,7 +359,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
                 let controls=self.draft_controls(&points,ctx)?;
-                if controls.is_empty(){guides(&points,self.captures(ctx.settings)?,ctx.view,&mut preview.paths);}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
+                if controls.is_empty(){self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
                 if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
             }
         }

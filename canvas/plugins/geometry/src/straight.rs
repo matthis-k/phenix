@@ -96,6 +96,19 @@ impl<S:Shape> Construction for Provider<S>{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{
+        if !S::oriented()||self.captures(s).len()!=2||p.len()<2{return None;}
+        let a=p[0];let b=p[1];let axis=Point::new(b.x-a.x,b.y-a.y);
+        let frame=Transform::axis_frame(a,axis)?;
+        let mut commands=vec![PathCommand::Move(a),PathCommand::Line(b)];
+        let mut out=vec![Primitive::Path{commands:std::mem::take(&mut commands),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./v.scale,opacity:1.})}];
+        if let Some(&q)=p.get(2){
+            let h=frame.rigid_local(q).y;let x=axis.x.hypot(axis.y)/2.;let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
+            let at=|x,y|frame.apply(Point::new(x,y));
+            out.push(Primitive::Path{commands:vec![PathCommand::Move(at(x,0.)),PathCommand::Line(at(x,h)),PathCommand::Move(at(x-d,h-sign*d)),PathCommand::Line(at(x,h)),PathCommand::Line(at(x+d,h-sign*d))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./v.scale,opacity:1.})});
+        }
+        Some(out)
+    }
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}
