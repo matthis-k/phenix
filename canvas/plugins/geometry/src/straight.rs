@@ -100,8 +100,8 @@ impl<S:Shape> Construction for Provider<S>{
         if !S::oriented()||self.captures(s).len()!=2||p.len()<2{return None;}
         let a=p[0];let b=p[1];let axis=Point::new(b.x-a.x,b.y-a.y);
         let frame=Transform::axis_frame(a,axis)?;
-        let mut commands=vec![PathCommand::Move(a),PathCommand::Line(b)];
-        let mut out=vec![Primitive::Path{commands:std::mem::take(&mut commands),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./v.scale,opacity:1.})}];
+        let commands=vec![PathCommand::Move(a),PathCommand::Line(b)];
+        let mut out=vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./v.scale,opacity:1.})}];
         if let Some(&q)=p.get(2){
             let h=frame.rigid_local(q).y;let x=axis.x.hypot(axis.y)/2.;let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
             let at=|x,y|frame.apply(Point::new(x,y));

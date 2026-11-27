@@ -26,6 +26,21 @@ fn axes_input(p:&[Point],s:&Value)->[Point;3]{
         [c,Point::new(c.x+(p[1].x-p[0].x).abs()/2.,c.y),Point::new(c.x,c.y+(p[1].y-p[0].y).abs()/2.)]
     }
 }
+/// Draw the actual constrained axes rather than the unconstrained pointer path.
+fn axis_guides(p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{
+    if !free(s)||p.len()<2{return None;}
+    let center=if diameter(s){mid(p[0],p[1])}else{p[0]};
+    let axis=Point::new(p[1].x-center.x,p[1].y-center.y);
+    let frame=Transform::axis_frame(center,axis)?;
+    let at=|x,y|frame.apply(Point::new(x,y));
+    let stroke=|commands,width|Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width,opacity:1.})};
+    let mut out=vec![stroke(vec![PathCommand::Move(p[0]),PathCommand::Line(p[1])],2./v.scale)];
+    if let Some(&q)=p.get(2){
+        let h=frame.rigid_local(q).y;let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
+        out.push(stroke(vec![PathCommand::Move(center),PathCommand::Line(at(0.,h)),PathCommand::Move(at(-d,h-sign*d)),PathCommand::Line(at(0.,h)),PathCommand::Line(at(d,h-sign*d))],1./v.scale));
+    }
+    Some(out)
+}
 const K:f64=0.5522847498307936;
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
 fn length(p:Point)->f64{p.x.hypot(p.y)}
@@ -78,6 +93,7 @@ impl Construction for EllipseType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{axis_guides(p,s,v)}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
@@ -164,6 +180,7 @@ impl Construction for OvalType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{axis_guides(p,s,v)}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
