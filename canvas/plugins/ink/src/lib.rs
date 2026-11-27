@@ -50,12 +50,43 @@ impl ObjectType for InkType {
         Ok(())
     }
 }
+#[derive(Clone,Serialize,Deserialize)]
+struct PenSettings {width:f64,color:[u8;3],smoothing:f64}
+impl Default for PenSettings{
+    fn default()->Self{Self{width:4.,color:default_color(),smoothing:0.35}}
+}
+fn pen_settings(value:&Value)->Result<PenSettings>{
+    let s=if value.is_null(){PenSettings::default()}else{serde_json::from_value(value.clone())?};
+    if !(0.5..=32.).contains(&s.width)||!(0. ..=1.).contains(&s.smoothing){return Err("invalid pen settings".into());}
+    Ok(s)
+}
 pub struct Pen;
 impl Tool for Pen {
     fn id(&self) -> &'static str { TOOL }
     fn label(&self) -> &'static str { "Pen" }
     fn gesture(&self) -> Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn has_menu(&self)->bool{true}
+    fn menu(&self,ctx:&canvas_core::ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
+        use canvas_core::{MenuChoice,ToolMenu};
+        let current=pen_settings(ctx.settings)?;
+        let mut choices=vec![];
+        let mut add=|label:String,next:PenSettings|{choices.push(MenuChoice{label,input:serde_json::json!({"settings":next})});};
+        for width in [1.5,3.,4.,7.,12.]{
+            let mut next=current.clone();next.width=width;
+            add(format!("{} Width: {width}",if width==current.width{"✓"}else{""}),next);
+        }
+        for (label,color) in [("Blue",default_color()),("Black",[25,25,25]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150])]{
+            let mut next=current.clone();next.color=color;
+            add(format!("{} {label}",if color==current.color{"✓"}else{""}),next);
+        }
+        for (label,smoothing) in [("Raw",0.),("Light smoothing",0.35),("Strong smoothing",0.75)]{
+            let mut next=current.clone();next.smoothing=smoothing;
+            add(format!("{} {label}",if smoothing==current.smoothing{"✓"}else{""}),next);
+        }
+        Ok(Some(ToolMenu{title:"Pen settings".into(),choices}))
+    }
     fn apply(&self, ctx: &mut canvas_core::ToolContext<'_>, input: Value) -> Result<()> {
+        if let Some(settings)=input.get("settings"){*ctx.settings=serde_json::to_value(pen_settings(settings)?)?;return Ok(());}
         decode(1, &input)?;
         ctx.document.insert(ctx.layer, TYPE, 1, input)?;
         Ok(())
@@ -66,7 +97,8 @@ impl canvas_core::GestureTool for Pen {
     fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
         let view=ctx.view;
         let samples = samples.iter().map(|s| Sample { position: view.to_document(s.position), pressure: s.pressure }).collect();
-        let value = serde_json::to_value(Ink { samples, width: 4., smoothing: 0.35, color:default_color(),opacity:1.,pressure:true })?;
+        let settings=pen_settings(ctx.settings)?;
+        let value = serde_json::to_value(Ink { samples, width: settings.width, smoothing: settings.smoothing, color:settings.color,opacity:1.,pressure:true })?;
         decode(1, &value)?;
         Ok(value)
     }

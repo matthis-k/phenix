@@ -225,12 +225,12 @@ impl Contributions {
 }
 
 /// Snapshot transactions are intentionally a small experimental implementation.
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64 }
+pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer })
+        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new() })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -238,9 +238,9 @@ impl Editor {
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
-    fn read(&self) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer } }
+    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null) } }
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
-        self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read())
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
     }
     pub fn print_regions(&self)->Result<Vec<[f64;4]>>{
         let mut regions=vec![];
@@ -272,7 +272,8 @@ impl Editor {
         let mut view = self.view;
         let mut selection = self.selection.clone();
         let mut active_layer=self.active_layer;
-        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer }, input)?;
+        let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);
+        tool.0.apply(&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings }, input)?;
         self.contributions.validate_known(&next)?;
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
@@ -284,24 +285,25 @@ impl Editor {
         self.view = view;
         self.selection = selection;
         self.active_layer=active_layer;
+        if settings.is_null(){self.settings.remove(id);}else{self.settings.insert(id.into(),settings);}
         self.reconcile_layer();
         Ok(changed)
     }
     pub fn apply_gesture(&mut self, id: &str, layer: u64, samples: &[PointerSample]) -> Result<bool> {
-        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read())?;
+        let input = self.contributions.gesture(id).ok_or("unknown gesture tool")?.input(samples, &self.read(id))?;
         self.apply(id, layer, input)
     }
     pub fn preview(&self, id: &str, samples: &[PointerSample]) -> Result<GesturePreview> {
         let gesture = self.contributions.gesture(id).ok_or("unknown gesture tool")?;
-        let input = gesture.input(samples, &self.read())?;
-        let result = gesture.preview(&self.read(), &input)?;
+        let input = gesture.input(samples, &self.read(id))?;
+        let result = gesture.preview(&self.read(id), &input)?;
         result.view.validate()?;
         Ok(result)
     }
     pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
         let mut out = vec![];
         if let Some(tool) = self.contributions.tools.get(id) {
-            tool.0.overlay(&self.read(), &mut out)?;
+            tool.0.overlay(&self.read(id), &mut out)?;
         }
         Ok(out)
     }

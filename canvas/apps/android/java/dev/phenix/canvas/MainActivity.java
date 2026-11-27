@@ -248,7 +248,7 @@ public final class MainActivity extends Activity {
         addButton("Modes","Compose workspace",new Runnable() { @Override public void run() { chooseModes(); } },false);
         for (JSONObject t : visibleTools()) {
             final String id=t.optString("id"), label=t.optString("label");
-            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { activeTool=id; savePreferences(); rebuildDock(); drawing.reload(); } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
+            addButton(label, label, new Runnable() { @Override public void run() { drawing.cancelGesture(); if(t.optBoolean("gesture")) { if(id.equals(activeTool)&&t.optBoolean("menu")){showToolMenu(id);}else{activeTool=id; savePreferences(); rebuildDock(); drawing.reload();} } else if(t.optJSONArray("file_input")!=null) pickMedia(id,t.optJSONArray("file_input")); else if(t.optBoolean("menu")) showToolMenu(id); else if(nativeAction(id,"null")) changed(); else message("Action failed"); } }, id.equals(activeTool));
         }
         addButton("Undo", "Undo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeUndo()) changed(); } }, false);
         addButton("Redo", "Redo", new Runnable() { @Override public void run() { drawing.cancelGesture(); if (nativeRedo()) changed(); } }, false);

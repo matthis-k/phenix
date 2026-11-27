@@ -137,7 +137,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let custom=canvas_core::Workspace::new("custom","Research",&["phenix.ink.pen","phenix.geometry.circle-tool","absent.tool"]);
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
-    assert_eq!(c.tool_ids().count(),12);
+    assert_eq!(c.tool_ids().count(),14);
 }
 
 #[test] fn technical_tools_snap_across_independent_plugins() {
@@ -211,4 +211,23 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(e.apply_gesture("phenix.ink.pen",layer,&gesture((0.,0.),(1.,1.))).is_err());
     assert!(e.undo());
     assert!(e.document().layers().iter().any(|l|l.id==layer&&!l.locked));
+}
+
+#[test] fn pen_settings_are_session_data_and_strokes_retain_their_style(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let pen="phenix.ink.pen";
+    e.apply_gesture(pen,0,&gesture((0.,0.),(20.,20.))).unwrap();
+    assert!(!e.apply(pen,0,json!({"settings":{"width":7.,"color":[185,45,45],"smoothing":0.}})).unwrap());
+    e.apply_gesture(pen,0,&gesture((30.,30.),(40.,40.))).unwrap();
+    assert_eq!(e.document().objects()[0].payload["width"],json!(4.));
+    assert_eq!(e.document().objects()[1].payload["width"],json!(7.));
+    assert_eq!(e.document().objects()[1].payload["color"],json!([185,45,45]));
+    assert!(e.undo());assert_eq!(e.document().objects().len(),1);
+}
+#[test] fn straight_shapes_are_cross_plugin_guides(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
+    e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap();
+    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,3.),(80.,-5.))).unwrap();
+    assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }

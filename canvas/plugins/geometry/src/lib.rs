@@ -1,6 +1,7 @@
 use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+mod straight;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,7 +59,8 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
         into.add(canvas_core::ToolContribution(Box::new(CircleTool)))?;
-        into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL]))?;
+        straight::register(into)?;
+        into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }
 }
