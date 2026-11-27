@@ -37,7 +37,7 @@ impl Tool for Select {
     }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
-        Ok(Some(canvas_core::InteractionStatus{hint:"Tap object · drag empty area to select · hold for actions · two fingers navigate".into(),pending:false,cancel:None,back:None}))
+        Ok(Some(canvas_core::InteractionStatus{hint:"Tap object · drag empty area to select · hold for actions · two fingers navigate".into(),pending:false,cancel:None,back:None,confirm:None}))
     }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
         let hit=target(ctx,at)?;
@@ -176,7 +176,7 @@ impl Tool for Lasso{
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{Select.apply(c,v)}
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
-        Ok(Some(canvas_core::InteractionStatus{hint:"Draw around objects · drag selection to move · hold for actions".into(),pending:false,cancel:None,back:None}))
+        Ok(Some(canvas_core::InteractionStatus{hint:"Draw around objects · drag selection to move · hold for actions".into(),pending:false,cancel:None,back:None,confirm:None}))
     }
 }
 impl GestureTool for Lasso{
