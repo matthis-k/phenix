@@ -92,7 +92,11 @@ impl<S:Shape> GeometryProvider for Provider<S>{
 }
 impl<S:Shape> Construction for Provider<S>{
     fn object(&self)->&dyn ObjectType{self}
-    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3")]}else{vec![]}}
+    fn confirm_required(&self,s:&Value)->bool{S::oriented()&&crate::boundaries::enabled(s)}
+    fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
+    fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
+
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn captures_for(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{self.captures()}}
     fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures_for(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{self.capture_hint(step)}}
     fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{if self.captures_for(s).len()==1{return self.build(p);}

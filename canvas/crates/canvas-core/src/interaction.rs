@@ -108,7 +108,7 @@ pub trait Tool: Send + Sync {
 }
 /// Optional transient guidance; actions are opaque tool commands.
 #[derive(Serialize)]
-pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>}
+pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>,pub confirm:Option<Value>}
 /// The host supplies history only within a single uninterrupted gesture.
 #[derive(Clone,Debug,Default)]
 pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>}

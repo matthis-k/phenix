@@ -1117,3 +1117,13 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(has(&e.overlay(table).unwrap()));
     assert!(e.render().unwrap().groups.iter().all(|(_,p,_)|!has(p)));
 }
+
+#[test] fn four_boundaries_remain_a_draft_until_explicit_confirmation(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();let t="phenix.geometry.rectangle-tool";
+    e.apply(t,0,json!({"settings":{"boundaries":true}})).unwrap();
+    assert!(!e.apply_gesture(t,0,&gesture((100.,100.),(200.,180.))).unwrap());
+    assert!(e.document().objects().is_empty());let status=e.interaction_status(t).unwrap().unwrap();assert!(status.confirm.is_some());
+    let drag=gesture((100.,140.),(75.,150.));assert!(!e.apply_gesture(t,0,&drag).unwrap());
+    let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
+    let o=&e.document().objects()[0];assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
+}

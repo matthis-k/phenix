@@ -620,6 +620,10 @@ public final class MainActivity extends Activity {
         android.widget.TextView hint=new android.widget.TextView(this);hint.setText(interactionStatus.optString("hint"));
         hint.setTextColor(0xff444a52);hint.setTextSize(12);hint.setPadding(dp(10),0,dp(8),0);hint.setGravity(Gravity.CENTER_VERTICAL);
         guidance.addView(hint,new LinearLayout.LayoutParams(-2,dp(34)));
+        if(interactionStatus.optJSONObject("confirm")!=null){
+            Button confirm=addIcon(guidance,"M 4 12 L 10 18 L 20 6","Confirm draft",()->{JSONObject status=interactionStatus;if(status!=null&&status.optJSONObject("confirm")!=null&&nativeAction(activeTool,status.optJSONObject("confirm").toString()))changed();},false,false,null,null);
+            confirm.setLayoutParams(new LinearLayout.LayoutParams(dp(44),dp(44)));
+        }
         if(interactionStatus.optBoolean("pending")){
             Button cancel=addIcon(guidance,"M 6 6 L 18 18 M 18 6 L 6 18","Cancel construction",()->{
                 JSONObject status=interactionStatus;if(status!=null&&status.optJSONObject("cancel")!=null&&nativeAction(activeTool,status.optJSONObject("cancel").toString()))drawing.reload();

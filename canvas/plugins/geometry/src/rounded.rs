@@ -13,6 +13,7 @@ fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
 fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
+    canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false),
 ]}
 const K:f64=0.5522847498307936;
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
@@ -61,6 +62,10 @@ impl GeometryProvider for EllipseType{
 }
 impl Construction for EllipseType{
     fn object(&self)->&dyn ObjectType{self}
+    fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
+    fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
+    fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
+
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
@@ -149,6 +154,10 @@ impl GeometryProvider for OvalType{
 }
 impl Construction for OvalType{
     fn object(&self)->&dyn ObjectType{self}
+    fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
+    fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
+    fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
+
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}

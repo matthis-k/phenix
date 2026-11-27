@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod straight;
 mod rounded;
+mod boundaries;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
 #[derive(Clone, Debug, Serialize, Deserialize)]

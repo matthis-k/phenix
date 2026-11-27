@@ -195,6 +195,35 @@ pub struct CanvasControl{
     pub gesture:ControlGesture,
     pub selected:bool,
 }
+impl CanvasControl{
+    /// Resolve a point or segment to the nearest world-space contact.
+    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
+        if !self.radius.is_finite()||self.radius<=0.{return None;}
+        let a=t.apply(self.position);
+        let segment=matches!(self.target,ControlTarget::Segment{..});
+        let anchor=match self.target{ControlTarget::Point=>a,ControlTarget::Segment{end}=>nearest_on_segment(at,a,t.apply(end))};
+        let dx=(anchor.x-at.x).abs()*view.scale;let dy=(anchor.y-at.y).abs()*view.scale;
+        let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
+        let tolerance=if segment{7.}else{self.radius+1.};
+        (distance<=tolerance).then_some((distance/tolerance+if segment{2.}else{0.},anchor))
+    }
+}
+pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{
+    controls.iter().filter_map(|c|c.contact(Transform::default(),at,view).map(|(s,a)|(s,c,a)))
+        .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,c,a)|(c,a))
+}
+pub fn draw_draft_controls(controls:&[CanvasControl],view:Viewport,out:&mut Vec<Primitive>){
+    for c in controls{
+        let anchor=if let ControlTarget::Segment{end}=c.target{
+            let len=(end.x-c.position.x).hypot(end.y-c.position.y);let count=(len*view.scale/6.).ceil().clamp(1.,1024.) as usize;
+            let at=|i:usize|{let t=i as f64/count as f64;Point::new(c.position.x+(end.x-c.position.x)*t,c.position.y+(end.y-c.position.y)*t)};
+            let mut commands=vec![];for i in (0..count).step_by(2){commands.push(PathCommand::Move(at(i)));commands.push(PathCommand::Line(at((i+1).min(count))));}
+            out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:0.8})});
+            Point::new(c.position.x/2.+end.x/2.,c.position.y/2.+end.y/2.)
+        }else{c.position};
+        draw_control_at(c,anchor,view,out);
+    }
+}
 pub trait ObjectControls:Send+Sync{
     fn controls(&self,ctx:&ToolRead<'_>,object:&Object)->Result<Vec<CanvasControl>>;
     /// Tap returns zero, Drag returns object-local displacement, Position
@@ -240,16 +269,7 @@ fn nearest_on_segment(p:Point,a:Point,b:Point)->Point{
 pub(crate) fn control_at(ctx:&ToolRead<'_>,at:Point)->Result<Option<ControlHit>>{
     let mut best:Option<(f64,ControlHit)>=None;
     for mut h in all_controls(ctx)?{
-        let segment=matches!(h.control.target,ControlTarget::Segment{..});
-        if let ControlTarget::Segment{end}=h.control.target{
-            h.anchor=nearest_on_segment(at,h.anchor,h.object.transform.apply(end));
-        }
-        let dx=(h.anchor.x-at.x).abs()*ctx.view.scale;let dy=(h.anchor.y-at.y).abs()*ctx.view.scale;
-        let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
-        let tolerance=if segment{7.}else{h.control.radius+1.};
-        if distance>tolerance{continue;}
-        // Explicit buttons outrank incidental boundary proximity.
-        let score=distance/tolerance+if segment{2.}else{0.};
+        let Some((score,anchor))=h.control.contact(h.object.transform,at,ctx.view)else{continue;};h.anchor=anchor;
         if best.as_ref().is_none_or(|(d,_)|score<*d){best=Some((score,h));}
     }
     Ok(best.map(|(_,h)|h))
@@ -259,13 +279,13 @@ pub(crate) fn apply_control(ctx:&mut ToolContext<'_>,hit:&ControlHit,delta:Point
     let provider=c.objects.get(&hit.object.type_id).and_then(|p|p.0.controls()).ok_or("missing control provider")?;
     provider.edit(ctx,&hit.object,&hit.control.key,delta)
 }
-fn draw_control(h:&ControlHit,view:Viewport,out:&mut Vec<Primitive>){
-    let radius=h.control.radius/view.scale;
-    let p=h.anchor;
+fn draw_control(h:&ControlHit,view:Viewport,out:&mut Vec<Primitive>){draw_control_at(&h.control,h.anchor,view,out)}
+fn draw_control_at(control:&CanvasControl,p:Point,view:Viewport,out:&mut Vec<Primitive>){
+    let radius=control.radius/view.scale;
     let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
-    out.push(Primitive::Path{commands:rect,fill:Some(if h.control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
+    out.push(Primitive::Path{commands:rect,fill:Some(if control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
     let t=Transform([radius*0.82,0.,0.,radius*0.82,p.x,p.y]);
-    out.push(Primitive::Path{commands:h.control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/view.scale,opacity:1.})});
+    out.push(Primitive::Path{commands:control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/view.scale,opacity:1.})});
 }
 pub(crate) fn draw_hover(ctx:&ToolRead<'_>,at:Point,out:&mut Vec<Primitive>)->Result<()>{
     if let Some(mut h)=control_at(ctx,at)?{
