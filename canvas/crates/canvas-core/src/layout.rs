@@ -316,7 +316,7 @@ pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<(
         if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
             if let Some(object)=ctx.contributions.objects.get(&o.type_id){if let Some(provider)=object.0.controls(){
                 provider.overlay(ctx,o,out)?;
-                if provider.show_details(ctx,o){present_details(object.0.as_ref(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx.view,MeasurementFormat::default(),out)?;}
+                if provider.show_details(ctx,o){present_details(object.0.as_ref(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,false,out)?;}
             }}
         }
     }

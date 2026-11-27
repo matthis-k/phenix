@@ -15,7 +15,7 @@ pub struct DetailLabel{
     pub direction:Point,pub offset_dp:f64,
 }
 #[derive(Default)]
-pub struct Presentation{pub labels:Vec<DetailLabel>,pub guides:Vec<Primitive>}
+pub struct Presentation{pub labels:Vec<DetailLabel>,pub guides:Vec<Primitive>,pub measurement_origin:Option<Point>}
 impl Presentation{
     pub fn measure(&mut self,value:Quantity,prefix:&'static str,anchor:Point,direction:Point,offset_dp:f64){
         self.labels.push(DetailLabel{content:LabelContent::Measurement{value,prefix},anchor,direction,offset_dp});
@@ -58,6 +58,47 @@ fn label_bounds(p:Point,text:&str,size:f64)->[f64;4]{
     let h=size*0.85;[p.x-w,p.y-h,p.x+w,p.y+h]
 }
 fn overlap(a:[f64;4],b:[f64;4])->bool{a[0]<b[2]&&b[0]<a[2]&&a[1]<b[3]&&b[1]<a[3]}
+/// Physical units are a closed formatting vocabulary, not tool kinds.
+/// Calibration is stored in document units per millimeter, independent of display unit.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum LengthUnit{#[default] Canvas,Mm,Cm,M,In}
+impl LengthUnit{
+    pub fn suffix(self)->&'static str{match self{Self::Canvas=>"u",Self::Mm=>"mm",Self::Cm=>"cm",Self::M=>"m",Self::In=>"in"}}
+    pub fn millimeters(self)->Option<f64>{match self{Self::Canvas=>None,Self::Mm=>Some(1.),Self::Cm=>Some(10.),Self::M=>Some(1000.),Self::In=>Some(25.4)}}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+pub struct MeasurementSettings{pub unit:LengthUnit,pub units_per_mm:f64}
+impl Default for MeasurementSettings{fn default()->Self{Self{unit:LengthUnit::Canvas,units_per_mm:1.}}}
+impl MeasurementSettings{
+    pub fn validate(self)->Result<()>{validate_scale(self.units_per_mm)}
+    pub fn format(self,scale:f64,radians:bool)->MeasurementFormat{
+        MeasurementFormat{radians,document_units_per_unit:self.unit.millimeters().map_or(1.,|mm|mm*scale),unit:self.unit.suffix()}
+    }
+}
+pub fn validate_scale(scale:f64)->Result<()>{if (1e-9..=1e9).contains(&scale){Ok(())}else{Err("invalid measurement scale".into())}}
+#[derive(Clone,Copy,Debug)]
+pub struct MeasurementRegion{pub rect:[f64;4],pub units_per_mm:f64}
+impl ToolRead<'_>{
+    /// Resolve a single context for an entire presentation/gesture. Visible
+    /// overlapping regions follow document paint order (topmost wins).
+    pub fn measurement_format_at(&self,at:Point,radians:bool)->Result<MeasurementFormat>{
+        let settings=self.document.measurement();
+        if settings.unit==LengthUnit::Canvas{return Ok(settings.format(settings.units_per_mm,radians));}
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+            for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+                let Some(region)=provider.0.measurement_region(o.schema,&o.payload)?else{continue;};
+                let Some(inv)=o.transform.inverse()else{continue;};
+                let p=inv.apply(at);let [x,y,w,h]=region.rect;
+                if [x,y,w,h].iter().all(|v|v.is_finite())&&w>0.&&h>0.&&p.x>=x&&p.x<=x+w&&p.y>=y&&p.y<=y+h{
+                    validate_scale(region.units_per_mm)?;return Ok(settings.format(region.units_per_mm,radians));
+                }
+            }
+        }
+        Ok(settings.format(settings.units_per_mm,radians))
+    }
+}
 #[derive(Clone,Copy,Debug)]
 pub struct MeasurementFormat{pub radians:bool,pub document_units_per_unit:f64,pub unit:&'static str}
 impl Default for MeasurementFormat{fn default()->Self{Self{radians:false,document_units_per_unit:1.,unit:"u"}}}
@@ -75,8 +116,10 @@ impl MeasurementFormat{
         n.is_finite().then(||format!("{n:.2}{suffix}"))
     }
 }
-pub fn present_details(provider:&dyn ObjectType,subject:PresentationSubject<'_>,view:Viewport,format:MeasurementFormat,out:&mut Vec<Primitive>)->Result<()>{
-    let mut p=Presentation::default();provider.present(subject,&mut p)?;p.emit(view,format,out);Ok(())
+pub fn present_details(provider:&dyn ObjectType,subject:PresentationSubject<'_>,ctx:&ToolRead<'_>,radians:bool,out:&mut Vec<Primitive>)->Result<()>{
+    let mut p=Presentation::default();provider.present(subject,&mut p)?;
+    let origin=p.measurement_origin.or_else(||p.labels.first().map(|l|l.anchor)).unwrap_or_else(||subject.transform.apply(Point::new(0.,0.)));
+    p.emit(ctx.view,ctx.measurement_format_at(origin,radians)?,out);Ok(())
 }
 #[cfg(test)]
 mod tests{

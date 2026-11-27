@@ -112,13 +112,15 @@ impl<B:Brush> BrushTool<B>{
     fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<Value>,Presentation,MeasurementFormat)>{
         let mut settings=resolve_parameters(&self.parameters(),ctx.settings)?;
         let mut samples=document_samples(raw,ctx.view)?;let mut details=Presentation::default();
-        let format=MeasurementFormat{radians:settings["angle_radians"].as_bool().unwrap_or(false),..MeasurementFormat::default()};
+        let radians=settings["angle_radians"].as_bool().unwrap_or(false);
+        let mut format=ctx.document.measurement().format(ctx.document.measurement().units_per_mm,radians);
         if settings["follow_guides"].as_bool().unwrap_or(false){
             if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
                 let reversible=settings["reversible_guides"].as_bool().unwrap_or(true);
                 let moved=samples.len()>1;
                 let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible)?;
                 samples=projected;
+                format=ctx.measurement_format_at(samples[0].position,radians)?;
                 if reversible&&(end-start).abs()<=1e-8&&moved{return Ok((None,details,format));}
                 if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
             }else{settings["follow_guides"]=serde_json::json!(false);}

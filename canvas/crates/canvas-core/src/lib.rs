@@ -36,17 +36,20 @@ pub struct Object {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     next_id: u64, layers: Vec<Layer>, objects: Vec<Object>,
+    #[serde(default)] measurement:MeasurementSettings,
     #[serde(skip)] assets: BTreeMap<u64, Asset>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset { pub mime: String, pub bytes: std::sync::Arc<[u8]> }
 impl Default for Document {
     fn default() -> Self {
-        Self { next_id: 1, layers: vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }], objects: vec![], assets:BTreeMap::new() }
+        Self { next_id: 1, layers: vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }], objects: vec![], measurement:MeasurementSettings::default(), assets:BTreeMap::new() }
     }
 }
 impl Document {
     pub fn objects(&self) -> &[Object] { &self.objects }
+    pub fn measurement(&self)->MeasurementSettings{self.measurement}
+    pub fn set_measurement(&mut self,value:MeasurementSettings)->Result<()>{value.validate()?;self.measurement=value;Ok(())}
     pub fn layers(&self) -> &[Layer] { &self.layers }
     pub fn asset(&self,id:u64)->Option<&Asset> { self.assets.get(&id) }
     /// Document resources are independent of any one placement. Enumerating
@@ -158,6 +161,7 @@ impl Document {
         self.set_transform(id,t.then(Transform::translation(delta)))
     }
     pub fn validate(&self) -> Result<()> {
+        self.measurement.validate()?;
         let mut ids = BTreeSet::new();
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in &self.layers { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
@@ -230,6 +234,8 @@ pub trait ObjectType: Send + Sync {
         Ok(payload.clone())
     }
     fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
+    /// Optional local region with an independent physical calibration.
+    fn measurement_region(&self,_schema:u32,_payload:&Value)->Result<Option<MeasurementRegion>>{Ok(None)}
 }
 mod interaction;
 pub use interaction::*;

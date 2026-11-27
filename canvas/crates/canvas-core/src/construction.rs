@@ -144,7 +144,7 @@ enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
     fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
-    fn measurement_format(&self,s:&Value)->MeasurementFormat{MeasurementFormat{radians:s["style"]["angle_radians"].as_bool().unwrap_or(false),..MeasurementFormat::default()}}
+    fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
     fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
     fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
@@ -217,7 +217,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             for &id in ctx.selection{
                 if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==self.0.object().id()){
                     adjustment_overlay(ctx,id,out)?;
-                    if self.0.shows_references(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx.view,self.measurement_format(ctx.settings),out)?;}
+                    if self.0.shows_references(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}
                 }
             }
         }else if complete{
@@ -330,7 +330,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             Command::Adjust{edit}=>{
                 let mut p=preview_adjustment(ctx,&edit)?;
                 if self.0.shows_references(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
-                    present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx.view,self.measurement_format(ctx.settings),&mut p.paths)?;
+                    present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
             Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
@@ -347,7 +347,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
-                        if self.0.shows_references()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx.view,self.measurement_format(ctx.settings),&mut preview.paths)?;}
+                        if self.0.shows_references()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
                     }
                 }
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}

@@ -4,6 +4,7 @@ use serde_json::Value;
 mod straight;
 mod rounded;
 mod boundaries;
+mod calibration;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -20,7 +21,7 @@ impl ObjectType for CircleType {
     fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
-        let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));
+        let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));out.measurement_origin=Some(a);
         out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));Ok(())
     }
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
@@ -68,6 +69,7 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         canvas_core::register_reference(into,||CircleType,"phenix.geometry.guide.circle","phenix.geometry.construct.circle","Construct circle")?;
         straight::register(into)?;
         rounded::register(into)?;
+        calibration::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }
