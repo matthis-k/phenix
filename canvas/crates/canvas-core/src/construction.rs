@@ -159,10 +159,10 @@ impl<S:Construction> ConstructionTool<S>{
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
     fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures_for(&self.settings(s)?))}
     fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
-        let Some(color)=self.0.outline_color()else{return Ok(None);};
-        let spec=OutlineStyle::parameters(color);
-        let values=resolve_parameters(&spec,settings.get("style").unwrap_or(&Value::Null))?;
-        Ok(Some(serde_json::from_value(values)?))
+        if self.0.outline_color().is_none(){return Ok(None);}
+        // Resolve the complete tool schema; outline decoding ignores the
+        // construction-specific keys rather than treating them as invalid.
+        Ok(Some(serde_json::from_value(self.settings(settings)?)?))
     }
     fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>)->Result<Vec<CanvasControl>>{Ok(self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view))}
