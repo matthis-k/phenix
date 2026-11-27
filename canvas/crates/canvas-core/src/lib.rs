@@ -206,6 +206,9 @@ pub trait ObjectType: Send + Sync {
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
+    /// Optional editor-only reference geometry. Never part of document
+    /// rendering, export, or ordinary paint hit tests.
+    fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
     fn editing(&self) -> Option<&dyn ShapeEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}

@@ -153,7 +153,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(path["points"][0],json!({"x":40.,"y":50.}));
     // Trace a circle using the ink plugin without a dependency on geometry.
     let samples=gesture((30.,61.),(18.,50.));
-    e.apply_gesture("phenix.ink.guide-pen",0,&samples).unwrap();
+    e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&samples).unwrap();
     let stroke=&e.document().objects()[2].payload;
     for sample in stroke["samples"].as_array().unwrap() {
         let p=&sample["position"];
@@ -164,7 +165,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn guide_pen_accepts_a_plugin_defined_bezier() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply("phenix.paths.cubic-tool",0,json!({"points":[{"x":0.,"y":0.},{"x":33.333333333333,"y":0.},{"x":66.666666666667,"y":0.},{"x":100.,"y":0.}]})).unwrap();
-    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,5.),(80.,-4.))).unwrap();
+    e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,5.),(80.,-4.))).unwrap();
     let stroke=&e.document().objects()[1].payload;
     assert!(stroke["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
@@ -238,7 +240,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
     assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
-    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,3.),(80.,-5.))).unwrap();
+    e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
 
@@ -329,7 +332,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let width=gesture((350.,300.),(350.,300.));
     assert!(!e.preview(oval,&width).unwrap().paths.is_empty());
     assert!(e.apply_gesture(oval,0,&width).unwrap());
-    e.apply_gesture("phenix.ink.guide-pen",0,&gesture((320.,301.),(380.,302.))).unwrap();
+    e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((320.,301.),(380.,302.))).unwrap();
     let stroke=&e.document().objects()[2].payload;
     for sample in stroke["samples"].as_array().unwrap(){
         assert!((sample["position"]["y"].as_f64().unwrap()-300.).abs()<1e-6);
@@ -1037,4 +1041,22 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert_eq!(e.selection().len(),2);
     assert!(e.document().objects().iter().all(|o|o.transform!=canvas_core::Transform::default()));
     assert!(e.undo());assert_eq!(*e.document(),before);
+}
+
+#[test] fn invisible_construction_guides_work_with_any_brush(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let guide="phenix.geometry.construct.circle";
+    e.apply_gesture(guide,0,&gesture((100.,100.),(150.,100.))).unwrap();
+    assert!(e.render().unwrap().groups[0].1.is_empty());
+    assert!(!e.overlay(guide).unwrap().is_empty());
+    assert!(e.overlay(canvas_ink::TOOL).unwrap().is_empty());
+    for tool in [canvas_ink::TOOL,"phenix.ink.pencil","phenix.ink.watercolor-pencil"]{
+        e.apply(tool,0,json!({"settings":{"follow_guides":true}})).unwrap();
+        e.apply_gesture(tool,0,&gesture((151.,101.),(100.,153.))).unwrap();
+        let o=e.document().objects().last().unwrap();
+        for sample in o.payload["samples"].as_array().unwrap(){
+            let p=&sample["position"];
+            assert!(((p["x"].as_f64().unwrap()-100.).hypot(p["y"].as_f64().unwrap()-100.)-50.).abs()<1e-6);
+        }
+    }
 }

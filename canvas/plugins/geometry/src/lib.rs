@@ -44,6 +44,9 @@ impl ShapeEditing for CircleType{
         let c=decode(s,v)?;
         Ok(vec![ShapeHandle::new("radius",Point::new(c.center.x+c.radius,c.center.y))])
     }
+    fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
+        let c=decode(s,v)?;Ok(vec![(c.center,Point::new(c.center.x+c.radius,c.center.y))])
+    }
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         let mut c=decode(s,v)?;
         if key!="radius"{return Err("unknown circle handle".into());}
@@ -56,6 +59,7 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
         into.add(canvas_core::ToolContribution(Box::new(ConstructionTool(CircleType))))?;
+        canvas_core::register_reference(into,||CircleType,"phenix.geometry.guide.circle","phenix.geometry.construct.circle","Construct circle")?;
         straight::register(into)?;
         rounded::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;

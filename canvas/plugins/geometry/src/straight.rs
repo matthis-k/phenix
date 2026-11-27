@@ -98,6 +98,9 @@ impl<S:Shape> ShapeEditing for Provider<S>{
         let e=decode::<S>(s,v)?;
         Ok(vec![ShapeHandle::new("start",e.start),ShapeHandle::new("end",e.end)])
     }
+    fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
+        let e=decode::<S>(s,v)?;Ok(vec![(e.start,e.end)])
+    }
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         let mut e=decode::<S>(s,v)?;
         match key{"start"=>e.start=p,"end"=>e.end=p,_=>return Err("unknown endpoint".into())}
@@ -109,5 +112,7 @@ fn register_shape<S:Shape>(r:&mut phenix_plugin::Registrar)->std::result::Result
     r.add(ToolContribution(Box::new(ConstructionTool(Provider::<S>(PhantomData)))))
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
-    register_shape::<Line>(r)?;register_shape::<Rectangle>(r)
+    register_shape::<Line>(r)?;register_shape::<Rectangle>(r)?;
+    canvas_core::register_reference(r,||Provider::<Line>(PhantomData),"phenix.geometry.guide.line","phenix.geometry.construct.line","Construct line")?;
+    canvas_core::register_reference(r,||Provider::<Rectangle>(PhantomData),"phenix.geometry.guide.rectangle","phenix.geometry.construct.rectangle","Construct rectangle")
 }

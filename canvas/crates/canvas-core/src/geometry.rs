@@ -116,6 +116,23 @@ impl CurveGuide<'_> {
     pub fn project(&self,query:Point)->Option<Projection> { self.curve.project(query,self.transform) }
 }
 impl ToolRead<'_> {
+    /// Reference geometry is explicitly requested by a tool. Use the
+    /// same local geometry and transform as normal objects, without paint.
+    pub fn reference_overlay(&self,out:&mut Vec<Primitive>)->Result<()>{
+        for layer in self.document.layers().iter().filter(|l|l.visible){
+            for o in self.document.objects().iter().filter(|o|o.layer==layer.id){
+                let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+                if let Some(paths)=provider.0.reference_paths(o.schema,&o.payload)?{
+                    for p in paths{
+                        if let Primitive::Path{commands,..}=p{
+                            out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./self.view.scale,opacity:0.55})});
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }

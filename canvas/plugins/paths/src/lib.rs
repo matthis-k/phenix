@@ -71,6 +71,7 @@ impl phenix_plugin::PluginInstance for PathsPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ObjectContribution(Box::new(CubicType)))?;
         r.add(ToolContribution(Box::new(ConstructionTool(CubicType))))?;
+        canvas_core::register_reference(r,||CubicType,"phenix.paths.guide.cubic","phenix.paths.construct.cubic","Construct Bézier")?;
         r.add(Workspace::new("phenix.paths.vector","Vector",&[TOOL]))
     }
 }

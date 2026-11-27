@@ -19,6 +19,9 @@ pub enum ParameterKind {
     Choice{choices:Vec<(&'static str,Value)>},
 }
 impl Parameter{
+    pub fn toggle(key:&'static str,label:&'static str,default:bool)->Self{
+        Self{key,label,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false}
+    }
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
         Self{key,label,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false}
     }

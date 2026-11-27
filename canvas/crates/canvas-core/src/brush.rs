@@ -30,22 +30,33 @@ pub trait Brush:Send+Sync{
     }
 }
 pub struct BrushTool<B:Brush>(pub B);
+impl<B:Brush> BrushTool<B>{
+    fn parameters(&self)->Vec<Parameter>{
+        let mut p=self.0.parameters();
+        p.push(Parameter::toggle("follow_guides","Follow construction guides",false));
+        p
+    }
+}
 impl<B:Brush> Tool for BrushTool<B>{
     fn id(&self)->&'static str{self.0.tool_id()}
     fn label(&self)->&'static str{self.0.label()}
     fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
-    fn has_menu(&self)->bool{!self.0.parameters().is_empty()}
+    fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
-        ParameterPanel::new(self.0.parameters(),ctx.settings)
+        ParameterPanel::new(self.parameters(),ctx.settings)
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.0.parameters(),ctx.settings)?}))
+        Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(),ctx.settings)?}))
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        if ctx.settings["follow_guides"].as_bool().unwrap_or(false){ctx.reference_overlay(out)?;}
+        Ok(())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            *ctx.settings=resolve_parameters(&self.0.parameters(),settings)?;return Ok(());
+            *ctx.settings=resolve_parameters(&self.parameters(),settings)?;return Ok(());
         }
         let provider=self.0.object_type();
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
@@ -53,8 +64,14 @@ impl<B:Brush> Tool for BrushTool<B>{
 }
 impl<B:Brush> GestureTool for BrushTool<B>{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
-        let settings=resolve_parameters(&self.0.parameters(),ctx.settings)?;
-        let payload=self.0.build(&document_samples(samples,ctx.view)?,&settings,ctx)?;
+        let mut settings=resolve_parameters(&self.parameters(),ctx.settings)?;
+        let mut samples=document_samples(samples,ctx.view)?;
+        if settings["follow_guides"].as_bool().unwrap_or(false){
+            if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
+                for s in &mut samples{s.position=guide.project(s.position).ok_or("curve projection failed")?.point;}
+            }else{settings["follow_guides"]=serde_json::json!(false);}
+        }
+        let payload=self.0.build(&samples,&settings,ctx)?;
         self.0.object_type().validate(1,&payload)?;Ok(payload)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{

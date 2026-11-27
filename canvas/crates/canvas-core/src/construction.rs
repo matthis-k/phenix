@@ -30,6 +30,37 @@ pub trait Construction: ObjectType {
     fn build(&self,points:&[Point])->Result<ShapeDraft>;
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
+    fn shows_references(&self)->bool{false}
+}
+/// Reusable adapter: an ordinary shape definition can instead be placed
+/// as a reference, with its own contribution IDs and no visible paint.
+pub struct ReferenceConstruction<S>{
+    pub shape:S,pub object_id:&'static str,pub tool_id:&'static str,pub label:&'static str,
+}
+impl<S:Construction> ObjectType for ReferenceConstruction<S>{
+    fn id(&self)->&'static str{self.object_id}
+    fn validate(&self,s:u32,v:&Value)->Result<()>{self.shape.validate(s,v)}
+    fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
+    fn geometry(&self)->Option<&dyn GeometryProvider>{self.shape.geometry()}
+    fn editing(&self)->Option<&dyn ShapeEditing>{self.shape.editing()}
+    fn reference_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Primitive>>>{
+        let mut paths=vec![];self.shape.render(s,v,&mut paths)?;Ok(Some(paths))
+    }
+}
+impl<S:Construction> Construction for ReferenceConstruction<S>{
+    fn tool_id(&self)->&'static str{self.tool_id}
+    fn label(&self)->&'static str{self.label}
+    fn icon(&self)->Option<&'static str>{self.shape.icon()}
+    fn group(&self)->Option<ToolGroup>{Some(ToolGroup{id:"canvas.construction.references",label:"Construction guides"})}
+    fn captures(&self)->&'static [Capture]{self.shape.captures()}
+    fn capture_hint(&self,step:usize)->Option<&'static str>{self.shape.capture_hint(step)}
+    fn build(&self,p:&[Point])->Result<ShapeDraft>{self.shape.build(p)}
+    fn shows_references(&self)->bool{true}
+}
+/// Contributions use the same registry as all other object and tool types.
+pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registrar,make:impl Fn()->S,object_id:&'static str,tool_id:&'static str,label:&'static str)->std::result::Result<(),phenix_plugin::Failure>{
+    r.add(ObjectContribution(Box::new(ReferenceConstruction{shape:make(),object_id,tool_id,label})))?;
+    r.add(ToolContribution(Box::new(ConstructionTool(ReferenceConstruction{shape:make(),object_id,tool_id,label}))))
 }
 #[derive(Clone,Debug)]
 pub struct ShapeHandle {pub key:&'static str,pub position:Point}
@@ -100,7 +131,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Back, Cancel }
+enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -165,12 +196,19 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
+        if self.0.shows_references(){ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
                 if ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.id()){adjustment_overlay(ctx,id,out)?;}
             }
         }else{guides(&points,self.0.captures(),ctx.view,out);}
         Ok(())
+    }
+    fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
+        if !self.0.shows_references(){return Ok(None);}
+        let Some(hit)=ctx.nearest_curve(at,10./ctx.view.scale)?else{return Ok(None);};
+        if !ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Ok(None);}
+        Ok(Some(ToolMenu{title:"Construction guide".into(),choices:vec![MenuChoice{label:"Delete guide".into(),input:json!({"construction":Command::Remove{id:hit.object_id}})}]}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
@@ -193,6 +231,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if let Some(s)=ctx.settings.as_object_mut(){
                         if prior.is_empty(){s.remove("points");}else{s.insert("points".into(),serde_json::to_value(prior)?);}
                     }
+                    Ok(())
+                }
+                Command::Select{id}|Command::Remove{id}=>{
+                    if !self.0.shows_references()||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Err("not an editable reference".into());}
+                    if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();}
+                    else{ctx.selection.clear();ctx.selection.insert(id);}
                     Ok(())
                 }
                 Command::Adjust{edit}=>{
@@ -218,6 +262,13 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
             if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.id()))?{return Ok(json!({"construction":Command::Adjust{edit}}));}
+            if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
+                if let Some(hit)=ctx.nearest_curve(a,8./ctx.view.scale)?{
+                    if ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+                        return Ok(json!({"construction":Command::Select{id:hit.object_id}}));
+                    }
+                }
+            }
         }
         Ok(json!({"construction":Command::Capture{points:collect(self.0.captures(),prior,samples,ctx)?}}))
     }
@@ -226,17 +277,23 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit}=>return preview_adjustment(ctx,&edit),
-            Command::Cancel|Command::Back=>{},
+            Command::Cancel|Command::Back|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points}=>{
                 if points.len()==self.count(){
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
                     if let Ok(shape)=self.shape(&points){
-                        let mut paths=vec![];self.0.render(1,&shape.payload,&mut paths)?;
+                        let mut paths=vec![];
+                        if let Some(reference)=self.0.reference_paths(1,&shape.payload)?{
+                            for p in reference{if let Primitive::Path{commands,..}=p{
+                                paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:0.65})});
+                            }}
+                        }else{self.0.render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
                     }
                 }
+                if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
                 guides(&points,self.0.captures(),ctx.view,&mut preview.paths);
             }
         }
@@ -286,7 +343,11 @@ impl SelectionFrame{
 }
 pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
     let mut local=o.clone();local.transform=Transform::default();
-    Ok(ctx.object_bounds(&local)?.map(|bounds|SelectionFrame{bounds,transform:o.transform}))
+    let bounds=match ctx.object_bounds(&local)?{
+        Some(b)=>Some(b),
+        None=>provider(ctx,o).map(|p|p.reference_paths(o.schema,&o.payload)).transpose()?.flatten().and_then(|paths|crate::interaction::conservative_bounds(&paths,Transform::default()))
+    };
+    Ok(bounds.map(|bounds|SelectionFrame{bounds,transform:o.transform}))
 }
 pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
     let ids=ctx.selection_roots(ctx.selection);
@@ -412,6 +473,11 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         p.groups.push((o.transform,paths));
     }else{p.object_transforms.insert(o.id,o.transform);}
     // Bounds of edited payload must be computed from the same proposed object.
+    if let Some(provider)=provider(ctx,&o){
+        if let Some(paths)=provider.reference_paths(o.schema,&o.payload)?{
+            for path in paths{if let Primitive::Path{commands,..}=path{p.paths.push(stroke(Color(70,140,230),1./ctx.view.scale,commands.iter().map(|c|c.transformed(o.transform)).collect()));}}
+        }
+    }
     if let Some(frame)=object_frame(ctx,&o)?{draw_adjustment(ctx,&o,frame,&mut p.paths)?;}
     Ok(p)
 }

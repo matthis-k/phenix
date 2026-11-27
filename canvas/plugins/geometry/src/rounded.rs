@@ -158,6 +158,8 @@ impl<S:Construction> ObjectType for Diameter<S>{
     fn id(&self)->&'static str{self.0.id()}
     fn validate(&self,s:u32,v:&Value)->Result<()>{self.0.validate(s,v)}
     fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{self.0.render(s,v,out)}
+    fn geometry(&self)->Option<&dyn GeometryProvider>{self.0.geometry()}
+    fn editing(&self)->Option<&dyn ShapeEditing>{self.0.editing()}
 }
 impl<S:Construction> Construction for Diameter<S>{
     fn tool_id(&self)->&'static str{if self.0.tool_id()==ELLIPSE_TOOL{"phenix.geometry.ellipse-diameter"}else{"phenix.geometry.oval-diameter"}}
@@ -178,5 +180,7 @@ pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_
     r.add(ObjectContribution(Box::new(OvalType)))?;
     r.add(ToolContribution(Box::new(ConstructionTool(OvalType))))?;
     r.add(ToolContribution(Box::new(ConstructionTool(Diameter(EllipseType)))))?;
-    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(OvalType)))))
+    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(OvalType)))))?;
+    canvas_core::register_reference(r,||EllipseType,"phenix.geometry.guide.ellipse","phenix.geometry.construct.ellipse","Construct ellipse")?;
+    canvas_core::register_reference(r,||OvalType,"phenix.geometry.guide.oval","phenix.geometry.construct.oval","Construct oval")
 }
