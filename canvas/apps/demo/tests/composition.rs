@@ -551,3 +551,12 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
         }else{panic!("expected grain path")}
     }
 }
+
+#[test] fn parameter_presentation_preserves_linear_opacity_and_logarithmic_width(){
+    let e=Editor::new(Document::default(),standard()).unwrap();
+    let p=e.parameter_panel("phenix.ink.pen").unwrap().unwrap();
+    let width=p.parameters.iter().find(|p|p.key=="width").unwrap();
+    let opacity=p.parameters.iter().find(|p|p.key=="opacity").unwrap();
+    assert!(width.quick&&width.logarithmic&&!width.percentage);
+    assert!(opacity.quick&&!opacity.logarithmic&&opacity.percentage);
+}

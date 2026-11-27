@@ -95,9 +95,9 @@ impl Brush for InkBrush{
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
-            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
+            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
             Parameter::color("color","Color",self.color).quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
-            Parameter::number("opacity","Opacity",self.opacity,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
+            Parameter::number("opacity","Opacity",self.opacity,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
             Parameter::number("flow","Flow",self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]),
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]),
         ];
