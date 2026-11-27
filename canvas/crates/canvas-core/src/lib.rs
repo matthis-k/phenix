@@ -47,6 +47,8 @@ impl Document {
     pub fn add_asset(&mut self,mime:&str,bytes:Vec<u8>)->Result<u64> {
         if bytes.is_empty() || bytes.len()>128*1024*1024 || mime.is_empty() { return Err("invalid asset".into()); }
         if let Some((id,_))=self.assets.iter().find(|(_,a)|a.mime==mime && a.bytes.as_ref()==bytes.as_slice()) {return Ok(*id);}
+        let total=self.assets.values().map(|a|a.bytes.len()).sum::<usize>();
+        if total.saturating_add(bytes.len())>256*1024*1024{return Err("document asset budget exceeded".into());}
         let id=self.allocate()?;
         self.assets.insert(id,Asset{mime:mime.into(),bytes:bytes.into()});
         Ok(id)
@@ -83,7 +85,7 @@ impl Document {
     pub fn insert_with_resources(&mut self,layer:u64,type_id:&str,schema:u32,payload:Value,resources:Vec<u64>)->Result<u64> {
         if resources.iter().any(|id|!self.assets.contains_key(id)) {return Err("missing asset".into());}
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
-        if target.locked { return Err("layer locked".into()); }
+        if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
         self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload, resources });
         Ok(id)
@@ -385,8 +387,8 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS document (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL, payload BLOB NOT NULL); CREATE TABLE IF NOT EXISTS assets (id INTEGER PRIMARY KEY,mime TEXT NOT NULL,data BLOB NOT NULL);")?;
     let previous: Option<i64> = { use rusqlite::OptionalExtension; tx.query_row("SELECT version FROM document WHERE id=1", [], |r| r.get(0)).optional()? };
     if previous.is_some_and(|v| v != 1 && v != 2) { return Err("unsupported container version".into()); }
-    // Asset IDs are immutable within a document. Store bytes once and keep
-    // document and resources in the same atomic SQLite transaction.
+    // Asset IDs are local to a document. Avoid rewriting unchanged bytes,
+    // but replace collisions when saving a different document to this path.
     let old_ids:Vec<u64> = {
         let mut stmt=tx.prepare("SELECT id FROM assets")?;
         let rows=stmt.query_map([],|r|r.get(0))?;
@@ -396,7 +398,7 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> Result<()> {
         if !document.assets.contains_key(&id) {tx.execute("DELETE FROM assets WHERE id=?1",[id])?;}
     }
     for (id,asset) in &document.assets {
-        tx.execute("INSERT OR IGNORE INTO assets(id,mime,data) VALUES (?1,?2,?3)",rusqlite::params![id,asset.mime,asset.bytes.as_ref()])?;
+        tx.execute("INSERT INTO assets(id,mime,data) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET mime=excluded.mime,data=excluded.data WHERE assets.mime<>excluded.mime OR assets.data<>excluded.data",rusqlite::params![id,asset.mime,asset.bytes.as_ref()])?;
     }
     tx.execute("INSERT INTO document (id,version,payload) VALUES (1,2,?1) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload", [serde_json::to_vec(document)?])?;
     tx.commit()?; Ok(())
@@ -407,6 +409,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
     if version != 1 && version != 2 { return Err("unsupported container version".into()); }
     let mut doc: Document = serde_json::from_slice(&payload)?;
     if version==2 {
+        let (total,max):(i64,i64)=db.query_row("SELECT COALESCE(SUM(length(data)),0),COALESCE(MAX(length(data)),0) FROM assets",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if total>256*1024*1024 || max>128*1024*1024 {return Err("document asset budget exceeded".into());}
         let mut stmt=db.prepare("SELECT id,mime,data FROM assets")?;
         let rows=stmt.query_map([],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?)))?;
         for row in rows {let (id,mime,bytes)=row?;doc.assets.insert(id,Asset{mime,bytes:bytes.into()});}

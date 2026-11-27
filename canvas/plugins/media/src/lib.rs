@@ -54,6 +54,9 @@ impl Tool for ImportTool {
             ctx.document.insert_with_resources(layer,TYPE,1,serde_json::to_value(raster)?,vec![source,asset])?;
             y+=p.height+24.;
         }
+        // Protect PDF backgrounds from accidental movement; the layer plugin
+        // can explicitly unlock them. Images remain movable.
+        if import.mime=="application/pdf" {ctx.document.set_layer_locked(layer,true)?;}
         Ok(())
     }
 }

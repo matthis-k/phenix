@@ -92,7 +92,10 @@ public final class MainActivity extends Activity {
         String notebook=getPreferences(MODE_PRIVATE).getString("notebook","notebook.canvas");
         if(!notebook.matches("[a-zA-Z0-9_-]+\\.canvas")) notebook="notebook.canvas";
         ready = nativeOpen(new File(getFilesDir(), notebook).getAbsolutePath());
-        if (!ready) { message("Unable to open notebook; original file retained"); finish(); return; }
+        if (!ready) {
+            android.util.Log.e("PhenixCanvas","Unable to open notebook "+notebook);
+            message("Unable to open notebook; original file retained"); finish(); return;
+        }
         images.evictAll();
         try {
             JSONObject config = new JSONObject(nativeTools());
@@ -109,7 +112,7 @@ public final class MainActivity extends Activity {
             dockX = clamp(prefs.getFloat("dockX", 0f));
             dockY = clamp(prefs.getFloat("dockY", 1f));
             ensureVisibleTool();
-        } catch (Exception e) { message("Unable to load tools"); finish(); return; }
+        } catch (Exception e) { android.util.Log.e("PhenixCanvas","Unable to load tools",e); message("Unable to load tools"); finish(); return; }
         root = new FrameLayout(this);
         drawing = new CanvasView();
         root.addView(drawing, new FrameLayout.LayoutParams(-1, -1));
@@ -485,7 +488,20 @@ public final class MainActivity extends Activity {
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
                         Bitmap bitmap=images.get(d.image);
-                        if(bitmap==null){byte[] bytes=nativeAsset(d.image);if(bytes!=null){bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length);if(bitmap!=null)images.put(d.image,bitmap);}}
+                        if(bitmap==null){
+                            byte[] bytes=nativeAsset(d.image);
+                            if(bytes!=null){
+                                BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
+                                BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+                                int sample=1;
+                                if(opts.outWidth>0&&opts.outHeight>0){
+                                    while(Math.max(opts.outWidth,opts.outHeight)/sample>2048)sample*=2;
+                                    opts.inJustDecodeBounds=false;opts.inSampleSize=sample;
+                                    bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+                                    if(bitmap!=null)images.put(d.image,bitmap);
+                                }
+                            }
+                        }
                         if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,new Paint(Paint.FILTER_BITMAP_FLAG));
                     }
                 }else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}

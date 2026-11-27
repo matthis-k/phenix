@@ -34,8 +34,21 @@ fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
     f(guard.as_mut().ok_or("no open document")?)
 }
+fn log_error(message:&str){
+    #[cfg(target_os="android")]
+    {
+        extern "C" {fn __android_log_write(priority:i32,tag:*const c_char,text:*const c_char)->i32;}
+        if let Ok(message)=CString::new(message){unsafe{__android_log_write(6,b"PhenixCanvas\0".as_ptr().cast(),message.as_ptr());}}
+    }
+    #[cfg(not(target_os="android"))]
+    eprintln!("PhenixCanvas: {message}");
+}
 fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T>) -> T {
-    match catch_unwind(AssertUnwindSafe(f)) { Ok(Ok(v)) => v, _ => fallback }
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(v))=>v,
+        Ok(Err(e))=>{log_error(&e.to_string());fallback}
+        Err(_)=>{log_error("panic across native boundary");fallback}
+    }
 }
 /// SAFETY: the caller supplies a valid NUL-terminated string for this call.
 unsafe fn string(ptr: *const c_char) -> Result<String> {

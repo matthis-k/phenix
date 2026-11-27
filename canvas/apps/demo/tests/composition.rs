@@ -231,3 +231,18 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
+
+#[test] fn overwriting_container_replaces_asset_id_collisions(){
+    let path=std::env::temp_dir().join(format!("canvas-overwrite-{}.canvas",std::process::id()));
+    let _=std::fs::remove_file(&path);
+    let mut a=Document::default();let id=a.add_asset("image/png",vec![1,2,3]).unwrap();
+    let mut b=Document::default();assert_eq!(id,b.add_asset("image/png",vec![4,5,6]).unwrap());
+    canvas_core::save(&path,&a).unwrap();canvas_core::save(&path,&b).unwrap();
+    assert_eq!(canvas_core::load(&path).unwrap(),b);std::fs::remove_file(path).unwrap();
+}
+#[test] fn hidden_layers_reject_new_ink(){
+    let mut doc=Document::default();doc.set_layer_visibility(0,false).unwrap();
+    let mut e=Editor::new(doc,standard()).unwrap();
+    assert!(e.apply_gesture("phenix.ink.pen",0,&gesture((0.,0.),(20.,20.))).is_err());
+    assert!(e.document().objects().is_empty());
+}
