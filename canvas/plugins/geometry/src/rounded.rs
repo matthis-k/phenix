@@ -41,6 +41,12 @@ fn axis_guides(p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitiv
     }
     Some(out)
 }
+/// Local bounding guides, independent of the object's document orientation.
+fn box_guides(c:Point,x:f64,y:f64,boundaries:bool)->Vec<(Point,Point)>{
+    let a=Point::new(c.x-x,c.y-y);let b=Point::new(c.x+x,c.y-y);
+    let d=Point::new(c.x-x,c.y+y);let e=Point::new(c.x+x,c.y+y);
+    if boundaries{vec![(a,b),(b,e),(e,d),(d,a)]}else{vec![(a,e)]}
+}
 const K:f64=0.5522847498307936;
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
 fn length(p:Point)->f64{p.x.hypot(p.y)}
@@ -111,6 +117,15 @@ impl Construction for EllipseType{
 impl PayloadEditing for EllipseType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let e=ellipse(s,v)?;Ok(vec![CanvasControl::handle("first",e.at(1.,0.)),CanvasControl::handle("second",e.at(0.,1.))])
+    }
+    fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
+        let Some(m)=method else{return self.guide_lines(s,v);};
+        let e=ellipse(s,v)?;
+        if !free(m){
+            let frame=Transform::axis_frame(e.center,e.axis).ok_or("invalid axis")?;
+            return Ok(box_guides(Point::new(0.,0.),length(e.axis),e.minor,crate::boundaries::enabled(m)).into_iter().map(|(a,b)|(frame.apply(a),frame.apply(b))).collect());
+        }
+        Ok(vec![(if diameter(m){e.at(-1.,0.)}else{e.center},e.at(1.,0.)),(e.center,e.at(0.,1.))])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let e=ellipse(s,v)?;Ok(vec![(e.at(-1.,0.),e.at(1.,0.)),(e.at(0.,-1.),e.at(0.,1.))])
@@ -201,6 +216,14 @@ impl PayloadEditing for OvalType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let o=stadium(s,v)?;
         Ok(vec![CanvasControl::handle("length",o.at(o.half+o.r,0.)),CanvasControl::handle("width",o.at(0.,o.r))])
+    }
+    fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
+        let Some(m)=method else{return self.guide_lines(s,v);};
+        let o=stadium(s,v)?;
+        let raw:Oval=serde_json::from_value(v.clone())?;
+        let x=(raw.end.x-raw.start.x).abs()/2.;let y=(raw.end.y-raw.start.y).abs()/2.;
+        if !free(m){return Ok(box_guides(o.center,x,y,crate::boundaries::enabled(m)));}
+        Ok(vec![(if diameter(m){Point::new(o.center.x-x,o.center.y)}else{o.center},Point::new(o.center.x+x,o.center.y)),(o.center,Point::new(o.center.x,o.center.y+y))])
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let o=stadium(s,v)?;Ok(vec![(o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.)),(o.at(0.,-o.r),o.at(0.,o.r))])

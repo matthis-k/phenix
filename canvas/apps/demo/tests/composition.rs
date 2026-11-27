@@ -1126,7 +1126,7 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.document().objects().is_empty());let status=e.interaction_status(t).unwrap().unwrap();assert!(status.confirm.is_some());
     let drag=gesture((100.,140.),(75.,150.));assert!(!e.apply_gesture(t,0,&drag).unwrap());
     let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
-    let o=&e.document().objects()[0];assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
+    let o=&e.document().objects()[0];assert_eq!(o.construction.as_ref().unwrap()["boundaries"],json!(true));assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
 }
 
 #[test] fn reversible_guide_traversal_trims_and_retains_dynamics(){
