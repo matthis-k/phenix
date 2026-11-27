@@ -1,6 +1,8 @@
 use canvas_core::{Brush,BrushTool,Parameter,PointerSample,ToolRead,Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+pub mod texture;
+use texture::Texture;
 
 pub const TYPE: &str = "phenix.ink.stroke";
 pub const TOOL: &str = "phenix.ink.pen";
@@ -15,6 +17,7 @@ pub struct Ink {
     #[serde(default = "yes")] pub pressure: bool,
     #[serde(default)] pub pressure_opacity:f64,
     #[serde(default = "opaque")] pub flow:f64,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub texture:Option<Texture>,
 }
 fn default_color()->[u8;3] { [39,72,108] }
 fn opaque()->f64 { 1. }
@@ -23,6 +26,7 @@ fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s| !s.position.x.is_finite() || !s.position.y.is_finite() || !(0. ..=1.).contains(&s.pressure)) { return Err("invalid ink".into()); }
+    if let Some(t)=ink.texture{t.validate()?;}
     Ok(ink)
 }
 pub struct InkType;
@@ -36,24 +40,33 @@ impl ObjectType for InkType {
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
         let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
+        let width_at=|pressure:f64|if ink.pressure{ink.width*(0.1+0.9*pressure)}else{ink.width};
+        let base_factor=ink.texture.map_or(1.,Texture::base_factor);
         // Constant-width translucent ink uses one path, preventing dark overlap
         // at the joins of adjacent sample segments.
+        if base_factor>0.{
         if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 {
             let first=samples[0].position;
             let mut commands=vec![PathCommand::Move(first)];
             if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
             else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
-            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)})});
+            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
             for (i,pair) in samples.windows(2).enumerate() {
-                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: if ink.pressure {ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure))}else{ink.width}, opacity:alpha((pair[0].pressure+pair[1].pressure)/2.) }) });
+                out.push(Primitive::Path { commands: vec![PathCommand::Move(pair[0].position),segment(&samples,i,ink.smoothing)], fill: None, stroke: Some(Stroke { color, width: if ink.pressure {ink.width * (0.1 + 0.45 * (pair[0].pressure + pair[1].pressure))}else{ink.width}, opacity:alpha((pair[0].pressure+pair[1].pressure)/2.)*base_factor }) });
             }
+        }
+        }
+        if let Some(t)=ink.texture{
+            texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,out)?;
         }
         Ok(())
     }
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
+pub const GREASE_PENCIL:&str="phenix.ink.grease-pencil";
+pub const WATERCOLOR_PENCIL:&str="phenix.ink.watercolor-pencil";
 /// Presets are ordinary brush values. External brushes can instead supply
 /// another ObjectType and any build/render algorithm they need.
 #[derive(Clone,Copy)]
@@ -61,10 +74,16 @@ pub struct InkBrush{
     id:&'static str,label:&'static str,width:f64,color:[u8;3],
     opacity:f64,smoothing:f64,pressure:bool,pressure_opacity:f64,flow:f64,
     guide:bool,
+    texture:Option<Texture>,
 }
-const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false};
+const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,guide:false,texture:None};
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",width:1.5,pressure:false,..PEN};
-const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Pencil",width:2.5,color:[90,90,90],opacity:0.75,pressure:false,pressure_opacity:1.,flow:0.8,..PEN};
+const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",width:3.5,color:[90,90,90],opacity:0.9,pressure:false,pressure_opacity:1.,flow:0.85,
+    texture:Some(Texture{strength:1.,grain:0.45,coverage:0.85,base:0.12,edge:0.05,variation:0.6,seed:0}),..PEN};
+const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
+    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0}),..PEN};
+const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",width:9.,color:[45,105,165],opacity:0.7,pressure:false,pressure_opacity:0.8,flow:0.7,
+    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
 const GUIDED:InkBrush=InkBrush{id:GUIDE,label:"Guide pen",smoothing:0.,guide:true,..PEN};
 static INK_TYPE:InkType=InkType;
@@ -81,6 +100,16 @@ impl Brush for InkBrush{
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]),
         ];
         if !self.guide{values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]));}
+        if let Some(t)=self.texture{
+            values.extend([
+                Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]),
+                Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]),
+                Parameter::number("coverage","Coverage",t.coverage,0.,1.,&[0.25,0.5,0.75,1.]),
+                Parameter::number("base","Smooth base",t.base,0.,1.,&[0.,0.25,0.5,0.75,1.]),
+                Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]),
+                Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]),
+            ]);
+        }
         values
     }
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
@@ -90,7 +119,13 @@ impl Brush for InkBrush{
             Ok(Sample{position,pressure:s.pressure})
         }).collect::<Result<Vec<_>>>()?;
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
-        let ink=Ink{samples,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
+        let texture=if self.texture.is_some(){
+            let first=samples.first().ok_or("empty texture stroke")?.position;
+            Some(Texture{strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
+                base:number("base")?,edge:number("edge")?,variation:number("variation")?,
+                seed:first.x.to_bits().rotate_left(17)^first.y.to_bits()})
+        }else{None};
+        let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
             pressure_opacity:number("pressure_opacity")?,smoothing:if self.guide{0.}else{number("smoothing")?}};
         Ok(serde_json::to_value(ink)?)
@@ -100,9 +135,10 @@ pub struct InkPlugin;
 impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
-        for brush in [PEN,FINE,GRAPHITE,MARKER,GUIDED]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
+        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER,GUIDED]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
         into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
+        into.add(canvas_core::Workspace::new("phenix.ink.art", "Art", &[PENCIL,GREASE_PENCIL,WATERCOLOR_PENCIL,TOOL,ERASE]))?;
         into.add(canvas_core::Workspace::new("phenix.ink.guides", "Guide drawing", &[GUIDE]))?;
         Ok(())
     }

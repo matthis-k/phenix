@@ -443,7 +443,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     samples[0].pressure=0.1;samples[1].pressure=0.9;
     samples.insert(1,canvas_core::PointerSample{position:Point::new(30.,10.),pressure:0.3});
     for tool in ["phenix.ink.fineline","phenix.ink.pen","phenix.ink.pencil"]{
-        e.apply(tool,0,json!({"settings":{"width":4.,"color":[10,20,30],"opacity":0.8}})).unwrap();
+        let mut settings=json!({"width":4.,"color":[10,20,30],"opacity":0.8});
+        if tool=="phenix.ink.pencil"{settings["texture_strength"]=json!(0.);}
+        e.apply(tool,0,json!({"settings":settings})).unwrap();
         e.apply_gesture(tool,0,&samples).unwrap();
     }
     let scene=e.render().unwrap();
@@ -504,4 +506,48 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let preview=e.preview(tool,&samples).unwrap();
     e.apply_gesture(tool,0,&samples).unwrap();
     assert_eq!(preview.paths,e.render().unwrap().groups[0].1);
+}
+
+#[test] fn procedural_materials_are_deterministic_and_preserve_settings(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let mut samples=gesture((10.,20.),(130.,20.)).to_vec();
+    samples[0].pressure=0.5;samples[1].pressure=1.;
+    for tool in ["phenix.ink.pencil","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil"]{
+        let first=e.preview(tool,&samples).unwrap();
+        assert_eq!(first.paths,e.preview(tool,&samples).unwrap().paths);
+        assert!(first.paths.len()>1);
+        e.apply_gesture(tool,0,&samples).unwrap();
+        let scene=e.render().unwrap();
+        assert_eq!(first.paths,scene.groups.last().unwrap().1);
+    }
+    let scene=e.render().unwrap();
+    assert_ne!(scene.groups[0].1,scene.groups[1].1);
+    assert_ne!(scene.groups[1].1,scene.groups[2].1);
+    let doc=e.document().clone();
+    let reopened=Editor::new(doc,standard()).unwrap();
+    assert_eq!(scene.groups,reopened.render().unwrap().groups);
+    assert!(e.apply("phenix.ink.pencil",0,json!({"settings":{"grain":0.}})).is_err());
+}
+#[test] fn procedural_grain_uses_distance_not_event_count(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pencil";
+    e.apply(tool,0,json!({"settings":{"smoothing":0.,"pressure_opacity":0.,"base":0.,"texture_strength":1.}})).unwrap();
+    let sample=|x|canvas_core::PointerSample{position:Point::new(x,20.),pressure:1.};
+    let sparse=[sample(0.),sample(100.)];
+    let dense=[sample(0.),sample(25.),sample(50.),sample(75.),sample(100.)];
+    let a=e.preview(tool,&sparse).unwrap();
+    let b=e.preview(tool,&dense).unwrap();
+    // Floating-point interpolation may differ by a few ULPs at segment boundaries.
+    assert_eq!(a.paths.len(),b.paths.len());
+    for (a,b) in a.paths.iter().zip(&b.paths){
+        if let (Primitive::Path{commands:a,..},Primitive::Path{commands:b,..})=(a,b){
+            assert_eq!(a.len(),b.len());
+            for (a,b) in a.iter().zip(b){
+                match (a,b){
+                    (PathCommand::Move(a),PathCommand::Move(b))|(PathCommand::Line(a),PathCommand::Line(b))=>assert!((a.x-b.x).hypot(a.y-b.y)<1e-9),
+                    _=>panic!("expected grain dab")
+                }
+            }
+        }else{panic!("expected grain path")}
+    }
 }
