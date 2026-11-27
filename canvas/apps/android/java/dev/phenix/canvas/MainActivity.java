@@ -1487,9 +1487,11 @@ public final class MainActivity extends Activity {
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
+        return text==null?new ArrayList<>():decodeScene(new JSONObject(text));
+    }
+    private static List<DrawPath> decodeScene(JSONObject scene) throws JSONException {
         List<DrawPath> result = new ArrayList<>();
-        if (text == null) return result;
-        JSONArray groups = new JSONObject(text).getJSONArray("groups");
+        JSONArray groups = scene.getJSONArray("groups");
         for (int g = 0; g < groups.length(); g++) {
             JSONObject group = groups.getJSONObject(g);
             JSONArray m = group.getJSONArray("transform");
@@ -1501,13 +1503,13 @@ public final class MainActivity extends Activity {
                 DrawPath d = new DrawPath(); d.transform = matrix;
                 if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
-                d.path = new Path();
                 JSONArray points=data.optJSONArray("points");
                 if(points!=null){
                     if(points.length()==0||points.length()%2!=0)throw new JSONException("Invalid point batch");
                     d.points=new float[points.length()];
                     for(int j=0;j<points.length();j++)d.points[j]=(float)points.getDouble(j);
                 }else{
+                    d.path=new Path();
                     JSONArray commands=data.getJSONArray("commands");
                     for(int j=0;j<commands.length();j++){
                         JSONArray c=commands.getJSONArray(j);
@@ -1578,12 +1580,11 @@ public final class MainActivity extends Activity {
             // Do not recycle an image still referenced by a hardware display list.
             retainedBitmap=null;invalidateRaster();
         }
-        private void updateScene(String text) throws JSONException{
-            JSONObject data=new JSONObject(text);
+        private void updateScene(JSONObject data) throws JSONException{
             JSONArray order=data.getJSONArray("order");
             List<Long> nextOrder=new ArrayList<>();
             for(int i=0;i<order.length();i++)nextOrder.add(order.getLong(i));
-            List<DrawPath> updates=decodeScene(text);
+            List<DrawPath> updates=decodeScene(data);
             java.util.Map<Long,List<DrawPath>> changed=new java.util.HashMap<>();
             List<DrawPath> nextOverlay=new ArrayList<>();
             for(DrawPath d:updates){
@@ -1598,7 +1599,7 @@ public final class MainActivity extends Activity {
             }
             boolean append=nextOrder.size()>=paintOrder.size()&&nextOrder.subList(0,paintOrder.size()).equals(paintOrder);
             if(append)for(Long id:changed.keySet())if(retained.containsKey(id)){append=false;break;}
-            Matrix nextView=decodeView(text);
+            Matrix nextView=decodeView(data);
             if(!append||!view.equals(nextView))invalidateRaster();
             Set<Long> live=new HashSet<>(nextOrder);retained.keySet().retainAll(live);groupBounds.keySet().retainAll(live);
             retained.putAll(changed);
@@ -1706,19 +1707,20 @@ public final class MainActivity extends Activity {
         private final Runnable previewFrame=new Runnable(){@Override public void run(){previewScheduled=false;if(pointer>=0&&!navigating)updatePreview();}};
         private final float density = getResources().getDisplayMetrics().density;
         CanvasView() { super(MainActivity.this); setBackgroundColor(0xfffaf9f4); }
-        private Matrix decodeView(String text) throws JSONException {
-            JSONObject v = new JSONObject(text).getJSONObject("view"), o = v.getJSONObject("offset");
+        private Matrix decodeView(JSONObject data) throws JSONException {
+            JSONObject v = data.getJSONObject("view"), o = v.getJSONObject("offset");
             float z=(float)v.getDouble("scale"), x=(float)o.getDouble("x"), y=(float)o.getDouble("y");
             Matrix m=new Matrix(); m.setValues(new float[]{z,0,x,0,z,y,0,0,1}); return m;
         }
-        void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool,needsFullScene); if (text == null) throw new JSONException("No scene"); updateScene(text);needsFullScene=false;
-            String requested=new JSONObject(text).optString("requested_tool","");
+        void reload() { clearHover();try { String text = nativeSceneUpdate(activeTool == null ? "" : activeTool,needsFullScene); if (text == null) throw new JSONException("No scene");
+            JSONObject scene=new JSONObject(text);updateScene(scene);needsFullScene=false;
+            String requested=scene.optString("requested_tool","");
             if(gestureTarget(requested)&&!requested.equals(activeTool)){
                 activeTool=requested;temporaryTool=requested;JSONObject t=registeredTool(requested),group=t.optJSONObject("group");
                 if(group!=null)lastVariant.put("group:"+group.optString("id"),requested);
                 savePreferences();rebuildDock();
             }
-            JSONObject nextStatus=new JSONObject(text).optJSONObject("interaction");
+            JSONObject nextStatus=scene.optJSONObject("interaction");
             if(!java.util.Objects.equals(nextStatus==null?null:nextStatus.toString(),interactionStatus==null?null:interactionStatus.toString())){interactionStatus=nextStatus;rebuildGuidance();}
             invalidate(); } catch (JSONException e) { resetScene();message("Scene rendering failed"); } }
         private String holdTool;
@@ -1814,8 +1816,8 @@ public final class MainActivity extends Activity {
             try { JSONArray delta=new JSONArray();for(int i=previewSent;i<samples.length();i++)delta.put(samples.get(i));
                 String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){previewSent=0;preview.clear();previewView=null;}else{
                 previewSent=samples.length();
-                preview=decodeScene(text); previewView=decodeView(text);
                 JSONObject changes=new JSONObject(text);
+                preview=decodeScene(changes);previewView=decodeView(changes);
                 JSONArray hidden=changes.optJSONArray("hidden_objects");
                 if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
                 replaceOverlay=changes.optBoolean("replace_overlay");

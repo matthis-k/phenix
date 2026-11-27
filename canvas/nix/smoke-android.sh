@@ -74,6 +74,14 @@ check_objects 1
 adb shell input swipe 140 200 240 320 400
 sleep 2
 check_objects 2
+# A sustained sequence catches regressions in incremental scene transfer,
+# repeated commits, and coalesced autosave beyond a two-stroke smoke check.
+adb shell 'for n in $(seq 0 23); do y=$((160 + (n % 8) * 12)); input swipe 90 "$y" 280 "$((y + 20))" 90 || exit 1; done'
+sleep 3
+check_objects 26
+adb shell am force-stop "$pkg"
+launch_canvas
+check_objects 26
 if adb logcat -d -b crash | grep -q "Process: $pkg"; then
     adb logcat -d -b crash
     exit 1

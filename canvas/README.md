@@ -11,6 +11,10 @@ This workspace began as a headless Rust experiment; an Android application targe
 
 The demo produces demo.canvas (SQLite document) and demo.svg (rendered view) when built. Unsupported payloads survive a save/reopen. Missing objects currently report IDs rather than render fallback previews.
 
+## User test build
+
+See [device test checklist](docs/user-test.md) for the current tool maturity levels and suggested test journeys. Tool discovery is independent of the shortcut packs; choose Tools to find and pin additional contributions.
+
 ## Android downloads
 
 [Download the latest APK directly](https://github.com/matthis-k/phenix-canvas/releases/latest/download/phenix-canvas.apk) · [All development releases](https://github.com/matthis-k/phenix-canvas/releases)
