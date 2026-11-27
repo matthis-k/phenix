@@ -794,3 +794,42 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(child.payload,original.payload);
     assert!(e.undo());assert_eq!(e.document().objects().len(),2);
 }
+
+#[test] fn table_range_row_column_and_mass_alignment(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let table="phenix.table.create";
+    e.apply(table,0,json!({"settings":{"rows":3.,"columns":3.}})).unwrap();
+    e.apply_gesture(table,0,&gesture((100.,100.),(400.,400.))).unwrap();
+    let tap=|e:&mut Editor,x:f64,y:f64|e.apply_gesture(table,0,&gesture((x,y),(x,y))).unwrap();
+    assert!(!tap(&mut e,162.5,425.));
+    let before=e.document().clone();
+    assert!(e.control_hit(table,Point::new(150.,150.)).unwrap());
+    let range=gesture((150.,150.),(250.,250.));
+    let preview=e.preview(table,&range).unwrap();
+    assert!(preview.replace_overlay&&!preview.paths.is_empty()&&preview.object_transforms.is_empty());
+    assert!(!e.apply_gesture(table,0,&range).unwrap());
+    assert_eq!(*e.document(),before);
+    // Range midpoint is y=200; joystick center x=450.
+    assert!(tap(&mut e,470.,220.));
+    let a=&e.document().objects()[0].payload["alignment"];
+    for k in ["1:4","1:5","2:4","2:5"]{assert_eq!(a[k]["horizontal"],"end");assert_eq!(a[k]["vertical"],"end");}
+    assert!(a["3:6"].is_null());
+    // Row header selects every column of row 3.
+    assert!(!tap(&mut e,75.,350.));
+    assert!(tap(&mut e,437.5,300.));
+    let a=&e.document().objects()[0].payload["alignment"];
+    for k in ["3:4","3:5","3:6"]{assert_eq!(a[k]["horizontal"],"stretch");}
+    // Column header selects every row of column 2, including mixed alignment.
+    assert!(!tap(&mut e,250.,75.));
+    assert!(tap(&mut e,430.,230.));
+    let a=&e.document().objects()[0].payload["alignment"];
+    for k in ["1:5","2:5","3:5"]{assert_eq!(a[k]["horizontal"],"start");assert_eq!(a[k]["vertical"],"start");}
+    // Top-left header selects all. One undo restores all nine cells at once.
+    assert!(!tap(&mut e,75.,75.));
+    let previous=e.document().clone();
+    assert!(tap(&mut e,462.5,200.));
+    let a=&e.document().objects()[0].payload["alignment"];
+    assert_eq!(a.as_object().unwrap().len(),9);
+    assert!(a.as_object().unwrap().values().all(|v|v["vertical"]=="stretch"));
+    assert!(e.undo());assert_eq!(*e.document(),previous);
+}

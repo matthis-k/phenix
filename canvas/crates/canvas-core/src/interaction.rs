@@ -90,6 +90,9 @@ pub trait Tool: Send + Sync {
     /// Editing tools opt into object-contributed controls; drawing tools do
     /// not accidentally resize a selected object's boundary while inking.
     fn object_controls(&self)->bool{false}
+    /// A tool may accept finger gestures in a specific region even when
+    /// finger drawing is disabled. Everything else remains navigation.
+    fn touch_target(&self,_ctx:&ToolRead<'_>,_at:Point)->Result<bool>{Ok(false)}
     fn selection_editor(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}

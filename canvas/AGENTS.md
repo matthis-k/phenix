@@ -28,3 +28,5 @@
 - Incremental gesture streams transfer only new samples; tool previews may reuse prior hidden objects within the same gesture. Full fidelity is retained at commit. Row panels expose opaque actions, selection-editor activation is capability-based, and imported editable objects use existing shared adjustment handles.
 
 - Long-press context menus are optional tool-contributed commands rendered at the pointer. Clipboard fragments preserve semantic payloads, resource references, paint order and descendants. Cut/paste are transactional; copy does not enter document undo history. Providers remap opaque asset references rather than core inspecting payload fields.
+
+- Table cell ranges are transient plugin state over stable track identities; row/column headers and area dragging select cells without modifying document history. Alignment is one atomic transaction across all selected cells. Tool-contributed touch targets coexist with finger navigation without host-specific table logic.

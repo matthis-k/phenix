@@ -11,7 +11,7 @@ const MIN:f64=24.;
 const PAD:f64=4.;
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Track{id:u64,size:f64}
-#[derive(Clone,Copy,Debug,Default,Serialize,Deserialize)]
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 struct CellAlign{horizontal:Alignment,vertical:Alignment}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 struct Table{rows:Vec<Track>,columns:Vec<Track>,next:u64,#[serde(default)]alignment:BTreeMap<String,CellAlign>}
@@ -88,8 +88,73 @@ fn alignment_glyph(a:CellAlign)->Vec<PathCommand>{
     for n in 1..4{let yy=y+h*n as f64/4.;icon.extend(glyph(&[(x,yy,x+w,yy)]));}
     icon
 }
-fn mode<'a>(ctx:&'a ToolRead<'_>,o:&Object)->&'a str{
-    ctx.control_state.get(&o.id).and_then(Value::as_str).unwrap_or("normal")
+/// Transient selection uses stable track IDs, independent of coordinates and
+/// document undo history. None on an axis means the entire axis.
+#[derive(Clone,Copy,Debug,Default,Serialize,Deserialize)]
+struct CellRange{
+    rows:Option<[u64;2]>,
+    columns:Option<[u64;2]>,
+}
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+struct TableState{
+    #[serde(default)] mode:String,
+    #[serde(default)] range:Option<CellRange>,
+}
+fn state(ctx:&ToolRead<'_>,o:&Object)->TableState{
+    ctx.control_state.get(&o.id).and_then(|v|serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+}
+fn range_indices(tracks:&[Track],ids:Option<[u64;2]>)->Option<(usize,usize)>{
+    match ids{
+        None=>Some((0,tracks.len()-1)),
+        Some([a,b])=>{
+            let a=tracks.iter().position(|t|t.id==a)?;
+            let b=tracks.iter().position(|t|t.id==b)?;
+            Some((a.min(b),a.max(b)))
+        }
+    }
+}
+type CellRect=(usize,usize,usize,usize);
+fn selected_rect(ctx:&ToolRead<'_>,o:&Object,t:&Table)->CellRect{
+    if let Some(range)=state(ctx,o).range{
+        if let (Some((r0,r1)),Some((c0,c1)))=(range_indices(&t.rows,range.rows),range_indices(&t.columns,range.columns)){
+            return(r0,c0,r1,c1);
+        }
+    }
+    let(r,c)=focus(ctx,o,t);(r,c,r,c)
+}
+fn save_range(ctx:&mut ToolContext<'_>,o:&Object,t:&Table,range:CellRange)->Result<()>{
+    let mut state=state(&ctx.read(),o);
+    let(r,_)=range_indices(&t.rows,range.rows).ok_or("invalid row range")?;
+    let(c,_)=range_indices(&t.columns,range.columns).ok_or("invalid column range")?;
+    state.range=Some(range);
+    ctx.selection.clear();ctx.selection.insert(o.id);
+    *ctx.focus=Some(Attachment{parent:o.id,slot:key(t.rows[r].id,t.columns[c].id)});
+    ctx.control_state.insert(o.id,serde_json::to_value(state)?);Ok(())
+}
+fn range_from_points(t:&Table,o:&Object,a:Point,b:Point)->Result<CellRange>{
+    let inv=o.transform.inverse().ok_or("invalid table transform")?;
+    let a=inv.apply(a);let b=inv.apply(b);
+    let index=|tracks:&[Track],at:f64|->usize{
+        (0..tracks.len()).find(|&i|at<offset(tracks,i+1)).unwrap_or(tracks.len()-1)
+    };
+    Ok(CellRange{rows:Some([t.rows[index(&t.rows,a.y)].id,t.rows[index(&t.rows,b.y)].id]),
+        columns:Some([t.columns[index(&t.columns,a.x)].id,t.columns[index(&t.columns,b.x)].id])})
+}
+fn range_overlay(ctx:&ToolRead<'_>,o:&Object,t:&Table,rect:CellRect,out:&mut Vec<Primitive>){
+    let(r0,c0,r1,c1)=rect;
+    let x=offset(&t.columns,c0);let y=offset(&t.rows,r0);
+    let w=offset(&t.columns,c1+1)-x;let h=offset(&t.rows,r1+1)-y;
+    let inset=2./ctx.view.scale;let (x,y,w,h)=(x+inset,y+inset,(w-2.*inset).max(0.),(h-2.*inset).max(0.));
+    let commands=vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close];
+    out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./ctx.view.scale,opacity:1.})});
+}
+fn selected_keys(t:&Table,(r0,c0,r1,c1):CellRect)->Vec<String>{
+    (r0..=r1).flat_map(|r|(c0..=c1).map(move|c|key(t.rows[r].id,t.columns[c].id))).collect()
+}
+fn uniform(t:&Table,keys:&[String],horizontal:bool)->Option<Alignment>{
+    let mut values=keys.iter().map(|k|{let a=t.alignment.get(k).copied().unwrap_or_default();if horizontal{a.horizontal}else{a.vertical}});
+    let first=values.next()?;
+    values.all(|v|v==first).then_some(first)
 }
 fn directional(v:f64)->Alignment{if v< -0.33{Alignment::Start}else if v>0.33{Alignment::End}else{Alignment::Center}}
 fn minimum(ctx:&ToolRead<'_>,o:&Object,t:&Table,row:bool,i:usize)->Result<f64>{
@@ -107,9 +172,9 @@ fn minimum(ctx:&ToolRead<'_>,o:&Object,t:&Table,row:bool,i:usize)->Result<f64>{
 }
 impl ObjectControls for TableType{
     fn controls(&self,ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
-        let t=decode(o.schema,&o.payload)?;let (r,c)=focus(ctx,o,&t);
+        let t=decode(o.schema,&o.payload)?;let (r,c,r1,c1)=selected_rect(ctx,o,&t);
         let gap=25./ctx.view.scale;let w=total(&t.columns);let h=total(&t.rows);
-        let mode=mode(ctx,o);
+        let state=state(ctx,o);let mode=state.mode.as_str();
         let plus=||glyph(&[(-0.8,0.,0.8,0.),(0.,-0.8,0.,0.8)]);
         let minus=||glyph(&[(-0.8,0.,0.8,0.)]);
         let mut out=vec![];
@@ -124,7 +189,7 @@ impl ObjectControls for TableType{
             let mut b=control(format!("mode:{name}"),gap*(i as f64+0.5),h+gap,ControlGesture::Tap,icon);
             b.selected=mode==name;out.push(b);
         }
-        if mode=="normal"{
+        if mode.is_empty(){
             for i in 0..t.columns.len(){
                 let x=offset(&t.columns,i+1);
                 let mut b=control(format!("width:{i}"),x,0.,ControlGesture::Drag,glyph(&[(-1.,0.,1.,0.),(-1.,0.,-0.4,-0.5),(-1.,0.,-0.4,0.5),(1.,0.,0.4,-0.5),(1.,0.,0.4,0.5)]));
@@ -145,17 +210,35 @@ impl ObjectControls for TableType{
             if tracks.len()<MAX{for i in 0..=tracks.len(){button(format!("{add}:{i}"),offset(tracks,i),plus());}}
             if tracks.len()>1{for i in 0..tracks.len(){button(format!("{del}:{i}"),offset(tracks,i)+tracks[i].size/2.,minus());}}
         }else if mode=="alignment"{
-            let a=t.alignment.get(&slot(&t,r,c).key).copied().unwrap_or_default();
-            let [_,y,_,height]=slot(&t,r,c).rect;
-            let cx=w+2.*gap;let cy=y+height/2.;
-            let mut joystick=control(format!("position:{r}:{c}"),cx,cy,ControlGesture::Position,alignment_glyph(a));
+            let keys=selected_keys(&t,(r,c,r1,c1));
+            let ax=uniform(&t,&keys,true);let ay=uniform(&t,&keys,false);
+            let a=CellAlign{horizontal:ax.unwrap_or_default(),vertical:ay.unwrap_or_default()};
+            // Row/column selection headers are distinct from structural
+            // add/delete modes. The corner selects the whole table.
+            let header=|key:String,x:f64,y:f64,selected:bool,icon:Vec<PathCommand>|{
+                let mut b=control(key,x,y,ControlGesture::Tap,icon);b.selected=selected;b
+            };
+            for i in 0..t.rows.len(){
+                out.push(header(format!("select_row:{i}"),-gap,offset(&t.rows,i)+t.rows[i].size/2.,
+                    i>=r&&i<=r1&&c==0&&c1==t.columns.len()-1,
+                    glyph(&[(-0.8,0.,0.8,0.),(0.3,-0.5,0.8,0.),(0.3,0.5,0.8,0.)])));
+            }
+            for i in 0..t.columns.len(){
+                out.push(header(format!("select_column:{i}"),offset(&t.columns,i)+t.columns[i].size/2.,-gap,
+                    i>=c&&i<=c1&&r==0&&r1==t.rows.len()-1,
+                    glyph(&[(0.,-0.8,0.,0.8),(-0.5,0.3,0.,0.8),(0.5,0.3,0.,0.8)])));
+            }
+            out.push(header("select_all".into(),-gap,-gap,r==0&&c==0&&r1==t.rows.len()-1&&c1==t.columns.len()-1,rect_glyph(-0.8,-0.8,1.6,1.6)));
+            let cy=(offset(&t.rows,r)+offset(&t.rows,r1+1))/2.;let cx=w+2.*gap;
+            let icon=if ax.is_none()||ay.is_none(){glyph(&[(-0.7,0.,0.7,0.),(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)])}else{alignment_glyph(a)};
+            let mut joystick=control("position".into(),cx,cy,ControlGesture::Position,icon);
             joystick.radius=29.;out.push(joystick);
-            let mut horizontal=control(format!("stretch_x:{r}:{c}"),cx-gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.8,-0.7,-0.8,0.7),(0.8,-0.7,0.8,0.7),(-0.8,0.,0.8,0.)]));
+            let mut horizontal=control("stretch_x".into(),cx-gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.8,-0.7,-0.8,0.7),(0.8,-0.7,0.8,0.7),(-0.8,0.,0.8,0.)]));
             horizontal.selected=a.horizontal==Alignment::Stretch;out.push(horizontal);
-            let mut vertical=control(format!("stretch_y:{r}:{c}"),cx+gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.8,0.7,-0.8),(-0.7,0.8,0.7,0.8),(0.,-0.8,0.,0.8)]));
+            let mut vertical=control("stretch_y".into(),cx+gap/2.,cy-2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.8,0.7,-0.8),(-0.7,0.8,0.7,0.8),(0.,-0.8,0.,0.8)]));
             vertical.selected=a.vertical==Alignment::Stretch;out.push(vertical);
-            let mut free=control(format!("free:{r}:{c}"),cx,cy+2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)]));
-            free.selected=a.horizontal==Alignment::Free&&a.vertical==Alignment::Free;out.push(free);
+            let mut free=control("free".into(),cx,cy+2.*gap,ControlGesture::Tap,glyph(&[(-0.7,-0.5,0.7,-0.5),(-0.7,0.5,0.7,0.5)]));
+            free.selected=ax==Some(Alignment::Free)&&ay==Some(Alignment::Free);out.push(free);
         }
         Ok(out)
     }
@@ -167,10 +250,19 @@ impl ObjectControls for TableType{
             "mode"=>{
                 let selected=*parts.get(1).ok_or("missing mode")?;
                 if !matches!(selected,"rows"|"columns"|"alignment"){return Err("invalid table mode".into());}
-                let read=ctx.read();let current=mode(&read,o);
-                let next=if current==selected{Value::Null}else{json!(selected)};
-                if next.is_null(){ctx.control_state.remove(&o.id);}else{ctx.control_state.insert(o.id,next);}
+                let mut state=state(&ctx.read(),o);
+                state.mode=if state.mode==selected{String::new()}else{selected.into()};
+                if state.mode.is_empty(){state.range=None;}
+                ctx.control_state.insert(o.id,serde_json::to_value(state)?);
                 return Ok(());
+            }
+            "select_row"|"select_column"|"select_all"=>{
+                let range=match parts[0]{
+                    "select_row"=>{let id=t.rows.get(index(1)?).ok_or("unknown row")?.id;CellRange{rows:Some([id,id]),columns:None}},
+                    "select_column"=>{let id=t.columns.get(index(1)?).ok_or("unknown column")?.id;CellRange{rows:None,columns:Some([id,id])}},
+                    _=>CellRange::default(),
+                };
+                return save_range(ctx,o,&t,range);
             }
             "width"|"height"=>{
                 let i=index(1)?;let row=parts[0]=="height";
@@ -190,22 +282,25 @@ impl ObjectControls for TableType{
                 if tracks.len()<=1{return Err("cannot delete last track".into());}
                 let id=tracks.get(i).ok_or("unknown track")?.id;tracks.remove(i);
                 let removed=|k:&str|{let mut p=k.split(':');let r=p.next().and_then(|v|v.parse::<u64>().ok());let c=p.next().and_then(|v|v.parse::<u64>().ok());if row{r==Some(id)}else{c==Some(id)}};
-                let children:Vec<_>=ctx.document.objects().iter().filter(|v|v.attachment.as_ref().is_some_and(|a|a.parent==o.id&&removed(&a.slot))).map(|v|v.id).collect();
-                for child in children{ctx.document.remove(child)?;}
+                let children=ctx.document.objects().iter().filter(|v|v.attachment.as_ref().is_some_and(|a|a.parent==o.id&&removed(&a.slot))).map(|v|v.id).collect();
+                ctx.document.remove_many(&children)?;
                 t.alignment.retain(|k,_|!removed(k));
             }
             "position"|"stretch_x"|"stretch_y"|"free"=>{
-                let r=index(1)?;let c=index(2)?;
-                let k=slot(&t,r,c).key;
-                let a=t.alignment.entry(k).or_default();
-                match parts[0]{
-                    "position"=>{
-                        if a.horizontal!=Alignment::Stretch{a.horizontal=directional(delta.x);}
-                        if a.vertical!=Alignment::Stretch{a.vertical=directional(delta.y);}
+                let keys=selected_keys(&t,selected_rect(&ctx.read(),o,&t));
+                let stretch_x=uniform(&t,&keys,true)==Some(Alignment::Stretch);
+                let stretch_y=uniform(&t,&keys,false)==Some(Alignment::Stretch);
+                for k in keys{
+                    let a=t.alignment.entry(k).or_default();
+                    match parts[0]{
+                        "position"=>{
+                            if !stretch_x{a.horizontal=directional(delta.x);}
+                            if !stretch_y{a.vertical=directional(delta.y);}
+                        }
+                        "stretch_x"=>a.horizontal=if stretch_x{Alignment::Center}else{Alignment::Stretch},
+                        "stretch_y"=>a.vertical=if stretch_y{Alignment::Center}else{Alignment::Stretch},
+                        _=>*a=CellAlign::default(),
                     }
-                    "stretch_x"=>a.horizontal=if a.horizontal==Alignment::Stretch{Alignment::Center}else{Alignment::Stretch},
-                    "stretch_y"=>a.vertical=if a.vertical==Alignment::Stretch{Alignment::Center}else{Alignment::Stretch},
-                    _=>*a=CellAlign::default(),
                 }
             }
             _=>return Err("unknown control".into())
@@ -217,10 +312,8 @@ impl ObjectControls for TableType{
         ctx.document.set_payload(o.id,serde_json::to_value(t)?)
     }
     fn overlay(&self,ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
-        let t=decode(o.schema,&o.payload)?;let(r,c)=focus(ctx,o,&t);let s=slot(&t,r,c);let [x,y,w,h]=s.rect;
-        let inset=2./ctx.view.scale;let (x,y,w,h)=(x+inset,y+inset,(w-2.*inset).max(0.),(h-2.*inset).max(0.));
-        let commands=vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close];
-        out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:1.})});Ok(())
+        let t=decode(o.schema,&o.payload)?;
+        range_overlay(ctx,o,&t,selected_rect(ctx,o,&t),out);Ok(())
     }
 }
 struct TableTool;
@@ -242,10 +335,14 @@ impl Tool for TableTool{
     fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn object_controls(&self)->bool{true}
+    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{
+        Ok(target(ctx,at).and_then(|(id,_,_)|ctx.document.objects().iter().find(|o|o.id==id))
+            .is_some_and(|o|ctx.selection.contains(&o.id)&&state(ctx,o).mode=="alignment"))
+    }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(params(),ctx.settings.get("params").unwrap_or(&Value::Null))}
     fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Table dimensions".into(),choices:vec![]}))}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · tap cell · hover divider · choose edit mode below".into(),pending:false,cancel:None,back:None}))}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
             let p=resolve_parameters(&params(),p)?;
@@ -256,7 +353,14 @@ impl Tool for TableTool{
         let b:Point=serde_json::from_value(input["end"].clone())?;
         if ctx.settings.is_null(){*ctx.settings=json!({});}
         if let Some((id,r,c))=target(&ctx.read(),a){
+            let o=ctx.document.objects().iter().find(|o|o.id==id).ok_or("missing table")?.clone();
+            if ctx.selection.contains(&id)&&state(&ctx.read(),&o).mode=="alignment"{
+                let t=decode(o.schema,&o.payload)?;
+                return save_range(ctx,&o,&t,range_from_points(&t,&o,a,b)?);
+            }
             ctx.selection.clear();ctx.selection.insert(id);*ctx.focus=Some(Attachment{parent:id,slot:key(r,c)});
+            let mut state=state(&ctx.read(),&o);state.range=None;
+            ctx.control_state.insert(id,serde_json::to_value(state)?);
             let delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale>3.{ctx.document.translate(id,delta)?;}
             return Ok(());
@@ -275,7 +379,14 @@ impl GestureTool for TableTool{
         let a:Point=serde_json::from_value(input["start"].clone())?;let b:Point=serde_json::from_value(input["end"].clone())?;
         let mut p=GesturePreview::new(ctx.view);
         if let Some((id,_,_))=target(ctx,a){
-            if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){p.object_transforms.insert(id,o.transform.then(Transform::translation(Point::new(b.x-a.x,b.y-a.y))));}
+            if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){
+                if ctx.selection.contains(&id)&&state(ctx,o).mode=="alignment"{
+                    let t=decode(o.schema,&o.payload)?;let range=range_from_points(&t,o,a,b)?;
+                    let(r0,r1)=range_indices(&t.rows,range.rows).ok_or("invalid row range")?;
+                    let(c0,c1)=range_indices(&t.columns,range.columns).ok_or("invalid column range")?;
+                    p.replace_overlay=true;range_overlay(ctx,o,&t,(r0,c0,r1,c1),&mut p.paths);
+                }else{p.object_transforms.insert(id,o.transform.then(Transform::translation(Point::new(b.x-a.x,b.y-a.y))));}
+            }
         }else{
             let (at,w,h)=bounds(a,b);let(r,c)=dimensions(ctx.settings)?;
             if w*ctx.view.scale>=3.&&h*ctx.view.scale>=3.{p.groups.push((Transform::translation(at),grid(&new_table(w,h,r,c))));}
