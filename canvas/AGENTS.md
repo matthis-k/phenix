@@ -32,3 +32,5 @@
 - Table cell ranges are transient plugin state over stable track identities; row/column headers and area dragging select cells without modifying document history. Alignment is one atomic transaction across all selected cells. Tool-contributed touch targets coexist with finger navigation without host-specific table logic.
 
 - Tool discovery is independent of shortcut configuration: all registered tools are searchable, and defaults are ordinary pins. Optional context providers can contribute globally routed actions on deliberate holds; pen drawing does not invoke global menus. Region hit testing, selection roots and bounds are shared core mechanisms, with rectangle/lasso selection behavior in plugins.
+
+- Global context providers compose into routed sections, with local active-tool menus taking precedence. Preserve provider identity for every action; platform code only renders the returned sections. See docs/interactions.md for the shared plugin interaction contract.

@@ -366,16 +366,17 @@ impl Editor {
         if !screen.x.is_finite()||!screen.y.is_finite(){return Err("invalid context point".into());}
         if self.control_hit(id,screen)?{return Ok(None);}
         if let Some(menu)=self.context_menu(id,screen)?.filter(|m|!m.choices.is_empty()){
-            return Ok(Some(RoutedMenu{tool:id.into(),menu}));
+            return Ok(Some(RoutedMenu{sections:vec![ContextSection{tool:id.into(),menu}]}));
         }
+        let mut sections=vec![];
         if global{
             for tool in self.contributions.tools().filter(|t|t.id()!=id&&t.global_context_menu()){
                 if let Some(menu)=self.context_menu(tool.id(),screen)?.filter(|m|!m.choices.is_empty()){
-                    return Ok(Some(RoutedMenu{tool:tool.id().into(),menu}));
+                    sections.push(ContextSection{tool:tool.id().into(),menu});
                 }
             }
         }
-        Ok(None)
+        Ok((!sections.is_empty()).then_some(RoutedMenu{sections}))
     }
     pub fn menu(&self,id:&str)->Result<Option<ToolMenu>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.menu(&self.read(id))
@@ -425,7 +426,7 @@ impl Editor {
         reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
         self.contributions.validate_changes(&next,Some(&self.document))?;
         view.validate()?;
-        selection.retain(|id| next.objects().iter().any(|o| o.id == *id));
+        selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
         let changed = next != self.document;
         if changed {
             self.undo.push(std::mem::replace(&mut self.document, next));

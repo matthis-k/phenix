@@ -849,9 +849,10 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let pen=canvas_ink::TOOL;let at=Point::new(40.,50.);
     assert!(e.routed_context_menu(pen,at,false).unwrap().is_none());
     let routed=e.routed_context_menu(pen,at,true).unwrap().unwrap();
-    assert_eq!(routed.tool,"phenix.selection.select");
-    let copy=routed.menu.choices.iter().find(|c|c.label=="Copy").unwrap().input.clone();
-    assert!(!e.apply(&routed.tool,0,copy).unwrap());
+    assert_eq!(routed.sections.len(),1);
+    let section=&routed.sections[0];assert_eq!(section.tool,"phenix.selection.select");
+    let copy=section.menu.choices.iter().find(|c|c.label=="Copy").unwrap().input.clone();
+    assert!(!e.apply(&section.tool,0,copy).unwrap());
     assert!(e.clipboard().is_some());
 }
 #[test] fn rectangular_and_lasso_selection_move_multiple_objects(){
@@ -870,4 +871,38 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let points=[(10.,30.),(50.,30.),(50.,70.),(10.,70.),(10.,30.)].map(|(x,y)|canvas_core::PointerSample::new(Point::new(x,y),1.));
     assert!(!e.apply_gesture("phenix.selection.lasso",0,&points).unwrap());
     assert_eq!(e.selection().len(),1);assert!(e.selection().contains(&e.document().objects()[0].id));
+}
+
+struct ContextContributor(&'static str);
+impl Tool for ContextContributor{
+    fn id(&self)->&'static str{self.0}
+    fn label(&self)->&'static str{"External action"}
+    fn global_context_menu(&self)->bool{true}
+    fn context_menu(&self,_:&canvas_core::ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
+        Ok(Some(canvas_core::ToolMenu{title:self.0.into(),choices:vec![canvas_core::MenuChoice{label:"Inspect".into(),input:json!({"at":at})}]}))
+    }
+    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{*ctx.settings=input;Ok(())}
+}
+struct ContextPlugin;
+impl phenix_plugin::PluginInstance for ContextPlugin{
+    fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+        r.add(canvas_core::ToolContribution(Box::new(ContextContributor("external.context.a"))))?;
+        r.add(canvas_core::ToolContribution(Box::new(ContextContributor("external.context.b"))))
+    }
+}
+#[test] fn independent_context_providers_compose_without_host_special_cases(){
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let p=catalog.register("external.context",|()|Ok(ContextPlugin)).unwrap();
+    let mut set=catalog.instance();set.load(&p,()).unwrap();
+    let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
+    let at=Point::new(10.,20.);
+    assert!(e.routed_context_menu("unregistered.active",at,false).unwrap().is_none());
+    let menu=e.routed_context_menu("unregistered.active",at,true).unwrap().unwrap();
+    assert_eq!(menu.sections.len(),2);
+    for section in menu.sections{
+        assert!(!e.apply(&section.tool,0,section.menu.choices[0].input.clone()).unwrap());
+    }
+    // An active tool's explicit menu wins over global fallback.
+    let menu=e.routed_context_menu("external.context.a",at,true).unwrap().unwrap();
+    assert_eq!(menu.sections.len(),1);assert_eq!(menu.sections[0].tool,"external.context.a");
 }

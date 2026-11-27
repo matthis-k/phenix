@@ -30,6 +30,8 @@ pub fn contributions() -> Result<Contributions> {
 
 /// Initial workspace preference, ordinary configuration rather than special registration.
 pub const DEFAULT_WORKSPACES: &[&str] = &[];
+/// Preference migration data, not a platform-specific tool list.
+pub const PREVIOUS_DEFAULT_WORKSPACES:&[&str]=&["phenix.ink.notes","phenix.navigation.workspace","phenix.selection.workspace","phenix.media.workspace","phenix.layers.workspace","phenix.table.workspace"];
 /// Ordinary initial pin configuration. All other tools remain in the library.
 pub const DEFAULT_SHORTCUTS:&[&str]=&[canvas_ink::TOOL,canvas_ink::ERASE,canvas_selection::SELECT,canvas_media::IMPORT,canvas_layers::TOOL];
 

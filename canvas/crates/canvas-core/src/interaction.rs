@@ -127,7 +127,9 @@ pub trait GestureTool: Send + Sync {
 #[derive(Serialize)]
 pub struct ToolMenu {pub title:String,pub choices:Vec<MenuChoice>}
 #[derive(Serialize)]
-pub struct RoutedMenu{pub tool:String,pub menu:ToolMenu}
+pub struct RoutedMenu{pub sections:Vec<ContextSection>}
+#[derive(Serialize)]
+pub struct ContextSection{pub tool:String,pub menu:ToolMenu}
 #[derive(Serialize)]
 pub struct MenuChoice {pub label:String,pub input:Value}
 /// Generic row-based action panel; no semantic layer IDs or operations in host.

@@ -131,7 +131,9 @@ public final class MainActivity extends Activity {
             loadToolPreferences(prefs);
             // Migrate only the old stock layout; preserve intentional pins
             // or workspace combinations. Empty user layouts remain possible.
-            Set<String> oldStock=new HashSet<>(java.util.Arrays.asList("phenix.ink.notes","phenix.navigation.workspace","phenix.selection.workspace","phenix.media.workspace","phenix.layers.workspace","phenix.table.workspace"));
+            Set<String> oldStock=new HashSet<>();
+            JSONArray previousDefaults=config.optJSONArray("previous_default_workspaces");
+            if(previousDefaults!=null)for(int i=0;i<previousDefaults.length();i++)oldStock.add(previousDefaults.optString(i));
             if(!prefs.getBoolean("compactToolbarInitialized",false)){
                 if(!prefs.contains("pinnedTools")||pinnedTools.isEmpty()&&enabled.equals(oldStock)){enabled.clear();resetShortcuts();}
                 prefs.edit().putBoolean("compactToolbarInitialized",true).apply();
@@ -1040,25 +1042,34 @@ public final class MainActivity extends Activity {
             }catch(Exception e){message("Notebook export failed");}finally{temp.delete();}
         }
     }
-    private void showContextMenu(String id,JSONObject menu,float x,float y)throws JSONException{
-        JSONArray choices=menu.getJSONArray("choices");
-        if(choices.length()==0)return;
+    private void showContextMenu(JSONObject routed,float x,float y)throws JSONException{
+        JSONArray sections=routed.getJSONArray("sections");
+        if(sections.length()==0)return;
         LinearLayout body=popoverBody();
-        android.widget.PopupWindow popup=new android.widget.PopupWindow(body,dp(176),-2,true);
+        android.widget.ScrollView scroll=new android.widget.ScrollView(this);scroll.addView(body);
+        android.widget.PopupWindow popup=new android.widget.PopupWindow(scroll,dp(200),-2,true);
         android.graphics.drawable.GradientDrawable surface=new android.graphics.drawable.GradientDrawable();
         surface.setColor(Color.WHITE);surface.setCornerRadius(dp(12));surface.setStroke(dp(1),0xffdddddd);
         popup.setBackgroundDrawable(surface);popup.setElevation(dp(8));popup.setOutsideTouchable(true);
-        for(int i=0;i<choices.length();i++){
-            JSONObject choice=choices.getJSONObject(i);String input=choice.get("input").toString();
-            popAction(body,choice.getString("label"),()->{popup.dismiss();if(nativeAction(id,input))changed();else message("Action failed");});
+        for(int section=0;section<sections.length();section++){
+            JSONObject group=sections.getJSONObject(section),menu=group.getJSONObject("menu");
+            String id=group.getString("tool");
+            if(sections.length()>1)popLabel(body,menu.optString("title"));
+            JSONArray choices=menu.getJSONArray("choices");
+            for(int i=0;i<choices.length();i++){
+                JSONObject choice=choices.getJSONObject(i);String input=choice.get("input").toString();
+                popAction(body,choice.getString("label"),()->{popup.dismiss();if(nativeAction(id,input))changed();else message("Action failed");});
+            }
         }
         int[] pos=new int[2];drawing.getLocationOnScreen(pos);
         int[] bounds=new int[2];root.getLocationOnScreen(bounds);
-        body.measure(View.MeasureSpec.makeMeasureSpec(dp(176),View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
-        int px=Math.max(bounds[0],Math.min(pos[0]+Math.round(x)-dp(88),bounds[0]+root.getWidth()-dp(176)));
-        int py=pos[1]+Math.round(y)-body.getMeasuredHeight()-dp(12);
+        int width=Math.min(dp(200),root.getWidth());
+        body.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),View.MeasureSpec.UNSPECIFIED);
+        int height=Math.min(body.getMeasuredHeight(),Math.max(dp(80),root.getHeight()/2));popup.setWidth(width);popup.setHeight(height);
+        int px=Math.max(bounds[0],Math.min(pos[0]+Math.round(x)-width/2,bounds[0]+root.getWidth()-width));
+        int py=pos[1]+Math.round(y)-height-dp(12);
         if(py<bounds[1])py=pos[1]+Math.round(y)+dp(12);
-        py=Math.max(bounds[1],Math.min(py,bounds[1]+root.getHeight()-body.getMeasuredHeight()));
+        py=Math.max(bounds[1],Math.min(py,bounds[1]+root.getHeight()-height));
         popup.showAtLocation(root,Gravity.TOP|Gravity.LEFT,px,py);
     }
     private void showToolMenu(final String id){
@@ -1553,13 +1564,11 @@ public final class MainActivity extends Activity {
                 String data=nativeContextMenu(id,x/density,y/density,global);
                 if(data==null||data.equals("null"))return;
                 JSONObject routed=new JSONObject(data);
-                JSONObject menu=routed.getJSONObject("menu");
-                String provider=routed.getString("tool");
-                if(menu.getJSONArray("choices").length()==0)return;
+                if(routed.getJSONArray("sections").length()==0)return;
                 // A recognized hold consumes the provisional gesture.
                 cancelGesture();
                 performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-                MainActivity.this.showContextMenu(provider,menu,x,y);
+                MainActivity.this.showContextMenu(routed,x,y);
             }catch(JSONException e){message("Unable to open context menu");}
         }
         void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
