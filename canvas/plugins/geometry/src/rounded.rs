@@ -96,6 +96,7 @@ impl GeometryProvider for EllipseType{
 impl Construction for EllipseType{
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
+    fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
@@ -192,6 +193,7 @@ impl GeometryProvider for OvalType{
 impl Construction for OvalType{
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
+    fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 

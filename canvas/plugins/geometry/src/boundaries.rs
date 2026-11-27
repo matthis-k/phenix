@@ -1,6 +1,7 @@
 //! One axis-aligned construction method reused by rectangular and rounded shapes.
 use canvas_core::{CanvasControl,ControlGesture,ControlTarget,Point,PathCommand,Viewport,Result};
 pub fn enabled(s:&serde_json::Value)->bool{s["boundaries"].as_bool()==Some(true)&&s["free_orientation"].as_bool()!=Some(true)}
+pub fn bounds(p:&[Point])->Option<[f64;4]>{(p.len()==2).then(||extents(p))}
 fn extents(p:&[Point])->[f64;4]{[p[0].x.min(p[1].x),p[0].y.min(p[1].y),p[0].x.max(p[1].x),p[0].y.max(p[1].y)]}
 pub fn controls(p:&[Point],v:Viewport)->Vec<CanvasControl>{
     if p.len()!=2{return vec![];}let [l,t,r,b]=extents(p);let pad=30./v.scale;

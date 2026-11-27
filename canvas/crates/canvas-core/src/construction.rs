@@ -20,6 +20,7 @@ pub trait Construction: Send + Sync {
     /// A draft may remain editable after its initial capture. Controls use the
     /// same point/segment vocabulary as ordinary object editing.
     fn confirm_required(&self,_settings:&Value)->bool{false}
+    fn draft_rotation_bounds(&self,_points:&[Point],_settings:&Value)->Option<[f64;4]>{None}
     fn draft_controls(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Vec<CanvasControl>{vec![]}
     fn edit_draft(&self,_points:&[Point],_key:&str,_delta:Point,_settings:&Value)->Result<Vec<Point>>{Err("unknown draft control".into())}
     /// Method-specific capture guides in document coordinates; default to raw capture marks.
@@ -56,6 +57,7 @@ impl<S:Construction> ObjectType for ReferenceConstruction<S>{
 impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{self.shape.confirm_required(s)}
+    fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{self.shape.draft_rotation_bounds(p,s)}
     fn draft_controls(&self,p:&[Point],s:&Value,v:Viewport)->Vec<CanvasControl>{self.shape.draft_controls(p,s,v)}
     fn edit_draft(&self,p:&[Point],k:&str,d:Point,s:&Value)->Result<Vec<Point>>{self.shape.edit_draft(p,k,d,s)}
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
@@ -144,7 +146,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, RotateDraft{transform:Transform}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -159,14 +161,21 @@ impl<S:Construction> ConstructionTool<S>{
         Ok(Some(serde_json::from_value(self.settings(settings)?)?))
     }
     fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
-    fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>)->Result<Vec<CanvasControl>>{Ok(self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view))}
+    fn draft_transform(&self,s:&Value)->Transform{serde_json::from_value(s["draft_transform"].clone()).unwrap_or_default()}
+    fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings(ctx.settings)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
+    fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Vec<CanvasControl>>{
+        let mut controls=self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view);
+        for c in &mut controls{c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
+        Ok(controls)
+    }
     fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         if let Some(paths)=self.0.capture_guides(p,&self.settings(ctx.settings)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings)?,ctx.view,out);}
         Ok(())
     }
     fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
     fn shape(&self,points:&[Point],s:&Value)->Result<ObjectDraft>{
-        let shape=self.0.build(points,&self.settings(s)?)?;
+        let mut shape=self.0.build(points,&self.settings(s)?)?;
+        shape.transform=shape.transform.then(self.draft_transform(s));
         self.0.object().validate(1,&shape.payload)?;
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
@@ -181,7 +190,7 @@ impl<S:Construction> ConstructionTool<S>{
             ctx.document.set_construction(id,Value::Object(method))?;
         }
         if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
-        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");}
+        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");}
         if select{ctx.selection.clear();ctx.selection.insert(id);}
         Ok(())
     }
@@ -222,7 +231,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
-    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;Ok(draft_control_at(&self.draft_controls(&p,ctx)?,at,ctx.view).is_some())}
+    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=8./ctx.view.scale)||draft_control_at(&self.draft_controls(&p,ctx,t)?,at,ctx.view).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
@@ -253,14 +262,18 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let old=self.settings(ctx.settings)?;
             let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
             if ctx.settings.is_null(){*ctx.settings=json!({});}
-            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");}
+            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");}
             ctx.settings["style"]=style;
             return Ok(());
         }
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
+                Command::RotateDraft{transform}=>{
+                    let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
+                    ctx.settings["draft_transform"]=serde_json::to_value(transform)?;Ok(())
+                }
                 Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||p.len()!=self.count(ctx.settings)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings)?;self.insert(ctx,shape,true)}
-                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");}ctx.selection.clear();Ok(())}
+                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
@@ -270,7 +283,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         offset=end;
                     }
                     if let Some(s)=ctx.settings.as_object_mut(){
-                        if prior.is_empty(){s.remove("points");}else{s.insert("points".into(),serde_json::to_value(prior)?);}
+                        if prior.is_empty(){s.remove("points");s.remove("draft_transform");}else{s.insert("points".into(),serde_json::to_value(prior)?);}
                     }
                     Ok(())
                 }
@@ -301,7 +314,12 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
-            let(a,b)=gesture_points(samples,ctx)?;let controls=self.draft_controls(&prior,ctx)?;
+            let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
+            if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale{
+                let pivot=frame.pivot();let angle=Transform::angle_between(pivot,a,b).unwrap_or(0.);
+                return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
+            }}
+            let controls=self.draft_controls(&prior,ctx,t)?;
             let mut snap=None;
             let next=if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
                 if let Some(mut motion)=control.command(Transform::default(),anchor,a,b,ctx.view){
@@ -319,7 +337,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         }
                         _=>{}
                     }
-                    self.0.edit_draft(&prior,&control.key,motion,&self.settings(ctx.settings)?)?
+                    {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings(ctx.settings)?)?}
                 }else{prior}
             }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap}})));
         }
@@ -339,6 +357,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
+        let mut draft_transform=self.draft_transform(ctx.settings);
+        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None}},other=>other};
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit}=>{
@@ -347,12 +367,14 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
-            Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
+            Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points,snap}=>{
                 if points.len()==self.count(ctx.settings)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
-                    if let Ok(shape)=self.shape(&points,ctx.settings){
+                    if let Ok(mut shape)=self.shape(&points,ctx.settings){
+                        let inv=self.draft_transform(ctx.settings).inverse().ok_or("invalid draft transform")?;
+                        shape.transform=shape.transform.then(inv).then(draft_transform);
                         let mut paths=vec![];
                         if let Some(reference)=self.0.object().reference_paths(1,&shape.payload)?{
                             for p in reference{if let Primitive::Path{commands,..}=p{
@@ -365,7 +387,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     }
                 }
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
-                let controls=self.draft_controls(&points,ctx)?;
+                let controls=self.draft_controls(&points,ctx,draft_transform)?;
+                if let Some(frame)=self.rotation_frame(&points,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
                 if controls.is_empty(){self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
                 if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
             }
