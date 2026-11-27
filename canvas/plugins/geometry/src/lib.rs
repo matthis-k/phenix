@@ -28,6 +28,7 @@ impl ObjectType for CircleType {
     }
 }
 impl Construction for CircleType{
+    fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Circle"}
     fn icon(&self)->Option<&'static str>{Some("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z")}

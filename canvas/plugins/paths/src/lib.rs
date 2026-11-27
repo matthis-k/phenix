@@ -37,6 +37,7 @@ impl GeometryProvider for CubicType {
     fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }
 impl Construction for CubicType{
+    fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Bézier"}
     fn icon(&self)->Option<&'static str>{Some("M 3 20 C 5 3 17 3 21 17 M 3 20 L 5 3 M 17 3 L 21 17 M 3 20 L 3 20 M 21 17 L 21 17")}

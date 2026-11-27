@@ -7,6 +7,13 @@ pub const ELLIPSE_TOOL:&str="phenix.geometry.ellipse-tool";
 pub const OVAL_TOOL:&str="phenix.geometry.oval-tool";
 const ELLIPSE:&str="phenix.geometry.ellipse";
 const OVAL:&str="phenix.geometry.oval";
+fn mid(a:Point,b:Point)->Point{Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.)}
+fn free(s:&Value)->bool{s["free_orientation"].as_bool().unwrap_or(false)}
+fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
+fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
+    canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),
+    canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
+]}
 const K:f64=0.5522847498307936;
 fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
 fn length(p:Point)->f64{p.x.hypot(p.y)}
@@ -49,6 +56,17 @@ impl GeometryProvider for EllipseType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
 }
 impl Construction for EllipseType{
+    fn object(&self)->&dyn ObjectType{self}
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
+    fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
+    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+        if free(s){if diameter(s){self.build(&[mid(p[0],p[1]),p[1],p[2]])}else{self.build(p)}}else{
+            let center=mid(p[0],p[1]);
+            self.build(&[center,Point::new(center.x+(p[1].x-p[0].x).abs()/2.,center.y),Point::new(center.x,center.y+(p[1].y-p[0].y).abs()/2.)])
+        }
+    }
+
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
     fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
@@ -122,6 +140,17 @@ impl GeometryProvider for OvalType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
 impl Construction for OvalType{
+    fn object(&self)->&dyn ObjectType{self}
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
+    fn captures_for(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
+    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{
+        if free(s){if diameter(s){self.build(&[mid(p[0],p[1]),p[1],p[2]])}else{self.build(p)}}else{
+            let center=mid(p[0],p[1]);
+            self.build(&[center,Point::new(center.x+(p[1].x-p[0].x).abs()/2.,center.y),Point::new(center.x,center.y+(p[1].y-p[0].y).abs()/2.)])
+        }
+    }
+
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
     fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
@@ -153,34 +182,11 @@ impl ShapeEditing for OvalType{
         Ok(serde_json::to_value(Oval{start:Point::new(o.center.x-w,o.center.y-h),end:Point::new(o.center.x+w,o.center.y+h)})?)
     }
 }
-struct Diameter<S>(S);
-impl<S:Construction> ObjectType for Diameter<S>{
-    fn id(&self)->&'static str{self.0.id()}
-    fn validate(&self,s:u32,v:&Value)->Result<()>{self.0.validate(s,v)}
-    fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{self.0.render(s,v,out)}
-    fn geometry(&self)->Option<&dyn GeometryProvider>{self.0.geometry()}
-    fn editing(&self)->Option<&dyn ShapeEditing>{self.0.editing()}
-}
-impl<S:Construction> Construction for Diameter<S>{
-    fn tool_id(&self)->&'static str{if self.0.tool_id()==ELLIPSE_TOOL{"phenix.geometry.ellipse-diameter"}else{"phenix.geometry.oval-diameter"}}
-    fn label(&self)->&'static str{if self.0.tool_id()==ELLIPSE_TOOL{"Ellipse (diameter)"}else{"Oval (diameter)"}}
-    fn icon(&self)->Option<&'static str>{self.0.icon()}
-    fn group(&self)->Option<canvas_core::ToolGroup>{self.0.group()}
-    fn outline_color(&self)->Option<[u8;3]>{self.0.outline_color()}
-    fn captures(&self)->&'static [Capture]{self.0.captures()}
-    fn capture_hint(&self,step:usize)->Option<&'static str>{Some(if step==0{"Drag across first diameter"}else{"Choose perpendicular radius"})}
-    fn build(&self,p:&[Point])->Result<ShapeDraft>{
-        let center=Point::new(p[0].x/2.+p[1].x/2.,p[0].y/2.+p[1].y/2.);
-        self.0.build(&[center,p[1],p[2]])
-    }
-}
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     r.add(ObjectContribution(Box::new(EllipseType)))?;
     r.add(ToolContribution(Box::new(ConstructionTool(EllipseType))))?;
     r.add(ObjectContribution(Box::new(OvalType)))?;
     r.add(ToolContribution(Box::new(ConstructionTool(OvalType))))?;
-    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(EllipseType)))))?;
-    r.add(ToolContribution(Box::new(ConstructionTool(Diameter(OvalType)))))?;
     canvas_core::register_reference(r,||EllipseType,"phenix.geometry.guide.ellipse","phenix.geometry.construct.ellipse","Construct ellipse")?;
     canvas_core::register_reference(r,||OvalType,"phenix.geometry.guide.oval","phenix.geometry.construct.oval","Construct oval")
 }

@@ -18,6 +18,7 @@ trait Shape:Send+Sync+'static{
     fn vertices(e:Ends)->Vec<Point>;
     fn closed()->bool;
     fn valid(e:Ends)->bool;
+    fn oriented()->bool{false}
 }
 struct Line;
 impl Shape for Line{
@@ -32,6 +33,7 @@ impl Shape for Line{
 }
 struct Rectangle;
 impl Shape for Rectangle{
+    fn oriented()->bool{true}
     const TYPE:&'static str="phenix.geometry.rectangle";
     const TOOL:&'static str=RECT_TOOL;
     const LABEL:&'static str="Rectangle";
@@ -82,6 +84,14 @@ impl<S:Shape> GeometryProvider for Provider<S>{
     }
 }
 impl<S:Shape> Construction for Provider<S>{
+    fn object(&self)->&dyn ObjectType{self}
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3")]}else{vec![]}}
+    fn captures_for(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{self.captures()}}
+    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures_for(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{self.capture_hint(step)}}
+    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{if self.captures_for(s).len()==1{return self.build(p);}
+        let axis=Point::new(p[1].x-p[0].x,p[1].y-p[0].y);let frame=Transform::axis_frame(p[0],axis).ok_or("invalid edge")?;
+        let h=frame.rigid_local(p[2]).y;Ok(ShapeDraft{payload:serde_json::to_value(Ends{start:Point::new(0.,0.),end:Point::new(axis.x.hypot(axis.y),h)})?,transform:frame})
+    }
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
     fn icon(&self)->Option<&'static str>{Some(S::ICON)}

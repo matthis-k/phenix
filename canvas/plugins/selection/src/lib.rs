@@ -106,7 +106,7 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     Ok(())
 }
 fn selection_parameters()->Vec<canvas_core::Parameter>{
-    vec![canvas_core::Parameter{key:"contained",label:"Select objects",default:json!(false),kind:canvas_core::ParameterKind::Choice{choices:vec![("Touching region",json!(false)),("Entirely inside",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false}]
+    vec![canvas_core::Parameter{key:"contained",label:"Select objects",default:json!(false),kind:canvas_core::ParameterKind::Choice{choices:vec![("Touching region",json!(false)),("Entirely inside",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}]
 }
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
     if ctx.selection.len()<2{return Ok(false);}

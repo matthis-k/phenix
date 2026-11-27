@@ -317,6 +317,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn rotated_ellipse_and_stadium_are_guide_shapes(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let ellipse="phenix.geometry.ellipse-tool";
+    e.apply(ellipse,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(ellipse,0,&gesture((100.,100.),(130.,140.))).unwrap());
     let end=gesture((84.,112.),(84.,112.));
     assert!(!e.preview(ellipse,&end).unwrap().paths.is_empty());
@@ -327,6 +328,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(obj.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
     assert!((obj.payload["minor"].as_f64().unwrap()-20.).abs()<1e-9);
     let oval="phenix.geometry.oval-tool";
+    e.apply(oval,0,json!({"settings":{"free_orientation":true}})).unwrap();
     let drag=gesture((350.,320.),(400.,320.));
     assert!(!e.apply_gesture(oval,0,&drag).unwrap());
     let width=gesture((350.,300.),(350.,300.));
@@ -384,6 +386,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn oval_direction_is_in_object_transform(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.geometry.oval-tool";
+    e.apply(tool,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(130.,140.))).unwrap());
     assert!(e.apply_gesture(tool,0,&gesture((84.,112.),(84.,112.))).unwrap());
     let o=&e.document().objects()[0];
@@ -580,6 +583,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 #[test] fn pending_shape_is_reversible_and_navigation_does_not_consume_captures(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.geometry.ellipse-tool";
+    e.apply(tool,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.interaction_status(tool).unwrap().unwrap().pending);
     assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(150.,100.))).unwrap());
     let status=e.interaction_status(tool).unwrap().unwrap();
@@ -1015,7 +1019,8 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
 
 #[test] fn diameter_construction_and_vertical_oval(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    for tool in ["phenix.geometry.ellipse-diameter","phenix.geometry.oval-diameter"]{
+    for tool in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool"]{
+        e.apply(tool,0,json!({"settings":{"free_orientation":true,"diameter":true}})).unwrap();
         e.apply_gesture(tool,0,&gesture((100.,200.),(200.,200.))).unwrap();
         assert!(e.apply_gesture(tool,0,&gesture((150.,280.),(150.,280.))).unwrap());
         let o=e.document().objects().last().unwrap();
@@ -1086,4 +1091,16 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(canvas_core::resolve_parameters(&spec,&json!({"count":0})).is_err());
     let plain=[canvas_core::Parameter::number("size","Size",2.,1.,8.,&[])];
     assert!(canvas_core::resolve_parameters(&plain,&json!({"size":3.5})).is_ok());
+}
+
+#[test] fn aligned_shapes_commit_on_one_diagonal_and_rotated_rectangle_uses_two_gestures(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    for (i,tool) in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.rectangle-tool"].into_iter().enumerate(){
+        let x=100.+200.*i as f64;
+        assert!(e.apply_gesture(tool,0,&gesture((x,100.),(x+80.,160.))).unwrap());
+    }
+    let t="phenix.geometry.rectangle-tool";e.apply(t,0,json!({"settings":{"free_orientation":true}})).unwrap();
+    assert!(!e.apply_gesture(t,0,&gesture((800.,100.),(830.,140.))).unwrap());
+    assert!(e.apply_gesture(t,0,&gesture((784.,112.),(784.,112.))).unwrap());
+    assert_eq!(e.document().objects().len(),4);
 }

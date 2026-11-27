@@ -1063,8 +1063,11 @@ public final class MainActivity extends Activity {
                     }
                 }else if(type.equals("number"))numberSlider(id,parameter,values);
                 else{
-                    Button choice=addIcon(quickbar,parameter.optString("icon",null),parameter.getString("label"),()->{},false,false,null,null);
-                    choice.setOnClickListener(v->quickParameter(v,id,parameter));
+                    boolean toggle=values.opt(key) instanceof Boolean && kind.getJSONArray("choices").length()==2;
+                    boolean on=toggle&&values.getBoolean(key);
+                    Button choice=addIcon(quickbar,parameter.optString("icon",null),parameter.getString("label"),()->{},on,false,null,null);
+                    if(toggle)choice.setOnClickListener(v->{if(setParameter(id,key,!on)){rebuildQuickbar();drawing.reload();}});
+                    else choice.setOnClickListener(v->quickParameter(v,id,parameter));
                 }
             }
             if(quickbar.getChildCount()>0){

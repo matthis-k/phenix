@@ -19,7 +19,12 @@ impl ShapeDraft {
     }
 }
 /// Open behavior. No shape registry or privileged builtin implementation.
-pub trait Construction: ObjectType {
+pub trait Construction: Send + Sync {
+    fn object(&self)->&dyn ObjectType;
+    fn construction_parameters(&self)->Vec<Parameter>{vec![]}
+    fn captures_for(&self,_settings:&Value)->&'static [Capture]{self.captures()}
+    fn hint_for(&self,step:usize,_settings:&Value)->Option<&'static str>{self.capture_hint(step)}
+    fn build_for(&self,points:&[Point],_settings:&Value)->Result<ShapeDraft>{self.build(points)}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
@@ -39,15 +44,20 @@ pub struct ReferenceConstruction<S>{
 }
 impl<S:Construction> ObjectType for ReferenceConstruction<S>{
     fn id(&self)->&'static str{self.object_id}
-    fn validate(&self,s:u32,v:&Value)->Result<()>{self.shape.validate(s,v)}
+    fn validate(&self,s:u32,v:&Value)->Result<()>{self.shape.object().validate(s,v)}
     fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
-    fn geometry(&self)->Option<&dyn GeometryProvider>{self.shape.geometry()}
-    fn editing(&self)->Option<&dyn ShapeEditing>{self.shape.editing()}
+    fn geometry(&self)->Option<&dyn GeometryProvider>{self.shape.object().geometry()}
+    fn editing(&self)->Option<&dyn ShapeEditing>{self.shape.object().editing()}
     fn reference_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Primitive>>>{
-        let mut paths=vec![];self.shape.render(s,v,&mut paths)?;Ok(Some(paths))
+        let mut paths=vec![];self.shape.object().render(s,v,&mut paths)?;Ok(Some(paths))
     }
 }
 impl<S:Construction> Construction for ReferenceConstruction<S>{
+    fn object(&self)->&dyn ObjectType{self}
+    fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
+    fn captures_for(&self,s:&Value)->&'static [Capture]{self.shape.captures_for(s)}
+    fn hint_for(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.hint_for(step,s)}
+    fn build_for(&self,p:&[Point],s:&Value)->Result<ShapeDraft>{self.shape.build_for(p,s)}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
@@ -135,23 +145,25 @@ enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Select{id:u6
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
-    fn parameters(&self)->Vec<Parameter>{self.0.outline_color().map_or_else(Vec::new,OutlineStyle::parameters)}
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}p}
+    fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
+    fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures_for(&self.settings(s)?))}
     fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
-        let spec=self.parameters();
-        if spec.is_empty(){return Ok(None);}
+        let Some(color)=self.0.outline_color()else{return Ok(None);};
+        let spec=OutlineStyle::parameters(color);
         let values=resolve_parameters(&spec,settings.get("style").unwrap_or(&Value::Null))?;
         Ok(Some(serde_json::from_value(values)?))
     }
-    fn count(&self)->usize{self.0.captures().iter().map(|c|c.arity()).sum()}
-    fn shape(&self,points:&[Point])->Result<ShapeDraft>{
-        let shape=self.0.build(points)?;
-        self.0.validate(1,&shape.payload)?;
+    fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
+    fn shape(&self,points:&[Point],s:&Value)->Result<ShapeDraft>{
+        let shape=self.0.build_for(points,&self.settings(s)?)?;
+        self.0.object().validate(1,&shape.payload)?;
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
     }
     fn insert(&self,ctx:&mut ToolContext<'_>,shape:ShapeDraft,select:bool)->Result<()>{
-        self.0.validate(1,&shape.payload)?;
-        let id=ctx.document.insert(ctx.layer,self.0.id(),1,shape.payload)?;
+        self.0.object().validate(1,&shape.payload)?;
+        let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
         if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");}
@@ -177,11 +189,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
         let points=points(ctx)?;
         let mut offset=0;
-        for (step,capture) in self.0.captures().iter().enumerate(){
+        for (step,capture) in self.captures(ctx.settings)?.iter().enumerate(){
             let end=offset+capture.arity();
             if points.len()<end{
                 let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
-                    self.0.capture_hint(step).unwrap_or(match capture{
+                    self.0.hint_for(step,&self.settings(ctx.settings)?).unwrap_or(match capture{
                         Capture::Point=>"Choose point",Capture::Endpoints=>"Drag between two points",Capture::Tangent=>"Drag from anchor in tangent direction"
                     })
                 };
@@ -199,21 +211,24 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if self.0.shows_references(){ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
-                if ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.id()){adjustment_overlay(ctx,id,out)?;}
+                if ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){adjustment_overlay(ctx,id,out)?;}
             }
-        }else{guides(&points,self.0.captures(),ctx.view,out);}
+        }else{guides(&points,self.captures(ctx.settings)?,ctx.view,out);}
         Ok(())
     }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
         if !self.0.shows_references(){return Ok(None);}
         let Some(hit)=ctx.nearest_curve(at,10./ctx.view.scale)?else{return Ok(None);};
-        if !ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Ok(None);}
+        if !ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Ok(None);}
         Ok(Some(ToolMenu{title:"Construction guide".into(),choices:vec![MenuChoice{label:"Delete guide".into(),input:json!({"construction":Command::Remove{id:hit.object_id}})}]}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
             let style=resolve_parameters(&self.parameters(),settings)?;
+            let old=self.settings(ctx.settings)?;
+            let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
             if ctx.settings.is_null(){*ctx.settings=json!({});}
+            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");}
             ctx.settings["style"]=style;
             return Ok(());
         }
@@ -223,7 +238,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
-                    for capture in self.0.captures(){
+                    for capture in self.captures(ctx.settings)?{
                         let end=offset+capture.arity();
                         if prior.len()<=end{prior.truncate(offset);break;}
                         offset=end;
@@ -234,18 +249,18 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     Ok(())
                 }
                 Command::Select{id}|Command::Remove{id}=>{
-                    if !self.0.shows_references()||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Err("not an editable reference".into());}
+                    if !self.0.shows_references()||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Err("not an editable reference".into());}
                     if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();}
                     else{ctx.selection.clear();ctx.selection.insert(id);}
                     Ok(())
                 }
                 Command::Adjust{edit}=>{
-                    if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.id()){return Err("wrong adjustment type".into());}
+                    if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.object().id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
                 }
                 Command::Capture{points}=>{
-                    if points.len()>self.count()||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
-                    if points.len()==self.count(){self.insert(ctx,self.shape(&points)?,true)}
+                    if points.len()>self.count(ctx.settings)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
+                    if points.len()==self.count(ctx.settings)?{self.insert(ctx,self.shape(&points,ctx.settings)?,true)}
                     else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
                 }
             }
@@ -261,16 +276,16 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.id()))?{return Ok(json!({"construction":Command::Adjust{edit}}));}
+            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.object().id()))?{return Ok(json!({"construction":Command::Adjust{edit}}));}
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
                 if let Some(hit)=ctx.nearest_curve(a,8./ctx.view.scale)?{
-                    if ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+                    if ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
                         return Ok(json!({"construction":Command::Select{id:hit.object_id}}));
                     }
                 }
             }
         }
-        Ok(json!({"construction":Command::Capture{points:collect(self.0.captures(),prior,samples,ctx)?}}))
+        Ok(json!({"construction":Command::Capture{points:collect(self.captures(ctx.settings)?,prior,samples,ctx)?}}))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
@@ -279,22 +294,22 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             Command::Adjust{edit}=>return preview_adjustment(ctx,&edit),
             Command::Cancel|Command::Back|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points}=>{
-                if points.len()==self.count(){
+                if points.len()==self.count(ctx.settings)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
-                    if let Ok(shape)=self.shape(&points){
+                    if let Ok(shape)=self.shape(&points,ctx.settings){
                         let mut paths=vec![];
-                        if let Some(reference)=self.0.reference_paths(1,&shape.payload)?{
+                        if let Some(reference)=self.0.object().reference_paths(1,&shape.payload)?{
                             for p in reference{if let Primitive::Path{commands,..}=p{
                                 paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:0.65})});
                             }}
-                        }else{self.0.render(1,&shape.payload,&mut paths)?;}
+                        }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
                     }
                 }
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
-                guides(&points,self.0.captures(),ctx.view,&mut preview.paths);
+                guides(&points,self.captures(ctx.settings)?,ctx.view,&mut preview.paths);
             }
         }
         Ok(preview)
