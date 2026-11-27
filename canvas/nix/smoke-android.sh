@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 set -x
-trap 'status=$?; set +e; adb logcat -d -b crash; adb logcat -d -t 1800 | grep -E "AndroidRuntime|FATAL|phenix|linker|DEBUG|libc" | tail -200; adb shell dumpsys window windows; adb shell dumpsys activity activities | tail -80; adb exec-out screencap -p > smoke-failure.png; exit "$status"' ERR
+trap 'status=$?; set +e; adb logcat -d -b crash; adb logcat -d -t 1800 | grep -E "AndroidRuntime|FATAL|phenix|linker|DEBUG|libc" | tail -200; adb shell dumpsys window displays; adb shell dumpsys window windows; adb shell dumpsys input; adb shell dumpsys activity activities | tail -80; adb exec-out screencap -p > smoke-failure.png; exit "$status"' ERR
 apk="${1:?APK path required}"
 pkg=dev.phenix.canvas
 # Android's one-time immersive-mode tutorial is a system overlay which
@@ -13,25 +13,36 @@ adb install "$apk"
 adb logcat -c
 launch_canvas() {
     adb shell am start -W -n "$pkg/.MainActivity"
-    local windows
-    for attempt in {1..20}; do
-        windows="$(adb shell dumpsys window windows)"
-        if grep -E 'mCurrentFocus=.*dev\.phenix\.canvas/.*MainActivity' <<< "$windows"; then
-            adb shell pidof "$pkg"
-            # Allow the immersive inset transition to finish.
-            sleep 2
-            return 0
+    local focus stable=0
+    # API 35 reports mCurrentFocus in the display section, not "windows".
+    # InputDispatcher's FocusedWindows is an independent fallback. Require
+    # actual window focus, not merely a resumed activity.
+    for attempt in {1..30}; do
+        focus="$(adb shell dumpsys window displays | grep -E 'mCurrentFocus=' || true)"
+        if [[ -z "$focus" ]]; then
+            focus="$(adb shell dumpsys input | awk '/^[[:space:]]*FocusedWindows:/{show=1;next} show && /^[[:space:]]*displayId=/{print;next} show{exit}')"
+        fi
+        printf 'Input focus: %s\n' "$focus"
+        if grep -Eq 'dev\.phenix\.canvas/[^[:space:]}"]*MainActivity' <<< "$focus"; then
+            stable=$((stable+1))
+            if ((stable >= 3)); then
+                adb shell pidof "$pkg"
+                return 0
+            fi
+        else
+            stable=0
         fi
         sleep 1
     done
-    printf '%s\n' "$windows"
+    adb shell dumpsys window displays
+    adb shell dumpsys input
     echo "Canvas window never received input focus" >&2
     return 1
 }
 # Emulator swipe is touch rather than a physical stylus. Set the
 # explicit finger-drawing preference before opening the activity.
 adb shell run-as "$pkg" mkdir -p shared_prefs
-printf '%s' '<?xml version="1.0" encoding="utf-8"?><map><boolean name="fingerDraw" value="true"/><boolean name="dockOpen" value="false"/></map>' | adb shell -T "run-as $pkg sh -c 'cat > shared_prefs/MainActivity.xml'"
+printf '%s' '<?xml version="1.0" encoding="utf-8"?><map><boolean name="fingerDraw" value="true"/><boolean name="dockOpen" value="false"/><string name="activeTool">phenix.ink.pen</string></map>' | adb shell -T "run-as $pkg sh -c 'cat > shared_prefs/MainActivity.xml'"
 launch_canvas
 # A swipe well inside the canvas produces a real plugin-backed pen gesture.
 adb shell input swipe 120 160 280 280 500
