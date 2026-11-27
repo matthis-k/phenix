@@ -235,8 +235,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn straight_shapes_are_cross_plugin_guides(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
-    assert!(!e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
-    assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((300.,300.),(300.,300.))).unwrap());
+    assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
     e.apply_gesture("phenix.ink.guide-pen",0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
@@ -276,7 +275,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let dense=[end[0],end[0],end[1],end[1],end[1]];
     let before=e.preview(tool,&end).unwrap();
     let after=e.preview(tool,&dense).unwrap();
-    let curve=|p:&canvas_core::GesturePreview|match &p.paths[0]{
+    let curve=|p:&canvas_core::GesturePreview|match &p.groups[0].1[0]{
         Primitive::Path{commands,..}=>format!("{:?}",commands),_=>panic!("expected curve")
     };
     assert_eq!(curve(&before),curve(&after));
@@ -354,8 +353,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn rectangle_construction_and_selection_rotation_share_transforms(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let rect="phenix.geometry.rectangle-tool";
-    assert!(!e.apply_gesture(rect,0,&gesture((0.,0.),(100.,40.))).unwrap());
-    let rotate=gesture((100.,20.),(50.,70.));
+    assert!(e.apply_gesture(rect,0,&gesture((0.,0.),(100.,40.))).unwrap());
+    let rotate=gesture((50.,-25.),(95.,20.));
     assert!(e.preview(rect,&rotate).unwrap().replace_overlay);
     assert!(e.apply_gesture(rect,0,&rotate).unwrap());
     let o=&e.document().objects()[0];
@@ -385,4 +384,33 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(o.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
     assert!((o.payload["start"]["x"].as_f64().unwrap()+50.).abs()<1e-9);
     assert!((o.payload["end"]["y"].as_f64().unwrap()-20.).abs()<1e-9);
+}
+
+#[test] fn construction_handle_edits_are_live_and_atomic(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let circle=canvas_geometry::TOOL;
+    assert!(e.apply_gesture(circle,0,&gesture((100.,100.),(140.,100.))).unwrap());
+    let id=e.document().objects()[0].id;
+    assert!(e.selection().contains(&id));
+    let drag=gesture((140.,100.),(160.,100.));
+    let before=e.document().clone();
+    let preview=e.preview(circle,&drag).unwrap();
+    assert!(preview.hidden_objects.contains(&id));assert!(!preview.groups.is_empty());
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(circle,0,&drag).unwrap());
+    assert_eq!(e.document().objects()[0].id,id);
+    assert_eq!(e.document().objects()[0].payload["radius"],json!(60.));
+    assert!(e.undo());assert_eq!(e.document(),&before);
+}
+#[test] fn selection_can_edit_a_shape_from_an_independent_plugin(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let path="phenix.paths.cubic-tool";
+    assert!(!e.apply_gesture(path,0,&gesture((10.,10.),(30.,10.))).unwrap());
+    assert!(e.apply_gesture(path,0,&gesture((100.,50.),(120.,50.))).unwrap());
+    let id=e.document().objects()[0].id;
+    let drag=gesture((30.,10.),(30.,35.));
+    let p=e.preview("phenix.selection.select",&drag).unwrap();
+    assert!(p.hidden_objects.contains(&id));
+    assert!(e.apply_gesture("phenix.selection.select",0,&drag).unwrap());
+    assert_eq!(e.document().objects()[0].payload["points"][1],json!({"x":30.,"y":35.}));
 }

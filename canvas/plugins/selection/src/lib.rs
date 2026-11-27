@@ -27,6 +27,7 @@ impl Tool for Select {
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
         let (a,b)=decode(&input)?;
+        if let Some(edit)=canvas_core::adjustment_at(&ctx.read(),a,b,None)?{return canvas_core::apply_adjustment(ctx,&edit);}
         let hit=target(&ctx.read(),a)?;
         ctx.selection.clear();
         if let Some(id)=hit {
@@ -38,7 +39,7 @@ impl Tool for Select {
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
         for id in ctx.selection {
-            if let Some(bounds)=ctx.bounds(*id)? { out.push(outline(bounds,Point::new(0.,0.),ctx.view)); }
+            canvas_core::adjustment_overlay(ctx,*id,out)?;
         }
         Ok(())
     }
@@ -52,6 +53,7 @@ impl GestureTool for Select {
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
         let (a,b)=decode(input)?;
+        if let Some(edit)=canvas_core::adjustment_at(ctx,a,b,None)?{return canvas_core::preview_adjustment(ctx,&edit);}
         let mut preview=GesturePreview::new(ctx.view);
         preview.replace_overlay=true;
         if let Some(id)=target(ctx,a)? {

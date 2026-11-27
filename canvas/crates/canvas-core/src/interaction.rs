@@ -15,9 +15,9 @@ impl Viewport {
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct PointerSample { pub position: Point, pub pressure: f64 }
-pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool }
+pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false } }
+    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -94,6 +94,11 @@ impl ToolRead<'_> {
     }
     pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
         let Some(object)=self.document.objects().iter().find(|o|o.id==id) else{return Ok(None);};
+        let mut proposed=object.clone();proposed.transform=transform;
+        self.object_bounds(&proposed)
+    }
+    pub(crate) fn object_bounds(&self,object:&Object)->Result<Option<[f64;4]>>{
+        let transform=object.transform;
         let Some(paths) = self.paths(object)? else { return Ok(None); };
         let mut bounds: Option<[f64;4]> = None;
         for primitive in paths {

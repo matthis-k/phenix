@@ -1,0 +1,275 @@
+//! Optional construction adapter. Plugins define geometry, not pointer lifecycles.
+use super::*;
+use serde_json::json;
+
+/// Closed input vocabulary, not a list of shapes. Endpoint strokes may also
+/// be entered with two taps; tangent strokes preserve the raw direction.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum Capture { Point, Endpoints, Tangent }
+impl Capture { fn arity(self)->usize {if self==Self::Point{1}else{2}} }
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct ShapeDraft {pub payload:Value,pub transform:Transform}
+impl ShapeDraft {
+    pub fn local(payload:Value)->Self{Self{payload,transform:Transform::default()}}
+    pub fn axes(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<Self>{
+        let axis=Point::new(tip.x-center.x,tip.y-center.y);
+        let frame=Transform::axis_frame(center,axis).ok_or("invalid axis")?;
+        Ok(Self{payload:shape(axis.x.hypot(axis.y),frame.rigid_local(width).y.abs())?,transform:frame})
+    }
+}
+/// Open behavior. No shape registry or privileged builtin implementation.
+pub trait Construction: ObjectType {
+    fn tool_id(&self)->&'static str;
+    fn label(&self)->&'static str;
+    fn captures(&self)->&'static [Capture];
+    fn build(&self,points:&[Point])->Result<ShapeDraft>;
+}
+#[derive(Clone,Debug)]
+pub struct ShapeHandle {pub key:&'static str,pub position:Point}
+impl ShapeHandle {pub fn new(key:&'static str,position:Point)->Self{Self{key,position}}}
+/// Optional object-local parameter editing; the adapter resolves pointer
+/// targets, inverse transforms, previews, transaction and selection.
+pub trait ShapeEditing:Send+Sync{
+    fn handles(&self,schema:u32,payload:&Value)->Result<Vec<ShapeHandle>>;
+    fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
+}
+
+fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
+fn delta(a:Point,b:Point)->Point{Point::new(b.x-a.x,b.y-a.y)}
+fn finite(p:Point)->bool{p.x.is_finite()&&p.y.is_finite()}
+fn points(ctx:&ToolRead<'_>)->Result<Vec<Point>>{
+    if ctx.settings.is_null(){Ok(vec![])}else{Ok(serde_json::from_value(ctx.settings.clone())?)}
+}
+fn stroke(color:Color,width:f64,commands:Vec<PathCommand>)->Primitive{
+    Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width,opacity:1.})}
+}
+fn dot(p:Point,view:Viewport,color:Color)->Primitive{
+    stroke(color,8./view.scale,vec![PathCommand::Move(p),PathCommand::Line(Point::new(p.x+0.001/view.scale,p.y))])
+}
+fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primitive>){
+    let color=Color(115,115,125);
+    let mut i=0;
+    for capture in captures{
+        let n=capture.arity();
+        let end=(i+n).min(points.len());
+        if i>=end{break;}
+        for &p in &points[i..end]{out.push(dot(p,view,color));}
+        if end-i==2{out.push(stroke(color,1./view.scale,vec![PathCommand::Move(points[i]),PathCommand::Line(points[i+1])]));}
+        i=end;
+    }
+}
+fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Vec<Point>>{
+    let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
+    let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
+    if !finite(a)||!finite(b){return Err("invalid pointer".into());}
+    let tap=dist(a,b)*ctx.view.scale<=3.;
+    let snap=|p|ctx.snap(p,8./ctx.view.scale);
+    let mut start=0;
+    for c in captures{
+        let end=start+c.arity();
+        if points.len()<end{
+            match c{
+                Capture::Point=>points.push(snap(b)?),
+                Capture::Endpoints=>{
+                    if points.len()==start{points.push(snap(a)?);}
+                    // A tap supplies only the first endpoint; a following tap
+                    // or drag supplies the second one.
+                    if points.len()==start+1&&(!tap||start+1<end&&points.len()>0){
+                        // Distinguish a previously captured first endpoint
+                        // from one added in this very gesture.
+                        let previous=ctx.settings.as_array().map_or(0,|p|p.len());
+                        if !tap||previous>start{points.push(snap(b)?);}
+                    }
+                }
+                Capture::Tangent=>{
+                    let anchor=snap(a)?;
+                    points.push(anchor);
+                    points.push(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y));
+                }
+            }
+            return Ok(points);
+        }
+        start=end;
+    }
+    Err("construction already complete".into())
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(tag="kind",rename_all="snake_case")]
+enum Command { Capture{points:Vec<Point>}, Adjust{edit:Adjustment}, Cancel }
+
+pub struct ConstructionTool<S:Construction>(pub S);
+impl<S:Construction> ConstructionTool<S>{
+    fn count(&self)->usize{self.0.captures().iter().map(|c|c.arity()).sum()}
+    fn shape(&self,points:&[Point])->Result<ShapeDraft>{
+        let shape=self.0.build(points)?;
+        self.0.validate(1,&shape.payload)?;
+        if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
+        Ok(shape)
+    }
+    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ShapeDraft,select:bool)->Result<()>{
+        self.0.validate(1,&shape.payload)?;
+        let id=ctx.document.insert(ctx.layer,self.0.id(),1,shape.payload)?;
+        ctx.document.set_transform(id,shape.transform)?;
+        *ctx.settings=Value::Null;
+        if select{ctx.selection.clear();ctx.selection.insert(id);}
+        Ok(())
+    }
+}
+impl<S:Construction> Tool for ConstructionTool<S>{
+    fn id(&self)->&'static str{self.0.tool_id()}
+    fn label(&self)->&'static str{self.0.label()}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn has_menu(&self)->bool{true}
+    fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{
+        Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices:vec![MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})}]}))
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        let points=points(ctx)?;
+        if points.is_empty(){
+            for &id in ctx.selection{
+                if ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.id()){adjustment_overlay(ctx,id,out)?;}
+            }
+        }else{guides(&points,self.0.captures(),ctx.view,out);}
+        Ok(())
+    }
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(command)=input.get("construction"){
+            match serde_json::from_value::<Command>(command.clone())?{
+                Command::Cancel=>{*ctx.settings=Value::Null;ctx.selection.clear();Ok(())}
+                Command::Adjust{edit}=>{
+                    if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.id()){return Err("wrong adjustment type".into());}
+                    apply_adjustment(ctx,&edit)
+                }
+                Command::Capture{points}=>{
+                    if points.len()>self.count()||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
+                    if points.len()==self.count(){self.insert(ctx,self.shape(&points)?,true)}
+                    else{*ctx.settings=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
+                }
+            }
+        }else{
+            // Programmatic insertion uses the exact same object codec.
+            let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ShapeDraft::local(input)};
+            self.insert(ctx,shape,false)
+        }
+    }
+}
+impl<S:Construction> GestureTool for ConstructionTool<S>{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Value>{
+        let prior=points(ctx)?;
+        if prior.is_empty(){
+            let (a,b)=gesture_points(samples,ctx)?;
+            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.id()))?{return Ok(json!({"construction":Command::Adjust{edit}}));}
+        }
+        Ok(json!({"construction":Command::Capture{points:collect(self.0.captures(),prior,samples,ctx)?}}))
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let command:Command=serde_json::from_value(input["construction"].clone())?;
+        let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
+        match command{
+            Command::Adjust{edit}=>return preview_adjustment(ctx,&edit),
+            Command::Cancel=>{},
+            Command::Capture{points}=>{
+                if points.len()==self.count(){
+                    let shape=self.shape(&points)?;
+                    let mut paths=vec![];self.0.render(1,&shape.payload,&mut paths)?;
+                    preview.groups.push((shape.transform,paths));
+                }
+                guides(&points,self.0.captures(),ctx.view,&mut preview.paths);
+            }
+        }
+        Ok(preview)
+    }
+}
+pub fn gesture_points(samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Point,Point)>{
+    Ok((ctx.view.to_document(samples.first().ok_or("empty gesture")?.position),ctx.view.to_document(samples.last().ok_or("empty gesture")?.position)))
+}
+
+/// Generic edit description, independent of the plugin's semantic payload.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct Adjustment{pub id:u64,pub transform:Transform,pub payload:Option<Value>}
+fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
+    ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
+}
+fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
+    ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
+}
+fn rotation_handle(bounds:[f64;4],view:Viewport)->(Point,Point){
+    let [x,y,r,b]=bounds;let pivot=Point::new(x/2.+r/2.,y/2.+b/2.);
+    (pivot,Point::new(pivot.x,y-24./view.scale))
+}
+fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<ShapeHandle>>{
+    match provider(ctx,o).and_then(|p|p.editing()){
+        Some(e)=>e.handles(o.schema,&o.payload),None=>Ok(vec![])
+    }
+}
+/// Hit precedence: rotation, semantic handles, selected interior, then the
+/// caller may interpret a gesture as new construction or ordinary selection.
+pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<Adjustment>>{
+    if !finite(a)||!finite(b){return Err("invalid adjustment points".into());}
+    for &id in ctx.selection{
+        let Some(o)=editable(ctx,id)else{continue;};
+        if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
+        let Some(bounds)=ctx.bounds(id)?else{continue;};
+        let (pivot,rotation)=rotation_handle(bounds,ctx.view);
+        let tolerance=10./ctx.view.scale;
+        let mut edit=Adjustment{id,transform:o.transform,payload:None};
+        let moving=dist(a,b)*ctx.view.scale>3.;
+        if dist(a,rotation)<=tolerance{
+            if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.)));}
+            return Ok(Some(edit));
+        }
+        let handles=handle_positions(ctx,o)?;
+        if let Some(h)=handles.iter().filter(|h|dist(a,o.transform.apply(h.position))<=tolerance).min_by(|x,y|dist(a,o.transform.apply(x.position)).total_cmp(&dist(a,o.transform.apply(y.position)))){
+            if moving{
+                let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
+                let target=o.transform.apply(h.position);let d=delta(a,b);
+                let local=inverse.apply(Point::new(target.x+d.x,target.y+d.y));
+                let p=provider(ctx,o).ok_or("missing provider")?;
+                let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,h.key,local)?;
+                p.validate(o.schema,&payload)?;
+                if payload!=o.payload{edit.payload=Some(payload);}
+            }
+            return Ok(Some(edit));
+        }
+        let [x,y,r,bottom]=bounds;
+        if a.x>=x&&a.x<=r&&a.y>=y&&a.y<=bottom{
+            if moving{edit.transform=o.transform.then(Transform::translation(delta(a,b)));}
+            return Ok(Some(edit));
+        }
+    }
+    Ok(None)
+}
+pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
+    if let Some(payload)=&edit.payload{ctx.document.set_payload(edit.id,payload.clone())?;}
+    ctx.document.set_transform(edit.id,edit.transform)?;
+    ctx.selection.clear();ctx.selection.insert(edit.id);Ok(())
+}
+fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,bounds:[f64;4],out:&mut Vec<Primitive>)->Result<()>{
+    let blue=Color(70,140,230);let [x,y,r,b]=bounds;
+    let (pivot,rotate)=rotation_handle(bounds,ctx.view);
+    out.push(stroke(blue,1./ctx.view.scale,vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(r,y)),PathCommand::Line(Point::new(r,b)),PathCommand::Line(Point::new(x,b)),PathCommand::Close]));
+    out.push(stroke(blue,1./ctx.view.scale,vec![PathCommand::Move(Point::new(pivot.x,y)),PathCommand::Line(rotate)]));
+    out.push(dot(rotate,ctx.view,Color(223,153,68)));
+    for h in handle_positions(ctx,o)?{out.push(dot(o.transform.apply(h.position),ctx.view,blue));}
+    Ok(())
+}
+pub fn adjustment_overlay(ctx:&ToolRead<'_>,id:u64,out:&mut Vec<Primitive>)->Result<()>{
+    if let (Some(o),Some(bounds))=(editable(ctx,id),ctx.bounds(id)?){draw_adjustment(ctx,o,bounds,out)?;}
+    Ok(())
+}
+pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePreview>{
+    let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+    let mut o=editable(ctx,edit.id).ok_or("object not editable")?.clone();
+    o.transform=edit.transform;
+    if let Some(payload)=&edit.payload{
+        o.payload=payload.clone();
+        let provider=provider(ctx,&o).ok_or("missing provider")?;
+        let mut paths=vec![];provider.render(o.schema,&o.payload,&mut paths)?;
+        p.hidden_objects.insert(o.id);
+        p.groups.push((o.transform,paths));
+    }else{p.object_transforms.insert(o.id,o.transform);}
+    // Bounds of edited payload must be computed from the same proposed object.
+    if let Some(bounds)=ctx.object_bounds(&o)?{draw_adjustment(ctx,&o,bounds,&mut p.paths)?;}
+    Ok(p)
+}

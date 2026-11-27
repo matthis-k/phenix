@@ -96,6 +96,11 @@ impl Document {
         self.objects.remove(index);
         Ok(())
     }
+    pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
+        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        object.payload=payload;Ok(())
+    }
     pub fn set_transform(&mut self,id:u64,transform:Transform)->Result<()> {
         if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
         let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
@@ -137,12 +142,15 @@ pub trait ObjectType: Send + Sync {
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
+    fn editing(&self) -> Option<&dyn ShapeEditing> { None }
     fn print_region(&self, _schema:u32, _payload:&Value)->Result<Option<[f64;4]>> {Ok(None)}
 }
 mod interaction;
 pub use interaction::*;
 mod geometry;
 pub use geometry::*;
+mod construction;
+pub use construction::*;
 
 /// Canvas-specific typed contributions, using the standalone Phenix registry.
 use phenix_plugin::{Contribution, ContributionHandle, PluginSet};

@@ -124,7 +124,9 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
         session(|s| {
             let preview=s.editor.preview(&id,&samples)?;
-            let mut value=scene_json(Scene { groups: vec![(Transform::default(), preview.paths,None)], unavailable: vec![] });
+            let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
+            groups.push((Transform::default(),preview.paths,None));
+            let mut value=scene_json(Scene { groups, unavailable: vec![] });
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;

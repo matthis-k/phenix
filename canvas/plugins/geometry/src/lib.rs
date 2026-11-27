@@ -1,4 +1,4 @@
-use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
+use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Capture, Construction, ConstructionTool, ShapeDraft, ShapeEditing, ShapeHandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod straight;
@@ -16,6 +16,7 @@ fn decode(schema: u32, value: &Value) -> Result<Circle> {
 pub struct CircleType;
 impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
+    fn editing(&self)->Option<&dyn ShapeEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
@@ -26,65 +27,31 @@ impl ObjectType for CircleType {
         Ok(())
     }
 }
-pub struct CircleTool;
-impl Tool for CircleTool {
-    fn id(&self) -> &'static str { TOOL }
-    fn label(&self) -> &'static str { "Circle" }
-    fn gesture(&self) -> Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn has_menu(&self)->bool{true}
-    fn menu(&self,_:&canvas_core::ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
-        Ok(Some(rounded::cancel_menu("Circle: tap center then edge, or drag radius")))
-    }
-    fn overlay(&self,ctx:&canvas_core::ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
-        if !ctx.settings.is_null(){rounded::marker(serde_json::from_value(ctx.settings.clone())?,ctx.view.scale,out);}
-        Ok(())
-    }
-    fn apply(&self, ctx: &mut canvas_core::ToolContext<'_>, input: Value) -> Result<()> {
-        if input.get("cancel").and_then(Value::as_bool)==Some(true) {*ctx.settings=Value::Null;return Ok(());}
-        if let Some(center)=input.get("pending_center") {
-            let c:Point=serde_json::from_value(center.clone())?;
-            if !c.x.is_finite()||!c.y.is_finite(){return Err("invalid center".into());}
-            *ctx.settings=serde_json::to_value(c)?;return Ok(());
-        }
-        decode(1, &input)?;
-        ctx.document.insert(ctx.layer, TYPE, 1, input)?;
-        *ctx.settings=Value::Null;
-        Ok(())
+impl Construction for CircleType{
+    fn tool_id(&self)->&'static str{TOOL}
+    fn label(&self)->&'static str{"Circle"}
+    fn captures(&self)->&'static [Capture]{&[Capture::Endpoints]}
+    fn build(&self,p:&[Point])->Result<ShapeDraft>{
+        Ok(ShapeDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
     }
 }
-
-impl canvas_core::GestureTool for CircleTool {
-    fn input(&self, samples: &[canvas_core::PointerSample], ctx: &canvas_core::ToolRead<'_>) -> Result<Value> {
-        let view=ctx.view;
-        let first=view.to_document(samples.first().ok_or("empty gesture")?.position);
-        let last=view.to_document(samples.last().ok_or("empty gesture")?.position);
-        let center=if ctx.settings.is_null(){ctx.snap(first,8./view.scale)?}else{serde_json::from_value(ctx.settings.clone())?};
-        let end=ctx.snap(last,8./view.scale)?;
-        if ctx.settings.is_null() && ((last.x-first.x).hypot(last.y-first.y)*view.scale<=3. || end==center) {
-            return Ok(serde_json::json!({"pending_center":center}));
-        }
-        let radius = (end.x - center.x).hypot(end.y - center.y);
-        let value = serde_json::to_value(Circle { center, radius })?;
-        decode(1, &value)?;
-        Ok(value)
+impl ShapeEditing for CircleType{
+    fn handles(&self,s:u32,v:&Value)->Result<Vec<ShapeHandle>>{
+        let c=decode(s,v)?;
+        Ok(vec![ShapeHandle::new("radius",Point::new(c.center.x+c.radius,c.center.y))])
     }
-    fn preview(&self, ctx: &canvas_core::ToolRead<'_>, input: &Value) -> Result<canvas_core::GesturePreview> {
-        let mut preview = canvas_core::GesturePreview::new(ctx.view);
-        if let Some(center)=input.get("pending_center"){rounded::marker(serde_json::from_value(center.clone())?,ctx.view.scale,&mut preview.paths);}
-        else {
-            let c=decode(1,input)?;
-            CircleType.render(1, input, &mut preview.paths)?;
-            rounded::marker(c.center,ctx.view.scale,&mut preview.paths);
-        }
-        Ok(preview)
+    fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
+        let mut c=decode(s,v)?;
+        if key!="radius"{return Err("unknown circle handle".into());}
+        c.radius=(p.x-c.center.x).hypot(p.y-c.center.y);
+        Ok(serde_json::to_value(c)?)
     }
 }
-
 pub struct GeometryPlugin;
 impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
-        into.add(canvas_core::ToolContribution(Box::new(CircleTool)))?;
+        into.add(canvas_core::ToolContribution(Box::new(ConstructionTool(CircleType))))?;
         straight::register(into)?;
         rounded::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;

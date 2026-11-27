@@ -31,6 +31,12 @@ impl Transform {
         Some((a.x*b.y-a.y*b.x).atan2(a.x*b.x+a.y*b.y))
     }
     /// Project into this rigid frame (not a general affine inverse).
+    pub fn inverse(self)->Option<Self>{
+        let [a,b,c,d,e,f]=self.0;let det=a*d-b*c;
+        if det==0.||!det.is_finite(){return None;}
+        let inverse=Self([d/det,-b/det,-c/det,a/det,(c*f-d*e)/det,(b*e-a*f)/det]);
+        inverse.0.iter().all(|v|v.is_finite()).then_some(inverse)
+    }
     pub fn rigid_local(self,p:Point)->Point{
         let [a,b,c,d,e,f]=self.0;let x=p.x-e;let y=p.y-f;
         Point::new(a*x+b*y,c*x+d*y)
