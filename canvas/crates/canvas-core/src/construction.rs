@@ -72,15 +72,11 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
             match c{
                 Capture::Point=>points.push(snap(b)?),
                 Capture::Endpoints=>{
-                    if points.len()==start{points.push(snap(a)?);}
+                    let has_start=points.len()>start;
+                    if !has_start{points.push(snap(a)?);}
                     // A tap supplies only the first endpoint; a following tap
                     // or drag supplies the second one.
-                    if points.len()==start+1&&(!tap||start+1<end&&points.len()>0){
-                        // Distinguish a previously captured first endpoint
-                        // from one added in this very gesture.
-                        let previous=ctx.settings.as_array().map_or(0,|p|p.len());
-                        if !tap||previous>start{points.push(snap(b)?);}
-                    }
+                    if has_start||!tap{points.push(snap(b)?);}
                 }
                 Capture::Tangent=>{
                     let anchor=snap(a)?;
@@ -212,7 +208,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         let Some(bounds)=ctx.bounds(id)?else{continue;};
         let (pivot,rotation)=rotation_handle(bounds,ctx.view);
-        let tolerance=10./ctx.view.scale;
+        let tolerance=6./ctx.view.scale;
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{

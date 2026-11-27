@@ -57,17 +57,19 @@ impl ObjectType for Triangle {
         out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(0.,0.)),PathCommand::Line(Point::new(30.,0.)),PathCommand::Line(Point::new(15.,20.)),PathCommand::Close],fill:Some(Color(0,0,0)),stroke:None}); Ok(())
     }
 }
-struct TriangleTool;
-impl Tool for TriangleTool {
-    fn id(&self)-> &'static str { "external.test.stamp" }
-    fn label(&self)-> &'static str { "Triangle" }
-    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()> { ctx.document.insert(ctx.layer,Triangle.id(),1,input)?; Ok(()) }
+impl canvas_core::Construction for Triangle {
+    fn tool_id(&self)->&'static str{"external.test.stamp"}
+    fn label(&self)->&'static str{"Triangle"}
+    fn captures(&self)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
+    fn build(&self,p:&[Point])->Result<canvas_core::ShapeDraft>{
+        Ok(canvas_core::ShapeDraft{payload:Value::Null,transform:canvas_core::Transform::translation(p[0])})
+    }
 }
 struct External;
 impl phenix_plugin::PluginInstance for External {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(Triangle)))?;
-        into.add(canvas_core::ToolContribution(Box::new(TriangleTool)))?;
+        into.add(canvas_core::ToolContribution(Box::new(canvas_core::ConstructionTool(Triangle))))?;
         Ok(())
     }
 }
@@ -413,4 +415,24 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(p.hidden_objects.contains(&id));
     assert!(e.apply_gesture("phenix.selection.select",0,&drag).unwrap());
     assert_eq!(e.document().objects()[0].payload["points"][1],json!({"x":30.,"y":35.}));
+}
+
+#[test] fn external_plugin_can_construct_and_adjust_without_standard_plugins(){
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let external=catalog.register("external.test",|()|Ok(External)).unwrap();
+    let mut set=catalog.instance();set.load(&external,()).unwrap();
+    let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
+    let tool="external.test.stamp";
+    let tap=gesture((100.,100.),(100.,100.));
+    assert!(!e.preview(tool,&tap).unwrap().groups.is_empty());
+    assert!(e.apply_gesture(tool,0,&tap).unwrap());
+    let o=&e.document().objects()[0];let id=o.id;
+    assert_eq!(o.transform.apply(Point::new(0.,0.)),Point::new(100.,100.));
+    assert!(e.selection().contains(&id));
+    let drag=gesture((115.,110.),(135.,140.));
+    assert!(e.preview(tool,&drag).unwrap().object_transforms.contains_key(&id));
+    assert!(e.apply_gesture(tool,0,&drag).unwrap());
+    assert_eq!(e.document().objects()[0].transform.apply(Point::new(0.,0.)),Point::new(120.,130.));
+    assert!(e.undo());
+    assert_eq!(e.document().objects()[0].transform.apply(Point::new(0.,0.)),Point::new(100.,100.));
 }
