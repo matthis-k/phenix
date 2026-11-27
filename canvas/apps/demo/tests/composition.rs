@@ -516,9 +516,18 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
         let first=e.preview(tool,&samples).unwrap();
         assert_eq!(first.paths,e.preview(tool,&samples).unwrap().paths);
         assert!(first.paths.len()>1);
+        // Live preview may use a coarser screen-resolution grain. At
+        // sufficient zoom the preview and committed rendering coincide.
+        let zoom=canvas_core::Viewport{offset:Point::new(0.,0.),scale:4.};
+        e.set_view(zoom).unwrap();
+        let magnified:Vec<_>=samples.iter().map(|s|canvas_core::PointerSample{position:Point::new(s.position.x*4.,s.position.y*4.),..*s}).collect();
+        let full=e.preview(tool,&magnified).unwrap();
+        e.set_view(canvas_core::Viewport::default()).unwrap();
         e.apply_gesture(tool,0,&samples).unwrap();
         let scene=e.render().unwrap();
-        assert_eq!(first.paths,scene.groups.last().unwrap().1);
+        assert_eq!(full.paths,scene.groups.last().unwrap().1);
+        let commands=|paths:&[Primitive]|paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.len(),_=>0}).sum::<usize>();
+        if tool=="phenix.ink.pencil"{assert!(commands(&first.paths)<commands(&full.paths));}
     }
     let scene=e.render().unwrap();
     assert_ne!(scene.groups[0].1,scene.groups[1].1);

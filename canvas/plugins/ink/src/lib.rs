@@ -123,7 +123,7 @@ impl Brush for InkBrush{
         // Display-resolution preview only. Commit retains exact pigment
         // parameters and raw input; there is no lower-quality saved stroke.
         if let Some(t)=&mut ink.texture{
-            t.grain=t.grain.max((0.9/ctx.view.scale).min(20.)).max((ink.width/10.).min(20.));
+            t.grain=t.grain.max((0.9/ctx.view.scale).min(20.));
         }
         render_ink(ink,out)
     }
