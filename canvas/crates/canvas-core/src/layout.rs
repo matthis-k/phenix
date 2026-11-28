@@ -224,19 +224,21 @@ impl CanvasControl{
         }
     }
     /// Resolve a point or segment to the nearest world-space contact.
-    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
+    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{self.contact_with_precision(t,at,view,1.)}
+    pub fn contact_with_precision(&self,t:Transform,at:Point,view:Viewport,factor:f64)->Option<(f64,Point)>{
         if !self.radius.is_finite()||self.radius<=0.{return None;}
         let a=t.apply(self.position);
         let segment=matches!(self.target,ControlTarget::Segment{..});
         let anchor=match self.target{ControlTarget::Point=>a,ControlTarget::Segment{end}=>nearest_on_segment(at,a,t.apply(end))};
         let dx=(anchor.x-at.x).abs()*view.scale;let dy=(anchor.y-at.y).abs()*view.scale;
         let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
-        let tolerance=if segment{7.}else{self.radius+1.};
+        let tolerance=if segment{7.*factor}else{self.radius+factor};
         (distance<=tolerance).then_some((distance/tolerance+if segment{2.}else{0.},anchor))
     }
 }
-pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{
-    controls.iter().filter_map(|c|c.contact(Transform::default(),at,view).map(|(s,a)|(s,c,a)))
+pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{draft_control_at_with_precision(controls,at,view,1.)}
+pub fn draft_control_at_with_precision<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport,factor:f64)->Option<(&'a CanvasControl,Point)>{
+    controls.iter().filter_map(|c|c.contact_with_precision(Transform::default(),at,view,factor).map(|(s,a)|(s,c,a)))
         .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,c,a)|(c,a))
 }
 pub fn draw_draft_controls(controls:&[CanvasControl],view:Viewport,out:&mut Vec<Primitive>){
@@ -271,7 +273,7 @@ fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     for &id in ctx.selection{
         let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
-        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|control|ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}));
+        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|mut control|{control.radius*=ctx.input_precision;ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}}));
     }
     Ok(controls)
 }
@@ -283,7 +285,7 @@ fn nearest_on_segment(p:Point,a:Point,b:Point)->Point{
 pub(crate) fn control_at(ctx:&ToolRead<'_>,at:Point)->Result<Option<ControlHit>>{
     let mut best:Option<(f64,ControlHit)>=None;
     for mut h in all_controls(ctx)?{
-        let Some((score,anchor))=h.control.contact(h.object.transform,at,ctx.view)else{continue;};h.anchor=anchor;
+        let Some((score,anchor))=h.control.contact_with_precision(h.object.transform,at,ctx.view,ctx.input_precision)else{continue;};h.anchor=anchor;
         if best.as_ref().is_none_or(|(d,_)|score<*d){best=Some((score,h));}
     }
     Ok(best.map(|(_,h)|h))

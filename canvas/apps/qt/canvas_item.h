@@ -152,6 +152,7 @@ public:
         if (!canvas_open(url.toLocalFile().toUtf8().constData())) return fail("Could not open notebook");
         m_save.stop();
         m_open = true;
+        canvas_input_precision(m_precision);
         const auto catalog = object(canvas_tools());
         m_tools = catalog.value("tools").toArray().toVariantList();
         emit toolsChanged();
@@ -776,8 +777,13 @@ signals:
     void fingerDrawChanged();
     void bindingsChanged();
 protected:
+    void inputPrecision(double factor){
+        if(m_precision==factor||!m_open)return;
+        if(canvas_input_precision(factor)){m_precision=factor;reload();}
+    }
     void mousePressEvent(QMouseEvent *e) override {
         if (!m_open || m_drawing || m_navigating || e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        inputPrecision(1.);
         forceActiveFocus();
         m_input.mouse(e);
         const auto route=routeInput();
@@ -804,6 +810,7 @@ protected:
     void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
     void hoverMoveEvent(QHoverEvent *e) override {
         if(m_drawing || m_navigating) return;
+        inputPrecision(1.);
         m_input.mouseHover(e->modifiers());
         hover(e->position(),routeInput().value("tool").toString(m_tool));
     }
@@ -855,6 +862,7 @@ protected:
             else {append(sample(points.first(),1,timestamp));return;}
         }
         if (phase==QEvent::TouchBegin && points.size()==1) {
+            inputPrecision(1.5);
             forceActiveFocus();m_input.touch(modifiers);
             const auto route=routeInput();
             const auto tool=route.value("tool").toString(m_tool);
@@ -930,6 +938,7 @@ protected:
             if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
             if (m_drawing) {e->accept();return true;}
+            inputPrecision(1.);
             forceActiveFocus(); m_input.pen(e);
             const auto route=routeInput();
             m_navigating = false;
@@ -939,7 +948,7 @@ protected:
         } else if (m_tablet && m_drawing) {
             m_input.pen(e); routeInput();
             if(m_drawing) { append(s); if (event->type() == QEvent::TabletRelease) finish(); }
-        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
+        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { inputPrecision(1.); m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
         else return false;
         e->accept();
         return true;
@@ -1214,6 +1223,7 @@ private:
     QPointF m_holdOrigin;
     bool m_holdMoved=false;
     int m_navCount=0;
+    double m_precision=1.;
     qint64 m_epoch=0;
     qsizetype m_sent=0;
     QJsonObject m_navBase;

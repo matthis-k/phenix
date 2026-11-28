@@ -329,6 +329,10 @@ pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f6
     })
 }
 #[no_mangle]
+pub extern "C" fn canvas_input_precision(factor:f64)->bool{
+    guard(false,||session(|s|{s.editor.set_input_precision(factor)?;Ok(true)}))
+}
+#[no_mangle]
 pub unsafe extern "C" fn canvas_export(path:*const c_char)->bool {
     guard(false,||{
         let path=unsafe{string(path)}?;

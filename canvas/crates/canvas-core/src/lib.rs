@@ -422,20 +422,25 @@ impl Contributions {
 /// Snapshot transactions are intentionally a small experimental implementation.
 /// Bound retained history until incremental document changes replace snapshots.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { input_precision:f64, document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
+        Ok(Self { input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
+    /// Screen-space control hit precision, not a change to geometry or ink.
+    pub fn set_input_precision(&mut self,factor:f64)->Result<()>{
+        if !factor.is_finite()||!(1. ..=2.).contains(&factor){return Err("invalid input precision factor".into());}
+        self.input_precision=factor;Ok(())
+    }
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
-    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
+    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { input_precision:self.input_precision, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
@@ -515,7 +520,7 @@ impl Editor {
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
+        edit(tool.0.as_ref(),&mut ToolContext { input_precision:self.input_precision, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
         reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
         self.contributions.validate_changes(&next,Some(&self.document))?;
         view.validate()?;
@@ -562,7 +567,7 @@ impl Editor {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
-                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
+                if apply_control(&mut ToolContext{input_precision:self.input_precision,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
                     // the host's retained scene throughout the control drag.
@@ -573,7 +578,7 @@ impl Editor {
                     let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
+                    let read=ToolRead{input_precision:self.input_precision,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
                 }

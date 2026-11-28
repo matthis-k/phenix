@@ -181,6 +181,7 @@ pub struct RowAction{
 pub struct TextPrompt{pub key:String,pub initial:String}
 
 pub struct ToolContext<'a> {
+    pub input_precision:f64,
     pub document: &'a mut Document,
     pub layer: u64,
     pub view: &'a mut Viewport,
@@ -194,10 +195,11 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
+    pub input_precision:f64,
     pub document: &'a Document,
     pub view: Viewport,
     pub selection: &'a BTreeSet<u64>,
@@ -209,6 +211,7 @@ pub struct ToolRead<'a> {
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {
+    pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn erasable(&self,id:u64)->bool{

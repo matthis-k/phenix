@@ -132,10 +132,13 @@ fn pen(x:f64,y:f64,pressure:f64)->PointerSample{
 }
 #[test] fn touch_scope_and_mixed_device_focus_loss()->Result<()>{
     let mut h=Harness::new("mixed")?;
-    // Touch drawing is enabled by the frontend; normalized touch samples
-    // must not inherit desktop-only holds or stale pen barrel signals.
-    assert_eq!(h.start("touch",&["key.space"],point(20.,20.))?,INK);
+    // A connected keyboard has the same pan override on touch. Pen-only
+    // barrel signals must still not activate the eraser on another device.
+    assert_eq!(h.start("touch",&["key.space"],point(20.,20.))?,PAN);
     h.move_to("touch",&["key.space"],point(80.,20.))?;
+    h.end("touch",&[])?;assert_eq!(h.count(),0);
+    assert_eq!(h.start("touch",&["stylus.primary"],point(20.,20.))?,INK);
+    h.move_to("touch",&[],point(80.,20.))?;
     h.end("touch",&[])?;assert_eq!(h.count(),1);
     assert_eq!(h.start("pen",&["key.space","stylus.tip"],pen(30.,30.,0.7))?,PAN);
     h.move_to("pen",&["stylus.tip"],pen(50.,50.,0.8))?;

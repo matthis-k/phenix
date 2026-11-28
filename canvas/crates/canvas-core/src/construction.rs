@@ -204,7 +204,7 @@ impl<S:Construction> ConstructionTool<S>{
     fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings(ctx.settings)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Vec<CanvasControl>>{
         let mut controls=self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view);
-        for c in &mut controls{c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
+        for c in &mut controls{c.radius*=ctx.input_precision;c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
         Ok(controls)
     }
     fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
@@ -352,7 +352,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
-    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=8./ctx.view.scale)||draft_control_at(&self.draft_controls(&p,ctx,t)?,at,ctx.view).is_some())}
+    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
@@ -442,13 +442,13 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
-            if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale{
+            if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.){
                 let pivot=frame.pivot();let angle=Transform::angle_between(pivot,a,b).unwrap_or(0.);
                 return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
             }}
             let controls=self.draft_controls(&prior,ctx,t)?;
             let mut snap=None;
-            let next=if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
+            let next=if let Some((control,anchor))=draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision){
                 if let Some(mut motion)=control.command(Transform::default(),anchor,a,b,ctx.view){
                     match (control.gesture,control.target){
                         (ControlGesture::DragAlong{axis},ControlTarget::Segment{end})=>{
@@ -592,7 +592,7 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
 pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{
     if ctx.selection.len()<2{return Ok(None);}
     let Some(frame)=group_frame(ctx)?else{return Ok(None);};
-    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale;
+    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.);
     if !rotating&&!frame.contains(a){return Ok(None);}
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
         let pivot=frame.pivot();Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.))
@@ -627,7 +627,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         let Some(frame)=object_frame(ctx,o)?else{continue;};
         let pivot=frame.pivot();let rotation=frame.rotation_handle(ctx.view);
-        let tolerance=6./ctx.view.scale;
+        let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{
