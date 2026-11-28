@@ -928,7 +928,9 @@ public:
             revisit(0);revisit(1);
             const auto invalidations=m_worldTileInvalidations;
             const auto beforeBytes=m_worldTiles.bytes();
-            const QJsonArray offscreenStroke{sample({45,45},.6,0),sample({70,52},.8,8)};
+            // Input is in viewport coordinates; map the old visible
+            // interior into the current, deliberately distant viewport.
+            const QJsonArray offscreenStroke{sample({300-2050.,300},.6,0),sample({330-2050.,307},.8,8)};
             const auto offscreenWire=json(offscreenStroke);
             ok &= canvas_commit("phenix.ink.pen",offscreenWire.constData());
             reload();
@@ -1440,10 +1442,8 @@ private:
             else{m_worldTiles.clear();m_tileAnchorValid=false;}
         }
         if(repair){
-            {
-                const auto area=damage.boundingRect();
-                if(qint64(area.width())*area.height()>qint64(m_cache.width())*m_cache.height()/2)repair=false;
-            }
+            const auto area=damage.boundingRect();
+            if(qint64(area.width())*area.height()>qint64(m_cache.width())*m_cache.height()/2)repair=false;
             if(repair){
                 repaintCommittedDamage(damage);
                 m_cachedCount=m_order.size();
