@@ -50,7 +50,15 @@ impl Session {
         if !unchanged{
             let visible:Vec<_>=self.editor.visible_objects().collect();
             let order:Vec<_>=visible.iter().map(|o|o.id).collect();
-            let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
+            // A contiguous revision can consume the authoritative changes.
+            // A skipped revision/reset still compares the retained snapshot.
+            let changes=self.editor.last_changes().filter(|c|!reset&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
+            let changed:BTreeSet<_>=if let Some(c)=changes{
+                let ids=c.render_ids();
+                visible.iter().filter(|o|ids.contains(&o.id)||!self.published.contains_key(&o.id)).map(|o|o.id).collect()
+            }else{
+                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect()
+            };
             scene=self.editor.render_subset(&changed)?;
             let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
             self.published.retain(|id,_|live.contains(id));

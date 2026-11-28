@@ -195,10 +195,11 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { spatial:None,input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
+    pub(crate) spatial:Option<&'a std::sync::OnceLock<spatial::SpatialIndex>>,
     pub input_precision:f64,
     pub document: &'a Document,
     pub view: Viewport,
@@ -219,6 +220,23 @@ impl ToolRead<'_> {
             .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
             .is_some_and(|p|p.0.erasable())
     }
+    /// Shared broad phase. A mutable/speculative context always uses the
+    /// exhaustive reference; an immutable editor revision shares one index.
+    fn spatial_candidates(&self,bounds:[f64;4])->Result<Vec<&Object>>{
+        if let Some(cache)=self.spatial{
+            if cache.get().is_none(){let _=cache.set(spatial::SpatialIndex::build(self.document,self.contributions)?);}
+            if let Some(index)=cache.get(){return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());}
+        }
+        let mut out=vec![];
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
+            for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                if let Some(b)=self.contributions.hit_bounds(o)?{
+                    if b[0]<=bounds[2]&&b[2]>=bounds[0]&&b[1]<=bounds[3]&&b[3]>=bounds[1]{out.push(o);}
+                }
+            }
+        }
+        Ok(out)
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         Ok(self.hits(point,tolerance)?.into_iter().next())
     }
@@ -235,14 +253,10 @@ impl ToolRead<'_> {
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
-            for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
-                if exclude.contains(&object.id){continue;}
-                let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
-                if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
-                let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
-            }
+        for object in self.spatial_candidates([query[0]-tolerance,query[1]-tolerance,query[2]+tolerance,query[3]+tolerance])?{
+            if exclude.contains(&object.id){continue;}
+            let Some(paths) = self.paths(object)? else { continue };
+            if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
         }
         Ok(hits)
     }
@@ -254,9 +268,7 @@ impl ToolRead<'_> {
         let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
         let mut ids=BTreeSet::new();
-        for object in self.document.objects().iter().filter(|o|self.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
-            let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
-            if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
+        for object in self.spatial_candidates(query)?{
             let Some(paths)=self.paths(object)?else{continue;};
             let hit=if contained{
                 // Conservative enclosure: include the complete rendered extent,

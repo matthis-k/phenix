@@ -250,3 +250,12 @@ use hash lookups, and pure viewport/selection/settings transactions bypass
 layout reconciliation and document validation when the document is exactly
 unchanged. The mixed and large-notebook benchmarks include actual pan-tool
 commits in addition to the native viewport adapter.
+
+## Core optimization composition
+
+`DocumentChanges` is derived from successful document transactions and undo/redo.
+It feeds geometry/bounds invalidation, revision-aware scene deltas and speculative
+control previews. A revision-scoped shared bounds hierarchy accelerates exact
+point, swept and region queries without any plugin-specific registrations.
+Mutable/speculative contexts retain exhaustive queries. The first hierarchy is
+rebuilt lazily on revision changes; incremental maintenance is future work.
