@@ -287,18 +287,77 @@ pub unsafe extern "C" fn canvas_preview(id:*const c_char,samples:*const c_char,e
 pub unsafe extern "C" fn canvas_preview_delta(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
     preview_packet(id,samples,epoch,start,true)
 }
+// Fixed-layout input records cross the same application boundary as JSON
+// commands. Optional sensor channels are explicit, never invented.
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct CanvasPointerSample{
+    pub x:f64,pub y:f64,pub pressure:f64,pub inclination:f64,pub azimuth:f64,
+    pub time_ms:f64,pub input_speed:f64,pub flags:u32,
+}
+const SAMPLE_TILT:u32=1;
+const SAMPLE_AZIMUTH:u32=2;
+const SAMPLE_TIME:u32=4;
+const SAMPLE_SPEED:u32=8;
+impl TryFrom<CanvasPointerSample> for PointerSample{
+    type Error=Box<dyn std::error::Error+Send+Sync>;
+    fn try_from(s:CanvasPointerSample)->Result<Self>{
+        if s.flags&!15!=0||s.flags&SAMPLE_AZIMUTH!=0&&s.flags&SAMPLE_TILT==0{return Err("invalid pointer flags".into());}
+        let sample=Self{
+            position:canvas_core::Point::new(s.x,s.y),pressure:s.pressure,
+            tilt:(s.flags&SAMPLE_TILT!=0).then(||canvas_core::PenTilt{
+                inclination:s.inclination,azimuth:(s.flags&SAMPLE_AZIMUTH!=0).then_some(s.azimuth)
+            }),
+            time_ms:(s.flags&SAMPLE_TIME!=0).then_some(s.time_ms),
+            input_speed:(s.flags&SAMPLE_SPEED!=0).then_some(s.input_speed),
+        };
+        sample.validate()?;Ok(sample)
+    }
+}
+unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
+    if count>20000{return Err("too many pointer samples".into());}
+    if count==0{return Ok(vec![]);}
+    if ptr.is_null()||!ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
+    unsafe{std::slice::from_raw_parts(ptr,count)}.iter().copied().map(PointerSample::try_from).collect()
+}
+/// # Safety
+/// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
+/// records, readable for the duration of this call (or null when count is zero).
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        preview_samples_packet(&id,samples,epoch,start,true)
+    })
+}
+/// # Safety
+/// Same buffer and string requirements as canvas_preview_samples.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_commit_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize)->bool{
+    guard(false,||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        session(|s|{s.commit(&id,&samples)?;Ok(true)})
+    })
+}
 fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,compact:bool)->*mut c_char{
     result_string(|| {
         let id = unsafe { string(id) }?;
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        preview_samples_packet(&id,samples,epoch,start,compact)
+    })
+}
+fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
         session(|s| {
             if start==0{
-                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None,wire:None});
+                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
+            if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
             if start!=live.samples.len(){live.history=None;live.wire=None;}
             live.samples.truncate(start);live.samples.extend(samples);
-            let preview=s.editor.preview_incremental(&id,&live.samples,live.history.as_ref())?;
+            let preview=s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?;
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
@@ -311,12 +370,32 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
             live.wire=compact.then_some(scene);
             Ok(value)
         })
-    })
 }
 #[cfg(test)]
 mod preview_wire_tests{
     use super::*;
     use canvas_core::{Point,Color,RibbonSection,Stroke};
+    #[test]
+    fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{
+        let base=CanvasPointerSample{x:3.,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:12.,input_speed:42.,flags:0};
+        for flags in [0,SAMPLE_TIME,SAMPLE_TILT,SAMPLE_TILT|SAMPLE_AZIMUTH,15]{
+            let record=CanvasPointerSample{flags,..base};
+            let sample=PointerSample::try_from(record)?;
+            assert_eq!(sample.position,Point::new(3.,5.));
+            assert_eq!(sample.tilt.is_some(),flags&SAMPLE_TILT!=0);
+            assert_eq!(sample.tilt.and_then(|t|t.azimuth).is_some(),flags&SAMPLE_AZIMUTH!=0);
+            assert_eq!(sample.time_ms.is_some(),flags&SAMPLE_TIME!=0);
+            assert_eq!(sample.input_speed.is_some(),flags&SAMPLE_SPEED!=0);
+            let json:PointerSample=serde_json::from_value(serde_json::to_value(sample)?)?;
+            assert_eq!(unsafe{typed_samples(&record,1)}?,vec![json]);
+        }
+        assert!(PointerSample::try_from(CanvasPointerSample{flags:SAMPLE_AZIMUTH,..base}).is_err());
+        assert!(PointerSample::try_from(CanvasPointerSample{pressure:2.,..base}).is_err());
+        assert!(unsafe{typed_samples(std::ptr::null(),0)}?.is_empty());
+        assert!(unsafe{typed_samples(std::ptr::null(),1)}.is_err());
+        Ok(())
+    }
+
     fn expand(packet:&mut Value,previous:&Value){
         for (gi,g) in packet["groups"].as_array_mut().unwrap().iter_mut().enumerate(){
             for (pi,p) in g["paths"].as_array_mut().unwrap().iter_mut().enumerate(){
