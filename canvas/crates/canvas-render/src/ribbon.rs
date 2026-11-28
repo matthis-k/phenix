@@ -67,13 +67,58 @@ impl Ribbon{
     pub fn changed_bounds(&self,previous:&Self,keep:usize)->Option<Rect>{
         if keep==0||keep>self.sections.len()||keep>previous.sections.len(){return None;}
         if keep==self.sections.len()&&keep==previous.sections.len(){return None;}
-        previous.sections[keep-1..].iter().chain(&self.sections[keep-1..]).map(|s|s.bounds()).reduce(Rect::union)
+        Some(previous.suffix_bounds(keep-1).union(self.suffix_bounds(keep-1)))
+    }
+    // Chunks overlap at their shared endpoint. Reuse complete chunk bounds,
+    // inspecting only the partial boundary chunk. This is the exact same
+    // extent as visiting each section, without scanning long replaced tails.
+    fn suffix_bounds(&self,start:usize)->Rect{
+        let mut bounds=self.sections[start].bounds();
+        let first=self.chunks.partition_point(|chunk|chunk.last<start);
+        for chunk in &self.chunks[first..]{
+            if chunk.first>=start{
+                bounds=bounds.union(chunk.bounds);
+            }else{
+                for section in &self.sections[start..=chunk.last]{
+                    bounds=bounds.union(section.bounds());
+                }
+            }
+        }
+        bounds
     }
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     fn fixture(n:usize)->Vec<f64>{(0..n).flat_map(|i|[i as f64,0.,i as f64,5.,(i%7) as f64/7.]).collect()}
+    #[test]
+    fn chunk_suffix_damage_matches_exact_section_scan(){
+        let values:Vec<_>=(0..257).flat_map(|i|{
+            let x=(i as f64*0.73).sin()*100.;
+            let y=(i as f64*0.31).cos()*90.;
+            [x,y,x+3.,y-7.,0.5]
+        }).collect();
+        let prior=Ribbon::prepare(&values,None,0).unwrap();
+        for keep in 1..=257{
+            let mut tail=fixture(17);
+            tail[0]=-200.;
+            let next=Ribbon::prepare_tail(&tail,Some(&prior),keep).unwrap();
+            let expected=prior.sections()[keep-1..].iter()
+                .chain(&next.sections()[keep-1..])
+                .map(|s|s.bounds()).reduce(Rect::union).unwrap();
+            let actual=next.changed_bounds(&prior,keep).unwrap();
+            assert_eq!([actual.left,actual.top,actual.right,actual.bottom],
+                [expected.left,expected.top,expected.right,expected.bottom],"keep={keep}");
+        }
+        for keep in 2..257{
+            let next=Ribbon::prepare_tail(&[],Some(&prior),keep).unwrap();
+            let expected=prior.sections()[keep-1..].iter()
+                .map(|s|s.bounds()).reduce(Rect::union).unwrap();
+            let actual=next.changed_bounds(&prior,keep).unwrap();
+            assert_eq!([actual.left,actual.top,actual.right,actual.bottom],
+                [expected.left,expected.top,expected.right,expected.bottom],"truncate={keep}");
+        }
+    }
     #[test]
     fn retained_geometry_matches_fresh_across_append_replace_truncate(){
         let mut values=fixture(128);
