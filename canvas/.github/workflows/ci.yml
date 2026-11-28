@@ -12,6 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Test dependency-free ordered renderer workers
+        run: |
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o /tmp/canvas-ordered-workers-test
+          timeout 30 /tmp/canvas-ordered-workers-test
       - run: cargo test --workspace --locked
       - name: Plugin scenario matrix
         run: |

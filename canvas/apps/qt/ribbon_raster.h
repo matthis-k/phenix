@@ -1,4 +1,5 @@
 #pragma once
+#include "ordered_workers.h"
 #include <QPainter>
 #include <QImage>
 #include <QJsonArray>
@@ -48,7 +49,7 @@ inline Geometry prepare(const QJsonArray &wire){
     }
     return out;
 }
-inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr,bool cullChunks=true) {
+inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr,bool cullChunks=true,bool parallel=true) {
     if (geometry.sections.size()<2) return;
     const auto device=p.deviceTransform();
     const QRect extent(0,0,p.device()->width(),p.device()->height());
@@ -107,6 +108,8 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     p.setRenderHint(QPainter::SmoothPixmapTransform,false);
     constexpr int samples=4;
     constexpr std::array<double,2> offsets={0.25,0.75};
+    struct Work{QRect box;const std::vector<size_t> *indices;};
+    std::vector<Work> workItems;
     for (const auto &[tile,indices]:tiles) {
         const QRect tileBox=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
         QRect box=tileBox.intersected(work);
@@ -115,7 +118,11 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
             for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
             box=covered.intersected(work);
         }
-        if(box.isEmpty())continue;
+        if(!box.isEmpty())workItems.push_back({box,&indices});
+    }
+    auto renderTile=[&](const Work &item)->QImage{
+        const auto &box=item.box;
+        const auto &indices=*item.indices;
         const int w=box.width(),h=box.height();
         std::vector<unsigned char> coverage(size_t(w)*h*samples,0);
         for (const auto index:indices) {
@@ -141,7 +148,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
             }
         }
         QImage image(w,h,QImage::Format_ARGB32_Premultiplied);
-        if (image.isNull()) continue;
+        if (image.isNull()) return {};
         for (int y=0;y<h;++y) {
             auto *line=reinterpret_cast<QRgb *>(image.scanLine(y));
             for (int x=0;x<w;++x) {
@@ -150,7 +157,28 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
                 line[x]=qPremultiply(qRgba(rgb.red(),rgb.green(),rgb.blue(),alpha));
             }
         }
-        p.drawImage(box.topLeft(),image);
+        return image;
+    };
+    // Keep temporary image allocations bounded. Workers produce independent
+    // tiles only; the caller alone composites with QPainter, in paint order.
+    constexpr size_t batchSize=16;
+    for(size_t first=0;first<workItems.size();first+=batchSize){
+        const size_t count=std::min(batchSize,workItems.size()-first);
+        size_t pixels=0;
+        for(size_t i=0;i<count;++i){
+            const auto &box=workItems[first+i].box;
+            pixels+=size_t(box.width())*size_t(box.height());
+        }
+        if(parallel&&count>=4&&pixels>=32768){
+            std::vector<QImage> results(count);
+            canvas_work::rendererWorkers().run(count,[&](size_t i){results[i]=renderTile(workItems[first+i]);});
+            for(size_t i=0;i<count;++i)p.drawImage(workItems[first+i].box.topLeft(),results[i]);
+        }else{
+            for(size_t i=0;i<count;++i){
+                const auto &item=workItems[first+i];
+                p.drawImage(item.box.topLeft(),renderTile(item));
+            }
+        }
     }
     p.restore();
 }

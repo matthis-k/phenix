@@ -377,3 +377,12 @@ assets and exports are untouched. The Qt benchmark compares full-resolution
 and adaptive minification on a smooth synthetic fixture, checks a bounded
 channel error, rotated and anisotropic level selection, and eviction.
 This is an image-only approximation, not a vector path simplification.
+
+Independent ribbon coverage tiles share a persistent bounded renderer worker
+pool. Large batches dispatch automatically; small, nested or concurrent
+batches remain serial. QPainter stays exclusively on the calling thread,
+and tile images are composited in order with unchanged coverage semantics.
+Temporary tile images are bounded to sixteen at a time. A standalone C++17
+scheduler test checks repeatability, nested calls, concurrent callers and
+exception recovery without Qt or Rust. The Qt benchmark compares a wide
+pressure ribbon with serial and parallel coverage, requiring exact pixels.

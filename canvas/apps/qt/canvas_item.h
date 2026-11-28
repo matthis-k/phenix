@@ -724,6 +724,22 @@ public:
             canvas_ribbon::paint(p,preparedRibbon,Qt::black,true,&patch,chunks);
         }
         ok &= dirtyReference==dirtyActual;
+        // A wide ribbon activates the independent tile scheduler. The
+        // optimized and serial paths must produce exactly the same pixels.
+        QJsonArray wide;
+        for(int i=0;i<1024;++i){
+            const double x=20+i*1.8,y=350+50*std::sin(i*.025);
+            wide.append(x);wide.append(y-42);wide.append(x);wide.append(y+42);
+            wide.append(.1+.8*(.5+.5*std::sin(i*.019)));
+        }
+        const auto wideGeometry=canvas_ribbon::prepare(wide);
+        auto wideFrame=[&](QImage &target,bool parallel){
+            target.fill(Qt::white);QPainter painter(&target);
+            canvas_ribbon::paint(painter,wideGeometry,Qt::black,true,nullptr,true,parallel);
+        };
+        measure("ribbon_wide_serial",0,1024,21,[&](int){wideFrame(oldRibbon,false);});
+        measure("ribbon_wide_parallel",0,1024,21,[&](int){wideFrame(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
         // Real plugin strokes distributed over a large notebook; a viewport
         // contains both visible and off-screen objects. Commit, preview and
         // paint are timed independently, with cold and retained raster.
