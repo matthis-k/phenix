@@ -93,3 +93,32 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
     }
     bindings
 }
+
+#[cfg(test)]
+mod input_profile_tests {
+    use super::*;
+    use canvas_input::{Frame,Router,Effect};
+    fn frame(tool:&str,device:&str,signals:&[&str])->Frame {
+        Frame{active_tool:tool.into(),device:device.into(),signals:signals.iter().map(|s|s.to_string()).collect(),busy:false}
+    }
+    #[test]
+    fn conventional_commands_and_selection_hold_coexist() {
+        let mut router=Router::new(desktop_input_profile()).expect("valid default profile");
+        for device in ["mouse","pen"] {
+            router.reset();
+            let select=canvas_selection::SELECT;
+            assert_eq!(router.update(&frame(select,device,&["mod.shift"])).tool,canvas_selection::ADD);
+            assert_eq!(router.update(&frame(select,device,&["mod.ctrl"])).tool,canvas_selection::TOGGLE);
+            let undo=router.update(&frame(select,device,&["mod.ctrl","key.z"]));
+            assert_eq!(undo.tool,select);
+            assert!(matches!(undo.effects.as_slice(),[Effect::Action{target,..}] if target=="app.undo"));
+            router.update(&frame(select,device,&["mod.ctrl"]));
+            let redo=router.update(&frame(select,device,&["mod.ctrl","key.y"]));
+            assert!(matches!(redo.effects.as_slice(),[Effect::Action{target,..}] if target=="app.redo"));
+            router.update(&frame(select,device,&[]));
+            let copy=router.update(&frame(select,device,&["mod.ctrl","key.c"]));
+            assert!(matches!(copy.effects.as_slice(),[Effect::Action{target,input}] if target==select && input["context"]=="copy"));
+            assert_eq!(router.update(&frame(canvas_ink::TOOL,device,&["mod.shift"])).tool,canvas_ink::TOOL);
+        }
+    }
+}

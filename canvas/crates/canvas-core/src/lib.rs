@@ -495,8 +495,10 @@ impl Editor {
         }
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
+        let edit_selection=self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action());
+        let before_selection=edit_selection.then(||self.selection.clone());
         let changed=self.apply_transaction(id,layer,None,|tool,ctx|tool.apply(ctx,input))?;
-        if changed&&!self.selection.is_empty()&&self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action()){
+        if edit_selection&&!self.selection.is_empty()&&(changed||before_selection.as_ref().is_some_and(|before|before!=&self.selection)){
             self.requested_tool=self.contributions.tools().find(|t|t.selection_editor()&&t.gesture().is_some()).map(|t|t.id().to_owned());
         }
         Ok(changed)

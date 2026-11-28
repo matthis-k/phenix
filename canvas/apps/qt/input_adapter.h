@@ -11,7 +11,7 @@
 #include <QSet>
 #include <QString>
 
-// Qt only translates physical input into namespaced signals. The Rust
+// Qt only translates physical input into namespaced activeSignals. The Rust
 // router owns precedence, chord matching, edge detection and modes.
 class InputAdapter {
 public:
@@ -64,14 +64,14 @@ public:
     void mouseHover(Qt::KeyboardModifiers mods){ device="mouse"; modifiers=mods; pointer.clear(); }
     QJsonObject route(const QString &tool,bool busy) const {
         if(!router) return {};
-        QJsonArray signals;
-        for(const auto &key:keys) signals.append(key);
-        for(const auto &key:pointer) signals.append(key);
-        if(modifiers&Qt::ControlModifier) signals.append("mod.ctrl");
-        if(modifiers&Qt::ShiftModifier) signals.append("mod.shift");
-        if(modifiers&Qt::AltModifier) signals.append("mod.alt");
-        if(modifiers&Qt::MetaModifier) signals.append("mod.meta");
-        const QJsonObject frame{{"device",device},{"signals",signals},{"active_tool",tool},{"busy",busy}};
+        QJsonArray activeSignals;
+        for(const auto &key:keys) activeSignals.append(key);
+        for(const auto &key:pointer) activeSignals.append(key);
+        if(modifiers&Qt::ControlModifier) activeSignals.append("mod.ctrl");
+        if(modifiers&Qt::ShiftModifier) activeSignals.append("mod.shift");
+        if(modifiers&Qt::AltModifier) activeSignals.append("mod.alt");
+        if(modifiers&Qt::MetaModifier) activeSignals.append("mod.meta");
+        const QJsonObject frame{{"device",device},{"signals",activeSignals},{"active_tool",tool},{"busy",busy}};
         char *raw=canvas_input_update(router,QJsonDocument(frame).toJson(QJsonDocument::Compact).constData());
         if(!raw) return {};
         const auto result=QJsonDocument::fromJson(QByteArray(raw)).object();
