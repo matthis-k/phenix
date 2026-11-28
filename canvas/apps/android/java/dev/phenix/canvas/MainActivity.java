@@ -1697,7 +1697,36 @@ public final class MainActivity extends Activity {
         return text==null?new ArrayList<>():decodeScene(new JSONObject(text));
     }
     private static List<DrawPath> decodeScene(JSONObject scene) throws JSONException {
+        return decodeScene(scene,null);
+    }
+    // Retain wire sequences and decoded unchanged primitives for the current
+    // gesture. The patch is positional and always relative to the last frame.
+    private static final class PreviewFrame {
+        JSONArray groups=new JSONArray();
+        List<List<DrawPath>> decoded=new ArrayList<>();
+        void clear(){groups=new JSONArray();decoded.clear();}
+    }
+    private static JSONObject restorePrimitive(JSONObject patch,JSONObject before) throws JSONException{
+        if(patch.optBoolean("reuse")){
+            if(before==null)throw new JSONException("Missing reused primitive");
+            return before;
+        }
+        if(!patch.has("keep"))return patch;
+        if(before==null)throw new JSONException("Missing primitive prefix");
+        String key=patch.has("ribbon")?"ribbon":patch.has("points")?"points":"commands";
+        JSONArray old=before.getJSONArray(key),tail=patch.getJSONArray(key);
+        int keep=patch.getInt("keep");
+        if(keep<0||keep>old.length()||(key.equals("ribbon")&&keep%5!=0)||(key.equals("points")&&keep%2!=0))throw new JSONException("Invalid primitive prefix");
+        JSONArray merged=new JSONArray();
+        for(int i=0;i<keep;i++)merged.put(old.get(i));
+        for(int i=0;i<tail.length();i++)merged.put(tail.get(i));
+        patch.remove("keep");patch.put(key,merged);
+        return patch;
+    }
+    private static List<DrawPath> decodeScene(JSONObject scene,PreviewFrame previous) throws JSONException {
         List<DrawPath> result = new ArrayList<>();
+        JSONArray retainedGroups=new JSONArray();
+        List<List<DrawPath>> retainedDecoded=new ArrayList<>();
         JSONArray groups = scene.getJSONArray("groups");
         for (int g = 0; g < groups.length(); g++) {
             JSONObject group = groups.getJSONObject(g);
@@ -1705,9 +1734,20 @@ public final class MainActivity extends Activity {
             Matrix matrix = new Matrix();
             matrix.setValues(new float[]{(float)m.getDouble(0), (float)m.getDouble(2), (float)m.getDouble(4), (float)m.getDouble(1), (float)m.getDouble(3), (float)m.getDouble(5), 0, 0, 1});
             JSONArray paths = group.getJSONArray("paths");
+            JSONArray oldPaths=previous==null||g>=previous.groups.length()?null:previous.groups.getJSONObject(g).getJSONArray("paths");
+            List<DrawPath> groupDecoded=new ArrayList<>();
+            List<DrawPath> oldDecoded=previous==null||g>=previous.decoded.size()?null:previous.decoded.get(g);
+            JSONArray restored=new JSONArray();
             for (int p = 0; p < paths.length(); p++) {
-                JSONObject data = paths.getJSONObject(p);
+                JSONObject patch=paths.getJSONObject(p);
+                JSONObject data=restorePrimitive(patch,oldPaths==null||p>=oldPaths.length()?null:oldPaths.getJSONObject(p));
+                restored.put(data);
+                if(patch.optBoolean("reuse")){
+                    if(oldDecoded==null||p>=oldDecoded.size())throw new JSONException("Missing decoded primitive");
+                    DrawPath unchanged=oldDecoded.get(p);groupDecoded.add(unchanged);result.add(unchanged);continue;
+                }
                 DrawPath d = new DrawPath(); d.transform = matrix;
+                groupDecoded.add(d);
                 if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("label")){JSONArray xy=data.getJSONArray("position");d.label=data.getString("label");d.labelX=(float)xy.getDouble(0);d.labelY=(float)xy.getDouble(1);d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor(color(data.getJSONArray("color")));d.fill.setTextAlign(Paint.Align.CENTER);d.fill.setTextSize((float)data.getDouble("size"));result.add(d);continue;}
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
@@ -1756,7 +1796,12 @@ public final class MainActivity extends Activity {
                 float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
+            if(previous!=null){
+                retainedGroups.put(new JSONObject().put("transform",m).put("object",group.opt("object")).put("paths",restored));
+                retainedDecoded.add(groupDecoded);
+            }
         }
+        if(previous!=null){previous.groups=retainedGroups;previous.decoded=retainedDecoded;}
         return result;
     }
     private final class CanvasView extends View {
@@ -1916,6 +1961,8 @@ public final class MainActivity extends Activity {
         private JSONArray samples = new JSONArray();
         private long gestureEpoch=0;
         private int previewSent=0;
+        private final PreviewFrame previewFrameState=new PreviewFrame();
+        private void resetPreviewStream(){previewSent=0;previewFrameState.clear();}
         private final Set<Long> hiddenObjects=new HashSet<>();
         private final java.util.Map<Long,Matrix> objectTransforms=new java.util.HashMap<>();
         private boolean replaceOverlay=false;
@@ -2005,7 +2052,7 @@ public final class MainActivity extends Activity {
                 MainActivity.this.showContextMenu(routed,media,x,y);
             }catch(JSONException e){message("Unable to open context menu");}
         }
-        void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); resetPreviewStream(); clearPreviewEdits(); previewView=null; invalidate(); }
         private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
         private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {
@@ -2069,10 +2116,10 @@ public final class MainActivity extends Activity {
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
             try { JSONArray delta=new JSONArray();for(int i=previewSent;i<samples.length();i++)delta.put(samples.get(i));
-                String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){previewSent=0;preview.clear();previewView=null;}else{
+                String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){resetPreviewStream();preview.clear();previewView=null;}else{
                 previewSent=samples.length();
                 JSONObject changes=new JSONObject(text);
-                preview=decodeScene(changes);previewView=decodeView(changes);
+                preview=decodeScene(changes,previewFrameState);previewView=decodeView(changes);
                 JSONArray hidden=changes.optJSONArray("hidden_objects");
                 if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
                 replaceOverlay=changes.optBoolean("replace_overlay");
@@ -2087,7 +2134,7 @@ public final class MainActivity extends Activity {
                     }
                 }
             } }
-            catch (JSONException e) { preview.clear(); clearPreviewEdits(); previewView=null; }
+            catch (JSONException e) { resetPreviewStream();preview.clear(); clearPreviewEdits(); previewView=null; }
             invalidate();
         }
         private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }
@@ -2121,7 +2168,7 @@ public final class MainActivity extends Activity {
         private void startDrawing(MotionEvent event,int i){
             clearHover();pointer=event.getPointerId(i);
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
-            samples=new JSONArray();preview.clear();gestureEpoch++;previewSent=0;
+            samples=new JSONArray();preview.clear();gestureEpoch++;resetPreviewStream();
             penSequence=stylus(event,i);
             sample(event,i,-1);schedulePreview();armHold(gestureTool,event,i);
         }
