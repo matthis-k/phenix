@@ -1136,7 +1136,7 @@ private:
         if (!m_frame.isActive()) m_frame.start();
     }
     void preview() {
-        if (!m_drawing) return;
+        if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
         QJsonArray delta;
         for (qsizetype i = m_sent; i < m_samples.size(); ++i) delta.append(m_samples.at(i));
         const auto next = object(canvas_preview(m_gestureTool.toUtf8().constData(), json(delta).constData(), m_epoch, size_t(m_sent)));

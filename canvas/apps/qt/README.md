@@ -215,3 +215,9 @@ CI also downloads the newest complete performance artifact on the same branch
 and reports matched-workload p95 changes. The runner model, architecture and
 schema are recorded; heterogeneous runners are explicitly flagged. Timing
 comparisons are advisory and unrelated failures do not erase benchmark data.
+
+Brush previews may render typed transient data through the Brush contract.
+The default still validates and renders the committed payload; the ink plugin
+uses one typed builder and one renderer for both paths, avoiding JSON encoding
+and two decodes per preview. A parity test covers all six brush presets with
+mouse and pen dynamics. No unchanged preview packet is sent twice.

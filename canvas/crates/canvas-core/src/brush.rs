@@ -34,6 +34,13 @@ pub trait Brush:Send+Sync{
     fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let _=ctx;self.object_type().render(1,input,out)
     }
+    /// Brushes may render their typed, transient representation directly.
+    /// The default uses the same validated payload as a committed object.
+    fn render_samples(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        let payload=self.build(samples,settings,ctx)?;
+        self.object_type().validate(1,&payload)?;
+        self.render_preview(ctx,&payload,out)
+    }
 }
 pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> BrushTool<B>{
@@ -114,7 +121,7 @@ fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible
     Ok((stack.into_iter().map(|(_,s)|s).collect(),origin,end))
 }
 impl<B:Brush> BrushTool<B>{
-    fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<Value>,Presentation,MeasurementFormat)>{
+    fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<(Vec<PointerSample>,Value)>,Presentation,MeasurementFormat)>{
         let mut settings=resolve_parameters(&self.parameters(),ctx.settings)?;
         let mut samples=document_samples(raw,ctx.view)?;let mut details=Presentation::default();
         let radians=settings["angle_radians"].as_bool().unwrap_or(false);
@@ -130,15 +137,21 @@ impl<B:Brush> BrushTool<B>{
                 if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
             }else{settings["follow_guides"]=serde_json::json!(false);}
         }
-        let payload=self.0.build(&samples,&settings,ctx)?;
-        self.0.object_type().validate(1,&payload)?;Ok((Some(payload),details,format))
+        Ok((Some((samples,settings)),details,format))
     }
 }
 impl<B:Brush> GestureTool for BrushTool<B>{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{Ok(self.prepare(samples,ctx)?.0)}
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+        let Some((samples,settings))=self.prepare(samples,ctx)?.0 else{return Ok(None);};
+        let payload=self.0.build(&samples,&settings,ctx)?;
+        self.0.object_type().validate(1,&payload)?;
+        Ok(Some(payload))
+    }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (input,details,format)=self.prepare(samples,ctx)?;
-        let mut p=match input{Some(input)=>self.preview(ctx,&input)?,None=>GesturePreview::new(ctx.view)};details.emit(ctx.view,format,&mut p.paths);Ok(p)
+        let mut p=GesturePreview::new(ctx.view);
+        if let Some((samples,settings))=input{self.0.render_samples(&samples,&settings,ctx,&mut p.paths)?;}
+        details.emit(ctx.view,format,&mut p.paths);Ok(p)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let mut p=GesturePreview::new(ctx.view);self.0.render_preview(ctx,input,&mut p.paths)?;Ok(p)

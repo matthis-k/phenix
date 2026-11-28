@@ -25,9 +25,13 @@ fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
+    validate_ink(&ink)?;
+    Ok(ink)
+}
+fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     if let Some(t)=ink.texture{t.validate()?;}
-    Ok(ink)
+    Ok(())
 }
 pub struct InkType;
 impl ObjectType for InkType {
@@ -194,7 +198,15 @@ impl Brush for InkBrush{
     }
     // Preview and saved geometry use the same deposition model, grain and
     // resolution. Length may extend the tail but never replace its prefix.
-    fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
+    fn build(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>)->Result<Value>{
+        Ok(serde_json::to_value(self.ink(samples,settings)?)?)
+    }
+    fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        render_ink(self.ink(samples,settings)?,texture::COMMITTED_DABS,out)
+    }
+}
+impl InkBrush{
+    fn ink(&self,samples:&[PointerSample],settings:&Value)->Result<Ink>{
         let samples=samples.to_vec();
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
         let texture=if self.texture.is_some(){
@@ -207,7 +219,8 @@ impl Brush for InkBrush{
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
             pressure_opacity:number("pressure_opacity")?,smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
-        Ok(serde_json::to_value(ink)?)
+        validate_ink(&ink)?;
+        Ok(ink)
     }
 }
 pub struct InkPlugin;
@@ -352,4 +365,27 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::
             p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
         }
         Ok(p)
+}
+
+#[cfg(test)]
+mod typed_preview_tests{
+    use super::*;
+    #[test]
+    fn direct_ink_render_matches_serialized_render_for_every_brush()->Result<()>{
+        use canvas_core::{scenario_samples,resolve_parameters};
+        let points:Vec<_>=(0..256).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.03).sin()*12.)).collect();
+        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{
+            for device in ["mouse","pen"]{
+                let samples=scenario_samples(device,&points);
+                let settings=resolve_parameters(&brush.parameters(),&Value::Null)?;
+                let ink=brush.ink(&samples,&settings)?;
+                let payload=serde_json::to_value(&ink)?;
+                let mut direct=vec![];let mut persisted=vec![];
+                render_ink(ink,texture::COMMITTED_DABS,&mut direct)?;
+                INK_TYPE.render(1,&payload,&mut persisted)?;
+                assert_eq!(direct,persisted,"{} {device}",brush.id);
+            }
+        }
+        Ok(())
+    }
 }
