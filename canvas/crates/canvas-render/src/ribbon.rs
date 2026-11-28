@@ -24,9 +24,17 @@ impl Ribbon{
         let count=values.len()/5;
         if count<2{return Some(Self::default());}
         let keep=prior.filter(|p|keep<=p.sections.len()&&keep<=count).map_or(0,|_|keep);
+        Self::prepare_tail(&values[keep*5..],prior,keep)
+    }
+    /// Supply only the replacement suffix, avoiding a second full-prefix
+    /// transfer through the native bridge.
+    pub fn prepare_tail(values:&[f64],prior:Option<&Self>,keep:usize)->Option<Self>{
+        if values.len()%5!=0||keep>prior.map_or(0,|p|p.sections.len()){return None;}
+        let count=keep.checked_add(values.len()/5)?;
+        if count<2{return Some(Self::default());}
         let mut sections=Vec::with_capacity(count);
         if keep>0{sections.extend_from_slice(&prior?.sections[..keep]);}
-        for s in values[keep*5..].chunks_exact(5){
+        for s in values.chunks_exact(5){
             if !s.iter().all(|v|v.is_finite()){return None;}
             sections.push(Section{left_x:s[0],left_y:s[1],right_x:s[2],right_y:s[3],alpha:s[4].clamp(0.,1.)});
         }
