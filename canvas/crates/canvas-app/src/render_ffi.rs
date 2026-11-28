@@ -56,3 +56,80 @@ mod tests{
         assert!(!unsafe{canvas_render_coverage(tile,&t,1,&1usize,1,actual.as_mut_ptr(),actual.len())});
     }
 }
+
+use canvas_render::{ribbon::{Ribbon,Section},plan::{self,Affine,CoveragePlan,TileKey,TileWork}};
+
+/// # Safety
+/// prior is null or a live Ribbon handle. values is a readable suffix.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_prepare(prior:*const Ribbon,keep:usize,values:*const f64,count:usize)->*mut Ribbon{
+    super::guard(std::ptr::null_mut(),||{
+        let Some(values)=(unsafe{slice(values,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(Ribbon::prepare_tail(values,unsafe{prior.as_ref()},keep).map_or(std::ptr::null_mut(),|r|Box::into_raw(Box::new(r))))
+    })
+}
+/// # Safety
+/// ribbon is null or an unfreed handle from canvas_ribbon_prepare.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_free(ribbon:*mut Ribbon){
+    if !ribbon.is_null(){drop(unsafe{Box::from_raw(ribbon)});}
+}
+/// # Safety
+/// ribbon is null or a live handle. count must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_sections(ribbon:*const Ribbon,count:*mut usize)->*const Section{
+    let sections=unsafe{ribbon.as_ref()}.map_or(&[][..],Ribbon::sections);
+    if let Some(count)=unsafe{count.as_mut()}{*count=sections.len();}
+    sections.as_ptr()
+}
+/// # Safety
+/// ribbon is null or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_uniform(ribbon:*const Ribbon)->bool{
+    unsafe{ribbon.as_ref()}.is_none_or(Ribbon::uniform_alpha)
+}
+/// # Safety
+/// Both handles must be live, and out must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_changed_bounds(ribbon:*const Ribbon,prior:*const Ribbon,keep:usize,out:*mut Rect)->bool{
+    let (Some(r),Some(p),Some(out))=(unsafe{ribbon.as_ref()},unsafe{prior.as_ref()},unsafe{out.as_mut()})else{return false;};
+    if let Some(bounds)=r.changed_bounds(p,keep){*out=bounds;true}else{false}
+}
+/// # Safety
+/// The geometry handle and all input arrays must be readable for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_plan(ribbon:*const Ribbon,transform:Affine,width:i32,height:i32,dirty:*const Tile,dirty_count:usize,cached:*const TileKey,cached_count:usize,tight:bool,cull:bool)->*mut CoveragePlan{
+    super::guard(std::ptr::null_mut(),||{
+        let (Some(r),Some(dirty),Some(cached))=(unsafe{ribbon.as_ref()},unsafe{slice(dirty,dirty_count)},unsafe{slice(cached,cached_count)})else{return Ok(std::ptr::null_mut());};
+        Ok(Box::into_raw(Box::new(plan::ribbon_plan(r,transform,width,height,dirty,cached,tight,cull))))
+    })
+}
+/// # Safety
+/// The mapped section and dirty arrays must be readable for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_mapped_plan(sections:*const Section,count:usize,width:i32,height:i32,dirty:*const Tile,dirty_count:usize,tight:bool)->*mut CoveragePlan{
+    super::guard(std::ptr::null_mut(),||{
+        let (Some(sections),Some(dirty))=(unsafe{slice(sections,count)},unsafe{slice(dirty,dirty_count)})else{return Ok(std::ptr::null_mut());};
+        Ok(Box::into_raw(Box::new(plan::mapped_plan(sections,width,height,dirty,tight))))
+    })
+}
+#[repr(C)]
+pub struct PlanView{
+    triangles:*const Triangle,triangle_count:usize,
+    indices:*const usize,index_count:usize,
+    tiles:*const TileWork,tile_count:usize,
+}
+/// # Safety
+/// plan is null or a live handle. Borrowed views expire on free.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_coverage_plan_view(plan:*const CoveragePlan)->PlanView{
+    if let Some(p)=unsafe{plan.as_ref()}{
+        PlanView{triangles:p.triangles.as_ptr(),triangle_count:p.triangles.len(),indices:p.indices.as_ptr(),index_count:p.indices.len(),tiles:p.tiles.as_ptr(),tile_count:p.tiles.len()}
+    }else{PlanView{triangles:std::ptr::null(),triangle_count:0,indices:std::ptr::null(),index_count:0,tiles:std::ptr::null(),tile_count:0}}
+}
+/// # Safety
+/// plan is null or an unfreed handle from a plan constructor.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_coverage_plan_free(plan:*mut CoveragePlan){
+    if !plan.is_null(){drop(unsafe{Box::from_raw(plan)});}
+}
