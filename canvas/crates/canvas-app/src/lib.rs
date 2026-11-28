@@ -92,6 +92,7 @@ fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
 }
 fn scene_json(scene: Scene) -> Value {
     let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives, object)| {
+        let bounds=canvas_core::render_bounds(&primitives);
         let paths: Vec<_> = primitives.into_iter().map(|p| match p {
             Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
             Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
@@ -117,7 +118,7 @@ fn scene_json(scene: Scene) -> Value {
                     "stroke":stroke})
             }
         }).collect();
-        json!({"transform":transform.0,"paths":paths,"object":object})
+        json!({"transform":transform.0,"paths":paths,"object":object,"bounds":bounds})
     }).collect();
     json!({"groups":groups,"unavailable":scene.unavailable})
 }

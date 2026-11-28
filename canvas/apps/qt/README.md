@@ -195,3 +195,18 @@ without reopening tool settings. Coarse touch expands control targets and
 provider handle visuals while preserving the same geometric coordinates;
 mouse and pen retain normal precision. The Rust input profile now tests
 connected-keyboard touch overrides and isolation of pen-only signals.
+
+## Automated performance references
+
+`cargo run --release --locked -p canvas-standard --bin scenario-bench`
+replays every contributed scenario with one warmup and 15 measured fresh-editor
+runs. Each row records tool, method, device, stage, operation tool, count,
+p50/p95/max milliseconds. The workflow total includes assertions and final
+render; stage rows isolate preview, commit, action, file import, confirm and
+render/overlay. CI retains TSV, logs, summary and runner fingerprint for 90
+ days. Missing plugin scenarios remain advisory; executable scenario failures
+are errors. Shared-runner timing thresholds are intentionally not hard gates.
+The Qt suite includes same-process culled/unculled exact pixel comparisons and
+mixed notebooks with six brushes, geometry, guides and tables, plus selection,
+erase, pan and preview paint timings. Android uses its platform PDF decoder
+because the Android Qt kit does not distribute QtPdf.

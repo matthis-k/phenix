@@ -6,6 +6,8 @@ out="$(realpath -m "${2:?artifact directory required}")"
 mkdir -p "$out"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
 export CANVAS_RENDER_ARTIFACT_DIR="$out"
+# Keep the benchmark machine fingerprint next to the timing table.
+if [[ -f nix/performance-metadata.sh ]]; then bash nix/performance-metadata.sh "$out/environment.txt"; fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home"

@@ -567,6 +567,7 @@ public:
         report<<"workload\tobjects\tsamples\titerations\tp50_ms\tp95_ms\tmax_ms\n";
         auto measure=[&](const QString &name,int objects,int samples,int iterations,auto operation){
             std::vector<double> times;times.reserve(iterations);
+            operation(-1); // untimed warmup
             for(int i=0;i<iterations;++i){
                 QElapsedTimer timer;timer.start();operation(i);times.push_back(timer.nsecsElapsed()/1e6);
             }
@@ -617,7 +618,12 @@ public:
             }
             reload();
             if(m_order.size()!=count)return false;
-            measure("cold_paint_1080p",count,0,11,[&](int){m_cache={};m_cachedCount=0;frame();});
+            m_cull=false;
+            measure("cold_paint_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            const QImage reference=image.copy();
+            m_cull=true;
+            measure("cold_paint_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= reference==image;
             frame();
             measure("warm_paint_1080p",count,0,31,[&](int){frame();});
             // Fresh previews of a pressure-sensitive pen, measuring exact
@@ -638,7 +644,7 @@ public:
             QJsonArray commitSamples;
             for(int i=0;i<64;++i)commitSamples.append(sample({60+i*.8,160+4*std::sin(i*.1)},.3+.6*i/63.,i*4));
             const auto wire=json(commitSamples);
-            measure("commit_and_undo_64",count,64,21,[&](int){
+            measure("commit_and_undo_64",count,64,31,[&](int){
                 ok &= canvas_commit(m_tool.toUtf8().constData(),wire.constData());
                 ok &= canvas_undo();
             });
@@ -648,6 +654,52 @@ public:
         // Final image is a concrete visual fixture, not a screenshot of a
         // simulated FPS counter. These timings exclude the GPU/compositor.
         frame();ok &= image.save(artifactDir+"/benchmark-notebook.png");
+        // A mixed page, using actual contributed tools rather than synthetic
+        // render primitives. Include brush types, geometry, guides and tables.
+        if(!open(QUrl::fromLocalFile(path+"-mixed")))return false;
+        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line","phenix.table.create"};
+        int mixed=0;
+        for(int count:{120,600}){
+            for(;mixed<count;++mixed){
+                const auto tool=mix.at(mixed%mix.size());
+                const double x=30+(mixed%12)*150,y=30+(mixed/12)*105;
+                QJsonArray samples;
+                const int length=tool.startsWith("phenix.ink.")?32:2;
+                for(int j=0;j<length;++j){
+                    const double t=double(j)/(length-1);
+                    samples.append(sample({x+80*t,y+55*t+std::sin(t*6)*3},.25+.65*t,j*4));
+                }
+                if(!canvas_commit(tool.toUtf8().constData(),json(samples).constData()))return false;
+            }
+            setTool("phenix.ink.pen");reload();
+            if(m_order.size()!=count)return false;
+            m_cull=false;
+            measure("mixed_cold_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            const QImage full=image.copy();
+            m_cull=true;
+            measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= full==image;
+            measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
+            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser","phenix.table.create"}){
+                setTool(tool);
+                measure("mixed_preview/"+tool,count,64,21,[&](int){
+                    begin(sample({35,35},.2,0));
+                    for(int j=1;j<64;++j)append(sample({35+j*1.5,35+j*.9},.2+.7*j/63.,j*4));
+                    preview();
+                    ok &= m_preview.contains("groups");
+                });
+                measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
+                cancel();
+            }
+            setTool("phenix.ink.pen");
+            const auto base=m_view;
+            measure("mixed_pan_and_paint_1080p",count,0,21,[&](int i){
+                ok &= navigate(base,{0,0},{double(i*40),-double(i*60)},1.);
+                frame();
+            });
+            ok &= navigate(base,{0,0},{0,0},1.);
+        }
+        frame();ok &= image.save(artifactDir+"/benchmark-mixed.png");
         return ok;
     }
     bool renderChecks(const QString &artifactDir) {
@@ -1141,8 +1193,17 @@ private:
         return true;
     }
     void drawGroup(QPainter *p, const QJsonObject &g, const QJsonArray &replacement = {}) {
+        const auto transform=canvas_detail::decodeTransform(replacement.isEmpty() ? g.value("transform").toArray() : replacement);
+        // A local conservative bound remains valid under preview transforms.
+        // Test in physical pixels, with an antialias/hairline guard band.
+        const auto b=g.value("bounds").toArray();
+        if(m_cull && b.size()==4){
+            const QRectF local(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));
+            const auto device=(transform*p->deviceTransform()).mapRect(local).adjusted(-2,-2,2,2);
+            if(!device.intersects(QRectF(0,0,p->device()->width(),p->device()->height())))return;
+        }
         p->save();
-        p->setWorldTransform(canvas_detail::decodeTransform(replacement.isEmpty() ? g.value("transform").toArray() : replacement), true);
+        p->setWorldTransform(transform, true);
         for (const auto &v : g.value("paths").toArray()) drawPrimitive(p, v.toObject());
         p->restore();
     }
@@ -1240,6 +1301,7 @@ private:
     bool m_holdMoved=false;
     int m_navCount=0;
     double m_precision=1.;
+    bool m_cull=true;
     qint64 m_epoch=0;
     qsizetype m_sent=0;
     QJsonObject m_navBase;

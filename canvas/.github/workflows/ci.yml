@@ -31,6 +31,30 @@ jobs:
           mkdir -p /tmp/canvas-input-tests
           javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
           java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build optimized scenario replay
+        run: cargo build --release --locked -p canvas-standard --bin scenario-bench
+      - name: Benchmark all plugin scenarios
+        run: |
+          mkdir -p perf-results
+          bash nix/performance-metadata.sh perf-results/environment.txt
+          status=0
+          target/release/scenario-bench > perf-results/plugin-performance.tsv 2> perf-results/benchmark.log || status=$?
+          cat perf-results/benchmark.log
+          python3 nix/summarize-performance.py perf-results/plugin-performance.tsv | tee perf-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-performance
+          path: perf-results/
+          retention-days: 90
+          if-no-files-found: warn
   qt:
     runs-on: ubuntu-latest
     steps:

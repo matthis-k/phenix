@@ -690,6 +690,12 @@ fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&B
         Ok(scene)
 }
 
+/// Conservative local bounds for finite raster geometry. A scene group
+/// containing text or unknown extents is intentionally not culled.
+pub fn render_bounds(paths:&[Primitive])->Option<[f64;4]>{
+    if paths.iter().any(|p|matches!(p,Primitive::OverlayLabel{..})){return None;}
+    interaction::conservative_bounds(paths,Transform::default()).filter(|b|b.iter().all(|x|x.is_finite()))
+}
 #[derive(Default)]
 pub struct Scene { pub groups: Vec<(Transform, Vec<Primitive>, Option<u64>)>, pub unavailable: Vec<u64> }
 /// SVG is an experimental rendering adapter, not the authoritative document format.

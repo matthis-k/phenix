@@ -98,6 +98,19 @@ fn file_action(editor:&mut Editor,tool:&str,input:&Value,files:&[(&str,&[u8])])-
     Ok(())
 }
 pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Result<()>{
+    run_tool_scenario_observed(editor,tool,case,|_,_,_|{})
+}
+/// Observe successful operations without timing editor creation, fixture
+/// generation or assertions. Both correctness and performance replay use
+/// exactly the same executable scenario.
+pub fn run_tool_scenario_observed(editor:&mut Editor,tool:&str,case:&ToolScenario,mut observe:impl FnMut(&str,&str,std::time::Duration))->Result<()>{
+    use std::time::Instant;
+    macro_rules! timed {($stage:expr,$id:expr,$expr:expr)=>{{
+        let start=Instant::now();
+        let value=$expr?;
+        observe($stage,$id,start.elapsed());
+        value
+    }};}
     let initial_view=editor.view();
     let mut assertions=0;
     for step in &case.steps{
@@ -105,17 +118,18 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
             ScenarioStep::Gesture{tool:target,samples}=>{
                 let id=target.as_deref().unwrap_or(tool);
                 // Check the preview path as well as final gesture execution.
-                if samples.len()>1{editor.preview(id,&samples[..samples.len()-1])?;}
-                editor.preview(id,samples)?;
-                editor.apply_gesture(id,editor.active_layer(),samples)?;
+                if samples.len()>1{timed!("preview_partial",id,editor.preview(id,&samples[..samples.len()-1]));}
+                timed!("preview",id,editor.preview(id,samples));
+                timed!("commit",id,editor.apply_gesture(id,editor.active_layer(),samples));
             }
             ScenarioStep::Action{tool:target,input}=>{
-                editor.apply(target.as_deref().unwrap_or(tool),editor.active_layer(),input.clone())?;
+                let id=target.as_deref().unwrap_or(tool);
+                timed!("action",id,editor.apply(id,editor.active_layer(),input.clone()));
             }
-            ScenarioStep::FileAction{input,files}=>file_action(editor,tool,input,files)?,
+            ScenarioStep::FileAction{input,files}=>{timed!("file_action",tool,file_action(editor,tool,input,files));},
             ScenarioStep::Confirm=>{
                 let input=editor.interaction_status(tool)?.and_then(|s|s.confirm).ok_or("scenario expected a confirmable draft")?;
-                editor.apply(tool,editor.active_layer(),input)?;
+                timed!("confirm",tool,editor.apply(tool,editor.active_layer(),input));
             }
             ScenarioStep::Check(check)=>{assertions+=1;check(editor)?;}
             ScenarioStep::Expect(e)=>{
@@ -147,6 +161,6 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
     }
     if assertions==0{return Err("scenario has no assertions".into());}
     // Verify that the resulting document is renderable, including overlays.
-    editor.render()?;editor.overlay(tool)?;
+    timed!("render",tool,editor.render());timed!("overlay",tool,editor.overlay(tool));
     Ok(())
 }
