@@ -1298,3 +1298,64 @@ fn mixed_canvas_speed_reference(){
     for _ in 0..iterations{black_box(e.render().unwrap());}
     println!("canvas_bench scenario=warm_scene_render objects=200 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
 }
+
+
+fn pressure_stroke(n:usize)->Vec<canvas_core::PointerSample>{
+    (0..n).map(|i|{
+        let x=i as f64*1.7;
+        canvas_core::PointerSample::new(Point::new(x,30.+(x/7.).sin()*12.),0.15+(i%17) as f64*0.05)
+    }).collect()
+}
+#[test]
+fn incremental_brush_preview_matches_full_and_commit(){
+    for tool in ["phenix.ink.pen","phenix.ink.fineline","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil","phenix.ink.pencil","phenix.ink.highlighter"]{
+        let mut e=Editor::new(Document::default(),standard()).unwrap();
+        let samples=pressure_stroke(72);
+        let mut history=None;
+        for n in [1,2,4,9,17,31,32,63,72,72]{
+            let incremental=e.preview_incremental(tool,&samples[..n],history.as_ref()).unwrap();
+            let full=e.preview(tool,&samples[..n]).unwrap();
+            assert_eq!(incremental.paths,full.paths,"{tool}: {n}");
+            history=Some(canvas_core::PreviewHistory::from_preview(n,&incremental));
+        }
+        if tool=="phenix.ink.pen"{assert!(history.as_ref().unwrap().state.is_some());}
+        let full=e.preview(tool,&samples).unwrap();
+        assert!(e.apply_gesture_incremental(tool,0,&samples,history.as_ref()).unwrap());
+        let scene=e.render().unwrap();
+        assert_eq!(scene.groups.len(),1);
+        assert_eq!(scene.groups[0].1,full.paths,"{tool} commit");
+    }
+}
+#[test]
+fn incremental_ribbon_rejects_changed_prefix_and_style(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pen";
+    let mut samples=pressure_stroke(80);
+    let first=e.preview(tool,&samples[..70]).unwrap();
+    let history=canvas_core::PreviewHistory::from_preview(70,&first);
+    assert!(history.state.is_some());
+    samples[15].position.y+=3.;
+    let p=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
+    assert_eq!(p.paths,e.preview(tool,&samples).unwrap().paths);
+    e.apply(tool,0,json!({"settings":{"width":8.,"smoothing":0.8}})).unwrap();
+    let p=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
+    assert_eq!(p.paths,e.preview(tool,&samples).unwrap().paths);
+}
+#[test]
+#[ignore = "release-mode speed reference"]
+fn ribbon_append_speed_reference(){
+    use std::{hint::black_box,time::Instant};
+    let e=Editor::new(Document::default(),standard()).unwrap();
+    let tool="phenix.ink.pen";
+    let samples=pressure_stroke(2048);
+    let first=e.preview(tool,&samples[..2047]).unwrap();
+    let history=canvas_core::PreviewHistory::from_preview(2047,&first);
+    assert!(history.state.is_some());
+    assert_eq!(e.preview_incremental(tool,&samples,Some(&history)).unwrap().paths,e.preview(tool,&samples).unwrap().paths);
+    for (name,prior) in [("ribbon_append_cached",Some(&history)),("ribbon_append_full",None)]{
+        let iterations=100;
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(e.preview_incremental(tool,&samples,prior).unwrap());}
+        println!("canvas_bench scenario={name} samples=2048 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+    }
+}
