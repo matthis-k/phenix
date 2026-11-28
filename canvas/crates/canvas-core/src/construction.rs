@@ -241,7 +241,21 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
-        Ok(self.scenario_variants()?.into_iter().map(|(m,_,_)|m).collect())
+        let mut rows=vec![];
+        for (method,settings,modes) in self.scenario_variants()?{
+            if modes.iter().all(|m|*m==0){
+                let full=resolve_parameters(&self.parameters(),&settings)?;
+                if self.0.confirm_required(&full){
+                    for operation in ["cancel-draft","back-and-recapture"]{rows.push(ScenarioMethod::pointer(format!("{}/{}",method.id,operation)));}
+                    // Providers explicitly expose rotatable pre-commit drafts.
+                    if let Some(points)=self.0.scenario_points(&full){
+                        if self.0.draft_rotation_bounds(&points,&full).is_some(){rows.push(ScenarioMethod::pointer(format!("{}/rotate-draft",method.id)));}
+                    }
+                }
+            }
+            rows.push(method);
+        }
+        Ok(rows)
     }
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
         let mut cases=vec![];
@@ -270,6 +284,31 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     i+=capture.arity();
                 }
                 if self.0.confirm_required(&full){
+                    if modes.iter().all(|m|*m==0){
+                        let mut canceled=steps.clone();
+                        canceled.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Cancel})});
+                        canceled.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(false),..Default::default()}));
+                        cases.push(ToolScenario{method:format!("{}/cancel-draft",method.id),device:device.clone(),steps:canceled});
+                        let mut back=steps.clone();
+                        back.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Back})});
+                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()}));
+                        let n=captures.last().ok_or("empty construction")?.arity();
+                        back.push(scenario_gesture(device,&points[points.len()-n..]));
+                        back.push(ScenarioStep::Confirm);
+                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                        cases.push(ToolScenario{method:format!("{}/back-and-recapture",method.id),device:device.clone(),steps:back});
+                        if let Some(bounds)=self.0.draft_rotation_bounds(&points,&full){
+                            let frame=SelectionFrame{bounds,transform:Transform::default()};
+                            let a=frame.rotation_handle(Viewport::default());let pivot=frame.pivot();
+                            let b=Point::new(pivot.x-(a.y-pivot.y),pivot.y+(a.x-pivot.x));
+                            let angle=Transform::angle_between(pivot,a,b).ok_or("invalid scenario rotation")?;
+                            let mut rotate=steps.clone();
+                            rotate.push(scenario_gesture(device,&[a,b]));
+                            rotate.push(ScenarioStep::Confirm);
+                            rotate.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform.then(Transform::rotation_about(pivot,angle))),pending:Some(false),..Default::default()}));
+                            cases.push(ToolScenario{method:format!("{}/rotate-draft",method.id),device:device.clone(),steps:rotate});
+                        }
+                    }
                     steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
                     steps.push(ScenarioStep::Confirm);
                 }

@@ -26,6 +26,8 @@ impl ScenarioMethod {
 pub enum ScenarioStep {
     Gesture {tool:Option<String>,samples:Vec<PointerSample>},
     Action {tool:Option<String>,input:Value},
+    /// Materialize plugin-owned file fixtures in a private scratch directory.
+    FileAction { input:Value, files:Vec<(&'static str,&'static [u8])> },
     Confirm,
     /// Plugin-specific semantic assertions without expanding the core vocabulary.
     Check(fn(&Editor)->Result<()>),
@@ -66,6 +68,35 @@ pub fn scenario_samples(device:&str,points:&[Point])->Vec<PointerSample>{
 pub fn scenario_gesture(device:&str,points:&[Point])->ScenarioStep{
     ScenarioStep::Gesture{tool:None,samples:scenario_samples(device,points)}
 }
+fn file_action(editor:&mut Editor,tool:&str,input:&Value,files:&[(&str,&[u8])])->Result<()>{
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static NEXT:AtomicU64=AtomicU64::new(0);
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let root=std::env::temp_dir().join(format!("canvas-fixture-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+    std::fs::create_dir(&root)?;
+    let scratch=Scratch(root);
+    let mut paths=BTreeMap::new();
+    for (name,bytes) in files{
+        let path=std::path::Path::new(name);
+        if path.components().count()!=1||!matches!(path.components().next(),Some(std::path::Component::Normal(_))){return Err("invalid fixture filename".into());}
+        let dest=scratch.0.join(path);
+        std::fs::write(&dest,bytes)?;
+        paths.insert(format!("fixture:{name}"),dest.to_string_lossy().into_owned());
+    }
+    fn resolve(v:&mut Value,paths:&BTreeMap<String,String>)->Result<()>{
+        match v{
+            Value::String(s) if s.starts_with("fixture:")=>*s=paths.get(s).ok_or("unknown file fixture")?.clone(),
+            Value::Array(a)=>for x in a{resolve(x,paths)?;},
+            Value::Object(o)=>for x in o.values_mut(){resolve(x,paths)?;},
+            _=>{}
+        }
+        Ok(())
+    }
+    let mut input=input.clone();resolve(&mut input,&paths)?;
+    editor.apply(tool,editor.active_layer(),input)?;
+    Ok(())
+}
 pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Result<()>{
     let initial_view=editor.view();
     let mut assertions=0;
@@ -81,6 +112,7 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
             ScenarioStep::Action{tool:target,input}=>{
                 editor.apply(target.as_deref().unwrap_or(tool),editor.active_layer(),input.clone())?;
             }
+            ScenarioStep::FileAction{input,files}=>file_action(editor,tool,input,files)?,
             ScenarioStep::Confirm=>{
                 let input=editor.interaction_status(tool)?.and_then(|s|s.confirm).ok_or("scenario expected a confirmable draft")?;
                 editor.apply(tool,editor.active_layer(),input)?;

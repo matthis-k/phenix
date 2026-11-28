@@ -65,6 +65,37 @@ impl Tool for ImportTool {
     fn file_input(&self)->Option<&'static [&'static str]>{Some(&["image/*","application/pdf"])}
     fn edit_selection_after_action(&self)->bool{true}
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::action("image-import"),canvas_core::ScenarioMethod::action("pdf-import")])}
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,ACTION_DEVICES};
+        use serde_json::json;
+        const PNG:&[u8]=include_bytes!("../fixtures/pixel.png");
+        const PDF:&[u8]=include_bytes!("../fixtures/page.pdf");
+        let mut out=vec![];
+        for device in ACTION_DEVICES{
+            for pdf in [false,true]{
+                let (method,source,mime,files)=if pdf{
+                    ("pdf-import","fixture:page.pdf","application/pdf",vec![("page.pdf",PDF),("pixel.png",PNG)])
+                }else{("image-import","fixture:pixel.png","image/png",vec![("pixel.png",PNG)])};
+                let input=json!({"source":source,"mime":mime,"origin":{"x":30.,"y":40.},"previews":[{"path":"fixture:pixel.png","width":1.,"height":1.,"page":if pdf{Some(0)}else{None}}]});
+                let check:fn(&canvas_core::Editor)->Result<()>=if pdf{|e|{
+                    let o=&e.document().objects()[0];let r=decode(o.schema,&o.payload)?;
+                    let layer=e.document().layers().iter().find(|l|l.id==o.layer).ok_or("missing PDF layer")?;
+                    if !layer.locked||r.page!=Some(0)||e.document().asset(r.source).is_none_or(|a|a.bytes.as_ref()!=PDF)||e.document().asset(r.asset).is_none_or(|a|a.bytes.as_ref()!=PNG){return Err("PDF source, preview or locked layer missing".into());}
+                    Ok(())
+                }}else{|e|{
+                    let o=&e.document().objects()[0];let r=decode(o.schema,&o.payload)?;
+                    if r.rect!=[30.,40.,1.,1.]||r.page.is_some()||e.document().asset(r.source).is_none_or(|a|a.bytes.as_ref()!=PNG){return Err("image source or placement missing".into());}
+                    Ok(())
+                }};
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
+                    ScenarioStep::FileAction{input,files},
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),layers:Some(2),object_type:Some(TYPE.into()),selection:Some(if pdf{0}else{1}),..Default::default()}),
+                    ScenarioStep::Check(check)
+                ]});
+            }
+        }
+        Ok(out)
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let import:Import=serde_json::from_value(input)?;
         if import.previews.is_empty() || import.previews.len()>64 || !import.origin.x.is_finite() || !import.origin.y.is_finite(){return Err("invalid import".into());}

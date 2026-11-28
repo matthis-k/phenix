@@ -161,3 +161,10 @@ against the plugin's fixture geometry. Table, layer and media tools declare
 additional expected workflows even before fixtures exist. Cross-plugin setup
 (e.g. seed ink before selection) is an explicit fixture dependency of the
 standard composition; it is not a runtime dependency between tools.
+
+Plugin-specific checks may assert semantic state through a function pointer;
+file import fixtures are embedded and materialized in an isolated temporary
+directory, then removed. Media scenarios test asset retention and placement,
+not native PDF decoding. Confirmable construction methods additionally cover
+cancel, back/recapture, and rotation where the draft advertises a rotation
+frame. These rows expand coverage requirements rather than hiding them.
