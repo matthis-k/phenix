@@ -20,8 +20,36 @@ namespace canvas_ribbon {
 struct Vertex { QPointF p; double alpha; };
 struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
-inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr) {
-    if (sections.size()<10 || sections.size()%5) return;
+struct Section{QPointF left,right;double alpha;};
+struct Chunk{size_t first,last;QRectF bounds;};
+struct Geometry{
+    std::vector<Section> sections;
+    std::vector<Chunk> chunks;
+};
+inline Geometry prepare(const QJsonArray &wire){
+    Geometry out;
+    if(wire.size()<10||wire.size()%5)return out;
+    out.sections.reserve(size_t(wire.size()/5));
+    for(qsizetype i=0;i<wire.size();i+=5){
+        out.sections.push_back({{wire.at(i).toDouble(),wire.at(i+1).toDouble()},
+            {wire.at(i+2).toDouble(),wire.at(i+3).toDouble()},std::clamp(wire.at(i+4).toDouble(),0.,1.)});
+    }
+    constexpr size_t segments=32;
+    for(size_t first=0;first+1<out.sections.size();first+=segments){
+        const size_t last=std::min(first+segments,out.sections.size()-1);
+        const auto p=out.sections[first].left;
+        double l=p.x(),r=l,t=p.y(),b=t;
+        for(size_t i=first;i<=last;++i){
+            for(const auto &v:{out.sections[i].left,out.sections[i].right}){
+                l=std::min(l,v.x());r=std::max(r,v.x());t=std::min(t,v.y());b=std::max(b,v.y());
+            }
+        }
+        out.chunks.push_back({first,last,QRectF(QPointF(l,t),QPointF(r,b))});
+    }
+    return out;
+}
+inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr,bool cullChunks=true) {
+    if (geometry.sections.size()<2) return;
     const auto device=p.deviceTransform();
     const QRect extent(0,0,p.device()->width(),p.device()->height());
     if (extent.isEmpty()||(dirty&&dirty->isEmpty())) return;
@@ -32,9 +60,9 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool 
     std::vector<Triangle> triangles;
     constexpr int tileSize=128;
     std::map<std::pair<int,int>,std::vector<size_t>> tiles;
-    auto vertex=[&](qsizetype i,int side) {
-        return Vertex{device.map(QPointF(sections.at(i+side*2).toDouble(),sections.at(i+side*2+1).toDouble())),
-            std::clamp(sections.at(i+4).toDouble(),0.0,1.0)};
+    auto vertex=[&](size_t i,int side) {
+        const auto &s=geometry.sections[i];
+        return Vertex{device.map(side?s.right:s.left),s.alpha};
     };
     auto add=[&](Vertex a,Vertex b,Vertex c) {
         const double area=cross(b.p-a.p,c.p-a.p);
@@ -53,12 +81,23 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool 
                 if(!dirty||dirty->intersects(QRect(x*tileSize,y*tileSize,tileSize,tileSize)))
                     tiles[{x,y}].push_back(index);
     };
-    auto a=vertex(0,0),b=vertex(0,1);
-    for (qsizetype i=5;i+4<sections.size();i+=5) {
-        const auto c=vertex(i,0),d=vertex(i,1);
-        add(a,b,c); add(b,c,d);
-        a=c;b=d;
-    }
+    auto emit=[&](size_t first,size_t last){
+        auto a=vertex(first,0),b=vertex(first,1);
+        for(size_t i=first+1;i<=last;++i){
+            const auto c=vertex(i,0),d=vertex(i,1);
+            add(a,b,c);add(b,c,d);a=c;b=d;
+        }
+    };
+    if(cullChunks&&device.isAffine()){
+        for(const auto &chunk:geometry.chunks){
+            // Affine transforms preserve containment of all vertices.
+            // A one-pixel expansion conservatively covers sample edges.
+            const auto bounds=device.mapRect(chunk.bounds).adjusted(-1,-1,1,1);
+            if(!bounds.intersects(QRectF(work)))continue;
+            if(dirty&&!dirty->intersects(bounds.intersected(QRectF(work)).toAlignedRect()))continue;
+            emit(chunk.first,chunk.last);
+        }
+    }else emit(0,geometry.sections.size()-1);
     p.save();
     p.resetTransform();
     bool invertible=false;
@@ -114,5 +153,8 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool 
         p.drawImage(box.topLeft(),image);
     }
     p.restore();
+}
+inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr){
+    paint(p,prepare(sections),rgb,tightTiles,dirty);
 }
 }

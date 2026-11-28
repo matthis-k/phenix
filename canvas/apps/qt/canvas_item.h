@@ -669,6 +669,23 @@ public:
             canvas_ribbon::paint(p,ribbon,Qt::black,true,optimized?&patch:nullptr);
         }
         ok &= dirtyReference==dirtyActual;
+        const auto preparedRibbon=canvas_ribbon::prepare(ribbon);
+        auto retainedDamage=[&](QImage &image,bool chunks){
+            image.fill(Qt::white);QPainter p(&image);p.setClipRegion(damage);
+            canvas_ribbon::paint(p,preparedRibbon,Qt::black,true,&damage,chunks);
+        };
+        measure("ribbon_dirty_prepared_exhaustive",0,1024,21,[&](int){retainedDamage(oldRibbon,false);});
+        measure("ribbon_dirty_prepared_chunks",0,1024,21,[&](int){retainedDamage(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // The bounding hierarchy must not skip reflected or rotated
+        // geometry, including the fractional clip used above.
+        for(bool chunks:{false,true}){
+            auto &target=chunks?dirtyActual:dirtyReference;
+            target.fill(Qt::white);QPainter p(&target);p.setClipRegion(patch);
+            p.translate(200.25,120.5);p.rotate(23);p.scale(-.65,.65);
+            canvas_ribbon::paint(p,preparedRibbon,Qt::black,true,&patch,chunks);
+        }
+        ok &= dirtyReference==dirtyActual;
         // Real plugin strokes distributed over a large notebook; a viewport
         // contains both visible and off-screen objects. Commit, preview and
         // paint are timed independently, with cold and retained raster.
@@ -1587,12 +1604,14 @@ private:
         return blitDevice(p,m_cache,QPoint(0,0),clip);
     }
     struct PreparedPrimitive {
-        enum class Kind { Dynamic, Path, Points, Fill } kind=Kind::Dynamic;
+        enum class Kind { Dynamic, Path, Points, Fill, Ribbon } kind=Kind::Dynamic;
         QPainterPath path;
         QPolygonF points;
         QPen pen{Qt::NoPen};
         QBrush brush{Qt::NoBrush};
         QJsonObject dynamic;
+        canvas_ribbon::Geometry ribbon;
+        QColor ribbonColor;
     };
     struct PreparedGroup {
         QTransform transform;
@@ -1607,7 +1626,12 @@ private:
             const auto a=d.value("ribbon").toArray();
             if(a.size()<10||a.size()%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
             const auto alpha=a.at(4).toDouble();
-            for(qsizetype i=9;i<a.size();i+=5)if(a.at(i).toDouble()!=alpha){out.dynamic=d;return out;}
+            for(qsizetype i=9;i<a.size();i+=5)if(a.at(i).toDouble()!=alpha){
+                out.kind=PreparedPrimitive::Kind::Ribbon;
+                out.ribbon=canvas_ribbon::prepare(a);
+                out.ribbonColor=color(d.value("color").toArray());
+                return out;
+            }
             out.kind=PreparedPrimitive::Kind::Fill;
             out.brush=QBrush(color(d.value("color").toArray(),alpha));
             out.path.setFillRule(Qt::WindingFill);out.path.moveTo(point(a,0));
@@ -1662,6 +1686,7 @@ private:
         case PreparedPrimitive::Kind::Points:p->drawPoints(d.points);break;
         case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
         case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
+        case PreparedPrimitive::Kind::Ribbon:canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);break;
         }
         p->restore();
     }

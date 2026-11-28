@@ -359,3 +359,11 @@ work are clipped before rasterization; each shared section is transformed
 only once. No change is made to sample coverage, maximum-alpha blending or
 stored geometry. CI compares identical painter clips with and without
 internal culling, including disjoint regions and fractional transforms.
+
+Varying-alpha ribbons now retain decoded typed sections with conservative
+32-segment bounds. The renderer culls entire offscreen or undamaged chunks
+before transforming their vertices. This composes with the viewport,
+committed dirty tiles and preview damage paths without brush-specific
+logic. Full coverage remains unchanged, and projective transforms use the
+exhaustive fallback. Benchmarks compare prepared/exhaustive and
+prepared/chunked rendering, including reflected and rotated geometry.
