@@ -238,8 +238,10 @@ impl ToolRead<'_> {
     fn spatial_candidates(&self,bounds:[f64;4])->Result<Vec<&Object>>{
         if let Some(caches)=self.spatial{
             let cache=&caches.hit;
-            if cache.get().is_none(){let _=cache.set(spatial::SpatialIndex::build(self.document,self.contributions,spatial::Domain::Hit)?);}
-            if let Some(index)=cache.get(){return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());}
+            if let Some(index)=cache.get_or_build(self.document,self.contributions,spatial::Domain::Hit)?{
+                return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());
+            }
+            cache.observe(self.document.objects().len());
         }
         let mut out=vec![];
         for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
@@ -255,10 +257,10 @@ impl ToolRead<'_> {
         if bounds.iter().all(|v|v.is_finite()){
             if let Some(caches)=self.spatial{
                 let cache=&caches.semantic;
-                if cache.get().is_none(){
-                    if let Ok(index)=spatial::SpatialIndex::build(self.document,self.contributions,spatial::Domain::Semantic){let _=cache.set(index);}
+                if let Ok(Some(index))=cache.get_or_build(self.document,self.contributions,spatial::Domain::Semantic){
+                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect();
                 }
-                if let Some(index)=cache.get(){return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect();}
+                cache.observe(self.document.objects().len());
             }
         }
         let mut out=vec![];
