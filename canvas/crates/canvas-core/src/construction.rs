@@ -615,7 +615,7 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
-        Some(e)=>e.handles(o.schema,&o.payload),None=>Ok(vec![])
+        Some(e)=>{let mut handles=e.handles(o.schema,&o.payload)?;for h in &mut handles{h.radius*=ctx.input_precision;}Ok(handles)},None=>Ok(vec![])
     }
 }
 /// Hit precedence: rotation, semantic handles, selected interior, then the

@@ -187,3 +187,11 @@ anchor/scale invariant. The parity scenario compares actual retained render
 geometry after drag and two-point capture across mouse, pen, trackpad and
 touch, and checks selection/deletion through each adapter. Device-scoped
 keyboard modifiers include trackpad and touch with a connected keyboard.
+
+The quick strip reads the plugin's quick parameter metadata, with presets,
+logarithmic slider mapping, percentages and exact numeric entry. Pending
+row-panel text actions (such as calibration's known distance) are surfaced
+without reopening tool settings. Coarse touch expands control targets and
+provider handle visuals while preserving the same geometric coordinates;
+mouse and pen retain normal precision. The Rust input profile now tests
+connected-keyboard touch overrides and isolation of pen-only signals.

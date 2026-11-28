@@ -181,6 +181,7 @@ public:
         m_liveIds = {};
         m_images.clear();
         reload(true);
+        emit toolSettingsChanged();
         return save();
     }
     Q_INVOKABLE bool openDefault() {
@@ -193,8 +194,8 @@ public:
         m_save.stop();
         return true;
     }
-    Q_INVOKABLE void undo() { cancel(); if (canvas_undo()) changed(); }
-    Q_INVOKABLE void redo() { cancel(); if (canvas_redo()) changed(); }
+    Q_INVOKABLE void undo() { cancel(); if (canvas_undo()) {changed();emit toolSettingsChanged();} }
+    Q_INVOKABLE void redo() { cancel(); if (canvas_redo()) {changed();emit toolSettingsChanged();} }
     Q_SIGNAL void contextRequested(const QVariantList &sections,QPointF position);
     bool showContext(QPointF pos){
         const auto menu=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),true));
@@ -262,6 +263,7 @@ public:
         cancel();
         if (!canvas_action(id.toUtf8().constData(), payload(input).constData())) return fail("Tool action failed");
         changed();
+        emit toolSettingsChanged();
         return true;
     }
     Q_INVOKABLE void activate(const QString &id) {
@@ -773,6 +775,7 @@ signals:
     void toolsChanged();
     void toolChanged();
     void interactionChanged();
+    void toolSettingsChanged();
     void errorChanged();
     void fingerDrawChanged();
     void bindingsChanged();
@@ -1043,8 +1046,8 @@ private:
             else m_groups.insert(key(group.value("object")), group);
         }
         m_view = scene.value("view").toObject();
-        m_interaction = scene.value("interaction").toObject().toVariantMap();
-        emit interactionChanged();
+        const auto interaction=scene.value("interaction").toObject().toVariantMap();
+        if(interaction!=m_interaction){m_interaction=interaction;emit interactionChanged();}
         const auto requested = scene.value("requested_tool").toString();
         if (!requested.isEmpty() && isGesture(requested) && requested != m_tool) { m_tool = requested; emit toolChanged(); }
         m_hover = {};

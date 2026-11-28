@@ -12,6 +12,41 @@ ApplicationWindow {
     visible: true
     title: "Phenix Canvas"
     property string toolGroup: "All"
+    property var quickMenu: ({})
+    property var quickParameters: quickMenu.panel ? quickMenu.panel.parameters.filter(p => p.quick) : []
+    property var pendingActions: {
+        let result=[]
+        if (canvas.interaction.pending && quickMenu.rows_panel)
+            for (let row of quickMenu.rows_panel.rows || [])
+                if (row.selected)
+                    for (let action of row.actions || [])
+                        if (action.enabled !== false && action.text) result.push(action)
+        return result
+    }
+    function refreshQuick() {
+        quickMenu=canvas.tool ? canvas.menu(canvas.tool) : ({})
+    }
+    function setQuick(key, value) {
+        let values=Object.assign({},quickMenu.panel.values)
+        values[key]=value
+        canvas.action(canvas.tool,{settings:values})
+        canvas.forceActiveFocus()
+    }
+    function quickLabel(p) {
+        let v=quickMenu.panel.values[p.key]
+        if (p.kind.type==="choice") {
+            let selected=p.kind.choices.find(c=>JSON.stringify(c[1])===JSON.stringify(v))
+            return selected ? selected[0] : String(v)
+        }
+        if (p.kind.type==="color") return "#" + Array.from(v).map(n=>Number(n).toString(16).padStart(2,"0")).join("")
+        return p.percentage ? Math.round(v*100)+"%" : Number(v).toPrecision(3).replace(/\.?0+$/,"")
+    }
+    Connections {
+        target: canvas
+        function onToolChanged() { root.refreshQuick() }
+        function onToolSettingsChanged() { root.refreshQuick() }
+        function onInteractionChanged() { root.refreshQuick() }
+    }
     function groups() {
         let names = ["All"]
         for (let t of canvas.tools) {
@@ -39,7 +74,7 @@ ApplicationWindow {
         objectName: "canvasSurface"
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible
+        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened
         focus: true
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
         anchors.top: dock.bottom
@@ -121,6 +156,36 @@ ApplicationWindow {
                 }
             }
         }
+        ScrollView {
+            visible: root.quickParameters.length>0 || root.pendingActions.length>0
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 44 : 0
+            ScrollBar.vertical.policy: ScrollBar.AlwaysOff
+            Row {
+                spacing: 4
+                Repeater {
+                    model: root.quickParameters
+                    delegate: Button {
+                        required property var modelData
+                        text: modelData.label + ": " + root.quickLabel(modelData)
+                        onClicked: {quickPopup.parameter=modelData;quickPopup.open()}
+                    }
+                }
+                Repeater {
+                    model: root.pendingActions
+                    delegate: Button {
+                        required property var modelData
+                        text: modelData.label
+                        highlighted: true
+                        onClicked: {
+                            settings.toolId=canvas.tool
+                            settings.menuData=root.quickMenu
+                            rowAction.openAction(modelData)
+                        }
+                    }
+                }
+            }
+        }
         RowLayout {
             visible: !!canvas.interaction.hint || !!canvas.interaction.pending
             Layout.fillWidth: true
@@ -128,6 +193,69 @@ ApplicationWindow {
             Button { text: "Back"; visible: !!canvas.interaction.back; onClicked: { canvas.action(canvas.tool, canvas.interaction.back); canvas.forceActiveFocus() } }
             Button { text: "Confirm"; visible: !!canvas.interaction.confirm; onClicked: { canvas.action(canvas.tool, canvas.interaction.confirm); canvas.forceActiveFocus() } }
             Button { text: "Cancel"; visible: !!canvas.interaction.cancel; onClicked: { canvas.action(canvas.tool, canvas.interaction.cancel); canvas.forceActiveFocus() } }
+        }
+    }
+    Dialog {
+        id: quickPopup
+        property var parameter: ({})
+        property var current: root.quickMenu.panel && parameter.key ? root.quickMenu.panel.values[parameter.key] : null
+        property var kind: parameter.kind || ({})
+        function choose(v) { root.setQuick(parameter.key,v); close() }
+        modal: true
+        anchors.centerIn: parent
+        width: Math.min(root.width-24,360)
+        title: parameter.label || "Quick setting"
+        standardButtons: Dialog.Close
+        onClosed: canvas.forceActiveFocus()
+        contentItem: ColumnLayout {
+            Flow {
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: quickPopup.kind.choices || []
+                    delegate: Button {
+                        required property var modelData
+                        property var optionValue: quickPopup.kind.type==="number" ? modelData : modelData[1]
+                        text: quickPopup.kind.type==="number" ? (quickPopup.parameter.percentage ? Math.round(modelData*100)+"%" : String(modelData)) : modelData[0]
+                        highlighted: JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
+                        onClicked: quickPopup.choose(optionValue)
+                    }
+                }
+            }
+            Slider {
+                id: quickSlider
+                visible: quickPopup.kind.type==="number"
+                Layout.fillWidth: true
+                from: 0
+                to: 1
+                function toValue(t) {
+                    let lo=quickPopup.kind.min || 0, hi=quickPopup.kind.max || 1
+                    let v=quickPopup.parameter.logarithmic && lo>0 ? lo*Math.pow(hi/lo,t) : lo+(hi-lo)*t
+                    return quickPopup.parameter.integer ? Math.round(v) : v
+                }
+                function fromValue(v) {
+                    let lo=quickPopup.kind.min || 0, hi=quickPopup.kind.max || 1
+                    return hi===lo ? 0 : quickPopup.parameter.logarithmic && lo>0 ? Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo) : (v-lo)/(hi-lo)
+                }
+                value: fromValue(Number(quickPopup.current)||0)
+                onMoved: quickValue.text=String(Number(toValue(value).toPrecision(5)))
+            }
+            RowLayout {
+                visible: quickPopup.kind.type==="number"
+                TextField {
+                    id: quickValue
+                    Layout.fillWidth: true
+                    text: String(quickPopup.current ?? "")
+                    inputMethodHints: Qt.ImhFormattedNumbersOnly
+                    onAccepted: if (quickApply.enabled) quickPopup.choose(quickPopup.parameter.integer ? Math.round(Number(text)) : Number(text))
+                }
+                Button {
+                    id: quickApply
+                    text: "Apply"
+                    enabled: Number.isFinite(Number(quickValue.text)) && Number(quickValue.text)>=quickPopup.kind.min && Number(quickValue.text)<=quickPopup.kind.max
+                    onClicked: quickPopup.choose(quickPopup.parameter.integer ? Math.round(Number(quickValue.text)) : Number(quickValue.text))
+                }
+            }
         }
     }
     Dialog {
@@ -229,6 +357,7 @@ ApplicationWindow {
             Label { visible: !!rowAction.pending.confirm; text: rowAction.pending.confirm || "" }
             TextField { id: actionText; visible: !!rowAction.pending.text; Layout.fillWidth: true }
         }
+        onClosed: if (!settings.opened) canvas.forceActiveFocus()
         onAccepted: {
             let action = Object.assign({}, pending)
             if (pending.text) {
