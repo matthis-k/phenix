@@ -170,11 +170,15 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
         const QRect bounds=QRect(int(l),int(t),int(r-l),int(d-t)).intersected(work);
         if(bounds.isEmpty()||(dirty&&!dirty->intersects(bounds)))return;
         const size_t index=triangles.size();
-        triangles.push_back({{a,b,c},bounds,area});
-        for (int y=bounds.top()/tileSize;y<=bounds.bottom()/tileSize;++y)
-            for (int x=bounds.left()/tileSize;x<=bounds.right()/tileSize;++x)
-                if(!dirty||dirty->intersects(QRect(x*tileSize,y*tileSize,tileSize,tileSize)))
-                    tiles[{x,y}].push_back(index);
+        bool needed=false;
+        for(int y=bounds.top()/tileSize;y<=bounds.bottom()/tileSize;++y)
+            for(int x=bounds.left()/tileSize;x<=bounds.right()/tileSize;++x){
+                const auto key=std::make_pair(x,y);
+                if(cache&&cache->tiles.count(key))continue;
+                if(dirty&&!dirty->intersects(QRect(x*tileSize,y*tileSize,tileSize,tileSize)))continue;
+                tiles[key].push_back(index);needed=true;
+            }
+        if(needed)triangles.push_back({{a,b,c},bounds,area});
     };
     auto emit=[&](size_t first,size_t last){
         auto a=vertex(first,0),b=vertex(first,1);
@@ -204,6 +208,13 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     constexpr std::array<double,2> offsets={0.25,0.75};
     struct Work{std::pair<int,int> key;QRect box;const std::vector<size_t> *indices;};
     std::vector<Work> workItems;
+    // The cache contains complete, disjoint tiles from the same device
+    // lattice. Cached pixels never need triangle binning or coverage work.
+    if(cache){
+        for(const auto &entry:cache->tiles){
+            p.drawImage(entry.second.origin,entry.second.image);++cache->hits;
+        }
+    }
     for (const auto &[tile,indices]:tiles) {
         const QRect tileBox=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
         QRect box=tileBox.intersected(work);
@@ -212,15 +223,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
             for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
             box=covered.intersected(work);
         }
-        if(!box.isEmpty()){
-            if(cache){
-                const auto found=cache->tiles.find(tile);
-                if(found!=cache->tiles.end()){
-                    p.drawImage(found->second.origin,found->second.image);++cache->hits;continue;
-                }
-            }
-            workItems.push_back({tile,box,&indices});
-        }
+        if(!box.isEmpty())workItems.push_back({tile,box,&indices});
     }
     auto renderTile=[&](const Work &item)->QImage{
         const auto &box=item.box;
