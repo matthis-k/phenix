@@ -52,17 +52,33 @@ impl HistoryEntry{
             assets:(!same_assets(&source.assets,&target.assets)).then(||target.assets.clone()),
             measurement:(source.measurement!=target.measurement).then_some(target.measurement)}
     }
-    /// Apply from back to front so source coordinates stay valid. The
+    /// Apply in one ordered pass and derive the reverse patch. The
     /// allocation watermark intentionally never moves backward.
-    pub(crate) fn apply(self,source:&Document)->Document{
+    pub(crate) fn apply(self,source:&Document)->(Document,Self){
         let mut target=source.clone();
-        for edit in self.objects.into_iter().rev(){
-            target.objects.splice(edit.start..edit.start+edit.remove,edit.insert);
+        let mut inverse=Vec::with_capacity(self.objects.len());
+        if !self.objects.is_empty(){
+            // One ordered pass: multiple separated edits must not repeatedly
+            // shift the unchanged suffix. Construct the inverse as we go.
+            let mut remaining=std::mem::take(&mut target.objects).into_iter();
+            let mut objects=Vec::with_capacity(source.objects.len());
+            let mut consumed=0;
+            for edit in self.objects{
+                objects.extend(remaining.by_ref().take(edit.start-consumed));
+                let start=objects.len();
+                let removed:Vec<_>=remaining.by_ref().take(edit.remove).collect();
+                let inserted=edit.insert.len();
+                objects.extend(edit.insert);
+                consumed=edit.start+edit.remove;
+                inverse.push(ObjectEdit{start,remove:inserted,insert:removed});
+            }
+            objects.extend(remaining);
+            target.objects=objects;
         }
-        if let Some(layers)=self.layers{target.layers=layers;}
-        if let Some(assets)=self.assets{target.assets=assets;}
-        if let Some(measurement)=self.measurement{target.measurement=measurement;}
-        target
+        let layers=self.layers.map(|layers|std::mem::replace(&mut target.layers,layers));
+        let assets=self.assets.map(|assets|std::mem::replace(&mut target.assets,assets));
+        let measurement=self.measurement.map(|measurement|std::mem::replace(&mut target.measurement,measurement));
+        (target,Self{objects:inverse,layers,assets,measurement})
     }
 }
 fn same_object(a:&Object,b:&Object)->bool{
@@ -96,10 +112,10 @@ mod tests{
         let backward=HistoryEntry::between(&b,&a);
         assert_eq!(backward.objects.iter().map(|e|e.insert.len()).sum::<usize>(),3);
         assert_eq!(backward.objects.len(),4);
-        let restored=backward.apply(&b);
+        let (restored,forward)=backward.apply(&b);
         let mut expected=a.clone();expected.next_id=b.next_id;
         assert_eq!(restored,expected);
-        assert_eq!(HistoryEntry::between(&restored,&b).apply(&restored),b);
+        assert_eq!(forward.apply(&restored).0,b);
     }
     #[test]
     fn noncanonical_paint_order_and_document_metadata_roundtrip(){
@@ -107,10 +123,10 @@ mod tests{
         let mut b=a.clone();b.objects.swap(1,6);
         b.add_asset("image/test",vec![1,2,3]).unwrap();
         b.add_layer("extra").unwrap();
-        let restored=HistoryEntry::between(&b,&a).apply(&b);
+        let (restored,forward)=HistoryEntry::between(&b,&a).apply(&b);
         let mut expected=a.clone();expected.next_id=b.next_id;
         assert_eq!(restored,expected);
-        assert_eq!(HistoryEntry::between(&restored,&b).apply(&restored),b);
+        assert_eq!(forward.apply(&restored).0,b);
     }
     #[test]
     #[ignore="release-mode speed reference"]
