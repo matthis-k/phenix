@@ -518,8 +518,12 @@ impl Editor {
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
         edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
-        reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
-        self.contributions.validate_changes(&next,Some(&self.document))?;
+        // View, selection and settings-only operations never need to validate
+        // an unchanged, already-valid document or reconcile its layout.
+        if !same_document(&next,&self.document){
+            reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
+            self.contributions.validate_changes(&next,Some(&self.document))?;
+        }
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
         let changed = !same_document(&next,&self.document);
