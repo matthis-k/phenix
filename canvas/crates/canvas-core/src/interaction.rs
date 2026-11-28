@@ -679,7 +679,19 @@ mod query_tests {
         fn id(&self)->&'static str{"test.query.edit"}
         fn label(&self)->&'static str{"Edit query fixture"}
         fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
-            ctx.document.translate(input["id"].as_u64().unwrap(),Point::new(input["dx"].as_f64().unwrap(),0.))
+            match input["op"].as_str(){
+                Some("insert")=>{ctx.document.insert(ctx.layer,"test.query.line",1,input["x"].clone())?;Ok(())},
+                Some("remove")=>ctx.document.remove(input["id"].as_u64().unwrap()),
+                Some("visibility")=>ctx.document.set_layer_visibility(input["layer"].as_u64().unwrap(),input["visible"].as_bool().unwrap()),
+                Some("reorder")=>ctx.document.reorder_layer(input["layer"].as_u64().unwrap(),input["target"].as_u64().unwrap()),
+                Some("many")=>{
+                    let count=input["count"].as_u64().unwrap() as usize;
+                    let ids:Vec<_>=ctx.document.objects().iter().take(count).map(|o|o.id).collect();
+                    for id in ids{ctx.document.translate(id,Point::new(0.,200.))?;}
+                    Ok(())
+                }
+                _=>ctx.document.translate(input["id"].as_u64().unwrap(),Point::new(input["dx"].as_f64().unwrap(),0.))
+            }
         }
     }
     struct QueryPlugin;
@@ -764,7 +776,7 @@ mod query_tests {
         assert!(e.spatial.index.get().and_then(Option::as_ref).is_some());
     }
     #[test]
-    fn indexed_queries_match_linear_and_invalidate_on_history_changes(){
+    fn indexed_queries_match_linear_across_history_changes(){
         let mut e=sparse_fixture(512);
         warm_index(&e);
         let at=Point::new(20.,50.);
@@ -788,15 +800,82 @@ mod query_tests {
             assert_eq!(read.hits(at,0.).unwrap(),vec![expected,moved]);
         }
         e.apply("test.query.edit",0,serde_json::json!({"id":moved,"dx":10.})).unwrap();
-        assert!(e.spatial.index.get().is_none());
-        warm_index(&e);
+        assert_eq!(e.spatial.index.get().unwrap().as_ref().unwrap().dirty,BTreeSet::from([moved]));
         assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected]);
-        assert!(e.undo());assert!(e.spatial.index.get().is_none());
-        warm_index(&e);
+        assert_eq!(e.read("").hits(Point::new(30.,50.),0.).unwrap(),vec![moved]);
+        assert!(e.undo());assert!(e.spatial.index.get().is_some());
         assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected,moved]);
-        assert!(e.redo());assert!(e.spatial.index.get().is_none());
-        warm_index(&e);
+        assert!(e.redo());assert!(e.spatial.index.get().is_some());
         assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected]);
+    }
+    #[test]
+    fn retained_index_handles_insert_remove_visibility_and_paint_order(){
+        let mut e=sparse_fixture(512);warm_index(&e);
+        let at=Point::new(20.,50.);
+        let back=e.document().objects()[1].id;
+        let front=e.document().objects()[512].id;
+        let top=e.document().objects()[512].layer;
+        let tool="test.query.edit";
+        e.apply(tool,0,serde_json::json!({"op":"remove","id":back})).unwrap();
+        assert!(e.spatial.index.get().is_some());
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![front]);
+        // Removing an earlier object shifts all later vector positions.
+        assert_eq!(e.read("").hits(Point::new(40.,50.),0.).unwrap(),vec![e.document().objects()[1].id]);
+        e.apply(tool,0,serde_json::json!({"op":"insert","x":20.})).unwrap();
+        let new=e.document().objects().last().unwrap().id;
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![front,new]);
+        e.apply(tool,0,serde_json::json!({"op":"reorder","layer":top,"target":0})).unwrap();
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![new,front]);
+        e.apply(tool,0,serde_json::json!({"op":"visibility","layer":top,"visible":false})).unwrap();
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![new]);
+        assert!(e.undo());
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![new,front]);
+        assert!(e.redo());
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![new]);
+        let read=e.read("");
+        let mut linear=e.read("");linear.spatial=None;
+        for x in [0.,20.,40.,400.,10000.]{
+            let p=Point::new(x,50.);
+            assert_eq!(read.hits(p,1.).unwrap(),linear.hits(p,1.).unwrap());
+        }
+    }
+    #[test]
+    fn large_delta_rebuilds_lazily(){
+        let mut e=sparse_fixture(512);warm_index(&e);
+        let at=Point::new(20.,50.);
+        e.apply("test.query.edit",0,serde_json::json!({"op":"many","count":100})).unwrap();
+        assert!(e.spatial.index.get().is_none());
+        assert_eq!(e.read("").hits(at,0.).unwrap().len(),1);
+        assert!(e.spatial.index.get().unwrap().as_ref().unwrap().dirty.is_empty());
+        let mut linear=e.read("");linear.spatial=None;
+        assert_eq!(e.read("").hits(Point::new(40.,250.),0.).unwrap(),linear.hits(Point::new(40.,250.),0.).unwrap());
+    }
+    #[test]
+    #[ignore = "release-mode speed reference"]
+    fn spatial_edit_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let e=sparse_fixture(10000);
+        let old=e.document();
+        let mut next=old.clone();
+        let id=old.objects()[10].id;
+        next.translate(id,Point::new(5.,0.)).unwrap();
+        let bounds=[204.,49.,206.,51.];
+        let c=e.contributions();
+        let iterations=20;
+        for (name,incremental) in [("spatial_delta_edit_query",true),("spatial_rebuild_edit_query",false)]{
+            let mut index=SpatialIndex::build(old,c).unwrap();
+            let mut elapsed=std::time::Duration::ZERO;
+            for i in 0..iterations{
+                let (before,after)=if i%2==0{(old,&next)}else{(&next,old)};
+                let start=Instant::now();
+                if incremental{assert!(index.advance(before,after));}else{index=SpatialIndex::build(after,c).unwrap();}
+                let result=index.candidates(after,c,bounds).unwrap();
+                elapsed+=start.elapsed();
+                assert_eq!(result.contains(&10),i%2==0);
+                black_box(result);
+            }
+            println!("canvas_bench scenario={name} objects=10003 iterations={iterations} ns_per_op={}",elapsed.as_nanos()/iterations as u128);
+        }
     }
     #[test]
     #[ignore = "release-mode speed reference"]
