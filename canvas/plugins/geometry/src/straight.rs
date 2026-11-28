@@ -82,6 +82,9 @@ impl<S:Shape> ObjectType for Provider<S>{
     }
 }
 impl<S:Shape> GeometryProvider for Provider<S>{
+    fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
+        let e=decode::<S>(s,p)?;Ok(Some([e.start.x.min(e.end.x),e.start.y.min(e.end.y),e.start.x.max(e.end.x),e.start.y.max(e.end.y)]))
+    }
     fn anchors(&self,schema:u32,p:&Value)->Result<Vec<Point>>{Ok(S::vertices(decode::<S>(schema,p)?))}
     fn curves(&self,schema:u32,p:&Value)->Result<Vec<Box<dyn Curve>>>{
         let points=S::vertices(decode::<S>(schema,p)?);
