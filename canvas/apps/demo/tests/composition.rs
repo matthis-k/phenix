@@ -1359,3 +1359,39 @@ fn ribbon_append_speed_reference(){
         println!("canvas_bench scenario={name} samples=2048 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
     }
 }
+
+
+#[test]
+fn pigment_preview_rejects_changed_style_and_reuses_repeated_samples(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let samples=pressure_stroke(180);
+    for tool in ["phenix.ink.pencil","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil"]{
+        let first=e.preview(tool,&samples[..150]).unwrap();
+        let history=canvas_core::PreviewHistory::from_preview(150,&first);
+        assert!(history.state.is_some());
+        let repeated=e.preview_incremental(tool,&samples[..150],Some(&history)).unwrap();
+        assert_eq!(repeated.paths,first.paths);
+        e.apply(tool,0,json!({"settings":{"width":6.,"opacity":0.62,"grain":0.5,"smoothing":0.35}})).unwrap();
+        let changed=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
+        assert_eq!(changed.paths,e.preview(tool,&samples).unwrap().paths);
+    }
+}
+
+#[test]
+#[ignore = "release-mode speed reference"]
+fn pigment_append_speed_reference(){
+    use std::{hint::black_box,time::Instant};
+    let e=Editor::new(Document::default(),standard()).unwrap();
+    let samples=pressure_stroke(512);
+    for (tool,label) in [("phenix.ink.pencil","graphite"),("phenix.ink.grease-pencil","grease")]{
+        let first=e.preview(tool,&samples[..511]).unwrap();
+        let history=canvas_core::PreviewHistory::from_preview(511,&first);
+        assert_eq!(e.preview_incremental(tool,&samples,Some(&history)).unwrap().paths,e.preview(tool,&samples).unwrap().paths);
+        for (mode,prior) in [("cached",Some(&history)),("full",None)]{
+            let iterations=30;
+            let start=Instant::now();
+            for _ in 0..iterations{black_box(e.preview_incremental(tool,&samples,prior).unwrap());}
+            println!("canvas_bench scenario={label}_append_{mode} samples=512 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        }
+    }
+}
