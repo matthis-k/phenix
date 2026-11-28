@@ -25,9 +25,13 @@ fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
     let ink: Ink = serde_json::from_value(value.clone())?;
+    validate_ink(&ink)?;
+    Ok(ink)
+}
+fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     if let Some(t)=ink.texture{t.validate()?;}
-    Ok(ink)
+    Ok(())
 }
 pub struct InkType;
 impl ObjectType for InkType {
@@ -39,6 +43,10 @@ impl ObjectType for InkType {
     }
 }
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
+    render_ink_cached(ink,budget,None,false,out).map(|_|())
+}
+fn render_ink_cached(ink:Ink,budget:usize,previous:Option<&RibbonCache>,retain:bool,out:&mut Vec<Primitive>)->Result<Option<RibbonCache>>{
+        let mut cache=None;
         let samples = smooth(&ink.samples, ink.smoothing);
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
@@ -55,18 +63,24 @@ fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
             else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            out.push(Primitive::Ribbon{sections:ribbon(&samples,ink.smoothing,width_at,|p|alpha(p)*base_factor),color});
+            let (points,ends)=ribbon_points(&ink,&samples,width_at,previous);
+            out.push(Primitive::Ribbon{sections:ribbon_sections(&points,width_at,|p|alpha(p)*base_factor),color});
+            if retain{cache=Some((points,ends));}
         }
         }
         if let Some(t)=ink.texture{
             texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,budget,out)?;
         }
-        Ok(())
+        Ok(cache.map(|(points,ends)|RibbonCache{raw:ink.samples,width:ink.width,smoothing:ink.smoothing,pressure:ink.pressure,points,ends}))
 }
-/// Adaptive centerline tessellation follows the actual cubic, not the
-/// sampling frequency. Pressure is interpolated along each segment.
-fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
-    use canvas_core::RibbonSection;
+struct RibbonCache{
+    raw:Vec<Sample>,width:f64,smoothing:f64,pressure:bool,
+    points:Vec<(Point,f64)>,ends:Vec<usize>,
+}
+/// Retain complete centerline segments only. The symmetric filter and cubic
+/// tangents can change the last two segments when the endpoint becomes interior.
+fn ribbon_points(ink:&Ink,samples:&[Sample],width:impl Fn(f64)->f64,previous:Option<&RibbonCache>)->(Vec<(Point,f64)>,Vec<usize>){
+    let smoothing=ink.smoothing;
     fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
@@ -80,20 +94,35 @@ fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(
         subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
     }
     let mut points=vec![(samples[0].position,samples[0].pressure)];
-    for i in 0..samples.len()-1{
+    let mut ends=Vec::with_capacity(samples.len()-1);
+    if let Some(old)=previous.filter(|old|old.width==ink.width&&old.smoothing==smoothing&&old.pressure==ink.pressure&&ink.samples.starts_with(&old.raw)){
+        let stable=if old.raw.len()==ink.samples.len(){old.ends.len()}else{old.raw.len().saturating_sub(3)};
+        if stable>0{
+            points=old.points[..old.ends[stable-1]].to_vec();
+            ends.extend_from_slice(&old.ends[..stable]);
+        }
+    }
+    let mut segment_points=Vec::new();
+    for i in ends.len()..samples.len()-1{
         let a=samples[i];let b=samples[i+1];
-        let mut segment_points=vec![];
+        segment_points.clear();
         match segment(samples,i,smoothing){
             PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
             _=>segment_points.push((b.position,1.))
         }
-        for (p,t) in segment_points{
+        for &(p,t) in &segment_points{
             if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){
                 points.push((p,a.pressure+(b.pressure-a.pressure)*t));
             }
         }
+        ends.push(points.len());
     }
+    (points,ends)
+}
+fn ribbon_sections(points:&[(Point,f64)],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
+    use canvas_core::RibbonSection;
     if points.len()<2{return vec![];}
+    let dist=|a:Point,b:Point|(a.x-b.x).hypot(a.y-b.y);
     let unit=|a:Point,b:Point|{let l=dist(a,b);Point::new((b.x-a.x)/l,(b.y-a.y)/l)};
     let offset=|p:Point,n:Point,r:f64|Point::new(p.x+n.x*r,p.y+n.y*r);
     let section=|p:Point,n:Point,r:f64,a:f64|RibbonSection{left:offset(p,n,r),right:offset(p,n,-r),opacity:a};
@@ -175,7 +204,18 @@ impl Brush for InkBrush{
     }
     // Preview and saved geometry use the same deposition model, grain and
     // resolution. Length may extend the tail but never replace its prefix.
-    fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
+    fn build(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>)->Result<Value>{
+        Ok(serde_json::to_value(self.build_ink(samples,settings)?)?)
+    }
+    fn preview_stroke(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
+        let ink=self.build_ink(samples,settings)?;
+        validate_ink(&ink)?;
+        let previous=previous.and_then(|p|p.state::<RibbonCache>());
+        Ok(render_ink_cached(ink,texture::COMMITTED_DABS,previous,true,out)?.map(|cache|std::sync::Arc::new(cache) as canvas_core::PreviewState))
+    }
+}
+impl InkBrush{
+    fn build_ink(&self,samples:&[PointerSample],settings:&Value)->Result<Ink>{
         let samples=samples.to_vec();
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
         let texture=if self.texture.is_some(){
@@ -188,7 +228,7 @@ impl Brush for InkBrush{
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
             pressure_opacity:number("pressure_opacity")?,smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
-        Ok(serde_json::to_value(ink)?)
+        Ok(ink)
     }
 }
 pub struct InkPlugin;
