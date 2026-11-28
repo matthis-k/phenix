@@ -368,11 +368,11 @@ impl ToolRead<'_> {
     pub(crate) fn semantic_candidates(&self,bounds:Bounds)->Box<dyn Iterator<Item=&Object>+'_>{
         if let Some(cache)=self.semantic_spatial{
             if let Some(indices)=cache.candidates(self.document,self.contributions,bounds){
-                return Box::new(indices.into_iter().map(|i|&self.document.objects()[i]));
+                return Box::new(indices.into_iter().map(move|i|&self.document.objects()[i]));
             }
             cache.observe(self.document.objects().len());
         }
-        Box::new(self.document.layers().iter().rev().filter(|l|l.visible).flat_map(|layer|self.document.objects().iter().rev().filter(move|o|o.layer==layer.id)))
+        Box::new(self.document.layers().iter().rev().filter(|l|l.visible).flat_map(move|layer|self.document.objects().iter().rev().filter(move|o|o.layer==layer.id)))
     }
     fn spatial_candidates(&self,bounds:Bounds)->Option<Vec<usize>>{
         self.spatial.and_then(|s|s.candidates(self.document,self.contributions,bounds))
