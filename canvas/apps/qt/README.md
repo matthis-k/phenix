@@ -280,3 +280,18 @@ The release benchmark now exercises real rectangle geometry at 1k, 10k and
 versus exhaustive exact hits. Every timed query must match the reference
 and hit an actual rectangle. Normal tool contexts automatically use the
 index; the exhaustive adapter is a diagnostic reference, not a plugin flag.
+
+Spatial indexes now retain a bounded overlay of additions, transforms and
+suffix deletions from DocumentChanges. Structural reordering, layer changes
+or too many pending changes trigger a lazy rebuild. The post-edit benchmark
+requires exact hits after append and undo at 1k, 10k and 100k objects.
+
+The generic LocalSequence stage reuses a common input prefix with a declared
+right-context dependency window. BrushTool transports typed PreviewState
+through the existing gesture history; plugins do not manage its lifetime.
+Ink composes smoothing and curve generation stages, including all six brush
+presets. The full renderer still receives complete geometry so no compositing
+semantics are weakened. Long-stroke benchmarks discover freehand tools and
+compare full versus incremental preview at 128, 1024 and 4096 samples with
+16 newly appended samples and exact equality of the resulting primitives.
+The spatial and live geometry scaling results are included in CI summaries.

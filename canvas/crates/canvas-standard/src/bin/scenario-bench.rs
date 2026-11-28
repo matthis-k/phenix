@@ -35,6 +35,7 @@ fn main()->Result<()>{
         }
     }
     spatial_bench(&mut out,repeats)?;
+    live_geometry_bench(&mut out,repeats)?;
     eprintln!("benchmarked {cases} scenario fixtures, {repeats} measured repeats + one warmup");
     if cases==0{return Err("no scenarios available".into());}
     Ok(())
@@ -94,5 +95,40 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
         }
         out.flush()?;
     }
+    Ok(())
+}
+
+fn live_geometry_bench(out:&mut impl Write,repeats:usize)->Result<()>{
+    let composition=canvas_standard::contributions()?;
+    let editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+    // Discover freehand tools by capability, never by tool IDs.
+    let points:Vec<_>=(0..4096).map(|i|Point::new(i as f64*0.25,40.+(i as f64*0.05).sin()*12.)).collect();
+    let samples=canvas_core::scenario_samples("pen",&points);
+    for tool in composition.tools().filter(|t|t.requires_finger_ink()&&t.gesture().is_some()){
+        let id=tool.id();
+        for count in [128usize,1024,4096]{
+            let prefix=editor.preview(id,&samples[..count-16])?;
+            let history=prefix.history(count-16);
+            let mut full=vec![];let mut incremental=vec![];
+            for n in 0..=repeats{
+                let t=Instant::now();let reference=editor.preview(id,&samples[..count])?;
+                let full_ms=t.elapsed().as_secs_f64()*1000.;
+                let t=Instant::now();let actual=editor.preview_incremental(id,&samples[..count],Some(&history))?;
+                let incremental_ms=t.elapsed().as_secs_f64()*1000.;
+                assert_eq!(actual.paths,reference.paths,"{id} {count} paths");
+                assert_eq!(actual.groups,reference.groups,"{id} {count} groups");
+                assert_eq!(actual.hidden_objects,reference.hidden_objects);
+                assert_eq!(actual.object_transforms,reference.object_transforms);
+                assert_eq!(actual.view,reference.view);
+                assert_eq!(actual.replace_overlay,reference.replace_overlay);
+                if n>0{full.push(full_ms);incremental.push(incremental_ms);}
+            }
+            for (stage,mut times) in [("full_preview",full),("incremental_preview",incremental)]{
+                times.sort_by(f64::total_cmp);
+                writeln!(out,"{id}\t{count}-samples-last-16\tpen\t{stage}\t{id}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
+            }
+        }
+    }
+    out.flush()?;
     Ok(())
 }
