@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtQuick.Dialogs
 import Phenix.Canvas 1.0
@@ -10,6 +11,7 @@ ApplicationWindow {
     height: 760
     visible: true
     title: "Phenix Canvas"
+    Material.theme: Material.System
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"

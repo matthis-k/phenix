@@ -3,6 +3,8 @@
 The Qt Quick shell consumes the same application ABI as the existing Android
 shell. It does not implement tools or semantic object types. The first stage
 retains both frontends and keeps the Java APK build path intact.
+Qt Quick Controls use the Material style on desktop and Android, following the
+system light/dark appearance. The document canvas retains its own paper color.
 
 ## Desktop
 
