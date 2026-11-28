@@ -144,7 +144,7 @@ mod tests{
             let fresh=Ribbon::prepare(&next,None,0).unwrap();
             assert_eq!(actual.sections(),fresh.sections());
             assert_eq!(actual.chunks.len(),fresh.chunks.len());
-            for (a,b) in actual.chunks.iter().zip(&fresh.chunks){assert_eq!((a.first,a.last,a.bounds.left,a.bounds.bottom,a.min_alpha,a.max_alpha),(b.first,b.last,b.bounds.left,b.bounds.bottom,b.min_alpha,b.max_alpha));}
+            for (a,b) in actual.chunks.iter().zip(fresh.chunks.iter()){assert_eq!((a.first,a.last,a.bounds.left,a.bounds.bottom,a.min_alpha,a.max_alpha),(b.first,b.last,b.bounds.left,b.bounds.bottom,b.min_alpha,b.max_alpha));}
             assert!(actual.changed_bounds(&previous,keep).is_some());
             previous=actual;values=next;
         }

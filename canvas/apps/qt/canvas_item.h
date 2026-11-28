@@ -1303,9 +1303,9 @@ public:
         // contour or changing its winding/overlap semantics.
         auto uniformGroup=prepareGroup(sequences(128,false),nullptr,{},true);
         preparedImage(uniformGroup);
-        const auto &uniform=uniformGroup.primitives[2].ribbon;
-        auto uniformReuse=canvas_ribbon::prepareTail(nullptr,0,&uniform,uniform.count(),true);
-        ok &= check(uniform.nativeContour&&uniformReuse.nativeContour==uniform.nativeContour,
+        const auto &uniformGeometry=uniformGroup.primitives[2].ribbon;
+        auto uniformReuse=canvas_ribbon::prepareTail(nullptr,0,&uniformGeometry,uniformGeometry.count(),true);
+        ok &= check(uniformGeometry.nativeContour&&uniformReuse.nativeContour==uniformGeometry.nativeContour,
             "unchanged uniform ribbon retains native contour");
         uniformGroup.primitives[2].ribbon=std::move(uniformReuse);
         uniformGroup.primitives[2].ribbonColor=Qt::red;
