@@ -91,6 +91,10 @@ impl ObjectType for EllipseType{
     }
 }
 impl GeometryProvider for EllipseType{
+    fn snap_bounds(&self,s:u32,v:&Value)->Result<Option<[f64;4]>>{
+        let e=ellipse(s,v)?;let points=[e.at(1.,1.),e.at(-1.,1.),e.at(-1.,-1.),e.at(1.,-1.)];
+        Ok(Some(points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
+    }
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let e=ellipse(s,v)?;Ok(vec![e.center,e.at(1.,0.),e.at(-1.,0.),e.at(0.,1.),e.at(0.,-1.)])}
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
 }
@@ -189,6 +193,10 @@ impl ObjectType for OvalType{
     }
 }
 impl GeometryProvider for OvalType{
+    fn snap_bounds(&self,s:u32,v:&Value)->Result<Option<[f64;4]>>{
+        let o=stadium(s,v)?;let r=o.half+o.r;let (x,y)=if o.vertical{(o.r,r)}else{(r,o.r)};
+        Ok(Some([o.center.x-x,o.center.y-y,o.center.x+x,o.center.y+y]))
+    }
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let o=stadium(s,v)?;Ok(vec![o.center,o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.),o.at(0.,-o.r),o.at(0.,o.r)])}
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
