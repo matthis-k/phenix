@@ -2119,7 +2119,7 @@ public final class MainActivity extends Activity {
                 String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){resetPreviewStream();preview.clear();previewView=null;}else{
                 previewSent=samples.length();
                 JSONObject changes=new JSONObject(text);
-                preview=decodeScene(changes,previewFrameState);previewView=decodeView(changes);
+                preview=decodeScene(changes,previewFrameState);if(!changes.optBoolean("retain_preview"))previewFrameState.clear();previewView=decodeView(changes);
                 JSONArray hidden=changes.optJSONArray("hidden_objects");
                 if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
                 replaceOverlay=changes.optBoolean("replace_overlay");
