@@ -311,3 +311,12 @@ contributions, including overlapping deposits, and the stateless renderer
 uses a reusable scratch buffer rather than retaining preview state. The Qt
 wire benchmark compares full versus compact updates after the same prefix,
 recording latency and transmitted byte counts with exact scene equality.
+
+Committed scene changes now derive tile damage from old/new retained bounds.
+The 128px physical-pixel tile regions are cleared and repainted in original
+stacking order; append-only draws retain their cheaper path. Unknown bounds,
+relative stacking changes or large damage fall back to a full raster rebuild.
+Paired CI benchmarks exercise real append/undo transactions, scene updates
+and paint at 100, 1000 and 4000 objects, requiring identical final pixels and
+actual localized repair. The raster remains viewport-sized, not a global
+multi-resolution document tile cache.

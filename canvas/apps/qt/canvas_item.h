@@ -711,6 +711,22 @@ public:
             });
             reload();
             if(m_order.size()!=count)return false;
+            // Paired append + undo + scene synchronization + paint. The
+            // reference invalidates the whole raster at undo; the optimized
+            // path restores only dirty tiles from the committed change.
+            const auto repairs=m_committedRepairs;
+            for(bool localized:{false,true}){
+                m_repairCommitted=localized;frame();
+                measure(localized?"local_edit_dirty_tiles":"local_edit_full_redraw",count,64,21,[&](int){
+                    ok &= canvas_commit(m_tool.toUtf8().constData(),wire.constData());
+                    reload();frame();
+                    ok &= canvas_undo();reload();frame();
+                });
+                if(!localized)m_referenceEdit=image.copy();
+                else ok &= m_referenceEdit==image;
+            }
+            ok &= m_committedRepairs>repairs;
+            m_referenceEdit={};
         }
         // Final image is a concrete visual fixture, not a screenshot of a
         // simulated FPS counter. These timings exclude the GPU/compositor.
@@ -883,6 +899,8 @@ public:
         QImage appended(ink.size(),ink.format()); appended.fill(paper);
         { QPainter p(&appended); paint(&p); }
         ok &= check(m_cachedCount==2 && appended!=ink,"append cache update");
+        // Small viewport means the 128px tile may cover most of the frame;
+        // the reference remains exact even when the full fallback is chosen.
         undo();
         QImage undone(ink.size(),ink.format()); undone.fill(paper);
         { QPainter p(&undone); paint(&p); }
@@ -1192,7 +1210,29 @@ private:
             const auto id=value.toObject().value("object");
             if(!id.isNull() && m_groups.contains(key(id))) {appendOnly=false;break;}
         }
-        if (!appendOnly) {
+        // Derive damage from the old and new retained scene. A relative
+        // stacking change of surviving objects is deliberately conservative.
+        // An append-only update still uses the cheaper append painter.
+        bool repair=!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
+        QRegion damage;
+        QSet<QString> changedIds;
+        if(repair){
+            QSet<QString> oldIds,newIds;
+            for(const auto &v:m_order)oldIds.insert(key(v));
+            for(const auto &v:nextOrder)newIds.insert(key(v));
+            QJsonArray oldCommon,newCommon;
+            for(const auto &v:m_order)if(newIds.contains(key(v)))oldCommon.append(v);else changedIds.insert(key(v));
+            for(const auto &v:nextOrder)if(oldIds.contains(key(v)))newCommon.append(v);else changedIds.insert(key(v));
+            repair=oldCommon==newCommon;
+            for(const auto &value:scene.value("groups").toArray()){
+                const auto id=value.toObject().value("object");
+                if(!id.isNull())changedIds.insert(key(id));
+            }
+            for(const auto &id:changedIds){
+                if(oldIds.contains(id)&&!addCommittedDamage(id,damage)){repair=false;break;}
+            }
+        }
+        if (!appendOnly&&!repair) {
             m_cache={}; m_cachedCount=0;
         }
         if (reset) {m_groups.clear();m_preparedGroups.clear();}
@@ -1211,6 +1251,22 @@ private:
             const auto group = g.toObject();
             if (group.value("object").isNull()) m_overlay.append(g);
             else {const auto id=key(group.value("object"));m_groups.insert(id,group);m_preparedGroups.insert(id,prepareGroup(group));}
+        }
+        if(repair){
+            QSet<QString> visible;
+            for(const auto &v:m_order)visible.insert(key(v));
+            for(const auto &id:changedIds){
+                if(visible.contains(id)&&!addCommittedDamage(id,damage)){repair=false;break;}
+            }
+            if(repair){
+                const auto area=damage.boundingRect();
+                if(qint64(area.width())*area.height()>qint64(m_cache.width())*m_cache.height()/2)repair=false;
+            }
+            if(repair){
+                repaintCommittedDamage(damage);
+                m_cachedCount=m_order.size();
+                ++m_committedRepairs;
+            }else{m_cache={};m_cachedCount=0;}
         }
         m_view = scene.value("view").toObject();
         const auto interaction=scene.value("interaction").toObject().toVariantMap();
@@ -1295,6 +1351,35 @@ private:
     // coverage field exactly. Scroll in-place, then paint only exposed strips
     // in original object order. Fractional translation/zoom falls back to a
     // full redraw; no resampling or stale scaled pixels.
+    // Keep fixed-size physical-pixel tiles in the retained viewport raster.
+    // Both old and new extents enter the same dirty region; unknown bounds
+    // force a full redraw rather than risking missing pixels.
+    bool addCommittedDamage(const QString &id,QRegion &damage)const{
+        const auto it=m_preparedGroups.constFind(id);
+        if(it==m_preparedGroups.cend()||!it->hasBounds)return false;
+        const QRect viewport(QPoint(0,0),m_cache.size());
+        const auto b=(it->transform*m_cacheTransform).mapRect(it->bounds).adjusted(-2,-2,2,2);
+        if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom()))return false;
+        const auto clipped=b.intersected(QRectF(viewport)).toAlignedRect().intersected(viewport);
+        if(clipped.isEmpty())return true;
+        constexpr int tile=128;
+        const int left=clipped.left()/tile*tile,top=clipped.top()/tile*tile;
+        const int right=(clipped.right()/tile+1)*tile,bottom=(clipped.bottom()/tile+1)*tile;
+        damage+=QRect(left,top,right-left,bottom-top).intersected(viewport);
+        return true;
+    }
+    void repaintCommittedDamage(const QRegion &damage){
+        if(damage.isEmpty())return;
+        QPainter backing(&m_cache);
+        backing.setClipRegion(damage);
+        backing.setCompositionMode(QPainter::CompositionMode_Source);
+        backing.fillRect(damage.boundingRect(),Qt::transparent);
+        backing.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        backing.setRenderHint(QPainter::Antialiasing);
+        backing.setRenderHint(QPainter::SmoothPixmapTransform);
+        backing.setWorldTransform(m_cacheTransform);
+        for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&damage);
+    }
     bool shiftRaster(const QTransform &next,QRegion &dirty) {
         if(!m_reusePan||m_cache.isNull()||m_cachedCount!=m_order.size()||
             m_cacheTransform.m11()!=next.m11()||m_cacheTransform.m12()!=next.m12()||
@@ -1561,10 +1646,11 @@ private:
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
     bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
-    quint64 m_damageReuses=0;
+    quint64 m_damageReuses=0,m_committedRepairs=0;
+    bool m_repairCommitted=true;
     quint64 m_panReuses=0;
     QHash<qint64,QImage> m_images;
-    QImage m_cache;
+    QImage m_cache,m_referenceEdit;
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
     QJsonArray m_order, m_liveIds, m_overlay, m_samples;
