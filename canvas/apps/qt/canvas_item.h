@@ -922,6 +922,25 @@ public:
             for(int i=0;i<4;++i){revisit(i);ok &= expected[size_t(i)]==image;}
             ok &= m_worldTileReuses>tileReuses;
             ok &= m_worldTiles.bytes()<=8u*1024u*1024u;
+            // Cache a view, leave it, edit its offscreen contents and return.
+            // Both old and new pixels must agree with a full redraw, while
+            // the unaffected tiles are still retained.
+            revisit(0);revisit(1);
+            const auto invalidations=m_worldTileInvalidations;
+            const auto beforeBytes=m_worldTiles.bytes();
+            const QJsonArray offscreenStroke{sample({45,45},.6,0),sample({70,52},.8,8)};
+            const auto offscreenWire=json(offscreenStroke);
+            ok &= canvas_commit("phenix.ink.pen",offscreenWire.constData());
+            reload();
+            ok &= m_worldTileInvalidations>invalidations&&m_worldTiles.bytes()>0&&m_worldTiles.bytes()<beforeBytes;
+            revisit(2);const auto edited=image.copy();
+            m_reuseTiles=false;m_cache={};m_cachedCount=0;frame();
+            ok &= edited==image;
+            m_reuseTiles=true;revisit(1);
+            const auto undoInvalidations=m_worldTileInvalidations;
+            ok &= canvas_undo();reload();revisit(2);
+            ok &= expected[2]==image;
+            ok &= m_worldTileInvalidations>undoInvalidations;
             m_reuseTiles=false;m_worldTiles.clear();m_tileAnchorValid=false;
             m_reuseViews=true;ok &= navigate(base,{0,0},{0,0},1.);frame();
         }
@@ -1343,7 +1362,7 @@ private:
         for(const auto &value:scene.value("groups").toArray()){
             if(!value.toObject().value("object").isNull()){sceneChanged=true;break;}
         }
-        if(sceneChanged){m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;}
+        if(sceneChanged)m_viewCache.clear();
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
@@ -1364,20 +1383,29 @@ private:
         bool repair=!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
         QRegion damage;
         QSet<QString> changedIds;
-        if(repair){
-            QSet<QString> oldIds,newIds;
+        // Classify once for both the active viewport and offscreen tiles.
+        // Relative stacking changes conservatively invalidate all retained
+        // pixels; insertion, deletion and replacement share local bounds.
+        bool preserveTiles=sceneChanged&&!reset&&m_tileAnchorValid&&m_worldTiles.bytes()>0;
+        std::vector<canvas_tiles::Damage> tileDamage;
+        QSet<QString> newIds;
+        if(repair||preserveTiles){
+            QSet<QString> oldIds;
             for(const auto &v:m_order)oldIds.insert(key(v));
             for(const auto &v:nextOrder)newIds.insert(key(v));
             QJsonArray oldCommon,newCommon;
             for(const auto &v:m_order)if(newIds.contains(key(v)))oldCommon.append(v);else changedIds.insert(key(v));
             for(const auto &v:nextOrder)if(oldIds.contains(key(v)))newCommon.append(v);else changedIds.insert(key(v));
-            repair=oldCommon==newCommon;
+            const bool orderStable=oldCommon==newCommon;
+            repair=repair&&orderStable;preserveTiles=preserveTiles&&orderStable;
             for(const auto &value:scene.value("groups").toArray()){
                 const auto id=value.toObject().value("object");
                 if(!id.isNull())changedIds.insert(key(id));
             }
             for(const auto &id:changedIds){
-                if(oldIds.contains(id)&&!addCommittedDamage(id,damage)){repair=false;break;}
+                if(!oldIds.contains(id))continue;
+                if(repair&&!addCommittedDamage(id,damage))repair=false;
+                if(preserveTiles&&!addTileDamage(id,tileDamage))preserveTiles=false;
             }
         }
         if (!appendOnly&&!repair) {
@@ -1400,13 +1428,19 @@ private:
             if (group.value("object").isNull()) m_overlay.append(g);
             else {const auto id=key(group.value("object"));m_groups.insert(id,group);m_preparedGroups.insert(id,prepareGroup(group));}
         }
-        if(repair){
-            QSet<QString> visible;
-            for(const auto &v:m_order)visible.insert(key(v));
+        if(repair||preserveTiles){
             for(const auto &id:changedIds){
-                if(visible.contains(id)&&!addCommittedDamage(id,damage)){repair=false;break;}
+                if(!newIds.contains(id))continue;
+                if(repair&&!addCommittedDamage(id,damage))repair=false;
+                if(preserveTiles&&!addTileDamage(id,tileDamage))preserveTiles=false;
             }
-            if(repair){
+        }
+        if(sceneChanged){
+            if(preserveTiles)m_worldTileInvalidations+=m_worldTiles.invalidate(tileDamage);
+            else{m_worldTiles.clear();m_tileAnchorValid=false;}
+        }
+        if(repair){
+            {
                 const auto area=damage.boundingRect();
                 if(qint64(area.width())*area.height()>qint64(m_cache.width())*m_cache.height()/2)repair=false;
             }
@@ -1502,12 +1536,22 @@ private:
     // Keep fixed-size physical-pixel tiles in the retained viewport raster.
     // Both old and new extents enter the same dirty region; unknown bounds
     // force a full redraw rather than risking missing pixels.
-    bool addCommittedDamage(const QString &id,QRegion &damage)const{
+    bool committedBounds(const QString &id,const QTransform &device,QRectF &b)const{
         const auto it=m_preparedGroups.constFind(id);
-        if(it==m_preparedGroups.cend()||!it->hasBounds)return false;
+        if(it==m_preparedGroups.cend()||!it->hasBounds||!device.isAffine()||!it->transform.isAffine())return false;
+        b=(it->transform*device).mapRect(it->bounds).adjusted(-2,-2,2,2);
+        return std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom());
+    }
+    bool addTileDamage(const QString &id,std::vector<canvas_tiles::Damage> &damage)const{
+        QRectF b;
+        if(!committedBounds(id,m_tileAnchor,b))return false;
+        damage.push_back({b.left(),b.top(),b.right(),b.bottom()});
+        return true;
+    }
+    bool addCommittedDamage(const QString &id,QRegion &damage)const{
+        QRectF b;
+        if(!committedBounds(id,m_cacheTransform,b))return false;
         const QRect viewport(QPoint(0,0),m_cache.size());
-        const auto b=(it->transform*m_cacheTransform).mapRect(it->bounds).adjusted(-2,-2,2,2);
-        if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom()))return false;
         const auto clipped=b.intersected(QRectF(viewport)).toAlignedRect().intersected(viewport);
         if(clipped.isEmpty())return true;
         constexpr int tile=128;
@@ -1896,7 +1940,7 @@ private:
     canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
     QTransform m_tileAnchor;
     bool m_tileAnchorValid=false,m_reuseTiles=true;
-    quint64 m_worldTileReuses=0;
+    quint64 m_worldTileReuses=0,m_worldTileInvalidations=0;
     bool m_reuseViews=true;
     quint64 m_viewReuses=0;
     QTransform m_cacheTransform;

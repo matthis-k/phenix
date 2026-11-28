@@ -22,5 +22,16 @@ int main(){
     cache.put({0,0},20,8);assert(*cache.get({0,0})==20&&cache.bytes()==12);
     cache.put({4,0},40,13);assert(!cache.contains({4,0}));
     cache.clear();assert(cache.bytes()==0&&!cache.get({0,0}));
-    std::cout<<"tile lattice and LRU checks passed\n";
+    Cache<int> damage(100);
+    for(int x=-2;x<=2;++x)damage.put({x,0},x,4);
+    // Move across disjoint regions: old and new bounds both invalidate.
+    assert(damage.invalidate({{-128.,10.,0.,30.},{128.,10.,256.,30.}})==2);
+    assert(damage.contains({-2,0})&&damage.contains({0,0})&&damage.contains({2,0}));
+    assert(damage.bytes()==12);
+    // Exact half-open edges do not remove adjacent tiles.
+    assert(damage.invalidate({{0.,128.,128.,150.}})==0);
+    assert(damage.invalidate({{127.5,0.,128.5,20.}})==1);
+    assert(damage.bytes()==8);
+    assert(damage.invalidate({{0.,0.,-1.,1.}})==2&&damage.bytes()==0);
+    std::cout<<"tile lattice, LRU and damage checks passed\n";
 }

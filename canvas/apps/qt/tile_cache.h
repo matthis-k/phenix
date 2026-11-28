@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
+#include <cstddef>
 #include <map>
 #include <utility>
 #include <vector>
@@ -27,6 +29,15 @@ inline bool contained(Key key,Coord tx,Coord ty,int w,int h){
     const auto x=key.first*side+tx,y=key.second*side+ty;
     return x>=guard&&y>=guard&&x+side<=Coord(w)-guard&&y+side<=Coord(h)-guard;
 }
+// Half-open damage bounds on the anchor lattice. A nonfinite or
+// otherwise unrepresentable extent must use the full invalidation path.
+struct Damage{double left,top,right,bottom;
+    bool valid()const{return std::isfinite(left)&&std::isfinite(top)&&std::isfinite(right)&&std::isfinite(bottom)&&left<=right&&top<=bottom;}
+    bool intersects(Key k)const{
+        const double x=double(k.first)*side,y=double(k.second)*side;
+        return left<x+side&&right>x&&top<y+side&&bottom>y;
+    }
+};
 // Bounded generic LRU. Values are independent immutable raster tiles; the
 // frontend owns revision/transform invalidation and supplies their byte cost.
 template<class Value> class Cache{
@@ -39,6 +50,16 @@ public:
     void clear(){entries.clear();used=0;clock=0;}
     std::size_t bytes()const{return used;}
     bool contains(Key key)const{return entries.find(key)!=entries.end();}
+    std::size_t invalidate(const std::vector<Damage> &damage){
+        const auto before=entries.size();
+        if(std::any_of(damage.begin(),damage.end(),[](const auto &d){return !d.valid();})){clear();return before;}
+        for(auto it=entries.begin();it!=entries.end();){
+            if(std::any_of(damage.begin(),damage.end(),[&](const auto &d){return d.intersects(it->first);})){
+                used-=it->second.bytes;it=entries.erase(it);
+            }else ++it;
+        }
+        return before-entries.size();
+    }
     const Value *get(Key key){
         auto it=entries.find(key);if(it==entries.end())return nullptr;
         it->second.access=++clock;return &it->second.value;

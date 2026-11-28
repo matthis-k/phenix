@@ -396,3 +396,12 @@ The standalone lattice/LRU test is dependency-free. Qt benchmarks compare
 revisited nonidentical views with full redraw and verify exact pixels and
 actual tile reuse. This is a first document-space cache, not a multiscale
 pyramid or selective invalidation of offscreen tiles across document edits.
+
+Active viewport repair and offscreen sparse-tile invalidation now derive
+from the same committed scene classification. Insertions, deletions and
+replacements invalidate tiles intersecting either old or new transformed
+bounds, while unaffected offscreen pixels survive. Relative stacking changes,
+unknown bounds and reset still conservatively clear the cache. Tests cover
+half-open lattice edges, negative coordinates, disjoint old/new bounds and
+byte accounting. The Qt benchmark edits an offscreen stroke, returns to the
+cached region, compares with a full redraw and repeats through undo.
