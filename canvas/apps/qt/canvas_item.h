@@ -182,6 +182,7 @@ public:
         }
         m_groups.clear();m_preparedGroups.clear();
         m_cache = {};
+        m_viewCache.clear();
         m_cachedCount = 0;
         m_order = {};
         m_liveIds = {};
@@ -786,6 +787,7 @@ public:
                 ok &= navigate(base,{0,0},{double(i*16),-double(i*24)},1.);
                 frame();
             };
+            m_reuseViews=false;m_viewCache.clear();
             m_reusePan=false;
             measure("mixed_pan_full_redraw_1080p",count,0,31,panFrame);
             const auto referencePan=image.copy();
@@ -795,6 +797,20 @@ public:
             measure("mixed_pan_and_paint_1080p",count,0,31,panFrame);
             ok &= m_panReuses>panReuses && referencePan==image;
             ok &= navigate(base,{0,0},{0,0},1.);
+            // Alternating exact zoom views: use identical anchor/scale and
+            // compare the retained view with a fresh raster at every scale.
+            auto zoomFrame=[&](int i){
+                ok &= navigate(base,{640,360},{640,360},i%2==0?1.25:0.8);
+                frame();
+            };
+            m_reuseViews=false;m_viewCache.clear();
+            measure("mixed_zoom_revisit_full",count,0,21,zoomFrame);
+            const auto zoomReference=image.copy();
+            m_reuseViews=true;
+            const auto reuse=m_viewReuses;
+            measure("mixed_zoom_revisit_cached",count,0,21,zoomFrame);
+            ok &= m_viewReuses>reuse&&zoomReference==image;
+            ok &= navigate(base,{0,0},{0,0},1.);frame();
         }
         frame();ok &= image.save(artifactDir+"/benchmark-mixed.png");
         return ok;
@@ -906,6 +922,7 @@ public:
         { QPainter p(&undone); paint(&p); }
         ok &= check(m_cachedCount==1 && undone==ink,"undo invalidates cache");
         const auto originalView=m_view;
+        m_reuseViews=false;m_viewCache.clear();
         const auto panCount=m_panReuses;
         for(const QPointF delta:QList<QPointF>{{23,-11},{-17,19},{-8,-5},{0,0}}){
             ok &= navigate(originalView,{0,0},delta,1.);
@@ -922,6 +939,16 @@ public:
         ok &= navigate(originalView,{0,0},{0.25,0.5},1.);
         repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
         ok &= check(m_panReuses==fractionalCount,"fractional pan redraws");
+        ok &= navigate(originalView,{0,0},{0,0},1.);
+        m_reuseViews=true;m_viewCache.clear();
+        auto renderView=[&](double factor){
+            ok &= navigate(originalView,{80,60},{80,60},factor);
+            QImage result(ink.size(),ink.format());result.fill(paper);
+            {QPainter p(&result);paint(&p);}return result;
+        };
+        const auto zoomA=renderView(1.25),zoomB=renderView(.8);
+        const auto savedViews=m_viewReuses;
+        ok &= check(renderView(1.25)==zoomA&&renderView(.8)==zoomB&&m_viewReuses>savedViews,"exact zoom view reuse");
         ok &= navigate(originalView,{0,0},{0,0},1.);
         if (!artifactDir.isEmpty()) {
             ok &= QDir().mkpath(artifactDir);
@@ -1196,6 +1223,13 @@ private:
         const auto scene = object(m_compactScene?canvas_scene_delta(m_tool.toUtf8().constData(),reset):canvas_scene_update(m_tool.toUtf8().constData(),reset));
         if (!scene.contains("groups")) { fail("Scene update failed"); return; }
         const auto nextOrder = scene.contains("order")?scene.value("order").toArray():m_order;
+        // Saved raster views are only valid for the same committed scene.
+        // Overlay/settings/viewport updates never invalidate them.
+        bool sceneChanged=reset||nextOrder!=m_order;
+        for(const auto &value:scene.value("groups").toArray()){
+            if(!value.toObject().value("object").isNull()){sceneChanged=true;break;}
+        }
+        if(sceneChanged)m_viewCache.clear();
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
@@ -1468,11 +1502,43 @@ private:
         }
         return blitDevice(p,patch,box.topLeft(),&damage);
     }
+    struct CachedView{QTransform transform;QImage raster;};
+    // Exact-transform LRU. Keep the current image plus at most 24 MiB
+    // of other completed views. No approximate scaling of committed pixels.
+    void retainView(){
+        if(!m_reuseViews||m_cache.isNull()||m_cachedCount!=m_order.size())return;
+        constexpr qint64 budget=24*1024*1024;
+        if(m_cache.sizeInBytes()>budget)return;
+        m_viewCache.erase(std::remove_if(m_viewCache.begin(),m_viewCache.end(),[&](const auto &v){
+            return v.transform==m_cacheTransform&&v.raster.size()==m_cache.size();
+        }),m_viewCache.end());
+        qint64 used=m_cache.sizeInBytes();
+        for(const auto &v:m_viewCache)used+=v.raster.sizeInBytes();
+        while(!m_viewCache.empty()&&(used>budget||m_viewCache.size()>=8)){
+            used-=m_viewCache.front().raster.sizeInBytes();
+            m_viewCache.erase(m_viewCache.begin());
+        }
+        m_viewCache.push_back({m_cacheTransform,m_cache});
+    }
+    bool restoreView(const QSize &size,const QTransform &transform){
+        if(!m_reuseViews||m_cache.isNull())return false;
+        for(auto it=m_viewCache.begin();it!=m_viewCache.end();++it){
+            if(it->transform!=transform||it->raster.size()!=size)continue;
+            auto restored=std::move(it->raster);
+            m_viewCache.erase(it);
+            retainView();
+            m_cache=std::move(restored);m_cacheTransform=transform;m_cachedCount=m_order.size();
+            ++m_viewReuses;
+            return true;
+        }
+        return false;
+    }
     bool drawCached(QPainter *p,const QRegion *clip=nullptr) {
         const QSize size(p->device()->width(),p->device()->height());
         if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
         const auto transform=p->deviceTransform();
         QRegion dirty;
+        if(!m_cache.isNull()&&(m_cache.size()!=size||m_cacheTransform!=transform))restoreView(size,transform);
         if(m_cache.size()==size && m_cacheTransform!=transform && shiftRaster(transform,dirty)){
             QPainter backing(&m_cache);
             backing.setRenderHint(QPainter::Antialiasing);
@@ -1482,6 +1548,7 @@ private:
             for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
         }
         if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
+            retainView();
             m_cache=QImage(size,QImage::Format_ARGB32_Premultiplied);
             if (m_cache.isNull()) return false;
             m_cache.fill(Qt::transparent);
@@ -1651,6 +1718,9 @@ private:
     quint64 m_panReuses=0;
     QHash<qint64,QImage> m_images;
     QImage m_cache,m_referenceEdit;
+    std::vector<CachedView> m_viewCache;
+    bool m_reuseViews=true;
+    quint64 m_viewReuses=0;
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
     QJsonArray m_order, m_liveIds, m_overlay, m_samples;

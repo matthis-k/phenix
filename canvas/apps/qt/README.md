@@ -336,3 +336,11 @@ floating-point operations. Graphite accumulation uses it automatically.
 The ordered map is still cloned for immutable history and complete primitive
 emission remains necessary; future persistent structures can replace the
 map without changing the plugin contract.
+
+Exact-transform raster views are retained in a bounded 24 MiB / eight-entry
+LRU, in addition to the active viewport. Revisited zooms can restore pixels
+without recomputation or approximate scaling. Any committed scene change
+invalidates the other views; navigation and overlays preserve them. Integer
+pan keeps its existing strip path. CI compares alternating zoom views with
+fresh rendering and checks pixel equality. This is deliberately a bounded
+viewport cache, not yet a spatially persistent document tile pyramid.
