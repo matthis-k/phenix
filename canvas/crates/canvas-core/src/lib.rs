@@ -523,10 +523,11 @@ impl Editor {
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
         let changed = next != self.document;
         if changed {
+            self.spatial.advance(&self.document,&next);
             self.undo.push(std::mem::replace(&mut self.document, next));
             if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
-            self.contributions.prune_hit_bounds(&self.document); self.spatial=Default::default();
+            self.contributions.prune_hit_bounds(&self.document);
         }
         self.view = view;
         self.selection = selection;
@@ -638,13 +639,15 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.spatial=Default::default(); self.reconcile_layer(); true
+            self.spatial.advance(&self.document,&prior);
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.spatial=Default::default(); self.reconcile_layer(); true
+            self.spatial.advance(&self.document,&next);
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
