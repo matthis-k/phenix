@@ -1,48 +1,80 @@
 #include "canvas_item.h"
 #include <QQuickStyle>
+#include <QQmlError>
+#include <QLibraryInfo>
+#include <cstdio>
 
-int main(int argc, char **argv) {
-    QGuiApplication app(argc, argv);
+// Nix/Qt logging filters may suppress qWarning. Preserve the actual QML
+// component error regardless of logging configuration.
+static void diagnostics(QtMsgType type,const QMessageLogContext &,const QString &message) {
+    std::fprintf(stderr,"Qt[%d]: %s\n",int(type),qPrintable(message));
+    std::fflush(stderr);
+}
+static bool loadShell(QQmlApplicationEngine &engine) {
+    QObject::connect(&engine,&QQmlApplicationEngine::warnings, &engine,
+        [](const QList<QQmlError> &errors){
+            for(const auto &error:errors)std::fprintf(stderr,"QML: %s\n",qPrintable(error.toString()));
+        });
+    std::fprintf(stderr,"QML imports: %s\n",qPrintable(engine.importPathList().join("; ")));
+    engine.loadFromModule("Phenix.Canvas","Main");
+    if(engine.rootObjects().isEmpty()){
+        std::fprintf(stderr,"QML root missing\n");return false;
+    }
+    return true;
+}
+int main(int argc,char **argv) {
+    QGuiApplication app(argc,argv);
     QCoreApplication::setOrganizationName("Phenix");
     QCoreApplication::setApplicationName("Canvas");
     QQuickStyle::setStyle("Material");
-    QQmlApplicationEngine engine;
-    const bool smoke = app.arguments().contains("--smoke-test");
-    const int scenarioIndex=app.arguments().indexOf("--input-scenario");
-    const bool scenario=scenarioIndex>=0 && scenarioIndex+1<app.arguments().size();
-    std::fprintf(stderr,"Canvas startup: loading QML\n");
-    engine.loadFromModule("Phenix.Canvas", "Main");
-    if (engine.rootObjects().isEmpty()) { qWarning("QML root missing"); return 1; }
-    auto *canvas = engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");
-    if (!canvas) { qWarning("Canvas surface missing"); return 2; }
-    if(scenario){
+    const auto args=app.arguments();
+    const bool smoke=args.contains("--smoke-test");
+    const bool shellTest=args.contains("--shell-test");
+    const int scenarioIndex=args.indexOf("--input-scenario");
+    const bool scenario=scenarioIndex>=0 && scenarioIndex+1<args.size();
+    const auto artifacts=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
+    if(smoke||scenario||shellTest) {
+        qInstallMessageHandler(diagnostics);
         QTemporaryDir dir;
+        if(!dir.isValid()){std::fprintf(stderr,"Temporary directory: %s\n",qPrintable(dir.errorString()));return 3;}
+        if(QQuickStyle::name()!=QStringLiteral("Material")){
+            std::fprintf(stderr,"Unexpected style: %s\n",qPrintable(QQuickStyle::name()));return 4;
+        }
+        // Test the actual canvas item independently of QML shell loading.
+        // The shell is still a separate required test below.
+        if(smoke||scenario){
+            QQuickWindow window;
+            window.resize(640,480);
+            auto *canvas=new CanvasItem(window.contentItem());
+            canvas->setSize(QSizeF(640,480));
+            // No event loop or window exposure is needed for direct event
+            // scenarios. This avoids nondeterministic offscreen focus events.
+            if(scenario)return canvas->inputScenario(args.at(scenarioIndex+1),dir.filePath("input.canvas"),artifacts)?0:6;
+            std::fprintf(stderr,"Canvas smoke: document lifecycle\n");
+            if(!canvas->smoke(dir.filePath("smoke.canvas")))return 3;
+            std::fprintf(stderr,"Canvas smoke: rendering\n");
+            return canvas->renderChecks(artifacts)?0:5;
+        }
+        QQmlApplicationEngine engine;
+        if(!loadShell(engine))return 1;
+        auto *canvas=engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");
+        if(!canvas){std::fprintf(stderr,"Canvas surface missing\n");return 2;}
+        if(!canvas->smoke(dir.filePath("shell.canvas")))return 3;
         QCoreApplication::processEvents();
-        const bool ok=dir.isValid() && canvas->inputScenario(app.arguments().at(scenarioIndex+1),dir.filePath("input.canvas"),qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR"));
-        return ok?0:6;
-    }
-    if (smoke) {
-        std::fprintf(stderr,"Canvas smoke: shell loaded\n");
-        if (QQuickStyle::name() != QStringLiteral("Material")) { qWarning() << "Unexpected style:" << QQuickStyle::name(); return 4; }
-        QTemporaryDir dir;
-        if (!dir.isValid()) { qWarning() << "Temporary notebook directory failed:" << dir.errorString(); return 3; }
-        std::fprintf(stderr,"Canvas smoke: document lifecycle\n");
-        if (!canvas->smoke(dir.filePath("smoke.canvas"))) return 3;
-        std::fprintf(stderr,"Canvas smoke: render checks\n");
-        const auto artifacts = qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
-        if (!canvas->renderChecks(artifacts)) { std::fprintf(stderr,"Canvas smoke: render checks failed\n"); return 5; }
-        std::fprintf(stderr,"Canvas smoke: render checks passed\n");
-        if (!artifacts.isEmpty()) {
-            // Optional actual QML shell capture; pixel assertions use deterministic
-            // offscreen raster rendering and do not depend on a window manager.
-            QCoreApplication::processEvents();
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) {
-                const auto screenshot = window->grabWindow();
-                if (!screenshot.isNull()) screenshot.save(artifacts+"/qt-material-shell.png");
+        if(!artifacts.isEmpty()){
+            QDir().mkpath(artifacts);
+            if(auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first())){
+                auto screenshot=window->grabWindow();
+                if(!screenshot.isNull()) screenshot.save(artifacts+"/qt-material-shell.png");
+                else std::fprintf(stderr,"Offscreen window capture unavailable\n");
             }
         }
         return 0;
     }
-    if (!canvas->openDefault()) qWarning("Could not open default notebook");
+    QQmlApplicationEngine engine;
+    if(!loadShell(engine))return 1;
+    auto *canvas=engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");
+    if(!canvas){std::fprintf(stderr,"Canvas surface missing\n");return 2;}
+    if(!canvas->openDefault()) qWarning("Could not open default notebook");
     return app.exec();
 }

@@ -102,3 +102,11 @@ and notebook persistence remain separate. Touch scenarios cover optional finger
 ink, second-contact cancellation, pinch and pen precedence. Precise trackpad
 scroll pans and Ctrl + precise scroll zooms; regular wheel zoom remains.
 Native trackpad pinch/rotation and platform touch delivery still need coverage.
+
+The shell now has its own required CTest gate. Canvas and input tests
+construct the real QQuickPaintedItem without loading QML, so shell startup
+cannot conceal device-specific failures. Native trackpad pan/zoom is routed
+through viewport navigation; rotation is explicitly unsupported because the
+viewport currently has no rotation component. Android emulator scenarios use
+accessibility bounds to verify that default touch does not ink, opt-in touch
+commits one stroke, and the stroke survives restart.

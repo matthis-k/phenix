@@ -15,6 +15,8 @@ ApplicationWindow {
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"
+        Accessible.role: Accessible.Pane
+        Accessible.name: "Drawing surface"
         enabled: !settings.opened && !openDialog.visible && !inputSettings.opened
         focus: true
         anchors.top: dock.bottom
@@ -30,7 +32,7 @@ ApplicationWindow {
             ToolButton { text: "Undo"; onClicked: { canvas.undo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Redo"; onClicked: { canvas.redo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Input"; onClicked: { inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings)); inputSettings.open() } }
-            ToolButton { text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
+            ToolButton { objectName: "fingerDrawButton"; text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
             Item { Layout.fillWidth: true }
             Label { text: canvas.error; color: "#b91c1c"; elide: Text.ElideRight; Layout.maximumWidth: 300 }
         }

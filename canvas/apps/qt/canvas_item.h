@@ -3,6 +3,7 @@
 #include "ribbon_raster.h"
 #include "input_adapter.h"
 #include <QFocusEvent>
+#include <QNativeGestureEvent>
 #include <QSettings>
 #include <QtQuick/QQuickPaintedItem>
 #include <QtQuick/QQuickWindow>
@@ -317,10 +318,19 @@ public:
             ok &= check(zoomed>before.value("scale").toDouble(),"Ctrl + precise scroll zooms");
             scroll({},{0,120},Qt::NoModifier);
             ok &= check(m_view.value("scale").toDouble()>zoomed && m_order.size()==1,"wheel zooms without ink");
+            const auto beforePinch=m_view;
+            ok &= check(handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}),"native pinch handled");
+            ok &= check(m_view.value("scale").toDouble()>beforePinch.value("scale").toDouble(),"native pinch zooms");
+            const auto beforePan=m_view;
+            ok &= check(handleNativeGesture(Qt::PanNativeGesture,{50,50},0,{12,-8}),"native pan handled");
+            ok &= check(m_view.value("offset")!=beforePan.value("offset"),"native pan translates");
+            const auto beforeRotate=m_view;
+            ok &= check(!handleNativeGesture(Qt::RotateNativeGesture,{50,50},20,{}) && m_view==beforeRotate,"unsupported rotation is not misinterpreted");
             mouse(QEvent::MouseButtonPress,{30,80},Qt::LeftButton,Qt::LeftButton);
             const auto during=m_view;
             scroll({10,10},{},Qt::NoModifier);
             ok &= check(m_view==during,"scroll cannot interrupt active ink");
+            ok &= check(!handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}) && m_view==during,"pinch cannot interrupt ink");
             mouse(QEvent::MouseButtonRelease,{60,90},Qt::LeftButton,Qt::NoButton);
         }else if(name=="mixed"){
             drag({30,40},{90,50});
@@ -598,10 +608,35 @@ protected:
         if (canvas_view(json(view).constData())) reload();
         e->accept();
     }
+    bool handleNativeGesture(Qt::NativeGestureType kind,QPointF pivot,double value,QPointF delta) {
+        if(!m_open||m_drawing)return false;
+        if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
+        if(kind!=Qt::ZoomNativeGesture && kind!=Qt::PanNativeGesture)return false;
+        auto view=m_view;
+        const auto offset=view.value("offset").toObject();
+        QPointF origin(offset.value("x").toDouble(),offset.value("y").toDouble());
+        if(kind==Qt::ZoomNativeGesture){
+            const double old=view.value("scale").toDouble(1);
+            const double next=std::clamp(old*(1+value),0.05,64.0);
+            origin=pivot+(origin-pivot)*(next/old);view["scale"]=next;
+        }else origin+=delta;
+        view["offset"]=QJsonObject{{"x",origin.x()},{"y",origin.y()}};
+        if(canvas_view(json(view).constData())){reload();return true;}
+        return false;
+    }
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != m_window.data()) return false;
         if (!isEnabled()) { if (m_drawing) cancel(); return false; }
         if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); return false; }
+        if(event->type()==QEvent::NativeGesture) {
+            auto *e=static_cast<QNativeGestureEvent *>(event);
+            const auto pos=mapFromScene(e->position());
+            if(!m_open||m_drawing||!contains(pos))return false;
+            if(handleNativeGesture(e->gestureType(),pos,e->value(),e->delta())){
+                e->accept();return true;
+            }
+            return false;
+        }
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
