@@ -12,7 +12,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
+      - name: Run isolated Rust renderer checks
+        run: |
+          nix build .#checks.x86_64-linux.render --out-link result-render --print-build-logs
+          cat result-render/results.txt >> "$GITHUB_STEP_SUMMARY"
       - name: Run pinned workspace checks
+        if: success() || failure()
         run: nix build .#checks.x86_64-linux.tests --no-link --print-build-logs
       - name: Plugin scenario matrix
         if: success() || failure()
