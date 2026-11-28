@@ -1,6 +1,7 @@
 #pragma once
 #include "canvas_app.h"
 #include "ribbon_raster.h"
+#include "media_cache.h"
 #include "input_adapter.h"
 #include <QFocusEvent>
 #include <QNativeGestureEvent>
@@ -625,6 +626,43 @@ public:
                 std::fprintf(stderr,"preview wire %s samples=%d full=%lld bytes compact=%lld bytes\n",qPrintable(tool),count,(long long)fullBytes,(long long)compactBytes);
             }
         }
+        // Media LOD is a rendering-adapter capability, not an import-tool
+        // feature. Exercise it with an ordinary image primitive's footprint.
+        QImage media(2048,2048,QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<media.height();++y){
+            auto *line=reinterpret_cast<QRgb *>(media.scanLine(y));
+            for(int x=0;x<media.width();++x)line[x]=qRgb(x/8,y/8,(x+y)/16);
+        }
+        canvas_media::Cache mediaCache;
+        const QRectF mediaRect(0,0,128,128);
+        const auto loader=[&](){return media;};
+        QImage mediaFull(192,192,QImage::Format_ARGB32_Premultiplied),mediaLod(mediaFull.size(),mediaFull.format());
+        auto mediaFrame=[&](QImage &target,bool adaptive){
+            target.fill(Qt::white);QPainter p(&target);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.translate(20,20);
+            p.drawImage(mediaRect,mediaCache.get(1,mediaRect,p.deviceTransform(),loader,adaptive));
+        };
+        measure("media_minify_full",1,0,31,[&](int){mediaFrame(mediaFull,false);});
+        measure("media_minify_lod",1,0,31,[&](int){mediaFrame(mediaLod,true);});
+        int maxError=0;
+        for(int y=0;y<mediaFull.height();++y)for(int x=0;x<mediaFull.width();++x){
+            const auto a=mediaFull.pixelColor(x,y),b=mediaLod.pixelColor(x,y);
+            maxError=std::max({maxError,std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue())});
+        }
+        // Unlike geometry-preserving optimizations, minification is a
+        // filtered approximation. Enforce a color-error bound on a smooth
+        // fixture and explicitly test the chosen level and memory ceiling.
+        const auto selected=mediaCache.get(1,mediaRect,QTransform(),loader);
+        ok &= maxError<=3&&selected.size()==QSize(256,256);
+        ok &= canvas_media::levelFor(media.size(),mediaRect,QTransform::fromScale(16.,1.))==0;
+        QTransform rotated;rotated.rotate(35.);
+        ok &= canvas_media::levelFor(media.size(),mediaRect,rotated)==3;
+        ok &= mediaCache.retainedBytes()<=48ll*1024*1024;
+        canvas_media::Cache tiny(128*1024);
+        for(int n=0;n<4;++n)ok &= !tiny.get(n,mediaRect,QTransform(),loader).isNull();
+        ok &= tiny.retainedBytes()<=128*1024;
+        std::fprintf(stderr,"media LOD source=2048x2048 selected=%dx%d max_channel_error=%d retained_bytes=%lld\n",selected.width(),selected.height(),maxError,(long long)mediaCache.retainedBytes());
         InputAdapter reference,optimized;
         if(!reference.configure(InputAdapter::defaults())||!optimized.configure(InputAdapter::defaults()))return false;
         // Repeat unchanged physical input states at pen sampling rates; compare
@@ -1726,21 +1764,16 @@ private:
             p->setPen(color(d.value("color").toArray())); p->drawText(box, Qt::AlignCenter, label);
         } else if (d.contains("image")) {
             const auto id = d.value("image").toInteger();
-            if (!m_images.contains(id)) {
-                const auto size = canvas_asset_len(uint64_t(id));
-                if (size && size <= 128*1024*1024) {
-                    QByteArray bytes(qsizetype(size), Qt::Uninitialized);
-                    if (canvas_asset_copy(uint64_t(id), reinterpret_cast<uint8_t *>(bytes.data()), size)) {
-                        const auto image = QImage::fromData(bytes);
-                        if (!image.isNull()) {
-                            if (m_images.size() >= 16) m_images.clear();
-                            m_images.insert(id, image.width()>2048 || image.height()>2048 ? image.scaled(2048,2048,Qt::KeepAspectRatio,Qt::SmoothTransformation) : image);
-                        }
-                    }
-                }
-            }
-            const auto r = d.value("rect").toArray();
-            p->drawImage(QRectF(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble()),m_images.value(id));
+            const auto r=d.value("rect").toArray();
+            const QRectF rect(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble());
+            const auto image=m_images.get(id,rect,p->deviceTransform(),[&]()->QImage{
+                const auto size=canvas_asset_len(uint64_t(id));
+                if(!size||size>128*1024*1024)return {};
+                QByteArray bytes(qsizetype(size),Qt::Uninitialized);
+                if(!canvas_asset_copy(uint64_t(id),reinterpret_cast<uint8_t *>(bytes.data()),size))return {};
+                return QImage::fromData(bytes);
+            });
+            p->drawImage(rect,image);
         } else if(d.contains("ribbon")) {
             canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()),true,dirty);
         }
@@ -1761,7 +1794,7 @@ private:
     quint64 m_damageReuses=0,m_committedRepairs=0;
     bool m_repairCommitted=true;
     quint64 m_panReuses=0;
-    QHash<qint64,QImage> m_images;
+    canvas_media::Cache m_images;
     QImage m_cache,m_referenceEdit;
     std::vector<CachedView> m_viewCache;
     bool m_reuseViews=true;

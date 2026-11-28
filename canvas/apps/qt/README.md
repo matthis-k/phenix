@@ -367,3 +367,13 @@ committed dirty tiles and preview damage paths without brush-specific
 logic. Full coverage remains unchanged, and projective transforms use the
 exhaustive fallback. Benchmarks compare prepared/exhaustive and
 prepared/chunked rendering, including reflected and rotated geometry.
+
+Image primitives now use a shared memory-budgeted decoded-image/LOD cache.
+It retains at most 48 MiB instead of clearing an arbitrary 16-image cache.
+Minification selects a directly filtered level that retains at least two
+texels per projected device pixel on each image axis. Magnification and
+non-affine transforms use the original bounded decoded image; stored
+assets and exports are untouched. The Qt benchmark compares full-resolution
+and adaptive minification on a smooth synthetic fixture, checks a bounded
+channel error, rotated and anisotropic level selection, and eviction.
+This is an image-only approximation, not a vector path simplification.
