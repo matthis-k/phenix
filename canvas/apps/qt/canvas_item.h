@@ -778,6 +778,21 @@ public:
         measure("ribbon_wide_serial",0,1024,21,[&](int){wideFrame(oldRibbon,false);});
         measure("ribbon_wide_parallel",0,1024,21,[&](int){wideFrame(newRibbon,true);});
         ok &= oldRibbon==newRibbon;
+        // Compare conservative point spans with an exhaustive draw under
+        // translation, reflection, rotation and pressure-independent opacity.
+        QJsonArray pointWire;
+        for(int i=0;i<32768;++i){pointWire.append(i*.25);pointWire.append(120.+20.*std::sin(i*.025));}
+        auto pointPrimitive=preparePrimitive(QJsonObject{
+            {"points",pointWire},{"stroke",QJsonObject{{"color",QJsonArray{30,50,80}},{"width",2.5},{"opacity",.5}}}});
+        auto pointFrame=[&](QImage &image,bool cull){
+            image.fill(Qt::white);QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
+            p.translate(1000.25,150.5);p.rotate(13);p.scale(-1.2,.8);
+            const auto before=m_cull;m_cull=cull;
+            paintPrepared(&p,pointPrimitive);m_cull=before;
+        };
+        measure("point_batch_exhaustive",0,32768,21,[&](int){pointFrame(oldRibbon,false);});
+        measure("point_batch_visible_span",0,32768,21,[&](int){pointFrame(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
         // Real plugin strokes distributed over a large notebook; a viewport
         // contains both visible and off-screen objects. Commit, preview and
         // paint are timed independently, with cold and retained raster.
@@ -1879,6 +1894,8 @@ private:
         QPainterPath checkpoint;
         qsizetype checkpointCount=0;
         QPolygonF points;
+        // Local coordinate bounds of consecutive 256-point blocks.
+        std::vector<QRectF> pointBlocks;
         QPen pen{Qt::NoPen};
         QBrush brush{Qt::NoBrush};
         QJsonObject dynamic;
@@ -1925,6 +1942,20 @@ private:
             }else keep=0;
             out.points.reserve(a.size()/2);
             for(qsizetype i=keep;i+1<a.size();i+=2)out.points.append(point(a,i));
+            if(out.points.size()>=512){
+                constexpr qsizetype block=256;
+                const qsizetype reused=prior?std::min<qsizetype>(keep/2/block,qsizetype(prior->pointBlocks.size())):0;
+                if(reused>0)out.pointBlocks.insert(out.pointBlocks.end(),prior->pointBlocks.begin(),prior->pointBlocks.begin()+reused);
+                for(qsizetype first=reused*block;first<out.points.size();first+=block){
+                    const auto p=out.points.at(first);
+                    double l=p.x(),r=l,t=p.y(),b=t;
+                    for(auto i=first+1;i<std::min(first+block,out.points.size());++i){
+                        const auto q=out.points.at(i);
+                        l=std::min(l,q.x());r=std::max(r,q.x());t=std::min(t,q.y());b=std::max(b,q.y());
+                    }
+                    out.pointBlocks.emplace_back(QPointF(l,t),QPointF(r,b));
+                }
+            }
         }else{
             out.kind=PreparedPrimitive::Kind::Path;
             out.path.setFillRule(Qt::WindingFill);
@@ -1982,12 +2013,40 @@ private:
         const auto clipped=device.intersected(QRectF(0,0,p->device()->width(),p->device()->height()));
         return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
     }
+    void paintPoints(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty){
+        if(!m_cull||d.pointBlocks.empty()||!p->deviceTransform().isAffine()){
+            p->drawPoints(d.points);return;
+        }
+        bool invertible=false;
+        const auto inverse=p->deviceTransform().inverted(&invertible);
+        if(!invertible){p->drawPoints(d.points);return;}
+        auto extent=QRect(0,0,p->device()->width(),p->device()->height());
+        if(dirty)extent=extent.intersected(dirty->boundingRect());
+        if(extent.isEmpty())return;
+        const double pad=d.pen.isCosmetic()?0.:std::max(0.,d.pen.widthF()/2.);
+        const auto query=inverse.mapRect(QRectF(extent).adjusted(-2,-2,2,2)).adjusted(-pad,-pad,pad,pad);
+        if(!std::isfinite(query.left())||!std::isfinite(query.right())||!std::isfinite(query.top())||!std::isfinite(query.bottom())){
+            p->drawPoints(d.points);return;
+        }
+        constexpr qsizetype block=256;
+        qsizetype first=-1,last=-1;
+        for(qsizetype i=0;i<qsizetype(d.pointBlocks.size());++i){
+            const auto &b=d.pointBlocks[size_t(i)];
+            if(b.right()<query.left()||b.left()>query.right()||b.bottom()<query.top()||b.top()>query.bottom())continue;
+            if(first<0)first=i;
+            last=i;
+        }
+        if(first<0)return;
+        const auto start=first*block,end=std::min((last+1)*block,d.points.size());
+        // Preserve order and one draw call, including any intervening blocks.
+        p->drawPoints(d.points.constData()+start,int(end-start));
+    }
     void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
         p->save();
         p->setPen(d.pen);p->setBrush(d.brush);
         switch(d.kind){
         case PreparedPrimitive::Kind::Path:p->drawPath(d.path);break;
-        case PreparedPrimitive::Kind::Points:p->drawPoints(d.points);break;
+        case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
         case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
         case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
         case PreparedPrimitive::Kind::Ribbon:canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);break;
