@@ -86,11 +86,15 @@
           EOF
           export FONTCONFIG_FILE="$HOME/fonts.conf"
           export CANVAS_RENDER_ARTIFACT_DIR="$PWD/render-checks"
-          # Match the installed application's Qt wrapper in the build sandbox.
-          # The unwrapped binary otherwise may not discover split QML modules.
-          export QT_PLUGIN_PATH="${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}:${pkgs.qt6.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}:''${QT_PLUGIN_PATH:-}"
-          export QML_IMPORT_PATH="${pkgs.qt6.qtdeclarative}/${pkgs.qt6.qtbase.qtQmlPrefix}:${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtQmlPrefix}:''${QML_IMPORT_PATH:-}"
-          ctest --verbose --output-on-failure || { cat Testing/Temporary/LastTest.log; exit 1; }
+          # Use the same wrapper arguments as the installed Qt app. This
+          # also handles split QML/plugin outputs and patched Nix Qt paths.
+          cat > "$PWD/run-qt-tests" <<'EOF'
+          #!${pkgs.runtimeShell}
+          exec ctest "$@"
+          EOF
+          chmod +x "$PWD/run-qt-tests"
+          wrapQtApp "$PWD/run-qt-tests"
+          "$PWD/run-qt-tests" --verbose --output-on-failure || { cat Testing/Temporary/LastTest.log; exit 1; }
           runHook postCheck
         '';
         postInstall = ''

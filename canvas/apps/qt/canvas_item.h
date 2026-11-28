@@ -95,6 +95,10 @@ public:
             m_window = next;
             if (m_window) m_window->installEventFilter(this);
         });
+        // A C++-created item may already belong to its window before the
+        // windowChanged connection is established (including test fixtures).
+        m_window=window();
+        if(m_window)m_window->installEventFilter(this);
         m_frame.setSingleShot(true);
         m_frame.setInterval(16);
         connect(&m_frame, &QTimer::timeout, this, &CanvasItem::preview);
@@ -257,6 +261,23 @@ public:
             keyEvent(Qt::Key_Escape,Qt::NoModifier,false);
             mouse(QEvent::MouseButtonRelease,{90,80},Qt::LeftButton,Qt::NoButton);
             ok &= check(!m_drawing && m_order.size()==1,"Escape cancels without commit");
+            // Reset the viewport for stable hit locations; verify the actual
+            // Qt keyboard adapter plus selection plugin, not only Rust routing.
+            canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");
+            reload();
+            drag({30,100},{90,100});
+            keyEvent(Qt::Key_V,Qt::NoModifier,true);
+            keyEvent(Qt::Key_V,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonPress,{55,44},Qt::LeftButton,Qt::LeftButton);
+            mouse(QEvent::MouseButtonRelease,{55,44},Qt::LeftButton,Qt::NoButton);
+            keyEvent(Qt::Key_Shift,Qt::ShiftModifier,true);
+            mouse(QEvent::MouseButtonPress,{55,100},Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
+            ok &= check(m_gestureTool=="phenix.selection.add","Shift resolves additive selection");
+            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+            keyEvent(Qt::Key_Shift,Qt::NoModifier,false);
+            keyEvent(Qt::Key_Delete,Qt::NoModifier,true);
+            keyEvent(Qt::Key_Delete,Qt::NoModifier,false);
+            ok &= check(m_order.isEmpty(),"Delete removes both selected objects");
         }else if(name=="pen"){
             // Construct real Qt tablet event payloads; delivery is direct to
             // the same window filter used by platform tablet events.
