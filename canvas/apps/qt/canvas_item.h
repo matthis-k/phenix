@@ -964,6 +964,16 @@ public:
                 measure("ink_preview_paint_1080p",count,length,21,[&](int){frame();});
                 cancel();
             }
+            // Full resynchronization exercises committed geometry transport,
+            // preparation and ownership for identical retained documents.
+            m_numericScene=false;
+            measure("scene_reload_json_geometry",count,0,11,[&](int){reload(true);});
+            frame();const QImage jsonFrame=image.copy();
+            m_numericScene=true;
+            measure("scene_reload_numeric_geometry",count,0,11,[&](int){reload(true);});
+            frame();ok &= jsonFrame==image;
+            // Remaining legacy comparison rows require the JSON reference.
+            m_numericScene=false;reload(true);
             m_compactScene=false;
             measure("scene_reload_full_metadata",count,0,31,[&](int){reload();});
             m_compactScene=true;
@@ -1151,9 +1161,11 @@ public:
             QPainter p(&repeat);
             paint(&p);
         }
+        m_numericScene=false;reload(true);
         m_prepare=false;m_cache={};m_cachedCount=0;
         QImage decoded(ink.size(),ink.format());decoded.fill(paper);
         {QPainter p(&decoded);paint(&p);}
+        m_numericScene=true;reload(true);
         m_prepare=true;m_cache={};m_cachedCount=0;
         repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
         if (repeat!=ink || decoded!=ink || m_cachedCount!=m_order.size()) {
