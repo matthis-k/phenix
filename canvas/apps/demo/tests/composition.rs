@@ -1261,3 +1261,40 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let after=&e.document().objects()[0];assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
     assert!(e.undo());assert_eq!(e.document().objects()[0],before);
 }
+
+
+#[test]
+#[ignore = "release-mode speed reference"]
+fn mixed_canvas_speed_reference(){
+    use std::{hint::black_box,time::Instant};
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    for i in 0..100{
+        let x=(i%10) as f64*100.+50.;
+        let y=(i/10) as f64*100.+50.;
+        e.apply(canvas_geometry::TOOL,0,json!({"center":{"x":x,"y":y},"radius":15.})).unwrap();
+        e.apply_gesture(canvas_ink::TOOL,0,&gesture((x-20.,y+25.),(x+20.,y+25.))).unwrap();
+    }
+    assert_eq!(e.render().unwrap().groups.len(),200);
+    let samples:Vec<_>=(0..128).map(|i|{
+        let x=30.+i as f64*2.;
+        canvas_core::PointerSample::new(Point::new(x,75.+(x/10.).sin()*5.),0.5)
+    }).collect();
+    for (name,tool) in [
+        ("pen_preview","phenix.ink.pen"),
+        ("pencil_preview","phenix.ink.pencil"),
+        ("eraser_preview","phenix.ink.eraser"),
+        ("selection_preview","phenix.selection.select"),
+        ("circle_preview",canvas_geometry::TOOL),
+        ("pan_preview","phenix.navigation.pan"),
+    ]{
+        black_box(e.preview(tool,&samples).unwrap());
+        let iterations=100;
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(e.preview(tool,&samples).unwrap());}
+        println!("canvas_bench scenario={name} objects=200 samples=128 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+    }
+    let iterations=100;
+    let start=Instant::now();
+    for _ in 0..iterations{black_box(e.render().unwrap());}
+    println!("canvas_bench scenario=warm_scene_render objects=200 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+}
