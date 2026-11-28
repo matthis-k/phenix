@@ -18,6 +18,17 @@ bool canvas_control_hit(const char *tool, double x, double y);
 char *canvas_preview(const char *tool, const char *samples, int64_t epoch, size_t start);
 char *canvas_preview_delta(const char *tool, const char *samples, int64_t epoch, size_t start);
 bool canvas_commit(const char *tool, const char *samples);
+// Typed pointer batches borrow caller memory for the duration of the call.
+// Absent optional channels are indicated by flags, not synthetic values.
+typedef struct CanvasPointerSample {
+    double x,y,pressure,inclination,azimuth,time_ms,input_speed;
+    uint32_t flags;
+} CanvasPointerSample;
+enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
+       CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
+char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
+bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,size_t count);
+
 bool canvas_action(const char *tool, const char *input);
 bool canvas_view(const char *input);
 bool canvas_input_precision(double factor);
