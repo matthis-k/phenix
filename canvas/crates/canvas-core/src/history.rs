@@ -1,0 +1,132 @@
+//! Reversible document deltas. Ordinary edit drafts remain isolated; history
+//! retains only the replaced ranges and changed document-level state.
+use super::*;
+
+struct ObjectEdit{
+    /// Index in the source document, before any edit has been applied.
+    start:usize,
+    remove:usize,
+    insert:Vec<Object>,
+}
+pub(crate) struct HistoryEntry{
+    objects:Vec<ObjectEdit>,
+    layers:Option<Vec<Layer>>,
+    assets:Option<BTreeMap<u64,Asset>>,
+    measurement:Option<MeasurementSettings>,
+}
+impl HistoryEntry{
+    /// A directional patch from source to target. The ordinary document
+    /// order is increasing allocation ID. Imported order is supported by
+    /// the common-prefix/suffix fallback, without reordering any object.
+    pub(crate) fn between(source:&Document,target:&Document)->Self{
+        let a=source.objects();let b=target.objects();
+        let mut objects=Vec::new();
+        let ordered=|v:&[Object]|v.windows(2).all(|p|p[0].id<p[1].id);
+        if ordered(a)&&ordered(b){
+            let mut i=0;let mut j=0;
+            let mut pending:Option<ObjectEdit>=None;
+            while i<a.len()||j<b.len(){
+                if i<a.len()&&j<b.len()&&a[i].id==b[j].id&&same_object(&a[i],&b[j]){
+                    if let Some(edit)=pending.take(){objects.push(edit);}
+                    i+=1;j+=1;continue;
+                }
+                let edit=pending.get_or_insert_with(||ObjectEdit{start:i,remove:0,insert:vec![]});
+                match (a.get(i),b.get(j)){
+                    (Some(x),Some(y)) if x.id==y.id=>{edit.remove+=1;edit.insert.push(y.clone());i+=1;j+=1;}
+                    (Some(x),Some(y)) if x.id<y.id=>{edit.remove+=1;i+=1;}
+                    (Some(_),Some(y))=>{edit.insert.push(y.clone());j+=1;}
+                    (Some(_),None)=>{edit.remove+=1;i+=1;}
+                    (None,Some(y))=>{edit.insert.push(y.clone());j+=1;}
+                    (None,None)=>break,
+                }
+            }
+            if let Some(edit)=pending{objects.push(edit);}
+        }else{
+            let prefix=a.iter().zip(b).take_while(|(x,y)|same_object(x,y)).count();
+            let suffix=a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x,y)|same_object(x,y)).count();
+            if prefix+suffix!=a.len()||prefix+suffix!=b.len(){
+                objects.push(ObjectEdit{start:prefix,remove:a.len()-prefix-suffix,insert:b[prefix..b.len()-suffix].to_vec()});
+            }
+        }
+        Self{objects,layers:(source.layers!=target.layers).then(||target.layers.clone()),
+            assets:(!same_assets(&source.assets,&target.assets)).then(||target.assets.clone()),
+            measurement:(source.measurement!=target.measurement).then_some(target.measurement)}
+    }
+    /// Apply from back to front so source coordinates stay valid. The
+    /// allocation watermark intentionally never moves backward.
+    pub(crate) fn apply(self,source:&Document)->Document{
+        let mut target=source.clone();
+        for edit in self.objects.into_iter().rev(){
+            target.objects.splice(edit.start..edit.start+edit.remove,edit.insert);
+        }
+        if let Some(layers)=self.layers{target.layers=layers;}
+        if let Some(assets)=self.assets{target.assets=assets;}
+        if let Some(measurement)=self.measurement{target.measurement=measurement;}
+        target
+    }
+}
+fn same_object(a:&Object,b:&Object)->bool{
+    // The common case avoids traversing large JSON payloads, but retains
+    // exact value equality when a plugin reconstructs an identical payload.
+    a.same_render(b)&&a.layer==b.layer&&a.construction==b.construction&&a.attachment==b.attachment&&a.layout_base==b.layout_base||a==b
+}
+fn same_assets(a:&BTreeMap<u64,Asset>,b:&BTreeMap<u64,Asset>)->bool{
+    a.len()==b.len()&&a.iter().zip(b).all(|((id,x),(other,y))|id==other&&x.mime==y.mime&&(std::sync::Arc::ptr_eq(&x.bytes,&y.bytes)||x.bytes==y.bytes))
+}
+pub(crate) fn same_document(a:&Document,b:&Document)->bool{
+    a.next_id==b.next_id&&a.measurement==b.measurement&&a.layers==b.layers&&a.objects.len()==b.objects.len()
+        &&a.objects.iter().zip(&b.objects).all(|(x,y)|same_object(x,y))&&same_assets(&a.assets,&b.assets)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn fixture(n:usize)->Document{
+        let mut d=Document::default();
+        for i in 0..n{d.insert(0,"test.history",1,serde_json::json!({"i":i})).unwrap();}
+        d
+    }
+    #[test]
+    fn sparse_edits_retain_only_changed_objects(){
+        let a=fixture(1000);let mut b=a.clone();
+        b.translate(10,Point::new(3.,4.)).unwrap();
+        b.remove(400).unwrap();
+        b.translate(800,Point::new(2.,1.)).unwrap();
+        b.insert(0,"test.history",1,serde_json::json!(null)).unwrap();
+        let backward=HistoryEntry::between(&b,&a);
+        assert_eq!(backward.objects.iter().map(|e|e.insert.len()).sum::<usize>(),3);
+        assert_eq!(backward.objects.len(),4);
+        let restored=backward.apply(&b);
+        let mut expected=a.clone();expected.next_id=b.next_id;
+        assert_eq!(restored,expected);
+        assert_eq!(HistoryEntry::between(&restored,&b).apply(&restored),b);
+    }
+    #[test]
+    fn noncanonical_paint_order_and_document_metadata_roundtrip(){
+        let mut a=fixture(8);a.objects.swap(0,5);
+        let mut b=a.clone();b.objects.swap(1,6);
+        b.add_asset("image/test",vec![1,2,3]).unwrap();
+        b.add_layer("extra").unwrap();
+        let restored=HistoryEntry::between(&b,&a).apply(&b);
+        let mut expected=a.clone();expected.next_id=b.next_id;
+        assert_eq!(restored,expected);
+        assert_eq!(HistoryEntry::between(&restored,&b).apply(&restored),b);
+    }
+    #[test]
+    #[ignore="release-mode speed reference"]
+    fn history_storage_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let a=fixture(10000);let mut b=a.clone();
+        b.translate(5000,Point::new(5.,0.)).unwrap();
+        let entry=HistoryEntry::between(&b,&a);
+        let retained=entry.objects.iter().map(|e|e.insert.len()).sum::<usize>();
+        assert_eq!(retained,1);
+        let iterations=100;
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(HistoryEntry::between(&b,&a));}
+        println!("canvas_bench scenario=history_delta_create objects=10000 retained_objects={retained} iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(a.clone());}
+        println!("canvas_bench scenario=history_snapshot_clone objects=10000 retained_objects=10000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+    }
+}
