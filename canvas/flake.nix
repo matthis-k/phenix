@@ -106,14 +106,45 @@
           export UNSIGNED_APK="${apkUnsigned}/phenix-canvas-unsigned.apk"
         '' + builtins.readFile ./nix/sign-local.sh;
       };
+      # A single pinned toolchain and vendored dependency closure for local
+      # and CI checks. Test output is available in the derivation build log.
       tests = pkgs.stdenv.mkDerivation {
         pname = "phenix-canvas-tests";
         version = "0.1.0";
         inherit src cargoDeps;
-        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook ];
+        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook pkgs.jdk17 ];
         dontConfigure = true;
-        buildPhase = "cargo test --workspace --locked --offline";
+        buildPhase = ''
+          runHook preBuild
+          cargo test --workspace --locked --offline
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o "$TMPDIR/ordered-workers-test"
+          timeout 30 "$TMPDIR/ordered-workers-test"
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapps/qt apps/qt/tests/tile_cache_test.cpp -o "$TMPDIR/tile-cache-test"
+          timeout 30 "$TMPDIR/tile-cache-test"
+          mkdir -p "$TMPDIR/input-tests"
+          javac -d "$TMPDIR/input-tests" apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
+          java -cp "$TMPDIR/input-tests" dev.phenix.canvas.InputBindingsTest
+          runHook postBuild
+        '';
         installPhase = "touch $out";
+      };
+      scenarios = pkgs.stdenv.mkDerivation {
+        pname = "phenix-canvas-scenarios";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook pkgs.python3 ];
+        dontConfigure = true;
+        buildPhase = ''
+          runHook preBuild
+          mkdir -p scenario-results
+          cargo run --locked --offline -p canvas-standard --bin scenario-matrix > scenario-results/matrix.tsv
+          python3 nix/summarize-scenarios.py scenario-results/matrix.tsv | tee scenario-results/matrix.md
+          runHook postBuild
+        '';
+        installPhase = ''
+          mkdir -p "$out"
+          cp scenario-results/* "$out/"
+        '';
       };
     in {
       packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; qt = qtApp; default = apk; };
@@ -121,9 +152,14 @@
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests apk; qt = qtChecks; };
+      checks.${system} = { inherit tests scenarios apk; qt = qtChecks; };
       devShells.${system}.default = pkgs.mkShell (env // {
         packages = tools;
       });
+      devShells.${system}.qt = pkgs.mkShell {
+        inputsFrom = [ qtApp ];
+        packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
+        FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+      };
     };
 }
