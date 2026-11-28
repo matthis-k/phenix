@@ -198,7 +198,7 @@ impl ToolRead<'_> {
             .is_some_and(|p|p.0.erasable())
     }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
-        Ok(self.hits(point,tolerance)?.into_iter().next())
+        Ok(self.query_hits(&[point],tolerance,&BTreeSet::new(),true)?.into_iter().next())
     }
     pub fn hits(&self, point: Point, tolerance: f64) -> Result<Vec<u64>> {
         self.hits_along(&[point],tolerance)
@@ -209,6 +209,9 @@ impl ToolRead<'_> {
         self.hits_along_excluding(points,tolerance,&BTreeSet::new())
     }
     pub fn hits_along_excluding(&self,points:&[Point],tolerance:f64,exclude:&BTreeSet<u64>)->Result<Vec<u64>>{
+        self.query_hits(points,tolerance,exclude,false)
+    }
+    fn query_hits(&self,points:&[Point],tolerance:f64,exclude:&BTreeSet<u64>,first_only:bool)->Result<Vec<u64>>{
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
@@ -219,7 +222,11 @@ impl ToolRead<'_> {
                 let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
                 if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
                 let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
+                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) {
+                    hits.push(object.id);
+                    // Point picking only needs the frontmost exact hit.
+                    if first_only{return Ok(hits);}
+                }
             }
         }
         Ok(hits)
@@ -232,10 +239,10 @@ impl ToolRead<'_> {
         let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
         let mut ids=BTreeSet::new();
-        for object in self.document.objects().iter().filter(|o|self.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+        let editable:BTreeSet<_>=self.document.layers().iter().filter(|l|l.visible&&!l.locked).map(|l|l.id).collect();
+        for object in self.document.objects().iter().filter(|o|editable.contains(&o.layer)){
             let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
             if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
-            let Some(paths)=self.paths(object)?else{continue;};
             let hit=if contained{
                 // Conservative enclosure: include the complete rendered extent,
                 // including stroke width. Concave lassos must not cut through it.
@@ -247,26 +254,35 @@ impl ToolRead<'_> {
                         let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
                         cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
                     }))
-            }else{paths.iter().any(|p|region_intersects(p,object.transform,&edge))};
+            }else{
+                let Some(paths)=self.paths(object)?else{continue;};
+                paths.iter().any(|p|region_intersects(p,object.transform,&edge))
+            };
             if hit{ids.insert(object.id);}
         }
         // A selected container already owns its descendants.
         Ok(self.selection_roots(&ids))
     }
     pub fn selection_roots(&self,ids:&BTreeSet<u64>)->BTreeSet<u64>{
+        if ids.len()<=1{return ids.clone();}
+        // Only attached objects need an ancestry lookup. Build it once for
+        // the batch instead of repeatedly scanning the entire document.
+        let parents:BTreeMap<_,_>=self.document.objects().iter()
+            .filter_map(|o|o.attachment.as_ref().map(|a|(o.id,a.parent))).collect();
         ids.iter().copied().filter(|id|{
-            let mut current=self.document.objects().iter().find(|o|o.id==*id);
-            while let Some(a)=current.and_then(|o|o.attachment.as_ref()){
-                if ids.contains(&a.parent){return false;}
-                current=self.document.objects().iter().find(|o|o.id==a.parent);
+            let mut current=*id;
+            while let Some(&parent)=parents.get(&current){
+                if ids.contains(&parent){return false;}
+                current=parent;
             }
             true
         }).collect()
     }
     pub fn selection_bounds(&self,ids:&BTreeSet<u64>)->Result<Option<[f64;4]>>{
+        if ids.len()<=1{return match ids.first(){Some(id)=>self.bounds(*id),None=>Ok(None)};}
         let mut bounds:Option<[f64;4]>=None;
-        for id in ids{
-            if let Some(b)=self.bounds(*id)?{
+        for object in self.document.objects().iter().filter(|o|ids.contains(&o.id)){
+            if let Some(b)=self.object_bounds(object)?{
                 bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
             }
         }
@@ -274,7 +290,7 @@ impl ToolRead<'_> {
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
         let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
-        self.bounds_with_transform(id,object.transform)
+        self.object_bounds(object)
     }
     pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
         let Some(object)=self.document.objects().iter().find(|o|o.id==id) else{return Ok(None);};
@@ -447,4 +463,81 @@ fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], t
 
 fn rect_path([x,y,w,h]:[f64;4])->Vec<PathCommand>{
     vec![PathCommand::Move(Point::new(x,y)),PathCommand::Line(Point::new(x+w,y)),PathCommand::Line(Point::new(x+w,y+h)),PathCommand::Line(Point::new(x,y+h)),PathCommand::Close]
+}
+
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+    struct LineObject;
+    impl ObjectType for LineObject {
+        fn id(&self)->&'static str{"test.query.line"}
+        fn validate(&self,_:u32,_:&Value)->Result<()>{Ok(())}
+        fn render(&self,_:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
+            let x=p.as_f64().unwrap();
+            out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(x,0.)),PathCommand::Line(Point::new(x,100.))],fill:None,stroke:Some(Stroke{color:Color(0,0,0),width:2.,opacity:1.})});
+            Ok(())
+        }
+    }
+    struct QueryPlugin;
+    impl phenix_plugin::PluginInstance for QueryPlugin {
+        fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+            r.add(ObjectContribution(Box::new(LineObject)))
+        }
+    }
+    fn fixture(mut d:Document,n:usize)->Editor{
+        for _ in 0..n{d.insert(0,"test.query.line",1,serde_json::json!(20.)).unwrap();}
+        let mut catalog=phenix_plugin::PluginCatalog::new();
+        let plugin=catalog.register("test.query",|()|Ok(QueryPlugin)).unwrap();
+        let mut set=catalog.instance();set.load(&plugin,()).unwrap();
+        Editor::new(d,Contributions::resolve(&set).unwrap()).unwrap()
+    }
+    #[test]
+    fn point_pick_stops_at_frontmost_editable_hit(){
+        let mut d=Document::default();
+        let back=d.insert(0,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        let top=d.add_layer("top").unwrap();
+        let front=d.insert(top,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        let locked=d.add_layer("locked").unwrap();
+        d.insert(locked,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        d.set_layer_locked(locked,true).unwrap();
+        let hidden=d.add_layer("hidden").unwrap();
+        d.insert(hidden,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        d.set_layer_visibility(hidden,false).unwrap();
+        let e=fixture(d,0);
+        let read=e.read("");
+        let at=Point::new(20.,50.);
+        assert_eq!(read.hit_test(at,0.).unwrap(),Some(front));
+        assert_eq!(e.contributions.hit_bounds.lock().unwrap().len(),1);
+        assert_eq!(read.hits(at,0.).unwrap(),vec![front,back]);
+        assert_eq!(read.hits_along_excluding(&[at],0.,&BTreeSet::from([front])).unwrap(),vec![back]);
+        assert_eq!(read.hit_test(Point::new(40.,50.),0.).unwrap(),None);
+        assert!(read.hit_test(at,-1.).is_err());
+        let ids=BTreeSet::from([front,back]);
+        assert_eq!(read.selection_roots(&ids),ids);
+        assert_eq!(read.selection_bounds(&ids).unwrap(),read.bounds(front).unwrap());
+    }
+    #[test]
+    #[ignore = "release-mode speed reference"]
+    fn query_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let e=fixture(Document::default(),1000);
+        let read=e.read("");
+        let at=Point::new(20.,50.);
+        let ids:BTreeSet<_>=e.document().objects().iter().map(|o|o.id).collect();
+        assert_eq!(read.hits(at,0.).unwrap().len(),1000);
+        for name in ["frontmost","all_hits","selection_bounds","selection_roots"]{
+            let iterations=if name=="frontmost"{10000}else{100};
+            let start=Instant::now();
+            for _ in 0..iterations{
+                match name{
+                    "frontmost"=>{black_box(read.hit_test(at,0.).unwrap());},
+                    "all_hits"=>{black_box(read.hits(at,0.).unwrap());},
+                    "selection_bounds"=>{black_box(read.selection_bounds(&ids).unwrap());},
+                    _=>{black_box(read.selection_roots(&ids));},
+                }
+            }
+            println!("canvas_bench scenario={name} objects=1000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        }
+    }
 }
