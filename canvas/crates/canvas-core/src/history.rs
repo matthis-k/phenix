@@ -132,6 +132,34 @@ mod tests{
         assert_eq!(forward.apply(&restored).0,b);
     }
     #[test]
+    fn copy_on_write_drafts_share_unchanged_collections(){
+        let a=fixture(1000);let mut b=a.clone();
+        assert!(Arc::ptr_eq(&a.objects,&b.objects));
+        assert!(Arc::ptr_eq(&a.layers,&b.layers));
+        assert!(Arc::ptr_eq(&a.assets,&b.assets));
+        b.rename_layer(0,"Renamed".into()).unwrap();
+        assert!(Arc::ptr_eq(&a.objects,&b.objects));
+        assert!(!Arc::ptr_eq(&a.layers,&b.layers));
+        let (restored,inverse)=HistoryEntry::between(&b,&a).apply(&b);
+        assert_eq!(restored,a);
+        assert!(Arc::ptr_eq(&restored.objects,&a.objects));
+        assert_eq!(inverse.apply(&restored).0,b);
+        b.translate(1,Point::new(10.,0.)).unwrap();
+        assert!(!Arc::ptr_eq(&a.objects,&b.objects));
+        assert!(Arc::ptr_eq(&a.objects()[0].payload,&b.objects()[0].payload));
+        assert_eq!(a.objects()[0].transform,Transform::default());
+    }
+    #[test]
+    fn sparse_history_preserves_serialized_document_shape(){
+        let a=fixture(8);
+        let serialized=serde_json::to_value(&a).unwrap();
+        assert!(serialized["objects"].is_array());
+        assert!(serialized["layers"].is_array());
+        let decoded:Document=serde_json::from_value(serialized).unwrap();
+        assert_eq!(a,decoded);
+        assert!(same_document(&a,&decoded));
+    }
+    #[test]
     #[ignore="release-mode speed reference"]
     fn history_storage_speed_reference(){
         use std::{hint::black_box,time::Instant};
@@ -144,6 +172,9 @@ mod tests{
         let start=Instant::now();
         for _ in 0..iterations{black_box(HistoryEntry::between(&b,&a));}
         println!("canvas_bench scenario=history_delta_create objects=10000 retained_objects={retained} iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(a.clone());}
+        println!("canvas_bench scenario=history_shared_snapshot objects=10000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
         let start=Instant::now();
         for _ in 0..iterations{black_box(a.objects.as_ref().clone());}
         println!("canvas_bench scenario=history_snapshot_clone objects=10000 retained_objects=10000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
