@@ -29,6 +29,7 @@ run_case() {
         printf '%s\tfail\t%s\n' "$name" "$code" >> "$out/results.tsv"
         failed=1
     else
+        if [[ "$name" == benchmark ]]; then touch "$out/benchmark-complete"; fi
         printf '%s\tpass\t0\n' "$name" >> "$out/results.tsv"
     fi
 }
