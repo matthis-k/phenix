@@ -21,7 +21,7 @@ document, previews and commits a pressure stroke, undoes/redoes, and reopens it.
 The test also paints the committed ink and a synthetic primitive scene into
 images, checking fill winding, transforms, opacity, point batches and ribbons.
 The `qt-render-checks` CI artifact includes the PNGs (and a Material shell
-capture when available). These are renderer contract tests, not proof of
+capture when available), individual logs and a result table, even on failure. These are renderer contract tests, not proof of
 pixel-identical Android output or device performance.
 
 ## Android
@@ -110,3 +110,8 @@ through viewport navigation; rotation is explicitly unsupported because the
 viewport currently has no rotation component. Android emulator scenarios use
 accessibility bounds to verify that default touch does not ink, opt-in touch
 commits one stroke, and the stroke survives restart.
+
+Run the installed executable checks with `nix build .#checks.x86_64-linux.qt` or
+`bash nix/test-qt.sh result/bin/phenix-canvas qt-results` after `nix build .#qt`.
+The package build and test gate are separate so a failed scenario cannot hide
+all the other evidence. The flake check remains strict.

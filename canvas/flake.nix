@@ -70,39 +70,17 @@
         buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative ];
         cmakeDir = "../apps/qt";
         CARGO_NET_OFFLINE = "true";
-        doCheck = true;
-        checkPhase = ''
-          runHook preCheck
-          export HOME="$TMPDIR/canvas-test-home"
-          export XDG_CACHE_HOME="$HOME/.cache"
-          mkdir -p "$XDG_CACHE_HOME/fontconfig"
-          cat > "$HOME/fonts.conf" <<EOF
-          <?xml version="1.0"?>
-          <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-          <fontconfig>
-            <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
-            <cachedir>$XDG_CACHE_HOME/fontconfig</cachedir>
-          </fontconfig>
-          EOF
-          export FONTCONFIG_FILE="$HOME/fonts.conf"
-          export CANVAS_RENDER_ARTIFACT_DIR="$PWD/render-checks"
-          # Use the same wrapper arguments as the installed Qt app. This
-          # also handles split QML/plugin outputs and patched Nix Qt paths.
-          cat > "$PWD/run-qt-tests" <<'EOF'
-          #!${pkgs.runtimeShell}
-          exec ctest "$@"
-          EOF
-          chmod +x "$PWD/run-qt-tests"
-          wrapQtApp "$PWD/run-qt-tests"
-          "$PWD/run-qt-tests" --verbose --output-on-failure || { cat Testing/Temporary/LastTest.log; exit 1; }
-          runHook postCheck
-        '';
-        postInstall = ''
-          mkdir -p "$out/share/phenix-canvas/render-checks"
-          cp render-checks/*.png "$out/share/phenix-canvas/render-checks/"
-        '';
+        # Exercise the installed wrapper in a separate flake check. Do not
+        # prevent installation of a diagnostic build when a scenario fails.
+        doCheck = false;
         meta.mainProgram = "phenix-canvas";
       };
+      qtChecks = pkgs.runCommand "phenix-canvas-qt-checks" {
+        nativeBuildInputs = [ pkgs.bash pkgs.coreutils ];
+      } ''
+        export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
+        bash ${./nix/test-qt.sh} "${qtApp}/bin/phenix-canvas" "$out"
+      '';
       # Production signing must happen outside the Nix store with a private key.
       apk = pkgs.runCommand "phenix-canvas-android-debug-0.1.0" {
         nativeBuildInputs = [ pkgs.jdk17 ];
@@ -143,7 +121,7 @@
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests apk; qt = qtApp; };
+      checks.${system} = { inherit tests apk; qt = qtChecks; };
       devShells.${system}.default = pkgs.mkShell (env // {
         packages = tools;
       });
