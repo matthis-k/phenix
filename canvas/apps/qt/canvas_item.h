@@ -671,6 +671,47 @@ public:
             });
             ok &= jsonResult.contains("groups")&&jsonResult==typedResult;
         }
+        // Identical typed input on both paths: only output transport and
+        // decoding differ. Verify the incremental result by rendering it.
+        for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
+            const auto toolWire=tool.toUtf8();
+            for(int count:{256,1024}){
+                std::vector<CanvasPointerSample> samples;
+                for(int i=0;i<count;++i)samples.push_back(pointerSample({20+i*.625,120+(i%17)*.125},.25+(i%9)/16.,i*4));
+                const size_t prefix=samples.size()-16;
+                std::vector<PreparedGroup> reference;
+                measure("preview_geometry_json/"+tool,0,count,11,[&](int){
+                    const auto initial=object(canvas_preview_samples(toolWire.constData(),samples.data(),prefix,++m_epoch,0));
+                    auto next=object(canvas_preview_samples(toolWire.constData(),samples.data()+prefix,16,m_epoch,prefix));
+                    const auto wire=next;
+                    if(!expandPreview(next,initial)){ok=false;return;}
+                    const auto old=initial.value("groups").toArray(),groups=next.value("groups").toArray(),patches=wire.value("groups").toArray();
+                    std::vector<PreparedGroup> prior;
+                    for(const auto &group:old)prior.push_back(prepareGroup(group.toObject(),nullptr,{},true));
+                    reference.clear();
+                    for(qsizetype i=0;i<groups.size();++i)reference.push_back(prepareGroup(groups.at(i).toObject(),size_t(i)<prior.size()?&prior[size_t(i)]:nullptr,patches.at(i).toObject(),true));
+                });
+                measure("preview_geometry_numeric/"+tool,0,count,11,[&](int){
+                    using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
+                    ++m_epoch;
+                    for(size_t start:{size_t(0),prefix}){
+                        Packet packet(canvas_preview_geometry(toolWire.constData(),samples.data()+start,start?16:prefix,m_epoch,start),canvas_geometry_free);
+                        if(!packet){ok=false;return;}
+                        const auto *meta=canvas_geometry_metadata(packet.get());
+                        const auto next=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
+                        if(!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),start!=0)){ok=false;return;}
+                    }
+                });
+                auto renderPrepared=[&](const std::vector<PreparedGroup> &groups){
+                    QImage result(640,480,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::white);
+                    QPainter painter(&result);painter.setRenderHint(QPainter::Antialiasing);
+                    for(const auto &group:groups)drawPreparedGroup(&painter,group);
+                    painter.end();return result;
+                };
+                ok &= !reference.empty()&&reference.size()==m_preparedPreview.size()&&renderPrepared(reference)==renderPrepared(m_preparedPreview);
+                m_preparedPreview.clear();
+            }
+        }
         // Media LOD is a rendering-adapter capability, not an import-tool
         // feature. Exercise it with an ordinary image primitive's footprint.
         QImage media(2048,2048,QImage::Format_ARGB32_Premultiplied);
