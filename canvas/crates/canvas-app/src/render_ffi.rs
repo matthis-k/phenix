@@ -32,3 +32,27 @@ pub unsafe extern "C" fn canvas_render_coverage(tile:Tile,triangles:*const Trian
         Ok(coverage::rasterize(tile,triangles,indices,out))
     })
 }
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn native_calls_match_safe_render_api(){
+        let rect=Rect{left:1.,top:2.,right:8.,bottom:12.};
+        let actual=unsafe{canvas_render_damage(&rect,1,true,640.,480.,4.)};
+        assert_eq!(actual,damage::frame_damage(&[rect],true,640.,480.,4.));
+        assert!(unsafe{canvas_render_damage(std::ptr::null(),1,true,640.,480.,4.)}.full);
+        assert_eq!(canvas_render_image_level(2048,2048,100.,100.),3);
+        let tile=Tile{x:0,y:0,width:2,height:2};
+        let t=Triangle{vertices:[
+            coverage::Vertex{x:0.,y:0.,alpha:0.5},
+            coverage::Vertex{x:2.,y:0.,alpha:0.5},
+            coverage::Vertex{x:0.,y:2.,alpha:0.5}
+        ],left:0,top:0,right:2,bottom:2,area:4.};
+        let mut actual=[0u8;4];let mut expected=[0u8;4];
+        assert!(coverage::rasterize(tile,&[t],&[0],&mut expected));
+        assert!(unsafe{canvas_render_coverage(tile,&t,1,&0usize,1,actual.as_mut_ptr(),actual.len())});
+        assert_eq!(actual,expected);
+        assert!(!unsafe{canvas_render_coverage(tile,&t,1,&1usize,1,actual.as_mut_ptr(),actual.len())});
+    }
+}
