@@ -55,6 +55,7 @@ impl Document {
     // arbitrary paint order, so a failed binary search has an exact fallback.
     fn object_position(&self,id:u64)->Option<usize>{
         self.objects.binary_search_by_key(&id,|o|o.id).ok()
+            .filter(|&i|self.objects[i].id==id)
             .or_else(||self.objects.iter().position(|o|o.id==id))
     }
     pub fn object(&self,id:u64)->Option<&Object>{
@@ -148,12 +149,19 @@ impl Document {
         if ids.is_empty(){return Ok(());}
         if self.objects.iter().filter(|o|ids.contains(&o.id)).count()!=ids.len(){return Err("unknown object".into());}
         let mut removed=ids.clone();
-        loop {
-            let n=removed.len();
-            for o in self.objects.iter() {
-                if o.attachment.as_ref().is_some_and(|a|removed.contains(&a.parent)){removed.insert(o.id);}
+        // Collect descendant edges once; traversal cost does not depend on
+        // whether parent and child appear in increasing paint order.
+        let mut children:std::collections::HashMap<u64,Vec<u64>>=Default::default();
+        for o in self.objects.iter(){
+            if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
+        }
+        if !children.is_empty(){
+            let mut pending:Vec<_>=ids.iter().copied().collect();
+            while let Some(id)=pending.pop(){
+                if let Some(descendants)=children.get(&id){
+                    for &child in descendants{if removed.insert(child){pending.push(child);}}
+                }
             }
-            if removed.len()==n{break;}
         }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
         Arc::make_mut(&mut self.objects).retain(|o|!removed.contains(&o.id));
@@ -187,7 +195,10 @@ impl Document {
     }
     pub fn validate(&self) -> Result<()> {
         self.measurement.validate()?;
-        let mut ids = std::collections::HashSet::with_capacity(self.layers.len()+self.assets.len()+self.objects.len());
+        let ordered=self.objects.windows(2).all(|p|p[0].id<p[1].id);
+        // In allocation order, adjacency proves uniqueness. Only metadata
+        // IDs need a set; noncanonical imports retain the full check.
+        let mut ids = std::collections::HashSet::with_capacity(self.layers.len()+self.assets.len()+if ordered{0}else{self.objects.len()});
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in self.layers.iter() { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
         let layer_ids:std::collections::HashSet<_>=self.layers.iter().map(|l|l.id).collect();
@@ -195,7 +206,8 @@ impl Document {
         for o in self.objects.iter() {
             if let Some(style)=&o.outline{style.validate()?;}
             if o.layout_base.is_some_and(|t|o.attachment.is_none()||!t.0.iter().all(|v|v.is_finite())){return Err("invalid intrinsic layout transform".into());}
-            if !layer_ids.contains(&o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
+            let unique=if ordered{!ids.contains(&o.id)}else{ids.insert(o.id)};
+            if !layer_ids.contains(&o.layer) || !unique || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
         // Resolve each ownership chain only once, including chains shared
         // by many descendants. Iterative traversal handles deep imports.
@@ -444,6 +456,11 @@ impl Contributions {
     }
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
+        if previous.is_some_and(|p|doc.next_id>=p.next_id&&Arc::ptr_eq(&p.objects,&doc.objects)&&Arc::ptr_eq(&p.layers,&doc.layers)&&Arc::ptr_eq(&p.assets,&doc.assets)){
+            // All envelope, resource and ownership invariants were already
+            // established by the prior successful transaction.
+            return doc.measurement.validate();
+        }
         doc.validate()?;
         if previous.is_some_and(|p|Arc::ptr_eq(&p.objects,&doc.objects)){return Ok(());}
         // Existing objects normally retain allocation order. Merge once
