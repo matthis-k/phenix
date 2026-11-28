@@ -105,6 +105,16 @@ CanvasCoveragePlan *canvas_ribbon_plan(const CanvasRibbonGeometry *ribbon,Canvas
 CanvasCoveragePlan *canvas_ribbon_mapped_plan(const CanvasRibbonSection *sections,size_t count,int32_t width,int32_t height,const CanvasCoverageTile *dirty,size_t dirty_count,bool tight);
 CanvasCoveragePlanView canvas_coverage_plan_view(const CanvasCoveragePlan *plan);
 void canvas_coverage_plan_free(CanvasCoveragePlan *plan);
+// Immutable local geometry, independent of native path and polygon objects.
+// keep counts complete records (seven doubles for commands, two for points).
+typedef struct CanvasRenderGeometry CanvasRenderGeometry;
+enum { CANVAS_GEOMETRY_COMMANDS=0, CANVAS_GEOMETRY_POINTS=1 };
+typedef struct CanvasRenderGeometryView { const double *values; size_t count; } CanvasRenderGeometryView;
+typedef struct CanvasPointSpan { size_t start,count; } CanvasPointSpan;
+CanvasRenderGeometry *canvas_render_geometry_prepare(uint32_t kind,const CanvasRenderGeometry *prior,size_t keep,const double *tail,size_t count);
+void canvas_render_geometry_free(CanvasRenderGeometry *geometry);
+CanvasRenderGeometryView canvas_render_geometry_view(const CanvasRenderGeometry *geometry);
+CanvasPointSpan canvas_render_visible_points(const CanvasRenderGeometry *geometry,CanvasDamageRect query);
 #ifdef __cplusplus
 }
 #endif
