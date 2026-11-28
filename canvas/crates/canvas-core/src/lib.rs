@@ -645,7 +645,10 @@ impl Editor {
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
-    pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{render_filtered(&self.document,&self.contributions,Some(ids))}
+    pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{
+        if ids.is_empty(){return Ok(Scene::default());}
+        render_filtered(&self.document,&self.contributions,Some(ids))
+    }
     pub fn visible_objects(&self)->impl Iterator<Item=&Object>{
         self.document.layers().iter().filter(|l|l.visible).flat_map(|l|self.document.objects().iter().filter(move|o|o.layer==l.id))
     }

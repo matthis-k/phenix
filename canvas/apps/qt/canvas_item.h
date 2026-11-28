@@ -163,6 +163,7 @@ public:
         m_cache = {};
         m_cachedCount = 0;
         m_order = {};
+        m_liveIds = {};
         m_images.clear();
         reload(true);
         return save();
@@ -457,7 +458,7 @@ public:
             measure("cold_paint_1080p",count,0,11,[&](int){m_cache={};m_cachedCount=0;frame();});
             frame();
             measure("warm_paint_1080p",count,0,31,[&](int){frame();});
-            // Fresh previews of a pressure-opacity pen, measuring exact
+            // Fresh previews of a pressure-sensitive pen, measuring exact
             // end-to-end JSON/brush tessellation and then raster separately.
             for(int length:{32,256,1024}){
                 measure("ink_preview",count,length,11,[&](int){
@@ -470,6 +471,17 @@ public:
                 cancel();
             }
             measure("scene_reload_unchanged",count,0,21,[&](int){reload();});
+            // Append a real stroke and undo it outside the timed segment.
+            // Keep document size stable between measured transactions.
+            QJsonArray commitSamples;
+            for(int i=0;i<64;++i)commitSamples.append(sample({60+i*.8,160+4*std::sin(i*.1)},.3+.6*i/63.,i*4));
+            const auto wire=json(commitSamples);
+            measure("commit_and_undo_64",count,64,21,[&](int){
+                ok &= canvas_commit(m_tool.toUtf8().constData(),wire.constData());
+                ok &= canvas_undo();
+            });
+            reload();
+            if(m_order.size()!=count)return false;
         }
         // Final image is a concrete visual fixture, not a screenshot of a
         // simulated FPS counter. These timings exclude the GPU/compositor.
@@ -861,24 +873,30 @@ private:
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
-        QSet<QString> previous;
-        for (qsizetype i=0;i<m_order.size();++i) {
-            previous.insert(key(m_order.at(i)));
-            appendOnly &= i<nextOrder.size() && m_order.at(i)==nextOrder.at(i);
+        // On unchanged order there is no prefix scan. Existing-group
+        // membership is already represented by the retained group map.
+        if(appendOnly && nextOrder!=m_order) {
+            for(qsizetype i=0;i<m_order.size();++i) {
+                if(m_order.at(i)!=nextOrder.at(i)){appendOnly=false;break;}
+            }
         }
-        for (const auto &value:scene.value("groups").toArray()) {
+        if(appendOnly) for(const auto &value:scene.value("groups").toArray()) {
             const auto id=value.toObject().value("object");
-            if (!id.isNull() && previous.contains(key(id))) appendOnly=false;
+            if(!id.isNull() && m_groups.contains(key(id))) {appendOnly=false;break;}
         }
         if (!appendOnly || scene.value("view").toObject()!=m_view) {
             m_cache={}; m_cachedCount=0;
         }
         if (reset) m_groups.clear();
         m_order = nextOrder;
-        QSet<QString> live;
-        for (const auto &id : scene.value("live_ids").toArray()) live.insert(key(id));
-        for (auto it = m_groups.begin(); it != m_groups.end();) {
-            if (!live.contains(it.key())) it = m_groups.erase(it); else ++it;
+        const auto liveIds=scene.value("live_ids").toArray();
+        if(reset || liveIds!=m_liveIds){
+            QSet<QString> live;
+            for(const auto &id:liveIds)live.insert(key(id));
+            for(auto it=m_groups.begin();it!=m_groups.end();) {
+                if(!live.contains(it.key()))it=m_groups.erase(it);else ++it;
+            }
+            m_liveIds=liveIds;
         }
         m_overlay = {};
         for (const auto &g : scene.value("groups").toArray()) {
@@ -1061,7 +1079,7 @@ private:
     QImage m_cache;
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
-    QJsonArray m_order, m_overlay, m_samples;
+    QJsonArray m_order, m_liveIds, m_overlay, m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QTimer m_frame, m_save;
     qint64 m_epoch=0;

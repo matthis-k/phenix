@@ -48,7 +48,9 @@ impl Session {
         let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
         value["live_ids"]=json!(live);
         self.published.retain(|id,_|live.contains(id));
-        self.published.extend(visible.into_iter().map(|o|(o.id,o.clone())));
+        // Only changed render identities need a new retained snapshot. Do not
+        // clone every object and its metadata on every viewport or tool update.
+        self.published.extend(visible.into_iter().filter(|o|changed.contains(&o.id)).map(|o|(o.id,o.clone())));
         Ok(value)
     }
     fn save(&mut self) -> Result<()> {

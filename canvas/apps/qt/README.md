@@ -130,3 +130,8 @@ Real plugin ink is exercised at 100/1000/4000 committed strokes, with 32/256/102
 sample previews and 1080p cold/warm raster. These are CPU-stage measurements,
 not end-to-end display latency or physical tablet FPS. No wall-time threshold
 is enforced on shared CI runners yet; correctness gates remain mandatory.
+
+Unchanged scene reloads retain existing Rust snapshots and avoid rebuilding
+Qt live-ID sets and raster prefix membership. Empty render subsets bypass
+the renderer. Commit-and-undo timings at constant notebook size expose
+transaction/history costs separately from preview and raster work.
