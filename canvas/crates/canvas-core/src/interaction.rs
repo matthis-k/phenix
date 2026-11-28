@@ -209,7 +209,7 @@ impl ToolContext<'_> {
     }
 }
 pub struct ToolRead<'a> {
-    pub(crate) spatial:Option<&'a std::sync::OnceLock<spatial::SpatialIndex>>,
+    pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
     pub input_precision:f64,
     pub document: &'a Document,
     pub view: Viewport,
@@ -236,8 +236,9 @@ impl ToolRead<'_> {
     /// Shared broad phase. A mutable/speculative context always uses the
     /// exhaustive reference; an immutable editor revision shares one index.
     fn spatial_candidates(&self,bounds:[f64;4])->Result<Vec<&Object>>{
-        if let Some(cache)=self.spatial{
-            if cache.get().is_none(){let _=cache.set(spatial::SpatialIndex::build(self.document,self.contributions)?);}
+        if let Some(caches)=self.spatial{
+            let cache=&caches.hit;
+            if cache.get().is_none(){let _=cache.set(spatial::SpatialIndex::build(self.document,self.contributions,spatial::Domain::Hit)?);}
             if let Some(index)=cache.get(){return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());}
         }
         let mut out=vec![];
@@ -249,6 +250,22 @@ impl ToolRead<'_> {
             }
         }
         Ok(out)
+    }
+    pub(crate) fn semantic_candidates(&self,bounds:spatial::Bounds)->Vec<&Object>{
+        if bounds.iter().all(|v|v.is_finite()){
+            if let Some(caches)=self.spatial{
+                let cache=&caches.semantic;
+                if cache.get().is_none(){
+                    if let Ok(index)=spatial::SpatialIndex::build(self.document,self.contributions,spatial::Domain::Semantic){let _=cache.set(index);}
+                }
+                if let Some(index)=cache.get(){return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect();}
+            }
+        }
+        let mut out=vec![];
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+            out.extend(self.document.objects().iter().rev().filter(|o|o.layer==layer.id));
+        }
+        out
     }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
