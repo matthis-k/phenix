@@ -1,4 +1,5 @@
 #pragma once
+#include "canvas_app.h"
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
@@ -20,15 +21,7 @@ inline int levelFor(const QSize &source,const QRectF &rect,const QTransform &dev
     // on both axes. Anisotropic or magnified images remain full resolution.
     const double x=std::abs(rect.width())*std::hypot(device.m11(),device.m12());
     const double y=std::abs(rect.height())*std::hypot(device.m21(),device.m22());
-    if(!std::isfinite(x)||!std::isfinite(y)||x<=0.||y<=0.)return 0;
-    int level=0;
-    while(level<10){
-        const int w=std::max(1,source.width()>>(level+1));
-        const int h=std::max(1,source.height()>>(level+1));
-        if(w<2.*x||h<2.*y||w<2||h<2)break;
-        ++level;
-    }
-    return level;
+    return canvas_render_image_level(source.width(),source.height(),x,y);
 }
 class Cache{
     struct Entry{qint64 id;int level;QImage image;quint64 access;};
