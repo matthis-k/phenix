@@ -1691,6 +1691,10 @@ public final class MainActivity extends Activity {
     }
     private static final class DrawPath {
         String label; float labelX,labelY; Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
+        // Disposable typed data for gesture-local patches. Never used as
+        // document identity or mutable geometry shared with committed scenes.
+        float[] ribbonVertices; int[] ribbonColors;
+        List<JSONArray> commands; Path checkpoint; int checkpointCount;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
@@ -1699,33 +1703,60 @@ public final class MainActivity extends Activity {
     private static List<DrawPath> decodeScene(JSONObject scene) throws JSONException {
         return decodeScene(scene,null);
     }
-    // Retain wire sequences and decoded unchanged primitives for the current
-    // gesture. The patch is positional and always relative to the last frame.
+    // Retain decoded primitives, not reconstructed JSON arrays.
     private static final class PreviewFrame {
-        JSONArray groups=new JSONArray();
         List<List<DrawPath>> decoded=new ArrayList<>();
-        void clear(){groups=new JSONArray();decoded.clear();}
+        void clear(){decoded.clear();}
     }
-    private static JSONObject restorePrimitive(JSONObject patch,JSONObject before) throws JSONException{
-        if(patch.optBoolean("reuse")){
-            if(before==null)throw new JSONException("Missing reused primitive");
-            return before;
+    private static RectF vertexBounds(float[] vertices){
+        RectF b=new RectF(vertices[0],vertices[1],vertices[0],vertices[1]);
+        for(int i=2;i<vertices.length;i+=2){
+            b.left=Math.min(b.left,vertices[i]);b.right=Math.max(b.right,vertices[i]);
+            b.top=Math.min(b.top,vertices[i+1]);b.bottom=Math.max(b.bottom,vertices[i+1]);
         }
-        if(!patch.has("keep"))return patch;
-        if(before==null)throw new JSONException("Missing primitive prefix");
-        String key=patch.has("ribbon")?"ribbon":patch.has("points")?"points":"commands";
-        JSONArray old=before.getJSONArray(key),tail=patch.getJSONArray(key);
-        int keep=patch.getInt("keep");
-        if(keep<0||keep>old.length()||(key.equals("ribbon")&&keep%5!=0)||(key.equals("points")&&keep%2!=0))throw new JSONException("Invalid primitive prefix");
-        JSONArray merged=new JSONArray();
-        for(int i=0;i<keep;i++)merged.put(old.get(i));
-        for(int i=0;i<tail.length();i++)merged.put(tail.get(i));
-        patch.remove("keep");patch.put(key,merged);
-        return patch;
+        return b;
+    }
+    private static int prefix(JSONObject data,int oldLength,int stride) throws JSONException{
+        int keep=data.optInt("keep",0);
+        if(keep<0||keep>oldLength||keep%stride!=0)throw new JSONException("Invalid geometry prefix");
+        return keep;
+    }
+    private static void appendCommand(Path path,JSONArray c) throws JSONException{
+        switch(c.getString(0)){
+            case "M":path.moveTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+            case "L":path.lineTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+            case "C":path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6));break;
+            case "Z":path.close();break;
+            default:throw new JSONException("Unknown graphics command");
+        }
+    }
+    private static void decodeCommands(DrawPath d,JSONObject data,DrawPath before,boolean retain) throws JSONException{
+        JSONArray tail=data.getJSONArray("commands");
+        List<JSONArray> old=before==null?null:before.commands;
+        int keep=prefix(data,old==null?0:old.size(),1);
+        if(!retain&&keep==0){
+            d.path=new Path();
+            for(int j=0;j<tail.length();j++)appendCommand(d.path,tail.getJSONArray(j));
+            return;
+        }
+        List<JSONArray> commands=new ArrayList<>(keep+tail.length());
+        if(keep>0)commands.addAll(old.subList(0,keep));
+        for(int j=0;j<tail.length();j++)commands.add(tail.getJSONArray(j));
+        // A Path cannot remove its tail. Keep one independent prefix checkpoint
+        // and copy it on the next frame; never mutate the displayed Path.
+        int stable=Math.max(0,commands.size()-32);
+        int start=0;
+        Path path=new Path();
+        if(before!=null&&before.checkpoint!=null&&before.checkpointCount<=keep&&before.checkpointCount<=stable){
+            path=new Path(before.checkpoint);start=before.checkpointCount;
+        }
+        for(int j=start;j<stable;j++)appendCommand(path,commands.get(j));
+        if(stable>0){d.checkpoint=new Path(path);d.checkpointCount=stable;}
+        for(int j=stable;j<commands.size();j++)appendCommand(path,commands.get(j));
+        d.path=path;d.commands=commands;
     }
     private static List<DrawPath> decodeScene(JSONObject scene,PreviewFrame previous) throws JSONException {
         List<DrawPath> result = new ArrayList<>();
-        JSONArray retainedGroups=new JSONArray();
         List<List<DrawPath>> retainedDecoded=new ArrayList<>();
         JSONArray groups = scene.getJSONArray("groups");
         for (int g = 0; g < groups.length(); g++) {
@@ -1734,18 +1765,16 @@ public final class MainActivity extends Activity {
             Matrix matrix = new Matrix();
             matrix.setValues(new float[]{(float)m.getDouble(0), (float)m.getDouble(2), (float)m.getDouble(4), (float)m.getDouble(1), (float)m.getDouble(3), (float)m.getDouble(5), 0, 0, 1});
             JSONArray paths = group.getJSONArray("paths");
-            JSONArray oldPaths=previous==null||g>=previous.groups.length()?null:previous.groups.getJSONObject(g).getJSONArray("paths");
             List<DrawPath> groupDecoded=new ArrayList<>();
             List<DrawPath> oldDecoded=previous==null||g>=previous.decoded.size()?null:previous.decoded.get(g);
-            JSONArray restored=new JSONArray();
             for (int p = 0; p < paths.length(); p++) {
-                JSONObject patch=paths.getJSONObject(p);
-                JSONObject data=restorePrimitive(patch,oldPaths==null||p>=oldPaths.length()?null:oldPaths.getJSONObject(p));
-                restored.put(data);
-                if(patch.optBoolean("reuse")){
-                    if(oldDecoded==null||p>=oldDecoded.size())throw new JSONException("Missing decoded primitive");
-                    DrawPath unchanged=oldDecoded.get(p);groupDecoded.add(unchanged);result.add(unchanged);continue;
+                JSONObject data=paths.getJSONObject(p);
+                DrawPath before=oldDecoded==null||p>=oldDecoded.size()?null:oldDecoded.get(p);
+                if(data.optBoolean("reuse")){
+                    if(before==null)throw new JSONException("Missing decoded primitive");
+                    groupDecoded.add(before);result.add(before);continue;
                 }
+                if(data.has("keep")&&before==null)throw new JSONException("Missing geometry prefix");
                 DrawPath d = new DrawPath(); d.transform = matrix;
                 groupDecoded.add(d);
                 if(!group.isNull("object"))d.object=group.getLong("object");
@@ -1753,55 +1782,64 @@ public final class MainActivity extends Activity {
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 JSONArray ribbon=data.optJSONArray("ribbon");
                 if(ribbon!=null){
-                    if(ribbon.length()<10||ribbon.length()%5!=0)throw new JSONException("Invalid ribbon");
-                    int n=ribbon.length()/5;float[] verts=new float[n*4];int[] colors=new int[n*2];int rgb=color(data.getJSONArray("color"))&0xffffff;
-                    boolean uniform=true;int firstAlpha=-1;Path contour=new Path();
-                    for(int i=0;i<n;i++){
-                        for(int k=0;k<4;k++)verts[i*4+k]=(float)ribbon.getDouble(i*5+k);
-                        int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(i*5+4))));
-                        if(i==0){firstAlpha=a;contour.moveTo(verts[0],verts[1]);}else{uniform&=firstAlpha==a;contour.lineTo(verts[i*4],verts[i*4+1]);}
+                    float[] oldVerts=before==null?null:before.ribbonVertices;
+                    int[] oldColors=before==null?null:before.ribbonColors;
+                    int keep=prefix(data,oldVerts==null?0:oldVerts.length/4*5,5)/5;
+                    if(ribbon.length()%5!=0)throw new JSONException("Invalid ribbon");
+                    int n=keep+ribbon.length()/5;
+                    if(n<2)throw new JSONException("Invalid ribbon");
+                    float[] verts=new float[n*4];int[] colors=new int[n*2];int rgb=color(data.getJSONArray("color"))&0xffffff;
+                    if(keep>0){
+                        System.arraycopy(oldVerts,0,verts,0,keep*4);
+                        System.arraycopy(oldColors,0,colors,0,keep*2);
+                        // The same geometry prefix may have a different RGB.
+                        if((colors[0]&0xffffff)!=rgb)for(int i=0;i<keep*2;i++)colors[i]=(colors[i]&0xff000000)|rgb;
+                    }
+                    for(int i=keep;i<n;i++){
+                        int j=(i-keep)*5;
+                        for(int k=0;k<4;k++)verts[i*4+k]=(float)ribbon.getDouble(j+k);
+                        int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(j+4))));
                         colors[2*i]=colors[2*i+1]=(a<<24)|rgb;
                     }
-                    for(int i=n-1;i>=0;i--)contour.lineTo(verts[i*4+2],verts[i*4+3]);contour.close();
-                    d.path=contour;d.bounds=new RectF();contour.computeBounds(d.bounds,true);d.bounds.inset(-1,-1);
+                    boolean uniform=true;int firstAlpha=colors[0]>>>24;
+                    for(int i=2;i<colors.length;i+=2){if((colors[i]>>>24)!=firstAlpha){uniform=false;break;}}
+                    d.bounds=vertexBounds(verts);d.bounds.inset(-1,-1);
                     d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor((firstAlpha<<24)|rgb);
-                    if(!uniform){d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);}
+                    if(!uniform){
+                        d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);
+                    }else{
+                        // One closed contour preserves uniform translucent ink
+                        // semantics, including crossings and shared joins.
+                        Path contour=new Path();contour.moveTo(verts[0],verts[1]);
+                        for(int i=1;i<n;i++)contour.lineTo(verts[i*4],verts[i*4+1]);
+                        for(int i=n-1;i>=0;i--)contour.lineTo(verts[i*4+2],verts[i*4+3]);contour.close();
+                        d.path=contour;
+                    }
+                    if(previous!=null){d.ribbonVertices=verts;d.ribbonColors=colors;}
                     result.add(d);continue;
                 }
                 JSONArray points=data.optJSONArray("points");
                 if(points!=null){
-                    if(points.length()==0||points.length()%2!=0)throw new JSONException("Invalid point batch");
-                    d.points=new float[points.length()];
-                    for(int j=0;j<points.length();j++)d.points[j]=(float)points.getDouble(j);
+                    float[] old=before==null?null:before.points;
+                    int keep=prefix(data,old==null?0:old.length,2);
+                    if(points.length()%2!=0||keep+points.length()==0)throw new JSONException("Invalid point batch");
+                    d.points=new float[keep+points.length()];
+                    if(keep>0)System.arraycopy(old,0,d.points,0,keep);
+                    for(int j=0;j<points.length();j++)d.points[keep+j]=(float)points.getDouble(j);
                 }else{
-                    d.path=new Path();
-                    JSONArray commands=data.getJSONArray("commands");
-                    for(int j=0;j<commands.length();j++){
-                        JSONArray c=commands.getJSONArray(j);
-                        switch(c.getString(0)){
-                            case "M":d.path.moveTo((float)c.getDouble(1),(float)c.getDouble(2));break;
-                            case "L":d.path.lineTo((float)c.getDouble(1),(float)c.getDouble(2));break;
-                            case "C":d.path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6));break;
-                            case "Z":d.path.close();break;
-                            default:throw new JSONException("Unknown graphics command");
-                        }
-                    }
+                    decodeCommands(d,data,before,previous!=null);
                 }
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
                 if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
-                d.bounds=new RectF();
-                if(d.points!=null){d.bounds.set(d.points[0],d.points[1],d.points[0],d.points[1]);for(int j=2;j<d.points.length;j+=2){d.bounds.left=Math.min(d.bounds.left,d.points[j]);d.bounds.right=Math.max(d.bounds.right,d.points[j]);d.bounds.top=Math.min(d.bounds.top,d.points[j+1]);d.bounds.bottom=Math.max(d.bounds.bottom,d.points[j+1]);}}
-                else d.path.computeBounds(d.bounds,true);
+                d.bounds=d.points==null?new RectF():vertexBounds(d.points);
+                if(d.points==null)d.path.computeBounds(d.bounds,true);
                 float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
-            if(previous!=null){
-                retainedGroups.put(new JSONObject().put("transform",m).put("object",group.opt("object")).put("paths",restored));
-                retainedDecoded.add(groupDecoded);
-            }
+            if(previous!=null)retainedDecoded.add(groupDecoded);
         }
-        if(previous!=null){previous.groups=retainedGroups;previous.decoded=retainedDecoded;}
+        if(previous!=null)previous.decoded=retainedDecoded;
         return result;
     }
     private final class CanvasView extends View {
