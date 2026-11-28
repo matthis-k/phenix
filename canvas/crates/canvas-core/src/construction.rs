@@ -635,7 +635,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
             return Ok(Some(edit));
         }
         let handles=handle_positions(ctx,o)?;
-        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact(o.transform,a,ctx.view).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
+        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
             if let Some(d)=h.command(o.transform,anchor,a,b,ctx.view){
                 let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
                 let target=inverse.apply(anchor);

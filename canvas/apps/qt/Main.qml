@@ -39,7 +39,7 @@ ApplicationWindow {
             return selected ? selected[0] : String(v)
         }
         if (p.kind.type==="color") return "#" + Array.from(v).map(n=>Number(n).toString(16).padStart(2,"0")).join("")
-        return p.percentage ? Math.round(v*100)+"%" : Number(v).toPrecision(3).replace(/\.?0+$/,"")
+        return p.percentage ? Math.round(v*100)+"%" : String(Number(Number(v).toPrecision(3)))
     }
     Connections {
         target: canvas

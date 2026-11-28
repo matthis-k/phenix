@@ -327,3 +327,24 @@ pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod input_precision_tests{
+    use super::*;
+    #[test]
+    fn coarse_contact_expands_screen_tolerance_at_every_zoom(){
+        let mut c=CanvasControl::handle("test",Point::new(20.,20.));
+        for scale in [0.5,1.,4.]{
+            let view=Viewport{scale,..Default::default()};
+            let at=Point::new(20.+9./scale,20.);
+            assert!(c.contact(Transform::default(),at,view).is_none());
+            c.radius=9.;
+            assert!(c.contact_with_precision(Transform::default(),at,view,1.5).is_some());
+            c.radius=6.;
+        }
+        c.target=ControlTarget::Segment{end:Point::new(100.,20.)};
+        let at=Point::new(60.,29.);
+        assert!(c.contact(Transform::default(),at,Viewport::default()).is_none());
+        assert!(c.contact_with_precision(Transform::default(),at,Viewport::default(),1.5).is_some());
+    }
+}
