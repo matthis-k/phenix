@@ -253,11 +253,13 @@ pub(crate) struct SpatialCache{
     index:std::sync::OnceLock<Option<SpatialIndex>>,
 }
 impl SpatialCache{
+    fn ready(&self,n:usize)->bool{
+        n>=128&&self.scanned.load(std::sync::atomic::Ordering::Relaxed)>=n.saturating_mul(2)
+    }
     fn candidates(&self,d:&Document,c:&Contributions,bounds:Bounds)->Option<Vec<usize>>{
-        let n=d.objects().len();
         // Amortize construction over actual linear work; cheap frontmost
         // picks and small documents need no index at all.
-        if n<128||self.scanned.load(std::sync::atomic::Ordering::Relaxed)<n.saturating_mul(2){return None;}
+        if !self.ready(d.objects().len()){return None;}
         // A failed build (e.g. invalid plugin output) leaves the exact fallback
         // available. Do not keep retrying a failed build on the same snapshot.
         self.index.get_or_init(||SpatialIndex::build(d,c).ok()).as_ref().map(|i|i.candidates(bounds))
@@ -314,6 +316,19 @@ impl ToolRead<'_> {
             }
             Ok(false)
         };
+        // Dense overlapping scenes are the best case for direct point
+        // picking but a worst case for gathering and sorting index candidates.
+        // Probe a small frontmost prefix before consulting a ready index.
+        if first_only&&self.spatial.is_some_and(|s|s.ready(self.document.objects().len())){
+            let mut remaining=8;
+            'probe:for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
+                for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                    if visit(object,false)?{return Ok(hits);}
+                    remaining-=1;
+                    if remaining==0{break 'probe;}
+                }
+            }
+        }
         if let Some(candidates)=self.spatial_candidates(query){
             for i in candidates{if visit(&self.document.objects()[i],true)?{break;}}
         }else{
@@ -642,7 +657,8 @@ mod query_tests {
         let read=e.read("");
         let at=Point::new(20.,50.);
         let ids:BTreeSet<_>=e.document().objects().iter().map(|o|o.id).collect();
-        assert_eq!(read.hits(at,0.).unwrap().len(),1000);
+        for _ in 0..3{assert_eq!(read.hits(at,0.).unwrap().len(),1000);}
+        assert!(e.spatial.index.get().and_then(Option::as_ref).is_some());
         for name in ["frontmost","all_hits","selection_bounds","selection_roots"]{
             let iterations=if name=="frontmost"{10000}else{100};
             let start=Instant::now();
