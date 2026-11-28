@@ -11,13 +11,35 @@ ApplicationWindow {
     height: 760
     visible: true
     title: "Phenix Canvas"
+    property string toolGroup: "All"
+    function groups() {
+        let names = ["All"]
+        for (let t of canvas.tools) {
+            let label = t.group ? t.group.label : "Other"
+            if (!names.includes(label)) names.push(label)
+        }
+        return names
+    }
+    function shownTools() {
+        return canvas.tools.filter(t => root.toolGroup === "All" || (t.group ? t.group.label : "Other") === root.toolGroup)
+    }
+    function openTool(t) {
+        if (t.file_input && t.file_input.length) {
+            mediaDialog.toolId = t.id
+            mediaDialog.open()
+        } else if (t.menu && (!t.gesture || canvas.tool === t.id)) {
+            settings.toolId = t.id
+            settings.menuData = canvas.menu(t.id)
+            settings.open()
+        } else { canvas.activate(t.id); canvas.forceActiveFocus() }
+    }
     Material.theme: Material.System
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened && !contextDialog.opened
+        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible
         focus: true
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
         anchors.top: dock.bottom
@@ -44,12 +66,43 @@ ApplicationWindow {
         onAccepted: { canvas.open(selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
     }
+    FileDialog {
+        id: mediaDialog
+        property string toolId
+        title: "Import media"
+        nameFilters: ["Images and PDFs (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf)", "All files (*)"]
+        onAccepted: { canvas.importFile(toolId,selectedFile); canvas.forceActiveFocus() }
+        onRejected: canvas.forceActiveFocus()
+    }
     ColumnLayout {
         id: dock
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
         spacing: 2
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                model: root.groups()
+                onActivated: root.toolGroup = currentText
+                Layout.maximumWidth: Math.min(root.width * 0.42,220)
+                Accessible.name: "Tool category"
+            }
+            Label {
+                Layout.fillWidth: true
+                text: { let t=canvas.tools.find(t => t.id===canvas.tool); return t ? t.label : "" }
+                elide: Text.ElideRight
+            }
+            ToolButton {
+                text: "Settings"
+                enabled: canvas.tools.some(t => t.id===canvas.tool && t.menu)
+                onClicked: {
+                    settings.toolId=canvas.tool
+                    settings.menuData=canvas.menu(canvas.tool)
+                    settings.open()
+                }
+            }
+        }
         ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 54
@@ -57,19 +110,13 @@ ApplicationWindow {
             Row {
                 spacing: 4
                 Repeater {
-                    model: canvas.tools
+                    model: root.shownTools()
                     delegate: Button {
                         flat: true
                         required property var modelData
                         text: modelData.label
                         highlighted: canvas.tool === modelData.id
-                        onClicked: {
-                            if (modelData.menu && (!modelData.gesture || canvas.tool === modelData.id)) {
-                                settings.toolId = modelData.id
-                                settings.menuData = canvas.menu(modelData.id)
-                                settings.open()
-                            } else { canvas.activate(modelData.id); canvas.forceActiveFocus() }
-                        }
+                        onClicked: root.openTool(modelData)
                     }
                 }
             }
@@ -310,7 +357,32 @@ ApplicationWindow {
                     delegate: ColumnLayout {
                         id: row
                         required property var modelData
+                        required property int index
                         Layout.fillWidth: true
+                        function reorderTo(target) {
+                            let r=settings.menuData.rows_panel.reorder
+                            let input=Object.assign({},r.input)
+                            input[r.source_key]=row.modelData.key
+                            input[r.target_key]=target.key
+                            settings.applyAction({input:input})
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Button {
+                                text: "↑"
+                                visible: !!settings.menuData.rows_panel.reorder
+                                enabled: row.index>0
+                                Accessible.name: "Move up"
+                                onClicked: row.reorderTo(settings.menuData.rows_panel.rows[row.index-1])
+                            }
+                            Button {
+                                text: "↓"
+                                visible: !!settings.menuData.rows_panel.reorder
+                                enabled: row.index+1<settings.menuData.rows_panel.rows.length
+                                Accessible.name: "Move down"
+                                onClicked: row.reorderTo(settings.menuData.rows_panel.rows[row.index+1])
+                            }
+                        }
                         Button {
                             Layout.fillWidth: true
                             text: row.modelData.label
@@ -336,7 +408,7 @@ ApplicationWindow {
                 }
                 Label {
                     visible: !!settings.menuData.rows_panel && !!settings.menuData.rows_panel.reorder
-                    text: "Drag reordering is not yet supported."
+                    text: "Use the arrows to reorder rows."
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }

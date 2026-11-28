@@ -36,6 +36,10 @@
 #include <QHash>
 #include <QSet>
 #include <QImage>
+#include <QImageReader>
+#include <QMimeDatabase>
+#include <QPdfDocument>
+#include <QPdfWriter>
 #include <QUrl>
 #include <QVariant>
 #include <algorithm>
@@ -204,6 +208,51 @@ public:
                 return t.value("gesture").toBool() && (m_fingerDraw || !t.value("requires_finger_ink").toBool() || canvas_control_hit(tool.toUtf8().constData(),pos.x(),pos.y()));
         }
         return false;
+    }
+    Q_INVOKABLE bool importFile(const QString &id,const QUrl &url){
+        if(!m_open||url.isEmpty())return false;
+        QTemporaryDir scratch;
+        if(!scratch.isValid())return fail("Cannot create import workspace");
+        QFile input(url.isLocalFile()?url.toLocalFile():url.toString());
+        if(!input.open(QIODevice::ReadOnly))return fail("Cannot read selected file");
+        const auto data=input.read(128*1024*1024+1);
+        if(data.isEmpty()||data.size()>128*1024*1024)return fail("File is empty or exceeds 128 MiB");
+        const auto mime=QMimeDatabase().mimeTypeForData(data).name();
+        const auto source=scratch.filePath("source");
+        QFile copy(source);
+        if(!copy.open(QIODevice::WriteOnly)||copy.write(data)!=data.size())return fail("Cannot stage source file");
+        copy.close();
+        QJsonArray previews;
+        auto page=[&](const QImage &image,QSizeF extent,int number){
+            if(image.isNull()||extent.isEmpty())return false;
+            const auto path=scratch.filePath(QString("preview-%1.png").arg(previews.size()));
+            if(!image.save(path,"PNG"))return false;
+            previews.append(QJsonObject{{"path",path},{"width",extent.width()},{"height",extent.height()},{"page",number<0?QJsonValue(QJsonValue::Null):QJsonValue(number)}});
+            return true;
+        };
+        if(mime=="application/pdf"){
+            QPdfDocument pdf(nullptr);
+            if(pdf.load(source)!=QPdfDocument::Error::None)return fail("Cannot open PDF");
+            if(pdf.pageCount()<1||pdf.pageCount()>64)return fail("PDF must contain 1–64 pages");
+            for(int i=0;i<pdf.pageCount();++i){
+                const auto extent=pdf.pagePointSize(i);
+                if(extent.width()>10000||extent.height()>10000||extent.isEmpty())return fail("Invalid PDF page dimensions");
+                QSize pixels=(extent*2.).toSize();
+                if(pixels.width()>2048||pixels.height()>2048)pixels.scale(2048,2048,Qt::KeepAspectRatio);
+                if(!page(pdf.render(i,pixels),extent,i))return fail("Cannot render PDF page");
+            }
+        }else if(mime.startsWith("image/")){
+            QImageReader reader(source);
+            reader.setAutoTransform(true);
+            auto size=reader.size();
+            if(!size.isValid())return fail("Unsupported image format");
+            if(size.width()>2048||size.height()>2048){size.scale(2048,2048,Qt::KeepAspectRatio);reader.setScaledSize(size);}
+            const auto image=reader.read();
+            if(!page(image,QSizeF(image.size()),-1))return fail("Cannot decode image");
+        }else return fail("Unsupported file type");
+        const auto origin=QPointF(width()/2.,height()/2.);
+        const QVariant inputValue=QJsonObject{{"source",source},{"mime",mime},{"previews",previews},{"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}}}.toVariantMap();
+        return action(id,inputValue);
     }
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
@@ -403,6 +452,19 @@ public:
             ok &= check(m_view==during,"scroll cannot interrupt active ink");
             ok &= check(!handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}) && m_view==during,"pinch cannot interrupt ink");
             mouse(QEvent::MouseButtonRelease,{60,90},Qt::LeftButton,Qt::NoButton);
+        }else if(name=="media"){
+            QTemporaryDir files;
+            QImage img(64,32,QImage::Format_ARGB32);img.fill(QColor("#4477aa"));
+            const auto source=files.filePath("image.png");
+            ok &= check(img.save(source),"create image fixture");
+            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(source)) && m_order.size()==1,"native image decode and import");
+            const auto pdfPath=files.filePath("page.pdf");
+            {
+                QPdfWriter writer(pdfPath);QPainter painter(&writer);
+                painter.drawText(100,100,"Canvas PDF scenario");
+            }
+            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(pdfPath)) && m_order.size()==2,"native PDF decode and import");
+            ok &= check(save() && open(QUrl::fromLocalFile(path)) && m_order.size()==2,"import persists after reopen");
         }else if(name=="mixed"){
             drag({30,40},{90,50});
             mouse(QEvent::MouseButtonPress,{40,65},Qt::LeftButton,Qt::LeftButton);

@@ -81,6 +81,7 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
+          modules: qtpdf
           cache: true
           set-env: false
       - uses: jurplel/install-qt-action@v4
@@ -89,6 +90,7 @@ jobs:
           version: '6.8.3'
           target: android
           arch: ${{ matrix.qt }}
+          modules: qtpdf
           cache: true
           set-env: false
       - name: Build Qt Android preview APK

@@ -173,3 +173,11 @@ Finger ink is opt-in only for brush tools, not geometry, selection, eraser or
 interactive controls. The normal touch fallback is one-finger pan; two-finger
 navigation cancels unfinished ink. A mouse right-click and touch hold request
 the same plugin-owned context actions. The finger-ink preference persists.
+
+The Qt file picker routes declared file-input tools through native image and
+PDF decoding, preserving original bytes and raster previews via the existing
+plugin action. Qt PDF is required for this frontend (desktop Nix uses the Qt
+WebEngine package providing QtPdf; Android kits request qtpdf). The media
+scenario decodes actual PNG/PDF fixtures and verifies persisted objects.
+Tool categories derive from contributed groups; row-panel reordering uses
+plugin-provided command templates, with keyboard/touch-accessible arrows.
