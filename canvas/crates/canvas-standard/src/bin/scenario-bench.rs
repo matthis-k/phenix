@@ -55,7 +55,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
                 object.transform.then(Transform::translation(Point::new((built%320) as f64*16.,(built/320) as f64*16.))))?;
             built+=1;
         }
-        let mut cold=vec![];
+        let mut cold=vec![];let mut build=vec![];
         let probe=Point::new(4.,0.);
         for _ in 0..3{
             let editor=Editor::new(doc.clone(),canvas_standard::contributions()?)?;
@@ -63,13 +63,19 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             let hits=editor.read(tool).hits(probe,2.)?;
             cold.push(t.elapsed().as_secs_f64()*1000.);
             assert_eq!(hits,editor.read(tool).exhaustive().hits(probe,2.)?);
+            // The first two broad scans establish demand. Time construction
+            // separately instead of conflating it with a cold query.
+            editor.read(tool).hits(probe,2.)?;
+            let t=Instant::now();let indexed=editor.read(tool).hits(probe,2.)?;
+            build.push(t.elapsed().as_secs_f64()*1000.);
+            assert_eq!(indexed,hits);
         }
         let mut editor=Editor::new(doc.clone(),canvas_standard::contributions()?)?;
-        editor.read(tool).hits(probe,2.)?;
+        for _ in 0..3{editor.read(tool).hits(probe,2.)?;}
         let mut indexed=vec![];let mut exhaustive=vec![];
         let mut snap_indexed=vec![];let mut snap_exhaustive=vec![];
         let mut first=vec![];
-        editor.read(tool).snap_hit(probe,2.)?;
+        for _ in 0..3{editor.read(tool).snap_hit(probe,2.)?;}
         for n in 0..repeats.max(31){
             let index=(n*7919)%count;
             let at=Point::new((index%320) as f64*16.+4.,(index/320) as f64*16.);
@@ -102,7 +108,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             assert_eq!(editor.read(tool).hits(at,2.)?,editor.read(tool).exhaustive().hits(at,2.)?);
             assert!(editor.read(tool).hits(at,2.)?.is_empty());
         }
-        for (stage,mut times) in [("index_build_and_hit",cold),("indexed_hit",indexed),("exhaustive_hit",exhaustive),("indexed_hit_after_edit",post_edit),("frontmost_hit",first),("indexed_snap",snap_indexed),("exhaustive_snap",snap_exhaustive)]{
+        for (stage,mut times) in [("cold_hit",cold),("index_build_and_hit",build),("indexed_hit",indexed),("exhaustive_hit",exhaustive),("indexed_hit_after_edit",post_edit),("frontmost_hit",first),("indexed_snap",snap_indexed),("exhaustive_snap",snap_exhaustive)]{
             times.sort_by(f64::total_cmp);
             writeln!(out,"canvas.spatial\t{count}-objects\tcore\t{stage}\t{tool}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
         }
