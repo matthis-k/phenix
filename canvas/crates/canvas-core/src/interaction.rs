@@ -97,6 +97,12 @@ pub trait Tool: Send + Sync {
     fn group(&self)->Option<ToolGroup>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
+    /// Recommended interaction coverage; missing cases are advisory in CI.
+    /// Override with the actual supported gestures/methods for complex tools.
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(vec![if self.gesture().is_some(){ScenarioMethod::pointer("gesture")}else{ScenarioMethod::action("action")}])
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(vec![])}
     /// Editing tools opt into object-contributed controls; drawing tools do
     /// not accidentally resize a selected object's boundary while inking.
     fn object_controls(&self)->bool{false}

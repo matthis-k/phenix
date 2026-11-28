@@ -35,6 +35,7 @@ impl Construction for FrameType{
     fn label(&self)->&'static str{"Measurement frame"}
     fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 8 L 7 8 M 3 13 L 7 13 M 3 18 L 7 18")}
     fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(30.,30.),Point::new(120.,90.)])}
     fn capture_hint(&self,_:usize,_:&Value)->Option<&'static str>{Some("Drag the frame bounds; set scale in Calibration")}
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{let(a,b)=(p[0],p[1]);Ok(ObjectDraft::local(json!({"rect":[a.x.min(b.x),a.y.min(b.y),(a.x-b.x).abs(),(a.y-b.y).abs()],"units_per_mm":null})))}
 }

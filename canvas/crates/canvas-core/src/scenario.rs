@@ -1,0 +1,103 @@
+//! Optional plugin-owned, executable scenario fixtures. This vocabulary
+//! describes normalized input; native event conversion is tested separately.
+use super::*;
+
+/// Open device IDs allow additional frontend/device profiles. The standard
+/// pointer profiles replay the same semantic gesture with distinct dynamics.
+pub const POINTER_DEVICES:&[&str]=&["mouse","pen","touch","trackpad"];
+pub const ACTION_DEVICES:&[&str]=&["mouse","pen","touch","trackpad","keyboard"];
+
+#[derive(Clone,Debug)]
+pub struct ScenarioMethod {
+    pub id:String,
+    pub devices:Vec<String>,
+}
+impl ScenarioMethod {
+    pub fn new(id:impl Into<String>,devices:&[&str])->Self{
+        Self{id:id.into(),devices:devices.iter().map(|d|d.to_string()).collect()}
+    }
+    pub fn pointer(id:impl Into<String>)->Self{Self::new(id,POINTER_DEVICES)}
+    pub fn action(id:impl Into<String>)->Self{Self::new(id,ACTION_DEVICES)}
+}
+
+/// Every case is independent and starts with an empty editor. A plugin can
+/// seed prerequisite objects using ordinary tool gestures/actions.
+#[derive(Clone,Debug)]
+pub enum ScenarioStep {
+    Gesture {tool:Option<String>,samples:Vec<PointerSample>},
+    Action {tool:Option<String>,input:Value},
+    Confirm,
+    Expect(ScenarioExpectation),
+}
+#[derive(Clone,Debug,Default)]
+pub struct ScenarioExpectation {
+    pub objects:Option<usize>,
+    pub object_type:Option<String>,
+    pub construction:Option<Value>,
+    pub selection:Option<usize>,
+    pub view_changed:Option<bool>,
+    pub pending:Option<bool>,
+}
+#[derive(Clone,Debug)]
+pub struct ToolScenario {
+    pub method:String,
+    pub device:String,
+    pub steps:Vec<ScenarioStep>,
+}
+/// Reusable normalized device fixture helper; this does not claim hardware
+/// coverage. Pen input carries pressure/tilt, mouse/trackpad/touch use unit
+/// pressure, all carry deterministic timestamps.
+pub fn scenario_samples(device:&str,points:&[Point])->Vec<PointerSample>{
+    points.iter().enumerate().map(|(i,p)|{
+        let fraction=i as f64/(points.len().saturating_sub(1).max(1) as f64);
+        let mut s=PointerSample::new(*p,if device=="pen"{0.25+0.65*fraction}else{1.});
+        s.time_ms=Some(i as f64*8.);
+        if device=="pen"{s.tilt=Some(PenTilt{inclination:0.35+0.15*fraction,azimuth:Some(0.6)});}
+        s
+    }).collect()
+}
+pub fn scenario_gesture(device:&str,points:&[Point])->ScenarioStep{
+    ScenarioStep::Gesture{tool:None,samples:scenario_samples(device,points)}
+}
+pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Result<()>{
+    let initial_view=editor.view();
+    let mut assertions=0;
+    for step in &case.steps{
+        match step{
+            ScenarioStep::Gesture{tool:target,samples}=>{
+                let id=target.as_deref().unwrap_or(tool);
+                // Check the preview path as well as final gesture execution.
+                if samples.len()>1{editor.preview(id,&samples[..samples.len()-1])?;}
+                editor.preview(id,samples)?;
+                editor.apply_gesture(id,editor.active_layer(),samples)?;
+            }
+            ScenarioStep::Action{tool:target,input}=>{
+                editor.apply(target.as_deref().unwrap_or(tool),editor.active_layer(),input.clone())?;
+            }
+            ScenarioStep::Confirm=>{
+                let input=editor.interaction_status(tool)?.and_then(|s|s.confirm).ok_or("scenario expected a confirmable draft")?;
+                editor.apply(tool,editor.active_layer(),input)?;
+            }
+            ScenarioStep::Expect(e)=>{
+                assertions+=1;
+                let objects=editor.document().objects();
+                if e.objects.is_some_and(|n|objects.len()!=n){return Err(format!("expected {:?} objects, got {}",e.objects,objects.len()).into());}
+                if let Some(id)=&e.object_type{
+                    if !objects.last().is_some_and(|o|&o.type_id==id){return Err(format!("expected final object type {id}").into());}
+                }
+                if let Some(method)=&e.construction{
+                    if !objects.last().is_some_and(|o|o.construction.as_ref()==Some(method)){return Err("unexpected stored construction method".into());}
+                }
+                if e.selection.is_some_and(|n|editor.selection().len()!=n){return Err("unexpected selection count".into());}
+                if e.view_changed.is_some_and(|changed|(editor.view()!=initial_view)!=changed){return Err("unexpected viewport change".into());}
+                if let Some(pending)=e.pending{
+                    if editor.interaction_status(tool)?.is_some_and(|s|s.pending)!=pending{return Err("unexpected pending state".into());}
+                }
+            }
+        }
+    }
+    if assertions==0{return Err("scenario has no assertions".into());}
+    // Verify that the resulting document is renderable, including overlays.
+    editor.render()?;editor.overlay(tool)?;
+    Ok(())
+}

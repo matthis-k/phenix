@@ -28,6 +28,8 @@ pub trait Brush:Send+Sync{
     fn group(&self)->Option<ToolGroup>{None}
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
+    fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
+    fn scenarios(&self)->Vec<ToolScenario>{vec![]}
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>;
     fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let _=ctx;self.object_type().render(1,input,out)
@@ -49,6 +51,8 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(self.0.scenario_methods())}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(self.0.scenarios())}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
         ParameterPanel::new(self.parameters(),ctx.settings)

@@ -135,3 +135,21 @@ Unchanged scene reloads retain existing Rust snapshots and avoid rebuilding
 Qt live-ID sets and raster prefix membership. Empty render subsets bypass
 the renderer. Commit-and-undo timings at constant notebook size expose
 transaction/history costs separately from preview and raster work.
+
+## Plugin scenario coverage
+
+Each contributed tool recommends its supported methods and normalized device
+profiles through `Tool::scenario_methods`, and supplies executable cases via
+`Tool::scenarios`. Missing matrix cells are advisory; declared scenarios that
+fail are CI failures. Construction adapters derive rows from existing
+representations and capture grammar (endpoint drag, two taps, tap-then-drag,
+point and tangent), including required confirmation. Shapes supply fixture
+coordinates; reference constructions inherit the same fixtures through their
+ordinary adapter. Brush authors supply fixtures for each supported gesture.
+Keyboard is applicable to actions, not freehand geometry without a pointer;
+trackpad click/drag is normalized pointer input, not a native pinch assertion.
+The matrix measures normalized tool semantics, while Qt native event and
+Android scenarios test delivery separately. Complex tools should override the
+fallback gesture/action row with their real supported workflows. Run
+`cargo run --locked -p canvas-standard --bin scenario-matrix` to generate TSV.
+CI publishes a collapsible per-tool report and raw rows.

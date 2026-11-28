@@ -28,6 +28,10 @@ pub trait Construction: Send + Sync {
     /// Explicit lossless representation alternatives, with plugin-owned labels and settings.
     fn representations(&self)->Vec<(&'static str,Value)>{vec![]}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
+    /// Valid capture coordinates for a representation, owned by the shape.
+    /// The adapter expands these into every supported capture gesture/device.
+    /// None leaves the cells visibly missing rather than inventing geometry.
+    fn scenario_points(&self,_settings:&Value)->Option<Vec<Point>>{None}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
@@ -65,6 +69,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
@@ -153,6 +158,37 @@ enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
+    fn scenario_variants(&self)->Result<Vec<(ScenarioMethod,Value,Vec<u8>)>>{
+        let mut methods=self.0.representations();
+        if methods.is_empty(){methods.push(("Default",json!({})));}
+        let default=resolve_parameters(&self.0.construction_parameters(),&Value::Null)?;
+        if !methods.iter().any(|(_,s)|resolve_parameters(&self.0.construction_parameters(),s).ok().as_ref()==Some(&default)){
+            methods.insert(0,("Default",default));
+        }
+        let mut out=vec![];
+        for (label,settings) in methods{
+            let settings=resolve_parameters(&self.0.construction_parameters(),&settings)?;
+            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let captures=self.0.captures(&full);
+            let mut combinations=vec![Vec::new()];
+            for capture in captures{
+                let modes:&[u8]=if *capture==Capture::Endpoints{&[0,1,2]}else{&[0]};
+                combinations=combinations.into_iter().flat_map(|prior|modes.iter().map(move|mode|{let mut p=prior.clone();p.push(*mode);p})).collect();
+            }
+            for modes in combinations{
+                let gestures=captures.iter().zip(&modes).map(|(c,m)|match(c,m){
+                    (Capture::Point,_)=>"point-tap",
+                    (Capture::Tangent,_)=>"tangent-drag",
+                    (Capture::Endpoints,0)=>"endpoint-drag",
+                    (Capture::Endpoints,1)=>"endpoint-taps",
+                    _=>"endpoint-tap-drag",
+                }).collect::<Vec<_>>().join("+");
+                let method=ScenarioMethod::pointer(format!("{label}/{gestures}{}",if self.0.confirm_required(&full){"+confirm"}else{""}));
+                out.push((method,settings.clone(),modes));
+            }
+        }
+        Ok(out)
+    }
     fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
@@ -204,6 +240,44 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(self.scenario_variants()?.into_iter().map(|(m,_,_)|m).collect())
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut cases=vec![];
+        for (method,settings,modes) in self.scenario_variants()?{
+            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let Some(points)=self.0.scenario_points(&full)else{continue;};
+            let captures=self.0.captures(&full);
+            if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
+            for device in &method.devices{
+                let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
+                let mut i=0;
+                for (capture,mode) in captures.iter().zip(&modes){
+                    let a=points[i];
+                    match capture{
+                        Capture::Point=>steps.push(scenario_gesture(device,&[a])),
+                        Capture::Endpoints if *mode!=0=>{
+                            let b=points[i+1];
+                            steps.push(scenario_gesture(device,&[a]));
+                            steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
+                            if *mode==1{steps.push(scenario_gesture(device,&[b]));}
+                            else{steps.push(scenario_gesture(device,&[a,b]));}
+                        }
+                        _=>steps.push(scenario_gesture(device,&[a,points[i+1]])),
+                    }
+                    i+=capture.arity();
+                }
+                if self.0.confirm_required(&full){
+                    steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
+                    steps.push(ScenarioStep::Confirm);
+                }
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),pending:Some(false),..Default::default()}));
+                cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});
+            }
+        }
+        Ok(cases)
+    }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
         ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))

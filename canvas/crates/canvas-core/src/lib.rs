@@ -246,6 +246,8 @@ pub trait ObjectType: Send + Sync {
 }
 mod interaction;
 pub use interaction::*;
+mod scenario;
+pub use scenario::*;
 mod geometry;
 pub use geometry::*;
 mod construction;

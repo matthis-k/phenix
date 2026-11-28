@@ -150,6 +150,25 @@ impl Brush for InkBrush{
     fn icon(&self)->Option<&'static str>{Some(self.icon)}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
+    fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
+        ["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect()
+    }
+    fn scenarios(&self)->Vec<canvas_core::ToolScenario>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
+        let mut cases=vec![];
+        for (method,points) in [
+            ("stroke",vec![Point::new(20.,40.),Point::new(40.,55.),Point::new(75.,35.),Point::new(110.,70.)]),
+            ("dot",vec![Point::new(50.,50.)]),
+        ]{
+            for device in POINTER_DEVICES{
+                cases.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
+                    scenario_gesture(device,&points),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),..Default::default()})
+                ]});
+            }
+        }
+        cases
+    }
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
             Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
