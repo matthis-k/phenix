@@ -52,6 +52,8 @@ struct InkGeometry {
     width:f64,
     pressure:bool,
     flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
+    ribbon_style:(f64,bool,f64,f64,f64,f64),
+    ribbon_history:Option<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>,
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
 }
@@ -72,7 +74,9 @@ impl InkGeometry{
         }else{None};
         let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
         let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
-        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened,texture_style,texture_history}
+        let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
+        let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
+        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history}
     }
 }
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
@@ -97,7 +101,9 @@ fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,o
             else { commands.extend_from_slice(segments); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            out.push(Primitive::Ribbon{sections:ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor),color});
+            let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor,geometry.ribbon_history.as_ref());
+            geometry.ribbon_history=retain.then_some(history);
+            out.push(Primitive::Ribbon{sections,color});
         }
         }
         if let Some(t)=ink.texture{
@@ -130,7 +136,7 @@ fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
     }
     points.into_iter().map(|(p,t)|(p,a.pressure+(b.pressure-a.pressure)*t)).collect()
 }
-fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
+fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64,previous:Option<&canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>)->(Vec<canvas_core::RibbonSection>,canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>){
     use canvas_core::RibbonSection;
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     let mut points=Vec::with_capacity(samples.len());
@@ -140,7 +146,7 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
             if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){points.push((p,pressure));}
         }
     }
-    if points.len()<2{return vec![];}
+    if points.len()<2{return (vec![],canvas_core::LocalSequence::update(None,&points,0,0,|_|unreachable!()));}
     let unit=|a:Point,b:Point|{let l=dist(a,b);Point::new((b.x-a.x)/l,(b.y-a.y)/l)};
     let offset=|p:Point,n:Point,r:f64|Point::new(p.x+n.x*r,p.y+n.y*r);
     let section=|p:Point,n:Point,r:f64,a:f64|RibbonSection{left:offset(p,n,r),right:offset(p,n,-r),opacity:a};
@@ -156,18 +162,23 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
         }
     };
     cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
-    for i in 1..points.len()-1{
+    // The output at index i depends on center points i, i+1 and i+2.
+    // The shared local-sequence cache therefore retains every interior
+    // section whose complete three-point neighborhood is unchanged.
+    let history=canvas_core::LocalSequence::update(previous,&points,points.len()-2,2,|index|{
+        let i=index+1;
         let p=points[i].0;let before=unit(points[i-1].0,p);let after=unit(p,points[i+1].0);
         let n=Point::new(-before.y-after.y,before.x+after.x);
         let l=n.x.hypot(n.y);
         let n=if l>1e-8{Point::new(n.x/l,n.y/l)}else{Point::new(-after.y,after.x)};
         // Miter only at a true corner, with a bound against cusps.
         let m=(n.x*(-after.y)+n.y*after.x).abs().max(0.5);
-        out.push(section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1)));
-    }
+        section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1))
+    });
+    out.extend_from_slice(history.values());
     let last=*points.last().unwrap();
     cap(&mut out,last.0,end,width(last.1)/2.,alpha(last.1),false);
-    out
+    (out,history)
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
