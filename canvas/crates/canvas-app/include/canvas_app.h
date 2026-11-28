@@ -75,6 +75,36 @@ typedef struct CanvasCoverageTriangle {
 } CanvasCoverageTriangle;
 typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTile;
 bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
+// Local-space geometry is retained independently of the chosen renderer.
+// Values are a suffix of five doubles per section; keep counts sections.
+typedef struct CanvasRibbonGeometry CanvasRibbonGeometry;
+typedef struct CanvasRibbonSection { double left_x,left_y,right_x,right_y,alpha; } CanvasRibbonSection;
+CanvasRibbonGeometry *canvas_ribbon_prepare(const CanvasRibbonGeometry *prior,size_t keep,const double *values,size_t count);
+void canvas_ribbon_free(CanvasRibbonGeometry *ribbon);
+const CanvasRibbonSection *canvas_ribbon_sections(const CanvasRibbonGeometry *ribbon,size_t *count);
+bool canvas_ribbon_uniform(const CanvasRibbonGeometry *ribbon);
+bool canvas_ribbon_changed_bounds(const CanvasRibbonGeometry *ribbon,const CanvasRibbonGeometry *prior,size_t keep,CanvasDamageRect *out);
+// A CPU coverage plan is created at paint time, not during scene preparation.
+typedef struct CanvasCoveragePlan CanvasCoveragePlan;
+typedef struct CanvasRenderAffine { double xx,xy,yx,yy,tx,ty; } CanvasRenderAffine;
+typedef struct CanvasTileKey { int32_t x,y; } CanvasTileKey;
+typedef struct CanvasTileWork {
+    CanvasTileKey key;
+    CanvasCoverageTile tile;
+    size_t index_start,index_count;
+} CanvasTileWork;
+typedef struct CanvasCoveragePlanView {
+    const CanvasCoverageTriangle *triangles;
+    size_t triangle_count;
+    const size_t *indices;
+    size_t index_count;
+    const CanvasTileWork *tiles;
+    size_t tile_count;
+} CanvasCoveragePlanView;
+CanvasCoveragePlan *canvas_ribbon_plan(const CanvasRibbonGeometry *ribbon,CanvasRenderAffine transform,int32_t width,int32_t height,const CanvasCoverageTile *dirty,size_t dirty_count,const CanvasTileKey *cached,size_t cached_count,bool tight,bool cull);
+CanvasCoveragePlan *canvas_ribbon_mapped_plan(const CanvasRibbonSection *sections,size_t count,int32_t width,int32_t height,const CanvasCoverageTile *dirty,size_t dirty_count,bool tight);
+CanvasCoveragePlanView canvas_coverage_plan_view(const CanvasCoveragePlan *plan);
+void canvas_coverage_plan_free(CanvasCoveragePlan *plan);
 #ifdef __cplusplus
 }
 #endif
