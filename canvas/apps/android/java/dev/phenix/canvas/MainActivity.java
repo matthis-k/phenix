@@ -1693,7 +1693,7 @@ public final class MainActivity extends Activity {
         String label; float labelX,labelY; Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
         // Disposable typed data for gesture-local patches. Never used as
         // document identity or mutable geometry shared with committed scenes.
-        float[] ribbonVertices; int[] ribbonColors;
+        float[] ribbonVertices; int[] ribbonColors; PreviewGeometry.Summary vertexSummary;
         List<JSONArray> commands; Path checkpoint; int checkpointCount;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
@@ -1801,9 +1801,17 @@ public final class MainActivity extends Activity {
                         int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(j+4))));
                         colors[2*i]=colors[2*i+1]=(a<<24)|rgb;
                     }
-                    boolean uniform=true;int firstAlpha=colors[0]>>>24;
-                    for(int i=2;i<colors.length;i+=2){if((colors[i]>>>24)!=firstAlpha){uniform=false;break;}}
-                    d.bounds=vertexBounds(verts);d.bounds.inset(-1,-1);
+                    int firstAlpha=colors[0]>>>24;boolean uniform;
+                    if(previous!=null){
+                        d.vertexSummary=PreviewGeometry.summarize(verts,colors,keep==0?null:before.vertexSummary,keep*4);
+                        PreviewGeometry.Summary b=d.vertexSummary;
+                        uniform=b.uniformAlpha;d.bounds=new RectF(b.left,b.top,b.right,b.bottom);
+                    }else{
+                        uniform=true;
+                        for(int i=2;i<colors.length;i+=2){if((colors[i]>>>24)!=firstAlpha){uniform=false;break;}}
+                        d.bounds=vertexBounds(verts);
+                    }
+                    d.bounds.inset(-1,-1);
                     d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor((firstAlpha<<24)|rgb);
                     if(!uniform){
                         d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);
@@ -1826,14 +1834,20 @@ public final class MainActivity extends Activity {
                     d.points=new float[keep+points.length()];
                     if(keep>0)System.arraycopy(old,0,d.points,0,keep);
                     for(int j=0;j<points.length();j++)d.points[keep+j]=(float)points.getDouble(j);
+                    if(previous!=null)d.vertexSummary=PreviewGeometry.summarize(d.points,null,keep==0?null:before.vertexSummary,keep);
                 }else{
                     decodeCommands(d,data,before,previous!=null);
                 }
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
                 if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
-                d.bounds=d.points==null?new RectF():vertexBounds(d.points);
-                if(d.points==null)d.path.computeBounds(d.bounds,true);
+                if(d.vertexSummary!=null){
+                    PreviewGeometry.Summary b=d.vertexSummary;
+                    d.bounds=new RectF(b.left,b.top,b.right,b.bottom);
+                }else{
+                    d.bounds=d.points==null?new RectF():vertexBounds(d.points);
+                    if(d.points==null)d.path.computeBounds(d.bounds,true);
+                }
                 float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
