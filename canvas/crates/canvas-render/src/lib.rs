@@ -5,3 +5,4 @@ pub mod coverage;
 pub mod sampling;
 pub mod ribbon;
 pub mod plan;
+pub mod geometry;
