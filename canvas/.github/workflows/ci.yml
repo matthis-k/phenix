@@ -17,6 +17,29 @@ jobs:
           mkdir -p /tmp/canvas-input-tests
           javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
           java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
+  speed-reference:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run release-mode canvas benchmarks
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --release --locked -p canvas-core -p canvas-demo speed_reference -- --ignored --nocapture --test-threads=1 | tee canvas-bench.log
+          grep '^canvas_bench ' canvas-bench.log > canvas-bench.txt
+          echo '### Canvas speed references (ns/op)' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          cat canvas-bench.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canvas-speed-reference
+          path: |
+            canvas-bench.log
+            canvas-bench.txt
+          if-no-files-found: warn
   android:
     runs-on: ubuntu-latest
     steps:
