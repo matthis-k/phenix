@@ -11,9 +11,9 @@ impl Section{
 #[derive(Clone,Copy,Debug)]
 pub struct Chunk{pub first:usize,pub last:usize,pub bounds:Rect,pub min_alpha:f64,pub max_alpha:f64}
 #[derive(Clone,Debug)]
-pub struct Ribbon{sections:Arc<[Section]>,chunks:Arc<[Chunk]>,uniform_alpha:bool}
+pub struct Ribbon{sections:Arc<Vec<Section>>,chunks:Arc<Vec<Chunk>>,uniform_alpha:bool}
 impl Default for Ribbon{
-    fn default()->Self{Self{sections:Vec::new().into(),chunks:Vec::new().into(),uniform_alpha:true}}
+    fn default()->Self{Self{sections:Arc::new(Vec::new()),chunks:Arc::new(Vec::new()),uniform_alpha:true}}
 }
 impl Ribbon{
     pub fn sections(&self)->&[Section]{&self.sections}
@@ -62,7 +62,7 @@ impl Ribbon{
         }
         let alpha=sections[0].alpha;
         let uniform_alpha=chunks.iter().all(|c|c.min_alpha==alpha&&c.max_alpha==alpha);
-        Some(Self{sections:sections.into(),chunks:chunks.into(),uniform_alpha})
+        Some(Self{sections:Arc::new(sections),chunks:Arc::new(chunks),uniform_alpha})
     }
     /// Old and new mutable tail, including the first segment that joins
     /// the retained prefix. Bounds are local and can serve any backend.

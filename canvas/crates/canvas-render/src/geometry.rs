@@ -9,7 +9,7 @@ impl Kind{
 }
 #[derive(Clone,Debug)]
 pub struct Geometry{
-    kind:Kind,values:Arc<[f64]>,blocks:Arc<[Rect]>
+    kind:Kind,values:Arc<Vec<f64>>,blocks:Arc<Vec<Rect>>
 }
 const BLOCK:usize=256;
 impl Geometry{
@@ -40,7 +40,7 @@ impl Geometry{
                 blocks.push(bounds);
             }
         }
-        Some(Self{kind,values:values.into(),blocks:blocks.into()})
+        Some(Self{kind,values:Arc::new(values),blocks:Arc::new(blocks)})
     }
     /// A conservative contiguous span preserves point order and the
     /// original batching/blending semantics. Invalid bounds use all points.
