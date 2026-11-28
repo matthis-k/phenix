@@ -289,4 +289,36 @@ mod tests{
         assert!((accumulate(0.2,0.2,1.)-0.36).abs()<1e-12);
         assert!(accumulate(0.99,0.5,1.)<=1.);
     }
+    #[test]
+    fn pigment_checkpoints_match_full_deposition(){
+        let samples:Vec<_>=(0..180).map(|i|{
+            let x=i as f64*0.8;
+            Sample::new(Point::new(x,(x/3.).sin()*2.),0.2+(i%11) as f64*0.07)
+        }).collect();
+        for accumulation in [0.,1.]{
+            let texture=Texture{strength:0.9,grain:0.3,coverage:0.95,base:0.,edge:0.3,variation:0.5,seed:17,tilt_gain:0.,accumulation};
+            let width=|p:f64|2.+2.*p;let alpha=|p:f64|0.2+0.7*p;
+            // Low budget crosses distance bands, normal budget stays in
+            // the fine-grain band. Neither may change deposited coverage.
+            for budget in [1200,COMMITTED_DABS]{
+                let mut history=None;
+                for n in [1,12,40,41,80,160,180,180]{
+                    let mut incremental=vec![];let mut full=vec![];
+                    history=render_cached(texture,&samples[..n],(1..n).map(|i|PathCommand::Line(samples[i].position)),Color(80,80,80),4.,width,alpha,budget,history.as_ref(),true,&mut incremental).unwrap();
+                    render(texture,&samples[..n],(1..n).map(|i|PathCommand::Line(samples[i].position)),Color(80,80,80),4.,width,alpha,budget,&mut full).unwrap();
+                    assert_eq!(incremental,full,"accumulation={accumulation} budget={budget} n={n}");
+                }
+                if budget==COMMITTED_DABS{assert!(history.is_some());}
+                // Corrupt the retained prefix: exact fallback must still
+                // reproduce the entire stroke, rather than old deposition.
+                let mut edited=samples.clone();edited[5].pressure=0.99;
+                let n=edited.len();
+                let mut incremental=vec![];let mut full=vec![];
+                render_cached(texture,&edited,(1..n).map(|i|PathCommand::Line(edited[i].position)),Color(80,80,80),4.,width,alpha,budget,history.as_ref(),true,&mut incremental).unwrap();
+                render(texture,&edited,(1..n).map(|i|PathCommand::Line(edited[i].position)),Color(80,80,80),4.,width,alpha,budget,&mut full).unwrap();
+                assert_eq!(incremental,full);
+            }
+        }
+    }
+
 }
