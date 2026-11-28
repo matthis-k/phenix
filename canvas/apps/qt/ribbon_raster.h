@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -68,15 +69,11 @@ struct Geometry{
     size_t count()const{size_t n=0;sections(n);return n;}
     bool uniformAlpha()const{return canvas_ribbon_uniform(retained.get());}
 };
-template<class Read> inline Geometry prepareSequence(size_t length,Read read,const Geometry *prior=nullptr,size_t keep=0,bool retainRaster=false){
+inline Geometry prepareTail(const double *values,size_t length,const Geometry *prior=nullptr,size_t keep=0,bool retainRaster=false){
     Geometry out;
-    if(length<10||length%5)return out;
-    const size_t count=length/5;
-    if(!prior||keep>prior->count()||keep>count)keep=0;
-    std::vector<double> tail;
-    tail.reserve((count-keep)*5);
-    for(size_t i=keep*5;i<length;++i)tail.push_back(read(i));
-    out.retained=std::shared_ptr<CanvasRibbonGeometry>(canvas_ribbon_prepare(prior?prior->retained.get():nullptr,keep,tail.data(),tail.size()),canvas_ribbon_free);
+    if(length%5||keep>std::numeric_limits<size_t>::max()-length/5||keep>(prior?prior->count():0))return out;
+    const size_t count=keep+length/5;
+    out.retained=std::shared_ptr<CanvasRibbonGeometry>(canvas_ribbon_prepare(prior?prior->retained.get():nullptr,keep,values,length),canvas_ribbon_free);
     if(!out.retained)return out;
     if(retainRaster){
         out.raster=std::make_shared<RasterCache>();
@@ -96,6 +93,15 @@ template<class Read> inline Geometry prepareSequence(size_t length,Read read,con
         }
     }
     return out;
+}
+template<class Read> inline Geometry prepareSequence(size_t length,Read read,const Geometry *prior=nullptr,size_t keep=0,bool retainRaster=false){
+    if(length%5)return {};
+    const size_t count=length/5;
+    if(!prior||keep>prior->count()||keep>count)keep=0;
+    std::vector<double> tail;
+    tail.reserve((count-keep)*5);
+    for(size_t i=keep*5;i<length;++i)tail.push_back(read(i));
+    return prepareTail(tail.data(),tail.size(),prior,keep,retainRaster);
 }
 inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
     return prepareSequence(size_t(wire.size()),[&](size_t i){return wire.at(qsizetype(i)).toDouble();},prior,keep);
