@@ -62,6 +62,62 @@ jobs:
             canvas-bench.log
             canvas-bench.txt
           if-no-files-found: warn
+  revision-reference:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Measure identical workloads on base and head
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/canvas-base" "$BASE_SHA"
+          cp apps/demo/tests/revision_reference.rs "$RUNNER_TEMP/canvas-base/apps/demo/tests/revision_reference.rs"
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/canvas-reference-target"
+          run_reference() {
+            local root="$1" label="$2"
+            (cd "$root" && cargo test --release --locked -p canvas-demo --test revision_reference revision_reference -- --ignored --nocapture --test-threads=1) 2>&1 | tee "$GITHUB_WORKSPACE/canvas-$label.log" || return $?
+            grep -o 'canvas_bench scenario=.*' "$GITHUB_WORKSPACE/canvas-$label.log" > "$GITHUB_WORKSPACE/canvas-$label.txt"
+          }
+          # Run each revision even if the other cannot compile.
+          base_status=0; head_status=0
+          run_reference "$RUNNER_TEMP/canvas-base" base || base_status=$?
+          run_reference "$GITHUB_WORKSPACE" head || head_status=$?
+          if [[ "$base_status" != 0 || "$head_status" != 0 ]]; then
+            echo "Baseline status: $base_status; head status: $head_status" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          python3 - <<'PY' | tee canvas-revision-comparison.md >> "$GITHUB_STEP_SUMMARY"
+          def read(path):
+              rows = {}
+              for line in open(path):
+                  fields = dict(part.split('=', 1) for part in line.split()[1:])
+                  rows[fields['scenario']] = int(fields['ns_per_op'])
+              return rows
+          base, head = read('canvas-base.txt'), read('canvas-head.txt')
+          assert base.keys() == head.keys() and len(base) == 10
+          print('| Scenario | Base ns/op | Head ns/op | Speedup |')
+          print('|---|---:|---:|---:|')
+          for name in base:
+              print(f'| {name} | {base[name]} | {head[name]} | {base[name]/max(1,head[name]):.2f}× |')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: canvas-revision-comparison
+          path: |
+            canvas-base.log
+            canvas-head.log
+            canvas-base.txt
+            canvas-head.txt
+            canvas-revision-comparison.md
+          if-no-files-found: warn
   android:
     runs-on: ubuntu-latest
     steps:
