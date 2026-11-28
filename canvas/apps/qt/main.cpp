@@ -181,6 +181,15 @@ int main(int argc,char **argv) {
                 if(!hex||!hex->setProperty("text","#36965c")||!invoke("customHexField","accepted")||!invoke("advancedColorPopup","accept")||!checkValue("color",QVariantList{54,150,92}))return 8;
                 if(!invoke("quickSettingsPopup","close")||!capture("qt-applied-custom-color"))return 8;
                 if(!capture("qt-tablet-side-dock"))return 8;
+                auto *compactRail=qobject_cast<QQuickItem*>(findUi("compactSettingsPanel"));
+                auto *toolButton=qobject_cast<QQuickItem*>(findUi("dockTool-phenix.ink.pen"));
+                auto *sizeSlider=qobject_cast<QQuickItem*>(findUi("direct-width"));
+                if(!compactRail||!toolButton||!sizeSlider||
+                   compactRail->width()>56||toolButton->width()!=48||sizeSlider->width()!=48||
+                   !toolButton->property("hasVariants").toBool()){
+                    std::fprintf(stderr,"Compact rail exceeds single-column width or variant indicator missing\n");return 8;
+                }
+                if(!capture("qt-tablet-semantic-rail"))return 8;
                 auto *direct=findUi("direct-opacity");
                 if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
                 if(!invoke("direct-color-2","clicked")||!checkValue("color",QVariantList{185,45,45}))return 8;
@@ -188,7 +197,8 @@ int main(int argc,char **argv) {
                 auto *otherSwatch=findUi("direct-color-1");
                 if(!selectedSwatch||!otherSwatch||!selectedSwatch->property("selected").toBool()||
                    otherSwatch->property("selected").toBool())return 8;
-                if(!canvas->shellDeferredParameter()||!capture("qt-tablet-direct-adjustments"))return 8;
+                if(!canvas->shellDeferredParameter()||!capture("qt-tablet-direct-adjustments")||
+                   !capture("qt-tablet-semantic-rail-adjusted"))return 8;
                 if(!visible("compactSettingsPanel")||findUi("compactSettingsToggle"))return 8;
                 if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
                    visible("compactSettingsPanel")||!canvas->isEnabled()||!canvas->secondaryInputExclusion()||

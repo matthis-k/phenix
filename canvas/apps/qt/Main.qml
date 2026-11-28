@@ -25,6 +25,7 @@ ApplicationWindow {
     readonly property color uiIndicator: "#61788f"
     readonly property color uiIndicatorTrack: "#f0f3f6"
     readonly property int touchTarget:48
+    readonly property int compactRailWidth:touchTarget+4
     readonly property int panelRadius:16
     property string toolGroup: "All"
     property bool dockOpen: true
@@ -210,6 +211,7 @@ ApplicationWindow {
         id: iconButton
         property string glyph: ""
         property string label: ""
+        property bool hasVariants:false
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
         hoverEnabled:true
         Accessible.name:label
@@ -219,6 +221,18 @@ ApplicationWindow {
             opacity:iconButton.enabled?1:0.38
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
+            // Variant affordance is part of the icon, not another button.
+            Shape {
+                visible:iconButton.hasVariants
+                anchors.right:parent.right;anchors.bottom:parent.bottom
+                anchors.rightMargin:2;anchors.bottomMargin:2
+                width:7;height:7
+                ShapePath {
+                    strokeWidth:0;strokeColor:"transparent";fillColor:root.uiIndicator
+                    startX:7;startY:0
+                    PathLine{x:7;y:7} PathLine{x:0;y:7} PathLine{x:7;y:0}
+                }
+            }
         }
         background:Item {
             Rectangle {
@@ -392,7 +406,7 @@ ApplicationWindow {
                 }
                 ScrollView {
                     visible: root.dockOpen
-                    Layout.preferredWidth:root.sideDock?2*root.touchTarget:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
+                    Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
                     Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-330)):root.touchTarget
                     clip: true
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
@@ -413,14 +427,14 @@ ApplicationWindow {
                                     glyph: toolSlot.modelData.icon || ""
                                     label: toolSlot.modelData.label
                                     checked: canvas.tool===toolSlot.modelData.id
+                                    hasVariants:root.related(toolSlot.modelData).length>1
+                                    Accessible.description:hasVariants?"Hold for related tools and settings":"Hold for tool settings"
                                     onClicked: root.openTool(toolSlot.modelData,dockToolButton)
                                     onPressAndHold: root.openToolOptions(toolSlot.modelData,dockToolButton)
-                                }
-                                IconButton {
-                                    visible:root.related(toolSlot.modelData).length>1
-                                    glyph:"M 7 10 L 12 15 L 17 10"
-                                    label:"Choose "+toolSlot.modelData.label+" variant"
-                                    onClicked: root.openToolOptions(toolSlot.modelData,dockToolButton)
+                                    TapHandler {
+                                        acceptedButtons:Qt.RightButton
+                                        onTapped:root.openToolOptions(toolSlot.modelData,dockToolButton)
+                                    }
                                 }
                             }
                         }
@@ -442,11 +456,11 @@ ApplicationWindow {
                 Layout.alignment:Qt.AlignTop
                 columns:root.sideDock?1:2
                 columnSpacing:2;rowSpacing:2
-                Layout.preferredWidth:root.sideDock?104:Math.min(root.width-28,quickRow.implicitWidth+48)
+                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(root.width-28,quickRow.implicitWidth+48)
                 ScrollView {
                 Layout.row:root.sideDock?1:0
                 Layout.column:0
-                Layout.preferredWidth:root.sideDock?104:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
+                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
                 Layout.preferredHeight:root.sideDock?Math.min(quickRow.implicitHeight,Math.max(0,root.safeHeight-84)):root.touchTarget
                 clip: true
                 ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
@@ -462,13 +476,14 @@ ApplicationWindow {
                             required property var modelData
                             property var descriptor:modelData
                             property bool direct:root.sideDock && descriptor.kind.type==="number" && (descriptor.key==="width" || descriptor.key==="opacity")
-                            width:root.sideDock?100:quickDockButton.implicitWidth
+                            width:root.sideDock?root.touchTarget:quickDockButton.implicitWidth
                             spacing:1
                             ToolButton {
                             property var modelData:quickEntry.descriptor
                             id: quickDockButton
                             width:quickEntry.width
-                            implicitHeight:root.touchTarget
+                            implicitHeight:quickEntry.direct?32:root.touchTarget
+                            focusPolicy:Qt.NoFocus
                             objectName: "quick-"+modelData.key
                             text: modelData.kind.type==="color" ? "" : root.quickLabel(modelData)
                             Accessible.name: modelData.label+": "+root.quickLabel(modelData)
@@ -476,10 +491,10 @@ ApplicationWindow {
                             implicitWidth: modelData.kind.type==="color" ? 64 : Math.max(48,implicitContentWidth+24)
                             contentItem: Row {
                                 anchors.centerIn: parent; spacing: 4
-                                ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color"}
+                                ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
                                 Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
                                 Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
-                                ToolGlyph {visible:quickDockButton.modelData.kind.type==="color";svg:"M 7 10 L 12 15 L 17 10"}
+                                ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
                             }
                             onClicked: root.openParameter(canvas.tool,modelData,quickDockButton,false)
                             }
@@ -488,9 +503,68 @@ ApplicationWindow {
                                 objectName:"direct-"+quickEntry.descriptor.key
                                 visible:quickEntry.direct
                                 anchors.horizontalCenter:parent.horizontalCenter
-                                width:54;height:116
+                                width:root.touchTarget;height:104
+                                padding:0
                                 focusPolicy:Qt.NoFocus
                                 orientation:Qt.Vertical
+                                // Render the semantic magnitude on the track itself:
+                                // thickness widens towards the maximum; opacity
+                                // reveals the checkerboard at the transparent end.
+                                background:Item {
+                                    id:semanticTrack
+                                    x:0;y:0;width:directSlider.width;height:directSlider.height
+                                    Rectangle {
+                                        anchors.centerIn:parent
+                                        width:22;height:parent.height-12;radius:11
+                                        color:root.uiIndicatorTrack
+                                        border.color:root.uiOutline
+                                        visible:quickEntry.descriptor.key==="width"
+                                        Shape {
+                                            anchors.fill:parent
+                                            anchors.margins:3
+                                            ShapePath {
+                                                strokeColor:"transparent";strokeWidth:0
+                                                fillColor:root.uiPrimary
+                                                startX:2;startY:1
+                                                PathLine{x:14;y:1}
+                                                PathLine{x:8;y:semanticTrack.height-21}
+                                                PathLine{x:2;y:1}
+                                            }
+                                        }
+                                    }
+                                    Item {
+                                        id:alphaTrack
+                                        visible:quickEntry.descriptor.key==="opacity"
+                                        anchors.centerIn:parent
+                                        width:20;height:parent.height-12
+                                        clip:true
+                                        Grid {
+                                            columns:2
+                                            Repeater {
+                                                model:2*Math.ceil(alphaTrack.height/10)
+                                                delegate:Rectangle {
+                                                    required property int index
+                                                    width:10;height:10
+                                                    color:(Math.floor(index/2)+index%2)%2===0?"#d1d7df":"#ffffff"
+                                                }
+                                            }
+                                        }
+                                        Rectangle {
+                                            anchors.fill:parent
+                                            gradient:Gradient {
+                                                GradientStop{position:0;color:root.uiPrimary}
+                                                GradientStop{position:1;color:"transparent"}
+                                            }
+                                        }
+                                        Rectangle{anchors.fill:parent;color:"transparent";border.color:root.uiOutline}
+                                    }
+                                }
+                                handle:Rectangle {
+                                    x:(directSlider.width-width)/2
+                                    y:6+directSlider.visualPosition*(directSlider.height-12-height)
+                                    width:32;height:8;radius:4
+                                    color:root.uiPrimary;border.color:"white";border.width:2
+                                }
                                 from:0;to:1
                                 Accessible.name:quickEntry.descriptor.label
                                 property real lo:Number(quickEntry.descriptor.kind.min ?? 0)
@@ -512,7 +586,7 @@ ApplicationWindow {
                             Flow {
                                 visible:root.sideDock && quickEntry.descriptor.kind.type==="color"
                                 width:quickEntry.width
-                                spacing:3
+                                spacing:0
                                 Repeater {
                                     model:quickEntry.descriptor.kind.type==="color"?(quickEntry.descriptor.kind.choices||[]).slice(0,4):[]
                                     delegate:ToolButton {
@@ -526,7 +600,7 @@ ApplicationWindow {
                                         property bool selected:root.hex(modelData[1])===root.hex(root.quickMenu.panel.values[quickEntry.descriptor.key])
                                         Accessible.checkable:true
                                         Accessible.checked:selected
-                                        background:Rectangle{anchors.centerIn:parent;width:28;height:28;radius:14;color:root.rgb(railSwatch.modelData[1]);border.color:railSwatch.selected?root.uiPrimary:"#aeb8c4";border.width:railSwatch.selected?2:1}
+                                        background:Rectangle{anchors.centerIn:parent;width:24;height:24;radius:12;color:root.rgb(railSwatch.modelData[1]);border.color:railSwatch.selected?root.uiPrimary:"#aeb8c4";border.width:railSwatch.selected?2:1}
                                         contentItem:Item {
                                             ToolGlyph {
                                                 anchors.centerIn:parent
