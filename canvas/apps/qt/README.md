@@ -221,3 +221,10 @@ The default still validates and renders the committed payload; the ink plugin
 uses one typed builder and one renderer for both paths, avoiding JSON encoding
 and two decodes per preview. A parity test covers all six brush presets with
 mouse and pen dynamics. No unchanged preview packet is sent twice.
+
+Committed Qt groups now retain decoded painter paths, point batches, uniform
+ribbon contours and style values. Rebuild them only for scene deltas; dynamic
+images, labels and variable-opacity ribbons remain transform-dependent.
+Benchmark rows compare retained geometry with fresh decoding under identical
+culling, checking pixel equality. Ink decoding borrows the JSON tree rather
+than cloning it; tessellation reuses its segment scratch buffer.

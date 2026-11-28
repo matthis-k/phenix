@@ -178,7 +178,7 @@ public:
             }
             emit toolChanged();
         }
-        m_groups.clear();
+        m_groups.clear();m_preparedGroups.clear();
         m_cache = {};
         m_cachedCount = 0;
         m_order = {};
@@ -621,7 +621,10 @@ public:
             m_cull=false;
             measure("cold_paint_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             const QImage reference=image.copy();
-            m_cull=true;
+            m_cull=true;m_prepare=false;
+            measure("cold_paint_decode_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= reference==image;
+            m_prepare=true;
             measure("cold_paint_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             ok &= reference==image;
             frame();
@@ -676,7 +679,10 @@ public:
             m_cull=false;
             measure("mixed_cold_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             const QImage full=image.copy();
-            m_cull=true;
+            m_cull=true;m_prepare=false;
+            measure("mixed_cold_decode_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= full==image;
+            m_prepare=true;
             measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             ok &= full==image;
             measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
@@ -720,7 +726,12 @@ public:
             QPainter p(&repeat);
             paint(&p);
         }
-        if (repeat!=ink || m_cachedCount!=m_order.size()) {
+        m_prepare=false;m_cache={};m_cachedCount=0;
+        QImage decoded(ink.size(),ink.format());decoded.fill(paper);
+        {QPainter p(&decoded);paint(&p);}
+        m_prepare=true;m_cache={};m_cachedCount=0;
+        repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
+        if (repeat!=ink || decoded!=ink || m_cachedCount!=m_order.size()) {
             qWarning("Committed raster cache differs on repeat paint");
             return false;
         }
@@ -827,7 +838,7 @@ public:
         if (!stable || !drawCached(p)) {
             for (const auto &id : m_order) {
                 const auto k = key(id);
-                if (!hidden.contains(k)) drawGroup(p, m_groups.value(k), transforms.value(k).toArray());
+                if (!hidden.contains(k)) drawCommitted(p,k,transforms.value(k).toArray());
             }
         }
         if (!m_preview.value("replace_overlay").toBool())
@@ -1093,14 +1104,14 @@ private:
         if (!appendOnly || scene.value("view").toObject()!=m_view) {
             m_cache={}; m_cachedCount=0;
         }
-        if (reset) m_groups.clear();
+        if (reset) {m_groups.clear();m_preparedGroups.clear();}
         m_order = nextOrder;
         const auto liveIds=scene.value("live_ids").toArray();
         if(reset || liveIds!=m_liveIds){
             QSet<QString> live;
             for(const auto &id:liveIds)live.insert(key(id));
             for(auto it=m_groups.begin();it!=m_groups.end();) {
-                if(!live.contains(it.key()))it=m_groups.erase(it);else ++it;
+                if(!live.contains(it.key())){m_preparedGroups.remove(it.key());it=m_groups.erase(it);}else ++it;
             }
             m_liveIds=liveIds;
         }
@@ -1108,7 +1119,7 @@ private:
         for (const auto &g : scene.value("groups").toArray()) {
             const auto group = g.toObject();
             if (group.value("object").isNull()) m_overlay.append(g);
-            else m_groups.insert(key(group.value("object")), group);
+            else {const auto id=key(group.value("object"));m_groups.insert(id,group);m_preparedGroups.insert(id,prepareGroup(group));}
         }
         m_view = scene.value("view").toObject();
         const auto interaction=scene.value("interaction").toObject().toVariantMap();
@@ -1178,7 +1189,7 @@ private:
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
             backing.setWorldTransform(transform);
             for (qsizetype i=m_cachedCount;i<m_order.size();++i)
-                drawGroup(&backing,m_groups.value(key(m_order.at(i))));
+                drawCommitted(&backing,key(m_order.at(i)));
             m_cachedCount=m_order.size();
         }
         p->save();
@@ -1192,25 +1203,107 @@ private:
         p->restore();
         return true;
     }
-    void drawGroup(QPainter *p, const QJsonObject &g, const QJsonArray &replacement = {}) {
-        const auto transform=canvas_detail::decodeTransform(replacement.isEmpty() ? g.value("transform").toArray() : replacement);
-        // A local conservative bound remains valid under preview transforms.
-        // Test in physical pixels, with an antialias/hairline guard band.
-        const auto b=g.value("bounds").toArray();
-        if(m_cull && b.size()==4){
-            const QRectF local(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));
-            const auto device=(transform*p->deviceTransform()).mapRect(local).adjusted(-2,-2,2,2);
-            if(!device.intersects(QRectF(0,0,p->device()->width(),p->device()->height())))return;
+    struct PreparedPrimitive {
+        enum class Kind { Dynamic, Path, Points, Fill } kind=Kind::Dynamic;
+        QPainterPath path;
+        QPolygonF points;
+        QPen pen{Qt::NoPen};
+        QBrush brush{Qt::NoBrush};
+        QJsonObject dynamic;
+    };
+    struct PreparedGroup {
+        QTransform transform;
+        QRectF bounds;
+        bool hasBounds=false;
+        std::vector<PreparedPrimitive> primitives;
+    };
+    static PreparedPrimitive preparePrimitive(const QJsonObject &d) {
+        PreparedPrimitive out;
+        if(d.contains("label")||d.contains("image")){out.dynamic=d;return out;}
+        if(d.contains("ribbon")){
+            const auto a=d.value("ribbon").toArray();
+            if(a.size()<10||a.size()%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
+            const auto alpha=a.at(4).toDouble();
+            for(qsizetype i=9;i<a.size();i+=5)if(a.at(i).toDouble()!=alpha){out.dynamic=d;return out;}
+            out.kind=PreparedPrimitive::Kind::Fill;
+            out.brush=QBrush(color(d.value("color").toArray(),alpha));
+            out.path.setFillRule(Qt::WindingFill);out.path.moveTo(point(a,0));
+            for(qsizetype i=5;i<a.size();i+=5)out.path.lineTo(point(a,i));
+            for(qsizetype i=a.size()-5;i>=0;i-=5)out.path.lineTo(point(a,i+2));
+            out.path.closeSubpath();return out;
         }
+        const auto stroke=d.value("stroke").toObject();
+        if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+        if(d.value("fill").isArray())out.brush=QBrush(color(d.value("fill").toArray()));
+        if(d.contains("points")){
+            out.kind=PreparedPrimitive::Kind::Points;
+            const auto a=d.value("points").toArray();out.points.reserve(a.size()/2);
+            for(qsizetype i=0;i+1<a.size();i+=2)out.points.append(point(a,i));
+        }else{
+            out.kind=PreparedPrimitive::Kind::Path;
+            out.path.setFillRule(Qt::WindingFill);
+            for(const auto &command:d.value("commands").toArray()){
+                const auto c=command.toArray();const auto op=c.at(0).toString();
+                if(op=="M")out.path.moveTo(point(c,1));
+                else if(op=="L")out.path.lineTo(point(c,1));
+                else if(op=="C")out.path.cubicTo(point(c,1),point(c,3),point(c,5));
+                else if(op=="Z")out.path.closeSubpath();
+            }
+        }
+        return out;
+    }
+    static PreparedGroup prepareGroup(const QJsonObject &g){
+        PreparedGroup group;
+        group.transform=canvas_detail::decodeTransform(g.value("transform").toArray());
+        const auto b=g.value("bounds").toArray();
+        if(b.size()==4){
+            group.hasBounds=true;
+            group.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));
+        }
+        const auto paths=g.value("paths").toArray();
+        group.primitives.reserve(paths.size());
+        for(const auto &v:paths)group.primitives.push_back(preparePrimitive(v.toObject()));
+        return group;
+    }
+    bool groupVisible(QPainter *p,const QTransform &transform,bool hasBounds,const QRectF &bounds)const{
+        if(!m_cull||!hasBounds)return true;
+        const auto device=(transform*p->deviceTransform()).mapRect(bounds).adjusted(-2,-2,2,2);
+        return device.intersects(QRectF(0,0,p->device()->width(),p->device()->height()));
+    }
+    void paintPrepared(QPainter *p,const PreparedPrimitive &d){
         p->save();
-        p->setWorldTransform(transform, true);
-        for (const auto &v : g.value("paths").toArray()) drawPrimitive(p, v.toObject());
+        p->setPen(d.pen);p->setBrush(d.brush);
+        switch(d.kind){
+        case PreparedPrimitive::Kind::Path:p->drawPath(d.path);break;
+        case PreparedPrimitive::Kind::Points:p->drawPoints(d.points);break;
+        case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
+        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic);break;
+        }
         p->restore();
     }
-    void drawPrimitive(QPainter *p, const QJsonObject &d) {
-        p->save();
-        p->setPen(Qt::NoPen);
-        p->setBrush(Qt::NoBrush);
+    void drawPreparedGroup(QPainter *p,const PreparedGroup &g,const QJsonArray &replacement={}){
+        const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
+        if(!groupVisible(p,transform,g.hasBounds,g.bounds))return;
+        p->save();p->setWorldTransform(transform,true);
+        for(const auto &d:g.primitives)paintPrepared(p,d);
+        p->restore();
+    }
+    void drawGroup(QPainter *p,const QJsonObject &g,const QJsonArray &replacement={}){
+        // Transient groups and the uncached benchmark reference share the
+        // same decoder. Cull before parsing expensive offscreen geometry.
+        const auto transform=canvas_detail::decodeTransform(replacement.isEmpty()?g.value("transform").toArray():replacement);
+        const auto b=g.value("bounds").toArray();
+        if(b.size()==4&&!groupVisible(p,transform,true,QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()))))return;
+        drawPreparedGroup(p,prepareGroup(g),replacement);
+    }
+    void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={}){
+        if(m_prepare){
+            auto it=m_preparedGroups.constFind(id);
+            if(it!=m_preparedGroups.cend()){drawPreparedGroup(p,it.value(),replacement);return;}
+        }
+        drawGroup(p,m_groups.value(id),replacement);
+    }
+    void paintDynamic(QPainter *p,const QJsonObject &d){
         if (d.contains("label")) {
             const auto pos = point(d.value("position").toArray(), 0);
             QFont font = p->font(); font.setPixelSize(std::max(1, int(d.value("size").toDouble(12))));
@@ -1239,45 +1332,9 @@ private:
             }
             const auto r = d.value("rect").toArray();
             p->drawImage(QRectF(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble()),m_images.value(id));
-        } else if (d.contains("ribbon")) {
-            const auto a = d.value("ribbon").toArray();
-            const auto rgb = d.value("color").toArray();
-            if (a.size() >= 10 && a.size()%5 == 0) {
-                bool uniform = true;
-                for (qsizetype i = 9; i < a.size(); i+=5) uniform &= a.at(i).toDouble() == a.at(4).toDouble();
-                if (uniform) {
-                    QPainterPath contour; contour.setFillRule(Qt::WindingFill); contour.moveTo(point(a,0));
-                    for (qsizetype i=5;i<a.size();i+=5) contour.lineTo(point(a,i));
-                    for (qsizetype i=a.size()-5;i>=0;i-=5) contour.lineTo(point(a,i+2));
-                    contour.closeSubpath(); p->fillPath(contour,color(rgb,a.at(4).toDouble()));
-                } else {
-                    canvas_ribbon::paint(*p,a,color(rgb));
-                }
-            }
-        } else {
-            const auto stroke=d.value("stroke").toObject();
-            if (!stroke.isEmpty())
-                p->setPen(QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
-            if (d.value("fill").isArray()) p->setBrush(color(d.value("fill").toArray()));
-            if (d.contains("points")) {
-                const auto a=d.value("points").toArray();
-                QPolygonF points;
-                for (qsizetype i=0;i+1<a.size();i+=2) points.append(point(a,i));
-                p->drawPoints(points);
-            } else {
-                QPainterPath path;
-                path.setFillRule(Qt::WindingFill);
-                for (const auto &command : d.value("commands").toArray()) {
-                    const auto c=command.toArray(); const auto op=c.at(0).toString();
-                    if (op=="M") path.moveTo(point(c,1));
-                    else if (op=="L") path.lineTo(point(c,1));
-                    else if (op=="C") path.cubicTo(point(c,1),point(c,3),point(c,5));
-                    else if (op=="Z") path.closeSubpath();
-                }
-                p->drawPath(path);
-            }
+        } else if(d.contains("ribbon")) {
+            canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()));
         }
-        p->restore();
     }
     InputAdapter m_input;
     QJsonArray m_profile;
@@ -1290,6 +1347,8 @@ private:
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
+    QHash<QString,PreparedGroup> m_preparedGroups;
+    bool m_prepare=true;
     QHash<qint64,QImage> m_images;
     QImage m_cache;
     QTransform m_cacheTransform;

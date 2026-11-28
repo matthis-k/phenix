@@ -24,7 +24,7 @@ fn opaque()->f64 { 1. }
 fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
-    let ink: Ink = serde_json::from_value(value.clone())?;
+    let ink=Ink::deserialize(value)?;
     validate_ink(&ink)?;
     Ok(ink)
 }
@@ -83,15 +83,17 @@ fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(
         let abc=mix(ab,bc,0.5);let bcd=mix(bc,cd,0.5);let mid=mix(abc,bcd,0.5);let tm=(t0+t1)/2.;
         subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
     }
-    let mut points=vec![(samples[0].position,samples[0].pressure)];
+    let mut points=Vec::with_capacity(samples.len());
+    points.push((samples[0].position,samples[0].pressure));
+    let mut segment_points=Vec::new();
     for i in 0..samples.len()-1{
         let a=samples[i];let b=samples[i+1];
-        let mut segment_points=vec![];
+        segment_points.clear();
         match segment(samples,i,smoothing){
             PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
             _=>segment_points.push((b.position,1.))
         }
-        for (p,t) in segment_points{
+        for &(p,t) in &segment_points{
             if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){
                 points.push((p,a.pressure+(b.pressure-a.pressure)*t));
             }
