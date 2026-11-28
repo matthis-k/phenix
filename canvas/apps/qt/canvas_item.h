@@ -1042,6 +1042,57 @@ public:
         }
         ok &= check(hidpi.pixelColor(60,40).red()<110,"HiDPI transform");
         ok &= check(hidpi.pixelColor(10,10)==QColor(Qt::white),"HiDPI outside");
+        // Exact pixel equivalence of incremental preparation, including
+        // replacement tails, truncation, style changes and opacity transitions.
+        auto preparedImage=[&](const PreparedGroup &group){
+            QImage result(320,180,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::white);
+            QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);
+            drawPreparedGroup(&p,group);p.end();return result;
+        };
+        auto sequences=[](int count,bool variable){
+            QJsonArray commands,points,ribbon;
+            commands.append(QJsonArray{"M",10,20});
+            for(int i=0;i<count;++i){
+                const double x=10.+i*1.5,y=60.+std::sin(i*.12)*8.;
+                if(i%3==0)commands.append(QJsonArray{"C",x-1,y-1,x-.5,y+.5,x,y});
+                else commands.append(QJsonArray{"L",x,y});
+                points.append(x);points.append(y+35.);
+                ribbon.append(x);ribbon.append(y+65.);ribbon.append(x);ribbon.append(y+75.);
+                ribbon.append(variable?0.2+0.6*(i%7)/6.:0.5);
+            }
+            return QJsonObject{{"transform",QJsonArray{1,0,0,1,0,0}},{"paths",QJsonArray{
+                QJsonObject{{"commands",commands},{"stroke",QJsonObject{{"color",QJsonArray{60,30,90}},{"width",2},{"opacity",.7}}}},
+                QJsonObject{{"points",points},{"stroke",QJsonObject{{"color",QJsonArray{10,80,70}},{"width",2},{"opacity",.6}}}},
+                QJsonObject{{"ribbon",ribbon},{"color",QJsonArray{30,30,30}}}
+            }}};
+        };
+        auto previous=sequences(128,false);
+        auto prepared=prepareGroup(previous,nullptr,{},true);
+        for(const int count:{160,96,192,192}){
+            auto next=sequences(count,true);
+            auto wire=next;
+            const auto oldPaths=previous.value("paths").toArray();
+            auto paths=wire.value("paths").toArray();
+            for(qsizetype i=0;i<paths.size();++i){
+                auto path=paths.at(i).toObject();
+                const QString field=i==0?"commands":i==1?"points":"ribbon";
+                const auto old=oldPaths.at(i).toObject().value(field).toArray(),now=path.value(field).toArray();
+                const qsizetype stride=i==0?1:i==1?2:5;
+                qsizetype keep=0;
+                while(keep+stride<=std::min(old.size(),now.size())){
+                    bool same=true;for(qsizetype j=0;j<stride;++j)same&=old.at(keep+j)==now.at(keep+j);
+                    if(!same)break;keep+=stride;
+                }
+                QJsonArray tail;for(auto j=keep;j<now.size();++j)tail.append(now.at(j));
+                path.remove(field);
+                path.insert("sequence_patch",QJsonObject{{"field",field},{"base_len",qint64(old.size())},{"keep",qint64(keep)},{"tail",tail}});
+                paths.replace(i,path);
+            }
+            wire.insert("paths",paths);
+            auto retained=prepareGroup(next,&prepared,wire,true);
+            ok &= check(preparedImage(retained)==preparedImage(prepareGroup(next)),"incremental prepared geometry pixel equivalence");
+            prepared=std::move(retained);previous=next;
+        }
         // Exercise cache invalidation, append-only reuse and undo using
         // actual plugin gestures, not just synthetic wire primitives.
         begin(sample({90,30},0.7,3));
