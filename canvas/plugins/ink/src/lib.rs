@@ -42,10 +42,16 @@ impl ObjectType for InkType {
         render_ink(decode(schema,payload)?,texture::COMMITTED_DABS,out)
     }
 }
+type CenterPoint=(Point,f64);
+#[derive(Clone,PartialEq)]
+struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
 struct InkGeometry {
     smoothing:f64,
     samples:canvas_core::LocalSequence<Sample,Sample>,
     segments:canvas_core::LocalSequence<Sample,PathCommand>,
+    width:f64,
+    pressure:bool,
+    flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
 }
 impl InkGeometry{
     fn update(ink:&Ink,previous:Option<&Self>)->Self{
@@ -53,7 +59,16 @@ impl InkGeometry{
         let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|smooth_at(&ink.samples,i,ink.smoothing));
         let points=samples.values();
         let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,ink.smoothing));
-        Self{smoothing:ink.smoothing,samples,segments}
+        let varying=ink.texture.map_or(1.,Texture::base_factor)>0.&&(ink.pressure||ink.pressure_opacity!=0.)&&points.len()>1&&points.iter().any(|p|p.pressure!=points[0].pressure);
+        let flattened=if varying{
+            let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
+            let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
+            Some(canvas_core::LocalSequence::update(previous,&pieces,pieces.len(),0,|i|{
+                let width=|p:f64|if ink.pressure{ink.width*(0.1+0.9*p)}else{ink.width};
+                std::sync::Arc::new(flatten_piece(&pieces[i],width))
+            }))
+        }else{None};
+        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened}
     }
 }
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
@@ -78,7 +93,7 @@ fn render_geometry(ink:&Ink,geometry:&InkGeometry,budget:usize,out:&mut Vec<Prim
             else { commands.extend_from_slice(segments); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            out.push(Primitive::Ribbon{sections:ribbon(samples,segments,width_at,|p|alpha(p)*base_factor),color});
+            out.push(Primitive::Ribbon{sections:ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor),color});
         }
         }
         if let Some(t)=ink.texture{
@@ -88,8 +103,7 @@ fn render_geometry(ink:&Ink,geometry:&InkGeometry,budget:usize,out:&mut Vec<Prim
 }
 /// Adaptive centerline tessellation follows the actual cubic, not the
 /// sampling frequency. Pressure is interpolated along each segment.
-fn ribbon(samples:&[Sample],segments:&[PathCommand],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
-    use canvas_core::RibbonSection;
+fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
     fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
@@ -102,20 +116,23 @@ fn ribbon(samples:&[Sample],segments:&[PathCommand],width:impl Fn(f64)->f64,alph
         let abc=mix(ab,bc,0.5);let bcd=mix(bc,cd,0.5);let mid=mix(abc,bcd,0.5);let tm=(t0+t1)/2.;
         subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
     }
+
+    let a=piece.start;let b=piece.end;
+    let mut points=vec![];
+    match piece.command.clone(){
+        PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut points),
+        _=>points.push((b.position,1.))
+    }
+    points.into_iter().map(|(p,t)|(p,a.pressure+(b.pressure-a.pressure)*t)).collect()
+}
+fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
+    use canvas_core::RibbonSection;
+    fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     let mut points=Vec::with_capacity(samples.len());
     points.push((samples[0].position,samples[0].pressure));
-    let mut segment_points=Vec::new();
-    for i in 0..samples.len()-1{
-        let a=samples[i];let b=samples[i+1];
-        segment_points.clear();
-        match segments[i].clone(){
-            PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
-            _=>segment_points.push((b.position,1.))
-        }
-        for &(p,t) in &segment_points{
-            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){
-                points.push((p,a.pressure+(b.pressure-a.pressure)*t));
-            }
+    for piece in pieces{
+        for &(p,pressure) in piece.iter(){
+            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){points.push((p,pressure));}
         }
     }
     if points.len()<2{return vec![];}

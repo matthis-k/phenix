@@ -3,7 +3,7 @@
 //! caller provides a conservative right-context size; the core discovers
 //! the common prefix and recomputes only the affected output suffix.
 #[derive(Clone,Debug)]
-pub struct LocalSequence<I,O>{input:Vec<I>,output:Vec<O>}
+pub struct LocalSequence<I,O>{input:Vec<I>,output:Vec<O>,retained:usize}
 impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
     pub fn update(previous:Option<&Self>,input:&[I],count:usize,lookahead:usize,mut compute:impl FnMut(usize)->O)->Self{
         let mut output=Vec::with_capacity(count);
@@ -14,10 +14,13 @@ impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
             let retained=stable.min(old.output.len()).min(count);
             output.extend_from_slice(&old.output[..retained]);
         }
-        for i in output.len()..count{output.push(compute(i));}
-        Self{input:input.to_vec(),output}
+        let retained=output.len();
+        for i in retained..count{output.push(compute(i));}
+        Self{input:input.to_vec(),output,retained}
     }
     pub fn values(&self)->&[O]{&self.output}
+    /// Number of output items inherited unchanged from the prior computation.
+    pub fn retained(&self)->usize{self.retained}
 }
 #[cfg(test)]
 mod tests{
