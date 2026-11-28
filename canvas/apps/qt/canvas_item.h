@@ -826,6 +826,50 @@ public:
         measure("ribbon_wide_serial",0,1024,21,[&](int){wideFrame(oldRibbon,false);});
         measure("ribbon_wide_parallel",0,1024,21,[&](int){wideFrame(newRibbon,true);});
         ok &= oldRibbon==newRibbon;
+        // Retained live ribbon tiles must be pixel-identical to a fresh
+        // raster even when the tail folds back over the retained prefix.
+        auto liveRibbon=[&](int n,int changed){
+            std::vector<double> values;values.reserve(size_t(n)*5);
+            for(int i=0;i<n;++i){
+                const double x=i<changed?20+i*1.5:20+changed*1.5-(i-changed)*2.5;
+                const double y=280+30*std::sin(i*.025);
+                values.insert(values.end(),{x,y-12.,x,y+12.,.25+.6*(.5+.5*std::sin(i*.019))});
+            }
+            return values;
+        };
+        const auto oldValues=liveRibbon(1008,1008);
+        const auto nextValues=liveRibbon(1024,1008);
+        auto prepareLive=[](const std::vector<double> &values,const canvas_ribbon::Geometry *prior,size_t keep,bool retain){
+            return canvas_ribbon::prepareSequence(values.size(),[&](size_t i){return values[i];},prior,keep,retain);
+        };
+        auto drawLive=[](QImage &image,const canvas_ribbon::Geometry &g,const QColor &color=Qt::black){
+            image.fill(Qt::white);QPainter p(&image);canvas_ribbon::paint(p,g,color);
+        };
+        auto livePrior=prepareLive(oldValues,nullptr,0,true);
+        drawLive(oldRibbon,livePrior);
+        size_t reused=0;
+        measure("live_ribbon_full_raster",0,1024,21,[&](int){
+            const auto full=prepareLive(nextValues,nullptr,0,false);drawLive(oldRibbon,full);
+        });
+        measure("live_ribbon_retained_tiles",0,1024,21,[&](int){
+            const auto updated=prepareLive(nextValues,&livePrior,1008,true);
+            const auto before=updated.raster->hits;
+            drawLive(newRibbon,updated);
+            reused=updated.raster->hits-before;
+        });
+        ok &= oldRibbon==newRibbon&&reused>0;
+        // Replacement, truncation, and color changes cannot retain stale
+        // coverage. The repeated color frame may reuse its own tiles.
+        auto liveNext=prepareLive(nextValues,&livePrior,1008,true);
+        drawLive(newRibbon,liveNext);
+        for(const auto &values:{liveRibbon(1024,600),liveRibbon(900,600),liveRibbon(1100,600)}){
+            auto updated=prepareLive(values,&liveNext,600,true);
+            const auto full=prepareLive(values,nullptr,0,false);
+            drawLive(oldRibbon,full);drawLive(newRibbon,updated);ok &= oldRibbon==newRibbon;
+            drawLive(oldRibbon,full,Qt::red);drawLive(newRibbon,updated,Qt::red);ok &= oldRibbon==newRibbon;
+            liveNext=std::move(updated);
+        }
+        ok &= liveNext.raster->bytes<=canvas_ribbon::RasterCache::budget;
         // Compare conservative point spans with an exhaustive draw under
         // translation, reflection, rotation and pressure-independent opacity.
         QJsonArray pointWire;
@@ -1972,7 +2016,7 @@ private:
             const auto length=numeric?numeric->size():size_t(a.size());
             if(length<10||length%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
             const auto keep=patch.value("field").toString()=="ribbon"?patch.value("keep").toInteger(0):0;
-            out.ribbon=canvas_ribbon::prepareSequence(length,[&](size_t i){return numeric?(*numeric)[i]:a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0);
+            out.ribbon=canvas_ribbon::prepareSequence(length,[&](size_t i){return numeric?(*numeric)[i]:a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0,live);
             if(!out.ribbon.uniformAlpha()){
                 out.kind=PreparedPrimitive::Kind::Ribbon;
                 out.ribbonColor=color(d.value("color").toArray());
