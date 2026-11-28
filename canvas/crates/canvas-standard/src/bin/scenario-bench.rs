@@ -67,6 +67,9 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
         let mut editor=Editor::new(doc.clone(),canvas_standard::contributions()?)?;
         editor.read(tool).hits(probe,2.)?;
         let mut indexed=vec![];let mut exhaustive=vec![];
+        let mut snap_indexed=vec![];let mut snap_exhaustive=vec![];
+        let mut first=vec![];
+        editor.read(tool).snap_hit(probe,2.)?;
         for n in 0..repeats.max(31){
             let index=(n*7919)%count;
             let at=Point::new((index%320) as f64*16.+4.,(index/320) as f64*16.);
@@ -76,6 +79,15 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             exhaustive.push(t.elapsed().as_secs_f64()*1000.);
             assert_eq!(actual,reference);
             assert!(!actual.is_empty(),"expected hit in benchmark fixture");
+            let t=Instant::now();let picked=editor.read(tool).hit_test(at,2.)?;
+            first.push(t.elapsed().as_secs_f64()*1000.);
+            assert_eq!(picked,actual.first().copied());
+            let t=Instant::now();let snap=editor.read(tool).snap_hit(at,2.)?;
+            snap_indexed.push(t.elapsed().as_secs_f64()*1000.);
+            let t=Instant::now();let reference=editor.read(tool).exhaustive().snap_hit(at,2.)?;
+            snap_exhaustive.push(t.elapsed().as_secs_f64()*1000.);
+            let comparable=|hit:Option<canvas_core::SnapHit>|hit.map(|h|(h.point,h.kind,h.distance));
+            assert_eq!(comparable(snap),comparable(reference));
         }
         let mut post_edit=vec![];
         for n in 0..repeats{
@@ -90,7 +102,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             assert_eq!(editor.read(tool).hits(at,2.)?,editor.read(tool).exhaustive().hits(at,2.)?);
             assert!(editor.read(tool).hits(at,2.)?.is_empty());
         }
-        for (stage,mut times) in [("index_build_and_hit",cold),("indexed_hit",indexed),("exhaustive_hit",exhaustive),("indexed_hit_after_edit",post_edit)]{
+        for (stage,mut times) in [("index_build_and_hit",cold),("indexed_hit",indexed),("exhaustive_hit",exhaustive),("indexed_hit_after_edit",post_edit),("frontmost_hit",first),("indexed_snap",snap_indexed),("exhaustive_snap",snap_exhaustive)]{
             times.sort_by(f64::total_cmp);
             writeln!(out,"canvas.spatial\t{count}-objects\tcore\t{stage}\t{tool}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
         }
