@@ -5,7 +5,7 @@ pub struct Select;
 fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // Once selected, the interior of its outline is also a drag handle.
     for &id in ctx.selection {
-        if !ctx.document.objects().iter().any(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){continue;}
+        if !ctx.document.editable_object(id).is_some(){continue;}
         if let Some([x,y,r,b])=ctx.bounds(id)?{
             let pad=4./ctx.view.scale;
             if a.x>=x-pad&&a.x<=r+pad&&a.y>=y-pad&&a.y<=b+pad{return Ok(Some(id));}
@@ -93,7 +93,7 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     let ids:std::collections::BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
     if op=="delete"{
-        if ids.iter().any(|id|!ctx.document.objects().iter().any(|o|o.id==*id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))){return Err("selection not editable".into());}
+        if ids.iter().any(|id|!ctx.document.editable_object(*id).is_some()){return Err("selection not editable".into());}
         ctx.document.remove_many(&ids)?;ctx.selection.clear();return Ok(());
     }
     let fragment=canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?;
@@ -151,7 +151,7 @@ impl GestureTool for Select {
         if let Some(id)=target(ctx,a)? {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}
-            if let Some(object)=ctx.document.objects().iter().find(|o|o.id==id){
+            if let Some(object)=ctx.document.object(id){
                 let transform=object.transform.then(Transform::translation(delta));
                 preview.object_transforms.insert(id,transform);
             }
@@ -187,12 +187,12 @@ pub const ROTATE:&str="phenix.selection.rotate";
 pub struct Rotate;
 fn rotation_target(ctx:&ToolRead<'_>,at:Point)->Result<Option<u64>>{
     // A selected object can be rotated by dragging anywhere around its pivot.
-    if let Some(id)=ctx.selection.iter().copied().find(|id|ctx.document.objects().iter().any(|o|o.id==*id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))){return Ok(Some(id));}
+    if let Some(id)=ctx.selection.iter().copied().find(|id|ctx.document.editable_object(*id).is_some()){return Ok(Some(id));}
     target(ctx,at)
 }
 fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transform)>>{
     let Some(id)=rotation_target(ctx,a)? else{return Ok(None);};
-    let object=ctx.document.objects().iter().find(|o|o.id==id).ok_or("unknown object")?;
+    let object=ctx.document.object(id).ok_or("unknown object")?;
     let Some(frame)=canvas_core::object_frame(ctx,object)?else{return Ok(None);};
     let pivot=frame.pivot();
     let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
@@ -234,7 +234,7 @@ impl GestureTool for Rotate{
         let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
         if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
             p.object_transforms.insert(id,transform);
-            if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id){let mut o=o.clone();o.transform=transform;if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw(ctx.view,&mut p.paths);}}
+            if let Some(o)=ctx.document.object(id){let mut o=o.clone();o.transform=transform;if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw(ctx.view,&mut p.paths);}}
             p.paths.push(pivot_marker(pivot,ctx.view));
         }
         Ok(p)
