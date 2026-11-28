@@ -2264,7 +2264,9 @@ private:
             const size_t stride=field=="commands"?7:field=="points"?2:5;
             if(!patch.isEmpty()){
                 const auto base=patch.value("base_len").toInteger(-1),prefix=patch.value("keep").toInteger(-1);
-                if(!live||!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||uint64_t(base)>std::numeric_limits<size_t>::max()/unit||size_t(base)*unit!=old->sequence.size())return false;
+                if(!live||!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||uint64_t(base)>std::numeric_limits<size_t>::max()/unit)return false;
+                const size_t previousLength=field=="ribbon"?old->ribbon.count()*5:old->sequence.size();
+                if(size_t(base)*unit!=previousLength)return false;
                 keep=size_t(prefix)*unit;
                 if(keep%stride)return false;
             }
@@ -2275,6 +2277,18 @@ private:
             // Qt geometry directly from the Rust-owned span; only a live
             // preview keeps coordinates for reconstructing later patches.
             const auto *tail=count?data+size_t(offset):nullptr;
+            if(field=="ribbon"){
+                // Rust already retains the canonical sections. Do not
+                // reconstruct and keep another complete wire sequence.
+                PreparedPrimitive prepared;
+                prepared.kind=PreparedPrimitive::Kind::Ribbon;
+                prepared.ribbonColor=color(path.value("color").toArray());
+                prepared.ribbon=canvas_ribbon::prepareTail(tail,size_t(count),old?&old->ribbon:nullptr,keep/5,live);
+                if(!prepared.ribbon.retained)return false;
+                if(live)prepared.sequenceField=field;
+                out.primitives.push_back(std::move(prepared));
+                continue;
+            }
             if(field=="commands"){
                 for(size_t j=0;j<size_t(count);j+=7)if(tail[j]!=0.&&tail[j]!=1.&&tail[j]!=2.&&tail[j]!=3.)return false;
             }
