@@ -10,6 +10,11 @@
 #include <QHoverEvent>
 #include <QTabletEvent>
 #include <QWheelEvent>
+#include <QTouchEvent>
+#include <QPointer>
+#include <QPolygonF>
+#include <QLinearGradient>
+#include <QLineF>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -70,6 +75,7 @@ public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton);
         setAcceptHoverEvents(true);
+        setAcceptTouchEvents(true);
         setAntialiasing(true);
         setFillColor(QColor("#faf9f4"));
         connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *next) {
@@ -198,6 +204,35 @@ protected:
     void mouseUngrabEvent() override { if (!m_tablet) cancel(); }
     void hoverMoveEvent(QHoverEvent *e) override { hover(e->position()); }
     void hoverLeaveEvent(QHoverEvent *) override { m_hover = {}; update(); }
+    void touchEvent(QTouchEvent *e) override {
+        e->accept();
+        if (m_tablet || m_drawing || !m_open) { m_navigating = false; return; }
+        if (e->type() == QEvent::TouchCancel) { m_navigating = false; return; }
+        QList<QPointF> points;
+        for (const auto &point : e->points())
+            if (point.state() != QEventPoint::State::Released) points.append(point.position());
+        if (points.size() != 2) { m_navigating = false; return; }
+        const QPointF center = (points[0]+points[1])/2;
+        const double span = QLineF(points[0],points[1]).length();
+        if (span < 1) return;
+        if (!m_navigating) {
+            m_navigating = true;
+            m_navCenter = center;
+            m_navSpan = span;
+            m_navBase = m_view;
+            return;
+        }
+        const double old = m_navBase.value("scale").toDouble(1);
+        const double next = std::clamp(old*span/m_navSpan,0.05,64.0);
+        const auto offset = m_navBase.value("offset").toObject();
+        const QPointF origin(offset.value("x").toDouble(), offset.value("y").toDouble());
+        const QPointF shifted = center + (origin-m_navCenter)*(next/old);
+        auto view = m_navBase;
+        view["scale"] = next;
+        view["offset"] = QJsonObject{{"x", shifted.x()}, {"y", shifted.y()}};
+        if (canvas_view(json(view).constData())) reload();
+    }
+    void touchUngrabEvent() override { m_navigating = false; }
     void wheelEvent(QWheelEvent *e) override {
         if (m_drawing || !m_open) { e->ignore(); return; }
         const double old = m_view.value("scale").toDouble(1);
@@ -213,7 +248,8 @@ protected:
         e->accept();
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
-        if (watched != m_window) return false;
+        if (watched != m_window.data()) return false;
+        if (!isEnabled()) { if (m_drawing) cancel(); return false; }
         if (event->type() == QEvent::WindowDeactivate) { cancel(); return false; }
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
@@ -226,6 +262,7 @@ protected:
             s["tilt"] = QJsonObject{{"inclination", std::atan(std::hypot(tx,ty))}, {"azimuth", std::atan2(tx,-ty)}};
         if (event->type() == QEvent::TabletPress) {
             if (m_drawing) return false;
+            m_navigating = false;
             m_tablet = true;
             begin(s);
         } else if (m_tablet && m_drawing) {
@@ -303,7 +340,7 @@ private:
         if (ok) changed(); else fail("Gesture failed");
     }
     void cancel() {
-        m_frame.stop(); m_drawing = false; m_tablet = false;
+        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false;
         m_samples = {}; m_preview = {}; m_hover = {}; update();
     }
     void hover(QPointF pos) {
@@ -343,7 +380,7 @@ private:
                         const auto image = QImage::fromData(bytes);
                         if (!image.isNull()) {
                             if (m_images.size() >= 16) m_images.clear();
-                            m_images.insert(id, image.scaled(2048,2048,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+                            m_images.insert(id, image.width()>2048 || image.height()>2048 ? image.scaled(2048,2048,Qt::KeepAspectRatio,Qt::SmoothTransformation) : image);
                         }
                     }
                 }
@@ -370,7 +407,8 @@ private:
                         QLinearGradient grad((l+r)/2,(nl+nr)/2);
                         grad.setColorAt(0,color(rgb,a.at(i+4).toDouble()));
                         grad.setColorAt(1,color(rgb,a.at(i+9).toDouble()));
-                        p->setBrush(QBrush(grad)); p->drawPolygon(QPolygonF{l,nl,nr,r});
+                        QPolygonF polygon; polygon << l << nl << nr << r;
+                        p->setBrush(QBrush(grad)); p->drawPolygon(polygon);
                     }
                 }
             }
@@ -398,7 +436,7 @@ private:
         }
         p->restore();
     }
-    QQuickWindow *m_window = nullptr;
+    QPointer<QQuickWindow> m_window;
     QVariantList m_tools;
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
@@ -409,7 +447,10 @@ private:
     QTimer m_frame, m_save;
     qint64 m_epoch=0;
     qsizetype m_sent=0;
-    bool m_open=false, m_drawing=false, m_tablet=false;
+    QJsonObject m_navBase;
+    QPointF m_navCenter;
+    double m_navSpan=1;
+    bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false;
 };
 
 int main(int argc, char **argv) {
@@ -419,7 +460,6 @@ int main(int argc, char **argv) {
     qmlRegisterType<CanvasItem>("Phenix.Canvas",1,0,"CanvasSurface");
     QQmlApplicationEngine engine;
     const bool smoke = app.arguments().contains("--smoke-test");
-    engine.rootContext(); // Keep the same composition for the smoke test.
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
     auto *canvas = engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");

@@ -13,6 +13,7 @@ ApplicationWindow {
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"
+        enabled: !settings.opened && !openDialog.visible
         anchors.top: dock.bottom
         anchors.left: parent.left
         anchors.right: parent.right
@@ -51,12 +52,11 @@ ApplicationWindow {
                     delegate: ToolButton {
                         required property var modelData
                         text: modelData.label
-                        checked: canvas.tool === modelData.id
-                        checkable: modelData.gesture
+                        highlighted: canvas.tool === modelData.id
                         onClicked: {
                             if (modelData.menu && (!modelData.gesture || canvas.tool === modelData.id)) {
                                 settings.toolId = modelData.id
-                                settings.data = canvas.menu(modelData.id)
+                                settings.menuData = canvas.menu(modelData.id)
                                 settings.open()
                             } else canvas.activate(modelData.id)
                         }
@@ -74,13 +74,50 @@ ApplicationWindow {
         }
     }
     Dialog {
+        id: rowAction
+        property var pending: ({})
+        function openAction(action) {
+            if (action.text || action.confirm) {
+                pending = action
+                actionText.text = action.text ? action.text.initial || "" : ""
+                open()
+            } else settings.applyAction(action)
+        }
+        anchors.centerIn: parent
+        modal: true
+        title: pending.label || "Confirm"
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        ColumnLayout {
+            Label { visible: !!rowAction.pending.confirm; text: rowAction.pending.confirm || "" }
+            TextField { id: actionText; visible: !!rowAction.pending.text; Layout.fillWidth: true }
+        }
+        onAccepted: {
+            let action = Object.assign({}, pending)
+            if (pending.text) {
+                action.input = Object.assign({}, pending.input)
+                action.input[pending.text.key] = actionText.text
+            }
+            settings.applyAction(action)
+        }
+    }
+    Dialog {
         id: settings
         property string toolId
-        property var data: ({})
+        property var menuData: ({})
+        function applyParameter(key, value) {
+            let values = Object.assign({}, menuData.panel.values)
+            values[key] = value
+            if (canvas.action(toolId, {settings: values}))
+                menuData = canvas.menu(toolId)
+        }
+        function applyAction(action) {
+            if (canvas.action(toolId, action.input))
+                menuData = canvas.menu(toolId)
+        }
         modal: true
         anchors.centerIn: parent
         width: Math.min(root.width-24, 440)
-        title: data.title || "Tool settings"
+        title: menuData.title || "Tool settings"
         standardButtons: Dialog.Close
         ScrollView {
             anchors.fill: parent
@@ -89,22 +126,127 @@ ApplicationWindow {
                 id: settingsBody
                 width: settings.width-36
                 Repeater {
-                    model: settings.data.choices || []
+                    model: settings.menuData.choices || []
                     delegate: Button {
                         required property var modelData
                         Layout.fillWidth: true
                         text: modelData.label
                         onClicked: {
                             canvas.action(settings.toolId, modelData.input)
-                            settings.data = canvas.menu(settings.toolId)
+                            settings.menuData = canvas.menu(settings.toolId)
+                        }
+                    }
+                }
+                Repeater {
+                    model: settings.menuData.panel ? settings.menuData.panel.parameters : []
+                    delegate: ColumnLayout {
+                        id: parameter
+                        required property var modelData
+                        property var value: settings.menuData.panel.values[modelData.key]
+                        property var kind: modelData.kind
+                        Layout.fillWidth: true
+                        Label { text: parameter.modelData.label; Layout.fillWidth: true }
+                        ComboBox {
+                            Layout.fillWidth: true
+                            visible: parameter.kind.type === "choice"
+                            model: visible ? parameter.kind.choices.map(c => c[0]) : []
+                            currentIndex: {
+                                if (!visible) return -1
+                                return parameter.kind.choices.findIndex(c => JSON.stringify(c[1]) === JSON.stringify(parameter.value))
+                            }
+                            onActivated: settings.applyParameter(parameter.modelData.key, parameter.kind.choices[currentIndex][1])
+                        }
+                        RowLayout {
+                            visible: parameter.kind.type === "number"
+                            Layout.fillWidth: true
+                            Slider {
+                                id: numeric
+                                Layout.fillWidth: true
+                                from: parameter.kind.min ?? 0
+                                to: parameter.kind.max ?? 1
+                                stepSize: parameter.modelData.integer ? 1 : 0
+                                value: Number(parameter.value) || 0
+                                onMoved: numericField.text = value.toFixed(parameter.modelData.integer ? 0 : 3)
+                                onPressedChanged: if (!pressed && visible && Math.abs(value - Number(parameter.value)) > 0.000001)
+                                    settings.applyParameter(parameter.modelData.key, value)
+                            }
+                            TextField {
+                                id: numericField
+                                Layout.preferredWidth: 92
+                                text: Number(parameter.value).toString()
+                                inputMethodHints: Qt.ImhFormattedNumbersOnly
+                                onAccepted: {
+                                    let v = Number(text)
+                                    if (Number.isFinite(v) && v >= numeric.from && v <= numeric.to)
+                                        settings.applyParameter(parameter.modelData.key, parameter.modelData.integer ? Math.round(v) : v)
+                                }
+                            }
+                        }
+                        RowLayout {
+                            visible: parameter.kind.type === "color"
+                            Layout.fillWidth: true
+                            Rectangle {
+                                width: 30; height: 30; radius: 4
+                                color: visible && Array.isArray(parameter.value) ? Qt.rgb(parameter.value[0]/255, parameter.value[1]/255, parameter.value[2]/255) : "transparent"
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                text: Array.isArray(parameter.value) ? "#" + parameter.value.map(v => Number(v).toString(16).padStart(2,"0")).join("") : ""
+                                placeholderText: "#RRGGBB"
+                                onAccepted: {
+                                    if (/^#?[0-9a-fA-F]{6}$/.test(text)) {
+                                        let v = text.replace("#","")
+                                        settings.applyParameter(parameter.modelData.key, [parseInt(v.slice(0,2),16),parseInt(v.slice(2,4),16),parseInt(v.slice(4,6),16)])
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Repeater {
+                    model: settings.menuData.rows_panel ? settings.menuData.rows_panel.actions : []
+                    delegate: Button {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        text: modelData.label
+                        enabled: modelData.enabled !== false
+                        onClicked: rowAction.openAction(modelData)
+                    }
+                }
+                Repeater {
+                    model: settings.menuData.rows_panel ? settings.menuData.rows_panel.rows : []
+                    delegate: ColumnLayout {
+                        id: row
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Button {
+                            Layout.fillWidth: true
+                            text: row.modelData.label
+                            highlighted: !!row.modelData.selected
+                            enabled: !!row.modelData.primary
+                            onClicked: settings.applyAction({input: row.modelData.primary})
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Repeater {
+                                model: row.modelData.actions
+                                delegate: Button {
+                                    required property var modelData
+                                    text: modelData.label
+                                    enabled: modelData.enabled !== false
+                                    highlighted: !!modelData.selected
+                                    onClicked: rowAction.openAction(modelData)
+                                }
+                            }
                         }
                     }
                 }
                 Label {
-                    Layout.fillWidth: true
+                    visible: !!settings.menuData.rows_panel && !!settings.menuData.rows_panel.reorder
+                    text: "Drag reordering is not yet supported."
                     wrapMode: Text.WordWrap
-                    visible: !!settings.data.panel || !!settings.data.rows_panel
-                    text: "Structured settings and row panels are not yet ported."
+                    Layout.fillWidth: true
                 }
             }
         }

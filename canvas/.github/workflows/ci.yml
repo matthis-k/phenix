@@ -17,6 +17,12 @@ jobs:
           mkdir -p /tmp/canvas-input-tests
           javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
           java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
+  qt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#qt --print-build-logs
   android:
     runs-on: ubuntu-latest
     steps:

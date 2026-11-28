@@ -43,6 +43,7 @@ target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/incl
 target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2)
 if(ANDROID)
     target_link_libraries(phenix-canvas PRIVATE log android dl m atomic)
+    target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(phenix-canvas PRIVATE dl pthread m rt util)
 elseif(APPLE)

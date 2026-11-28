@@ -28,9 +28,8 @@ export/backup and signing-compatible packaging.
 
 ## Remaining parity gates
 
-- Typed tool parameter editors, row panels, quickbars, palettes and workspaces.
-- Touch gestures, palm rejection, stylus buttons/eraser, context menus and
-  native platform input differences; currently mouse and tablet events only.
+- Row reordering, quickbars, palettes and workspaces. Generic number, choice, color and row-action controls are implemented but unverified.
+- Palm rejection, stylus buttons/eraser, context menus and platform input differences. Mouse, tablet events and two-finger navigation are implemented but require device tests.
 - Notebook library, Android content URIs, PDF/image import and export.
 - GPU retained scene renderer and accurate varying-alpha ribbons; the current
   QQuickPaintedItem is a raster validation backend, not a performance target.
