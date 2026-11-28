@@ -3,3 +3,5 @@
 pub mod damage;
 pub mod coverage;
 pub mod sampling;
+pub mod ribbon;
+pub mod plan;
