@@ -133,3 +133,39 @@ pub unsafe extern "C" fn canvas_coverage_plan_view(plan:*const CoveragePlan)->Pl
 pub unsafe extern "C" fn canvas_coverage_plan_free(plan:*mut CoveragePlan){
     if !plan.is_null(){drop(unsafe{Box::from_raw(plan)});}
 }
+
+use canvas_render::geometry::{Geometry,Kind};
+/// # Safety
+/// prior must be null or a live geometry handle; tail is readable.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_render_geometry_prepare(kind:u32,prior:*const Geometry,keep:usize,tail:*const f64,count:usize)->*mut Geometry{
+    super::guard(std::ptr::null_mut(),||{
+        let kind=match kind{0=>Kind::Commands,1=>Kind::Points,_=>return Ok(std::ptr::null_mut())};
+        let Some(tail)=(unsafe{slice(tail,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(Geometry::prepare(kind,unsafe{prior.as_ref()},keep,tail).map_or(std::ptr::null_mut(),|g|Box::into_raw(Box::new(g))))
+    })
+}
+/// # Safety
+/// geometry must be null or a live unfreed handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_render_geometry_free(geometry:*mut Geometry){
+    if !geometry.is_null(){drop(unsafe{Box::from_raw(geometry)});}
+}
+#[repr(C)]
+pub struct GeometryView{values:*const f64,count:usize}
+/// # Safety
+/// geometry must be null or live; the view expires when it is freed.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_render_geometry_view(geometry:*const Geometry)->GeometryView{
+    if let Some(g)=unsafe{geometry.as_ref()}{GeometryView{values:g.values().as_ptr(),count:g.values().len()}}
+    else{GeometryView{values:std::ptr::null(),count:0}}
+}
+#[repr(C)]
+pub struct PointSpan{start:usize,count:usize}
+/// # Safety
+/// geometry must be null or live.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_render_visible_points(geometry:*const Geometry,query:Rect)->PointSpan{
+    let (start,count)=unsafe{geometry.as_ref()}.map_or((0,0),|g|g.visible_points(query));
+    PointSpan{start,count}
+}
