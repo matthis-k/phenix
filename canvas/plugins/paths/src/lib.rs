@@ -36,6 +36,9 @@ impl ObjectType for CubicType {
     }
 }
 impl GeometryProvider for CubicType {
+    fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
+        let c=decode(s,p)?;Ok(Some(c.points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
+    }
     fn anchors(&self,schema:u32,payload:&Value)->Result<Vec<Point>> {
         let curve=decode(schema,payload)?;
         Ok(vec![curve.points[0],curve.points[3],curve.point_at(0.5)])
@@ -50,6 +53,7 @@ impl Construction for CubicType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(25.,40.),Point::new(50.,15.),Point::new(125.,75.),Point::new(155.,100.)])}
     fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor toward curve"})}
     fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
         Ok(ObjectDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))

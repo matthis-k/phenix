@@ -24,10 +24,14 @@ fn opaque()->f64 { 1. }
 fn yes()->bool { true }
 fn decode(schema: u32, value: &Value) -> Result<Ink> {
     if schema != 1 { return Err("unsupported ink schema".into()); }
-    let ink: Ink = serde_json::from_value(value.clone())?;
+    let ink=Ink::deserialize(value)?;
+    validate_ink(&ink)?;
+    Ok(ink)
+}
+fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     if let Some(t)=ink.texture{t.validate()?;}
-    Ok(ink)
+    Ok(())
 }
 pub struct InkType;
 impl ObjectType for InkType {
@@ -38,8 +42,50 @@ impl ObjectType for InkType {
         render_ink(decode(schema,payload)?,texture::COMMITTED_DABS,out)
     }
 }
+type CenterPoint=(Point,f64);
+#[derive(Clone,PartialEq)]
+struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
+struct InkGeometry {
+    smoothing:f64,
+    samples:canvas_core::LocalSequence<Sample,Sample>,
+    segments:canvas_core::LocalSequence<Sample,PathCommand>,
+    width:f64,
+    pressure:bool,
+    flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
+    ribbon_style:(f64,bool,f64,f64,f64,f64),
+    ribbon_history:Option<std::sync::Arc<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>>,
+    texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
+    texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
+}
+impl InkGeometry{
+    fn update(ink:&Ink,previous:Option<&Self>)->Self{
+        let previous=previous.filter(|p|p.smoothing==ink.smoothing);
+        let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|smooth_at(&ink.samples,i,ink.smoothing));
+        let points=samples.values();
+        let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,ink.smoothing));
+        let varying=ink.texture.map_or(1.,Texture::base_factor)>0.&&(ink.pressure||ink.pressure_opacity!=0.)&&points.len()>1&&points.iter().any(|p|p.pressure!=points[0].pressure);
+        let flattened=if varying{
+            let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
+            let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
+            Some(canvas_core::LocalSequence::update_independent(previous,&pieces,pieces.len(),0,|i|{
+                let width=|p:f64|if ink.pressure{ink.width*(0.1+0.9*p)}else{ink.width};
+                std::sync::Arc::new(flatten_piece(&pieces[i],width))
+            }))
+        }else{None};
+        let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
+        let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
+        let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
+        let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
+        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history}
+    }
+}
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
-        let samples = smooth(&ink.samples, ink.smoothing);
+    let mut geometry=InkGeometry::update(&ink,None);
+    render_geometry(&ink,&mut geometry,budget,false,out)
+}
+fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
+        let samples=geometry.samples.values();
+        let segments=geometry.segments.values();
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
         let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
@@ -52,21 +98,23 @@ fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
             let first=samples[0].position;
             let mut commands=vec![PathCommand::Move(first)];
             if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
-            else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
+            else { commands.extend_from_slice(segments); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            out.push(Primitive::Ribbon{sections:ribbon(&samples,ink.smoothing,width_at,|p|alpha(p)*base_factor),color});
+            let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor,geometry.ribbon_history.as_deref());
+            geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
+            out.push(Primitive::Ribbon{sections,color});
         }
         }
         if let Some(t)=ink.texture{
-            texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,budget,out)?;
+            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,budget,geometry.texture_history.as_deref(),retain,out)?;
+            geometry.texture_history=retain.then(||std::sync::Arc::new(history));
         }
         Ok(())
 }
 /// Adaptive centerline tessellation follows the actual cubic, not the
 /// sampling frequency. Pressure is interpolated along each segment.
-fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
-    use canvas_core::RibbonSection;
+fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
     fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
@@ -79,21 +127,26 @@ fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(
         let abc=mix(ab,bc,0.5);let bcd=mix(bc,cd,0.5);let mid=mix(abc,bcd,0.5);let tm=(t0+t1)/2.;
         subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
     }
-    let mut points=vec![(samples[0].position,samples[0].pressure)];
-    for i in 0..samples.len()-1{
-        let a=samples[i];let b=samples[i+1];
-        let mut segment_points=vec![];
-        match segment(samples,i,smoothing){
-            PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
-            _=>segment_points.push((b.position,1.))
-        }
-        for (p,t) in segment_points{
-            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){
-                points.push((p,a.pressure+(b.pressure-a.pressure)*t));
-            }
+
+    let a=piece.start;let b=piece.end;
+    let mut points=vec![];
+    match piece.command.clone(){
+        PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut points),
+        _=>points.push((b.position,1.))
+    }
+    points.into_iter().map(|(p,t)|(p,a.pressure+(b.pressure-a.pressure)*t)).collect()
+}
+fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64,previous:Option<&canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>)->(Vec<canvas_core::RibbonSection>,canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>){
+    use canvas_core::RibbonSection;
+    fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
+    let mut points=Vec::with_capacity(samples.len());
+    points.push((samples[0].position,samples[0].pressure));
+    for piece in pieces{
+        for &(p,pressure) in piece.iter(){
+            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){points.push((p,pressure));}
         }
     }
-    if points.len()<2{return vec![];}
+    if points.len()<2{return (vec![],canvas_core::LocalSequence::update(None,&points,0,0,|_|unreachable!()));}
     let unit=|a:Point,b:Point|{let l=dist(a,b);Point::new((b.x-a.x)/l,(b.y-a.y)/l)};
     let offset=|p:Point,n:Point,r:f64|Point::new(p.x+n.x*r,p.y+n.y*r);
     let section=|p:Point,n:Point,r:f64,a:f64|RibbonSection{left:offset(p,n,r),right:offset(p,n,-r),opacity:a};
@@ -109,18 +162,23 @@ fn ribbon(samples:&[Sample],smoothing:f64,width:impl Fn(f64)->f64,alpha:impl Fn(
         }
     };
     cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
-    for i in 1..points.len()-1{
+    // The output at index i depends on center points i, i+1 and i+2.
+    // The shared local-sequence cache therefore retains every interior
+    // section whose complete three-point neighborhood is unchanged.
+    let history=canvas_core::LocalSequence::update(previous,&points,points.len()-2,2,|index|{
+        let i=index+1;
         let p=points[i].0;let before=unit(points[i-1].0,p);let after=unit(p,points[i+1].0);
         let n=Point::new(-before.y-after.y,before.x+after.x);
         let l=n.x.hypot(n.y);
         let n=if l>1e-8{Point::new(n.x/l,n.y/l)}else{Point::new(-after.y,after.x)};
         // Miter only at a true corner, with a bound against cusps.
         let m=(n.x*(-after.y)+n.y*after.x).abs().max(0.5);
-        out.push(section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1)));
-    }
+        section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1))
+    });
+    out.extend_from_slice(history.values());
     let last=*points.last().unwrap();
     cap(&mut out,last.0,end,width(last.1)/2.,alpha(last.1),false);
-    out
+    (out,history)
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
@@ -150,6 +208,25 @@ impl Brush for InkBrush{
     fn icon(&self)->Option<&'static str>{Some(self.icon)}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
+    fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
+        ["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect()
+    }
+    fn scenarios(&self)->Vec<canvas_core::ToolScenario>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
+        let mut cases=vec![];
+        for (method,points) in [
+            ("stroke",vec![Point::new(20.,40.),Point::new(40.,55.),Point::new(75.,35.),Point::new(110.,70.)]),
+            ("dot",vec![Point::new(50.,50.)]),
+        ]{
+            for device in POINTER_DEVICES{
+                cases.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
+                    scenario_gesture(device,&points),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),..Default::default()})
+                ]});
+            }
+        }
+        cases
+    }
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
             Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
@@ -175,7 +252,21 @@ impl Brush for InkBrush{
     }
     // Preview and saved geometry use the same deposition model, grain and
     // resolution. Length may extend the tail but never replace its prefix.
-    fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>{
+    fn build(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>)->Result<Value>{
+        Ok(serde_json::to_value(self.ink(samples,settings)?)?)
+    }
+    fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        render_ink(self.ink(samples,settings)?,texture::COMMITTED_DABS,out)
+    }
+    fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
+        let ink=self.ink(samples,settings)?;
+        let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
+        render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,out)?;
+        Ok(Some(canvas_core::PreviewState::new(geometry)))
+    }
+}
+impl InkBrush{
+    fn ink(&self,samples:&[PointerSample],settings:&Value)->Result<Ink>{
         let samples=samples.to_vec();
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
         let texture=if self.texture.is_some(){
@@ -188,7 +279,8 @@ impl Brush for InkBrush{
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
             pressure_opacity:number("pressure_opacity")?,smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
-        Ok(serde_json::to_value(ink)?)
+        validate_ink(&ink)?;
+        Ok(ink)
     }
 }
 pub struct InkPlugin;
@@ -231,20 +323,20 @@ fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
     PathCommand::Cubic(Point::new(a.x+ta.x*k,a.y+ta.y*k),
         Point::new(b.x-tb.x*k,b.y-tb.y*k),b)
 }
-fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
-    let mut result = samples.to_vec();
-    // Symmetric local filter: endpoints stay fixed, pressure and raw samples survive.
-    for (dst, window) in result.iter_mut().skip(1).zip(samples.windows(3)) {
-        let mid = &window[1];
-        let a=window[0].position;let b=window[2].position;
-        let left=(mid.position.x-a.x).hypot(mid.position.y-a.y);
-        let right=(b.x-mid.position.x).hypot(b.y-mid.position.y);
-        let t=if left+right>0.{left/(left+right)}else{0.5};
-        dst.position=Point::new(mid.position.x*(1.-strength)+(a.x+(b.x-a.x)*t)*strength,
-            mid.position.y*(1.-strength)+(a.y+(b.y-a.y)*t)*strength);
-    }
-    result
+fn smooth_at(samples:&[Sample],i:usize,strength:f64)->Sample{
+    let mut dst=samples[i];
+    if i==0||i+1==samples.len(){return dst;}
+    let mid=&samples[i];
+    let a=samples[i-1].position;let b=samples[i+1].position;
+    let left=(mid.position.x-a.x).hypot(mid.position.y-a.y);
+    let right=(b.x-mid.position.x).hypot(b.y-mid.position.y);
+    let t=if left+right>0.{left/(left+right)}else{0.5};
+    dst.position=Point::new(mid.position.x*(1.-strength)+(a.x+(b.x-a.x)*t)*strength,
+        mid.position.y*(1.-strength)+(a.y+(b.y-a.y)*t)*strength);
+    dst
 }
+#[cfg(test)]
+fn smooth(samples:&[Sample],strength:f64)->Vec<Sample>{(0..samples.len()).map(|i|smooth_at(samples,i,strength)).collect()}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,6 +359,24 @@ fn erased_excluding(ctx:&canvas_core::ToolRead<'_>,points:&[Point],excluded:&std
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
+        Ok(["tap","sweep","miss"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+    }
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["tap","sweep","miss"]{
+                let points=match method{"tap"=>vec![Point::new(65.,40.)],"sweep"=>vec![Point::new(65.,15.),Point::new(65.,65.)],_=>vec![Point::new(65.,100.),Point::new(95.,110.)]};
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
+                    ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
+                    scenario_gesture(device,&points),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(if method=="miss"{1}else{0}),..Default::default()})
+                ]});
+            }
+        }
+        Ok(out)
+    }
     fn label(&self)-> &'static str { "Erase" }
     fn icon(&self)->Option<&'static str>{Some("M 3 14 L 13 4 Q 15 2 17 4 L 22 9 Q 24 11 22 13 L 14 21 L 9 21 Z M 8 9 L 19 20 M 14 21 L 22 21")}
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
@@ -315,4 +425,72 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::
             p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
         }
         Ok(p)
+}
+
+#[cfg(test)]
+mod typed_preview_tests{
+    use super::*;
+    #[test]
+    fn direct_ink_render_matches_serialized_render_for_every_brush()->Result<()>{
+        use canvas_core::{scenario_samples,resolve_parameters};
+        let points:Vec<_>=(0..256).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.03).sin()*12.)).collect();
+        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{
+            for device in ["mouse","pen"]{
+                let samples=scenario_samples(device,&points);
+                let settings=resolve_parameters(&brush.parameters(),&Value::Null)?;
+                let ink=brush.ink(&samples,&settings)?;
+                let payload=serde_json::to_value(&ink)?;
+                let mut direct=vec![];let mut persisted=vec![];
+                render_ink(ink,texture::COMMITTED_DABS,&mut direct)?;
+                INK_TYPE.render(1,&payload,&mut persisted)?;
+                assert_eq!(direct,persisted,"{} {device}",brush.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod incremental_geometry_tests{
+    use super::*;
+    #[test]
+    fn ribbon_join_cache_retains_stable_neighborhoods_and_rebuilds_style()->Result<()>{
+        use canvas_core::{scenario_samples,resolve_parameters};
+        let points:Vec<_>=(0..512).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.07).sin()*12.)).collect();
+        let samples=scenario_samples("pen",&points);
+        let settings=resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        let mut previous=None;
+        for (n,style_change) in [(256,false),(272,false),(192,false),(320,true),(512,true)]{
+            let mut ink=PEN.ink(&samples[..n],&settings)?;
+            if style_change{ink.width*=1.4;ink.pressure_opacity=0.6;}
+            let mut next=InkGeometry::update(&ink,previous.as_ref());
+            let mut actual=vec![];render_geometry(&ink,&mut next,texture::COMMITTED_DABS,true,&mut actual)?;
+            let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
+            assert_eq!(actual,full);
+            let retained=next.ribbon_history.as_ref().ok_or("missing retained ribbon joins")?.retained();
+            if n==272||n==192||n==512{assert!(retained>0);}
+            if n==320{assert_eq!(retained,0);}
+            previous=Some(next);
+        }
+        Ok(())
+    }
+    #[test]
+    fn incremental_geometry_matches_full_for_all_brushes()->Result<()>{
+        use canvas_core::{scenario_samples,resolve_parameters};
+        let points:Vec<_>=(0..128).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.1).sin()*12.)).collect();
+        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{
+            let samples=scenario_samples("pen",&points);
+            let settings=resolve_parameters(&brush.parameters(),&Value::Null)?;
+            let mut previous=None;
+            for n in [1,2,7,32,64,128,40,80]{
+                let ink=brush.ink(&samples[..n],&settings)?;
+                let mut geometry=InkGeometry::update(&ink,previous.as_ref());
+                let mut actual=vec![];render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,&mut actual)?;
+                let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
+                assert_eq!(actual,full,"{} {n}",brush.id);
+                previous=Some(geometry);
+            }
+        }
+        Ok(())
+    }
 }

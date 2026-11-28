@@ -9,6 +9,16 @@ impl Viewport {
     pub fn to_document(self, p: Point) -> Point {
         Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
     }
+    /// Keep the document coordinate at the old screen anchor under the new
+    /// screen anchor. Used for pan, pinch, wheel and explicit zoom tools.
+    pub fn reanchor(self,from:Point,to:Point,factor:f64)->Result<Self>{
+        self.validate()?;
+        if !factor.is_finite()||factor<=0.||![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
+        let scale=(self.scale*factor).clamp(0.01,100.);
+        let anchor=self.to_document(from);
+        let next=Self{scale,offset:Point::new(to.x-anchor.x*scale,to.y-anchor.y*scale)};
+        next.validate()?;Ok(next)
+    }
     pub fn validate(self) -> Result<()> {
         if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
     }
@@ -78,9 +88,9 @@ impl PointerSample{
         }
     }
 }
-pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
+pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
+    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -97,12 +107,21 @@ pub trait Tool: Send + Sync {
     fn group(&self)->Option<ToolGroup>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
+    /// Recommended interaction coverage; missing cases are advisory in CI.
+    /// Override with the actual supported gestures/methods for complex tools.
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(vec![if self.gesture().is_some(){ScenarioMethod::pointer("gesture")}else{ScenarioMethod::action("action")}])
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(vec![])}
     /// Editing tools opt into object-contributed controls; drawing tools do
     /// not accidentally resize a selected object's boundary while inking.
     fn object_controls(&self)->bool{false}
     /// A tool may accept finger gestures in a specific region even when
     /// finger drawing is disabled. Everything else remains navigation.
     fn touch_target(&self,_ctx:&ToolRead<'_>,_at:Point)->Result<bool>{Ok(false)}
+    /// Freehand ink is opt-in for fingers. Other gesture tools are intentional
+    /// interactions and remain usable on touch-only devices.
+    fn requires_finger_ink(&self)->bool{false}
     fn selection_editor(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
@@ -120,8 +139,18 @@ pub trait Tool: Send + Sync {
 #[derive(Serialize)]
 pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>,pub confirm:Option<Value>}
 /// The host supplies history only within a single uninterrupted gesture.
+#[derive(Clone)]
+pub struct PreviewState(std::sync::Arc<dyn std::any::Any+Send+Sync>);
+impl PreviewState{
+    pub fn new<T:Send+Sync+'static>(value:T)->Self{Self(std::sync::Arc::new(value))}
+    pub fn get<T:'static>(&self)->Option<&T>{self.0.downcast_ref()}
+}
+impl std::fmt::Debug for PreviewState{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("PreviewState(..)")}}
 #[derive(Clone,Debug,Default)]
-pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>}
+pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>,pub state:Option<PreviewState>}
+impl GesturePreview{
+    pub fn history(&self,sample_count:usize)->PreviewHistory{PreviewHistory{sample_count,hidden_objects:self.hidden_objects.clone(),state:self.state.clone()}}
+}
 pub trait GestureTool: Send + Sync {
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
@@ -162,6 +191,7 @@ pub struct RowAction{
 pub struct TextPrompt{pub key:String,pub initial:String}
 
 pub struct ToolContext<'a> {
+    pub input_precision:f64,
     pub document: &'a mut Document,
     pub layer: u64,
     pub view: &'a mut Viewport,
@@ -175,10 +205,12 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { spatial:None,input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
+    pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
+    pub input_precision:f64,
     pub document: &'a Document,
     pub view: Viewport,
     pub selection: &'a BTreeSet<u64>,
@@ -190,15 +222,73 @@ pub struct ToolRead<'a> {
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolRead<'_> {
+    pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
+    /// Reference broad phase for differential tests and performance analysis.
+    /// Ordinary callers inherit the index automatically.
+    pub fn exhaustive(mut self)->Self{self.spatial=None;self}
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn erasable(&self,id:u64)->bool{
-        self.document.objects().iter().find(|o|o.id==id)
+        self.document.object(id)
             .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
             .is_some_and(|p|p.0.erasable())
     }
+    /// Shared broad phase. A mutable/speculative context always uses the
+    /// exhaustive reference; an immutable editor revision shares one index.
+    fn spatial_candidates(&self,bounds:[f64;4])->Result<Vec<&Object>>{
+        if let Some(caches)=self.spatial{
+            let cache=&caches.hit;
+            if let Some(index)=cache.get_or_build(self.document,self.contributions,spatial::Domain::Hit)?{
+                return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());
+            }
+            cache.observe(self.document.objects().len());
+        }
+        let mut out=vec![];
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
+            for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                if let Some(b)=self.contributions.hit_bounds(o)?{
+                    if b[0]<=bounds[2]&&b[2]>=bounds[0]&&b[1]<=bounds[3]&&b[3]>=bounds[1]{out.push(o);}
+                }
+            }
+        }
+        Ok(out)
+    }
+    pub(crate) fn semantic_candidates(&self,bounds:spatial::Bounds)->Vec<&Object>{
+        if bounds.iter().all(|v|v.is_finite()){
+            if let Some(caches)=self.spatial{
+                let cache=&caches.semantic;
+                if let Ok(Some(index))=cache.get_or_build(self.document,self.contributions,spatial::Domain::Semantic){
+                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect();
+                }
+                cache.observe(self.document.objects().len());
+            }
+        }
+        let mut out=vec![];
+        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+            out.extend(self.document.objects().iter().rev().filter(|o|o.layer==layer.id));
+        }
+        out
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
-        Ok(self.hits(point,tolerance)?.into_iter().next())
+        if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
+        // A bounded raw probe only on the top editable layer avoids the
+        // dense-overlap index gather and never skips a higher-ranked hit.
+        if self.spatial.is_some(){
+            if let Some(layer)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){
+                for object in self.document.objects().iter().rev().take(8).filter(|o|o.layer==layer.id){
+                    if let Some(paths)=self.paths(object)?{
+                        if paths.iter().any(|p|primitive_hit(p,object.transform,&[point],tolerance)){return Ok(Some(object.id));}
+                    }
+                }
+            }
+        }
+        let query=[point.x-tolerance,point.y-tolerance,point.x+tolerance,point.y+tolerance];
+        for object in self.spatial_candidates(query)?{
+            if let Some(paths)=self.paths(object)?{
+                if paths.iter().any(|p|primitive_hit(p,object.transform,&[point],tolerance)){return Ok(Some(object.id));}
+            }
+        }
+        Ok(None)
     }
     pub fn hits(&self, point: Point, tolerance: f64) -> Result<Vec<u64>> {
         self.hits_along(&[point],tolerance)
@@ -213,14 +303,10 @@ impl ToolRead<'_> {
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
-            for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
-                if exclude.contains(&object.id){continue;}
-                let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
-                if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
-                let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
-            }
+        for object in self.spatial_candidates([query[0]-tolerance,query[1]-tolerance,query[2]+tolerance,query[3]+tolerance])?{
+            if exclude.contains(&object.id){continue;}
+            let Some(paths) = self.paths(object)? else { continue };
+            if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
         }
         Ok(hits)
     }
@@ -232,10 +318,7 @@ impl ToolRead<'_> {
         let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
         let mut ids=BTreeSet::new();
-        for object in self.document.objects().iter().filter(|o|self.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
-            let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
-            if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
-            let Some(paths)=self.paths(object)?else{continue;};
+        for object in self.spatial_candidates(query)?{
             let hit=if contained{
                 // Conservative enclosure: include the complete rendered extent,
                 // including stroke width. Concave lassos must not cut through it.
@@ -247,37 +330,46 @@ impl ToolRead<'_> {
                         let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
                         cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
                     }))
-            }else{paths.iter().any(|p|region_intersects(p,object.transform,&edge))};
+            }else{
+                let Some(paths)=self.paths(object)?else{continue;};
+                paths.iter().any(|p|region_intersects(p,object.transform,&edge))
+            };
             if hit{ids.insert(object.id);}
         }
         // A selected container already owns its descendants.
         Ok(self.selection_roots(&ids))
     }
     pub fn selection_roots(&self,ids:&BTreeSet<u64>)->BTreeSet<u64>{
+        if ids.len()<=1{return ids.clone();}
+        // Only attached objects need an ancestry lookup. Build it once for
+        // the batch instead of repeatedly scanning the entire document.
+        let parents:BTreeMap<_,_>=self.document.objects().iter()
+            .filter_map(|o|o.attachment.as_ref().map(|a|(o.id,a.parent))).collect();
         ids.iter().copied().filter(|id|{
-            let mut current=self.document.objects().iter().find(|o|o.id==*id);
-            while let Some(a)=current.and_then(|o|o.attachment.as_ref()){
-                if ids.contains(&a.parent){return false;}
-                current=self.document.objects().iter().find(|o|o.id==a.parent);
+            let mut current=*id;
+            while let Some(&parent)=parents.get(&current){
+                if ids.contains(&parent){return false;}
+                current=parent;
             }
             true
         }).collect()
     }
     pub fn selection_bounds(&self,ids:&BTreeSet<u64>)->Result<Option<[f64;4]>>{
+        if ids.len()<=1{return match ids.first(){Some(id)=>self.bounds(*id),None=>Ok(None)};}
         let mut bounds:Option<[f64;4]>=None;
-        for id in ids{
-            if let Some(b)=self.bounds(*id)?{
+        for object in self.document.objects().iter().filter(|o|ids.contains(&o.id)){
+            if let Some(b)=self.object_bounds(object)?{
                 bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
             }
         }
         Ok(bounds)
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
-        let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
-        self.bounds_with_transform(id,object.transform)
+        let Some(object) = self.document.object(id) else { return Ok(None); };
+        self.object_bounds(object)
     }
     pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
-        let Some(object)=self.document.objects().iter().find(|o|o.id==id) else{return Ok(None);};
+        let Some(object)=self.document.object(id) else{return Ok(None);};
         let mut proposed=object.clone();proposed.transform=transform;
         self.object_bounds(&proposed)
     }

@@ -22,11 +22,11 @@ build_abi() {
     local clang="$ndk/$clang_target$ANDROID_MIN_SDK-clang"
     env "CC_$env_target=$clang" "AR_$env_target=$ndk/llvm-ar" \
         "CARGO_TARGET_${env_target^^}_LINKER=$clang" \
-        cargo build --release --offline --locked -p canvas-android --target "$target"
+        cargo build --release --offline --locked -p canvas-app --target "$target"
     mkdir -p "$work/package/lib/$abi"
     "$clang" -shared -fPIC -O2 -fvisibility=hidden \
         -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--no-undefined -Wl,-z,max-page-size=16384 \
-        apps/android/native/bridge.c "$CARGO_TARGET_DIR/$target/release/libcanvas_android.a" \
+        apps/android/native/bridge.c "$CARGO_TARGET_DIR/$target/release/libcanvas_app.a" \
         -ldl -llog -lm -latomic -lunwind \
         -o "$work/package/lib/$abi/libphenix_canvas.so"
     "$ndk/llvm-strip" --strip-unneeded "$work/package/lib/$abi/libphenix_canvas.so"

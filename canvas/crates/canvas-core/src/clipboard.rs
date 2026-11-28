@@ -63,7 +63,7 @@ impl ClipboardFragment{
             o.resources=source.resources.iter().map(|id|assets[id]).collect();
             o.transform=o.transform.then(translation);
             if let Some(a)=&mut o.attachment{a.parent=ids[&a.parent];}else{roots.insert(o.id);}
-            ctx.document.objects.push(o);
+            Arc::make_mut(&mut ctx.document.objects).push(o);
         }
         Ok(roots)
     }

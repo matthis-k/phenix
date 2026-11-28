@@ -41,6 +41,7 @@ impl Construction for CircleType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,40.),Point::new(100.,70.)])}
     fn capture_hint(&self,_:usize,_settings:&Value)->Option<&'static str>{Some("Drag center to radius")}
     fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
         Ok(ObjectDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
@@ -114,6 +115,9 @@ impl canvas_core::Curve for Circle {
     }
 }
 impl canvas_core::GeometryProvider for CircleType {
+    fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
+        let c=decode(s,p)?;let r=c.radius;Ok(Some([c.center.x-r,c.center.y-r,c.center.x+r,c.center.y+r]))
+    }
     fn anchors(&self,schema:u32,payload:&Value)->Result<Vec<Point>> {
         let c=decode(schema,payload)?;
         Ok(vec![c.center,Point::new(c.center.x+c.radius,c.center.y),Point::new(c.center.x-c.radius,c.center.y),Point::new(c.center.x,c.center.y+c.radius),Point::new(c.center.x,c.center.y-c.radius)])

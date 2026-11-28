@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "apps/android", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/paths", "plugins/media", "plugins/layers", "plugins/table"]
+members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/paths", "plugins/media", "plugins/layers", "plugins/table"]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,7 +8,9 @@ edition = "2021"
 license = "MIT"
 
 [workspace.dependencies]
+canvas-render = { path = "crates/canvas-render" }
 phenix-plugin = { git = "https://github.com/matthis-k/phenix-ai.git", rev = "24f718a1dfe8926199baec3913d000bb8426f8e6" }
+canvas-input = { path = "crates/canvas-input" }
 canvas-standard = { path = "crates/canvas-standard" }
 canvas-navigation = { path = "plugins/navigation" }
 canvas-selection = { path = "plugins/selection" }

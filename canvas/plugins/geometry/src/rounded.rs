@@ -91,6 +91,10 @@ impl ObjectType for EllipseType{
     }
 }
 impl GeometryProvider for EllipseType{
+    fn snap_bounds(&self,s:u32,v:&Value)->Result<Option<[f64;4]>>{
+        let e=ellipse(s,v)?;let points=[e.at(1.,1.),e.at(-1.,1.),e.at(-1.,-1.),e.at(1.,-1.)];
+        Ok(Some(points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
+    }
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let e=ellipse(s,v)?;Ok(vec![e.center,e.at(1.,0.),e.at(-1.,0.),e.at(0.,1.),e.at(0.,-1.)])}
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
 }
@@ -112,6 +116,7 @@ impl Construction for EllipseType{
     fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,65.)];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
         axis_draft(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
@@ -189,6 +194,10 @@ impl ObjectType for OvalType{
     }
 }
 impl GeometryProvider for OvalType{
+    fn snap_bounds(&self,s:u32,v:&Value)->Result<Option<[f64;4]>>{
+        let o=stadium(s,v)?;let r=o.half+o.r;let (x,y)=if o.vertical{(o.r,r)}else{(r,o.r)};
+        Ok(Some([o.center.x-x,o.center.y-y,o.center.x+x,o.center.y+y]))
+    }
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let o=stadium(s,v)?;Ok(vec![o.center,o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.),o.at(0.,-o.r),o.at(0.,o.r)])}
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
@@ -210,6 +219,7 @@ impl Construction for OvalType{
     fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,65.)];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
         axis_draft(center,tip,width,|major,minor|{

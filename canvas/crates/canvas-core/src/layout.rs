@@ -31,11 +31,21 @@ fn slots(c:&Contributions,o:&Object)->Result<Vec<LayoutSlot>>{
     Ok(slots)
 }
 pub(crate) fn validate_attachments(c:&Contributions,d:&Document)->Result<()>{
+    let mut parents:std::collections::HashMap<u64,Option<BTreeSet<String>>>=Default::default();
     for o in d.objects(){
         if let Some(a)=&o.attachment{
-            let parent=d.objects().iter().find(|p|p.id==a.parent).ok_or("missing parent")?;
-            // Unknown providers preserve ownership and payloads.
-            if c.objects.contains_key(&parent.type_id)&&!slots(c,parent)?.iter().any(|s|s.key==a.slot){return Err("unknown layout slot".into());}
+            let keys=match parents.entry(a.parent){
+                std::collections::hash_map::Entry::Occupied(e)=>e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e)=>{
+                    let parent=d.object(a.parent).ok_or("missing parent")?;
+                    // Unknown providers preserve ownership and payloads.
+                    let keys=if c.objects.contains_key(&parent.type_id){
+                        Some(slots(c,parent)?.into_iter().map(|s|s.key).collect())
+                    }else{None};
+                    e.insert(keys)
+                }
+            };
+            if keys.as_ref().is_some_and(|keys|!keys.contains(&a.slot)){return Err("unknown layout slot".into());}
         }
     }
     Ok(())
@@ -52,7 +62,7 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
 }
 static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
+    ToolRead{spatial:None,input_precision:1.,document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
@@ -94,7 +104,7 @@ fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
-            for o in next.objects.iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
                 if c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
                 o.attachment=Some(a.clone());
             }
@@ -118,10 +128,10 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
     // Do not decode slots or calculate bounds for unrelated tables when
     // drawing elsewhere. Only affected parents enter layout reconciliation.
     for id in parent_ids.into_iter().filter(|id|dirty.contains(id)){
-        let parent=next.objects().iter().find(|o|o.id==id).ok_or("missing parent")?.clone();
+        let parent=next.object(id).ok_or("missing parent")?.clone();
         if !c.objects.contains_key(&parent.type_id){continue;}
         let current_slots=slots(c,&parent)?;
-        let previous=old.objects().iter().find(|o|o.id==id);
+        let previous=old.object(id);
         let previous_slots=match previous{Some(o)=>slots(c,o)?,None=>vec![]};
         let keys:BTreeSet<_>=next.objects().iter().filter_map(|o|o.attachment.as_ref().filter(|a|a.parent==id).map(|a|a.slot.clone())).collect();
         for key in keys{
@@ -129,7 +139,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let prior=previous_slots.iter().find(|s|s.key==key);
             let group:Vec<_>=next.objects().iter().filter(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id&&a.slot==key)).map(|o|o.id).collect();
             let layout_changed=previous.is_none_or(|p|p.transform!=parent.transform)||prior!=Some(slot);
-            let changed=layout_changed||group.iter().any(|id|old.objects().iter().find(|o|o.id==*id)!=next.objects().iter().find(|o|o.id==*id))
+            let changed=layout_changed||group.iter().any(|id|old.object(*id)!=next.object(*id))
                 ||old.objects().iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==parent.id&&a.slot==key)&&!group.contains(&o.id));
             if !changed{continue;}
             let world_to_base=slot_origin(slot).then(parent.transform).inverse().ok_or("invalid container transform")?;
@@ -146,8 +156,8 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
                     if let Some(inverse)=o.transform.inverse(){display_to_base=inverse.then(intrinsic_world(o,p,s)?).then(inv);}
                 }
             }
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
-                let before=old.objects().iter().find(|p|p.id==o.id);
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
+                let before=old.object(o.id);
                 // A copied container carries intrinsic child coordinates.
                 if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
                 if let Some(old_child)=before{
@@ -169,7 +179,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let (sx,dx)=axis(slot.horizontal,0.,w,bounds[0],bounds[2])?;
             let (sy,dy)=axis(slot.vertical,0.,h,bounds[1],bounds[3])?;
             let adjustment=Transform([sx,0.,0.,sy,dx,dy]).then(slot_origin(slot)).then(parent.transform);
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
                 o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(adjustment);
             }
         }
@@ -224,19 +234,21 @@ impl CanvasControl{
         }
     }
     /// Resolve a point or segment to the nearest world-space contact.
-    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
+    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{self.contact_with_precision(t,at,view,1.)}
+    pub fn contact_with_precision(&self,t:Transform,at:Point,view:Viewport,factor:f64)->Option<(f64,Point)>{
         if !self.radius.is_finite()||self.radius<=0.{return None;}
         let a=t.apply(self.position);
         let segment=matches!(self.target,ControlTarget::Segment{..});
         let anchor=match self.target{ControlTarget::Point=>a,ControlTarget::Segment{end}=>nearest_on_segment(at,a,t.apply(end))};
         let dx=(anchor.x-at.x).abs()*view.scale;let dy=(anchor.y-at.y).abs()*view.scale;
         let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
-        let tolerance=if segment{7.}else{self.radius+1.};
+        let tolerance=if segment{7.*factor}else{self.radius+factor};
         (distance<=tolerance).then_some((distance/tolerance+if segment{2.}else{0.},anchor))
     }
 }
-pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{
-    controls.iter().filter_map(|c|c.contact(Transform::default(),at,view).map(|(s,a)|(s,c,a)))
+pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{draft_control_at_with_precision(controls,at,view,1.)}
+pub fn draft_control_at_with_precision<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport,factor:f64)->Option<(&'a CanvasControl,Point)>{
+    controls.iter().filter_map(|c|c.contact_with_precision(Transform::default(),at,view,factor).map(|(s,a)|(s,c,a)))
         .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,c,a)|(c,a))
 }
 pub fn draw_draft_controls(controls:&[CanvasControl],view:Viewport,out:&mut Vec<Primitive>){
@@ -269,9 +281,9 @@ impl ControlHit{
 fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     let mut controls=vec![];
     for &id in ctx.selection{
-        let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))else{continue;};
+        let Some(o)=ctx.document.editable_object(id)else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
-        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|control|ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}));
+        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|mut control|{control.radius*=ctx.input_precision;ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}}));
     }
     Ok(controls)
 }
@@ -283,7 +295,7 @@ fn nearest_on_segment(p:Point,a:Point,b:Point)->Point{
 pub(crate) fn control_at(ctx:&ToolRead<'_>,at:Point)->Result<Option<ControlHit>>{
     let mut best:Option<(f64,ControlHit)>=None;
     for mut h in all_controls(ctx)?{
-        let Some((score,anchor))=h.control.contact(h.object.transform,at,ctx.view)else{continue;};h.anchor=anchor;
+        let Some((score,anchor))=h.control.contact_with_precision(h.object.transform,at,ctx.view,ctx.input_precision)else{continue;};h.anchor=anchor;
         if best.as_ref().is_none_or(|(d,_)|score<*d){best=Some((score,h));}
     }
     Ok(best.map(|(_,h)|h))
@@ -313,7 +325,7 @@ pub(crate) fn draw_hover(ctx:&ToolRead<'_>,at:Point,out:&mut Vec<Primitive>)->Re
 }
 pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
     for &id in ctx.selection{
-        if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+        if let Some(o)=ctx.document.editable_object(id){
             if let Some(object)=ctx.contributions.objects.get(&o.type_id){if let Some(provider)=object.0.controls(){
                 provider.overlay(ctx,o,out)?;
                 if provider.show_details(ctx,o){present_details(object.0.as_ref(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,false,out)?;}
@@ -324,4 +336,25 @@ pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<(
         if matches!(h.control.target,ControlTarget::Point){draw_control(&h,ctx.view,out);}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod input_precision_tests{
+    use super::*;
+    #[test]
+    fn coarse_contact_expands_screen_tolerance_at_every_zoom(){
+        let mut c=CanvasControl::handle("test",Point::new(20.,20.));
+        for scale in [0.5,1.,4.]{
+            let view=Viewport{scale,..Default::default()};
+            let at=Point::new(20.+9./scale,20.);
+            assert!(c.contact(Transform::default(),at,view).is_none());
+            c.radius=9.;
+            assert!(c.contact_with_precision(Transform::default(),at,view,1.5).is_some());
+            c.radius=6.;
+        }
+        c.target=ControlTarget::Segment{end:Point::new(100.,20.)};
+        let at=Point::new(60.,29.);
+        assert!(c.contact(Transform::default(),at,Viewport::default()).is_none());
+        assert!(c.contact_with_precision(Transform::default(),at,Viewport::default(),1.5).is_some());
+    }
 }

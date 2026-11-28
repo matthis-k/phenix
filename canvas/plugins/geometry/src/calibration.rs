@@ -35,6 +35,7 @@ impl Construction for FrameType{
     fn label(&self)->&'static str{"Measurement frame"}
     fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 8 L 7 8 M 3 13 L 7 13 M 3 18 L 7 18")}
     fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(30.,30.),Point::new(120.,90.)])}
     fn capture_hint(&self,_:usize,_:&Value)->Option<&'static str>{Some("Drag the frame bounds; set scale in Calibration")}
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{let(a,b)=(p[0],p[1]);Ok(ObjectDraft::local(json!({"rect":[a.x.min(b.x),a.y.min(b.y),(a.x-b.x).abs(),(a.y-b.y).abs()],"units_per_mm":null})))}
 }
@@ -50,6 +51,36 @@ impl Tool for Calibration{
     fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 L 21 18 L 3 18 Z M 7 6 L 7 12 M 12 6 L 12 10 M 17 6 L 17 12")}
     fn has_menu(&self)->bool{true}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(vec![ScenarioMethod::pointer("document-reference"),ScenarioMethod::pointer("frame-reference"),ScenarioMethod::pointer("cancel-reference"),ScenarioMethod::action("set-unit-and-scale")])
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let action=|input|ScenarioStep::Action{tool:None,input};
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["document-reference","frame-reference","cancel-reference"]{
+                let mut steps=vec![action(json!({"unit":LengthUnit::Mm}))];
+                if method=="frame-reference"{
+                    steps.push(ScenarioStep::Gesture{tool:Some(FRAME_TOOL.into()),samples:scenario_samples(device,&[Point::new(20.,20.),Point::new(200.,160.)])});
+                }
+                steps.push(scenario_gesture(device,&[Point::new(50.,70.),Point::new(150.,70.)]));
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{pending:Some(true),..Default::default()}));
+                if method=="cancel-reference"{steps.push(action(json!({"clear_reference":true})));}
+                else{steps.push(action(json!({"calibrate_reference":true,"known":"50"})));}
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{pending:Some(false),objects:Some(if method=="frame-reference"{1}else{0}),..Default::default()}));
+                if method=="document-reference"{steps.push(ScenarioStep::Check(|e|{if e.document().measurement().units_per_mm!=2.{return Err("wrong document scale".into());}Ok(())}));}
+                if method=="frame-reference"{steps.push(ScenarioStep::Check(|e|{let o=e.document().objects().last().ok_or("no frame")?;if decode(o.schema,&o.payload)?.units_per_mm!=Some(2.){return Err("wrong frame scale".into());}Ok(())}));}
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+            }
+        }
+        for device in ACTION_DEVICES{
+            out.push(ToolScenario{method:"set-unit-and-scale".into(),device:(*device).into(),steps:vec![
+                action(json!({"unit":LengthUnit::Cm})),action(json!({"scale":"25"})),
+                ScenarioStep::Check(|e|{let m=e.document().measurement();if m.unit!=LengthUnit::Cm||m.units_per_mm!=2.5{return Err("wrong physical scale".into());}Ok(())})
+            ]});
+        }
+        Ok(out)
+    }
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
         let pending=reference(ctx)?.is_some();let physical=ctx.document.measurement().unit!=LengthUnit::Canvas;
         Ok(Some(InteractionStatus{hint:if !physical{"Open Calibration settings and choose a unit"}else if pending{"Open Calibration settings · enter known length"}else{"Drag a known distance · then open Calibration settings"}.into(),pending,cancel:pending.then(||json!({"clear_reference":true})),back:None,confirm:None}))

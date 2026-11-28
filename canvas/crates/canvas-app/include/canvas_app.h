@@ -1,0 +1,120 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+// Returned strings belong to Rust; release them with canvas_free_string.
+bool canvas_open(const char *path);
+char *canvas_tools(void);
+char *canvas_scene(const char *tool);
+char *canvas_scene_update(const char *tool, bool reset);
+// On an unchanged revision, order and live_ids are omitted.
+char *canvas_scene_delta(const char *tool, bool reset);
+char *canvas_hover(const char *tool, double x, double y);
+bool canvas_control_hit(const char *tool, double x, double y);
+char *canvas_preview(const char *tool, const char *samples, int64_t epoch, size_t start);
+char *canvas_preview_delta(const char *tool, const char *samples, int64_t epoch, size_t start);
+bool canvas_commit(const char *tool, const char *samples);
+// Typed pointer batches borrow caller memory for the duration of the call.
+// Absent optional channels are indicated by flags, not synthetic values.
+typedef struct CanvasPointerSample {
+    double x,y,pressure,inclination,azimuth,time_ms,input_speed;
+    uint32_t flags;
+} CanvasPointerSample;
+enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
+       CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
+char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
+bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,size_t count);
+// Immutable packet; borrowed metadata and numeric data live until free.
+// Sequence descriptors contain offset/count in doubles. Commands have
+// stride 7 (opcode 0 move, 1 line, 2 cubic, 3 close), points stride 2,
+// ribbons stride 5. Patch base_len/keep retain the JSON sequence units.
+typedef struct CanvasGeometryPacket CanvasGeometryPacket;
+CanvasGeometryPacket *canvas_scene_geometry(const char *tool,bool reset,bool compact);
+CanvasGeometryPacket *canvas_preview_geometry(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
+const char *canvas_geometry_metadata(const CanvasGeometryPacket *packet);
+const double *canvas_geometry_data(const CanvasGeometryPacket *packet);
+size_t canvas_geometry_count(const CanvasGeometryPacket *packet);
+void canvas_geometry_free(CanvasGeometryPacket *packet);
+
+
+bool canvas_action(const char *tool, const char *input);
+bool canvas_view(const char *input);
+bool canvas_input_precision(double factor);
+bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor);
+bool canvas_undo(void);
+bool canvas_redo(void);
+bool canvas_save(void);
+bool canvas_export(const char *path);
+size_t canvas_asset_len(uint64_t id);
+bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
+char *canvas_menu(const char *tool);
+char *canvas_context_menu(const char *tool, double x, double y, bool global);
+void canvas_free_string(char *value);
+// Per-frontend input router, independent of the open notebook.
+typedef struct CanvasInputRouter CanvasInputRouter;
+char *canvas_input_defaults(void);
+CanvasInputRouter *canvas_input_new(const char *profile);
+char *canvas_input_update(CanvasInputRouter *router, const char *frame);
+void canvas_input_reset(CanvasInputRouter *router);
+void canvas_input_free(CanvasInputRouter *router);
+// Platform-independent renderer policies and coverage. All arrays are
+// borrowed for the call; the destination must be writable and disjoint.
+typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
+typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;
+CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t count,bool known,double width,double height,double padding);
+int32_t canvas_render_image_level(int32_t width,int32_t height,double projected_x,double projected_y);
+typedef struct CanvasCoverageVertex { double x,y,alpha; } CanvasCoverageVertex;
+typedef struct CanvasCoverageTriangle {
+    CanvasCoverageVertex vertices[3];
+    int32_t left,top,right,bottom;
+    double area;
+} CanvasCoverageTriangle;
+typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTile;
+bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
+// Local-space geometry is retained independently of the chosen renderer.
+// Values are a suffix of five doubles per section; keep counts sections.
+typedef struct CanvasRibbonGeometry CanvasRibbonGeometry;
+typedef struct CanvasRibbonSection { double left_x,left_y,right_x,right_y,alpha; } CanvasRibbonSection;
+CanvasRibbonGeometry *canvas_ribbon_prepare(const CanvasRibbonGeometry *prior,size_t keep,const double *values,size_t count);
+void canvas_ribbon_free(CanvasRibbonGeometry *ribbon);
+const CanvasRibbonSection *canvas_ribbon_sections(const CanvasRibbonGeometry *ribbon,size_t *count);
+bool canvas_ribbon_uniform(const CanvasRibbonGeometry *ribbon);
+bool canvas_ribbon_changed_bounds(const CanvasRibbonGeometry *ribbon,const CanvasRibbonGeometry *prior,size_t keep,CanvasDamageRect *out);
+// A CPU coverage plan is created at paint time, not during scene preparation.
+typedef struct CanvasCoveragePlan CanvasCoveragePlan;
+typedef struct CanvasRenderAffine { double xx,xy,yx,yy,tx,ty; } CanvasRenderAffine;
+typedef struct CanvasTileKey { int32_t x,y; } CanvasTileKey;
+typedef struct CanvasTileWork {
+    CanvasTileKey key;
+    CanvasCoverageTile tile;
+    size_t index_start,index_count;
+} CanvasTileWork;
+typedef struct CanvasCoveragePlanView {
+    const CanvasCoverageTriangle *triangles;
+    size_t triangle_count;
+    const size_t *indices;
+    size_t index_count;
+    const CanvasTileWork *tiles;
+    size_t tile_count;
+} CanvasCoveragePlanView;
+CanvasCoveragePlan *canvas_ribbon_plan(const CanvasRibbonGeometry *ribbon,CanvasRenderAffine transform,int32_t width,int32_t height,const CanvasCoverageTile *dirty,size_t dirty_count,const CanvasTileKey *cached,size_t cached_count,bool tight,bool cull);
+CanvasCoveragePlan *canvas_ribbon_mapped_plan(const CanvasRibbonSection *sections,size_t count,int32_t width,int32_t height,const CanvasCoverageTile *dirty,size_t dirty_count,bool tight);
+CanvasCoveragePlanView canvas_coverage_plan_view(const CanvasCoveragePlan *plan);
+void canvas_coverage_plan_free(CanvasCoveragePlan *plan);
+// Immutable local geometry, independent of native path and polygon objects.
+// keep counts complete records (seven doubles for commands, two for points).
+typedef struct CanvasRenderGeometry CanvasRenderGeometry;
+enum { CANVAS_GEOMETRY_COMMANDS=0, CANVAS_GEOMETRY_POINTS=1 };
+typedef struct CanvasRenderGeometryView { const double *values; size_t count; } CanvasRenderGeometryView;
+typedef struct CanvasPointSpan { size_t start,count; } CanvasPointSpan;
+CanvasRenderGeometry *canvas_render_geometry_prepare(uint32_t kind,const CanvasRenderGeometry *prior,size_t keep,const double *tail,size_t count);
+void canvas_render_geometry_free(CanvasRenderGeometry *geometry);
+CanvasRenderGeometryView canvas_render_geometry_view(const CanvasRenderGeometry *geometry);
+CanvasPointSpan canvas_render_visible_points(const CanvasRenderGeometry *geometry,CanvasDamageRect query);
+#ifdef __cplusplus
+}
+#endif
