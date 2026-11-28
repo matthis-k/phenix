@@ -3,6 +3,7 @@
 #include "ribbon_raster.h"
 #include "media_cache.h"
 #include "tile_cache.h"
+#include "frame_damage.h"
 #include "input_adapter.h"
 #include <QFocusEvent>
 #include <QNativeGestureEvent>
@@ -1425,7 +1426,10 @@ protected:
     void focusOutEvent(QFocusEvent *e) override {
         cancel(); m_input.reset(); QQuickPaintedItem::focusOutEvent(e);
     }
-    void hoverLeaveEvent(QHoverEvent *) override { m_hover = {}; update(); }
+    void hoverLeaveEvent(QHoverEvent *) override {
+        canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+        m_hover={};presentDamage(damage);
+    }
     void touchEvent(QTouchEvent *e) override {
         e->accept();
         QList<QPointF> points;
@@ -1750,7 +1754,10 @@ private:
         m_drawing = true;
         m_samples.clear();
         m_preview = {};m_preparedPreview.clear();
-        m_hover = {};
+        // The hover disappears when a gesture starts, even before the
+        // first preview arrives. Include its old pixels in the update.
+        canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+        m_hover = {};presentDamage(damage);
         ++m_epoch;
         m_sent = 0;
         append(s);
@@ -1789,8 +1796,39 @@ private:
         }
         packet.insert("groups",groups);return true;
     }
+    // QQuickPaintedItem accepts logical dirty rectangles on every Qt
+    // backend. The existing renderer remains the coverage authority.
+    void transientDamage(canvas_damage::FrameDamage &damage,const QJsonObject &packet)const{
+        const auto view=packet.value("view").toObject();
+        if((!view.isEmpty()&&view!=m_view)||packet.value("replace_overlay").toBool()
+            ||!packet.value("hidden_objects").toArray().isEmpty()||!packet.value("object_transforms").toObject().isEmpty()){
+            damage.invalidate();return;
+        }
+        for(const auto &value:packet.value("groups").toArray()){
+            const auto group=value.toObject();
+            if(group.value("paths").toArray().isEmpty())continue;
+            const auto bounds=group.value("bounds").toArray();
+            if(bounds.size()!=4){damage.invalidate();return;}
+            const auto transform=canvas_detail::decodeTransform(group.value("transform").toArray())*viewTransform(m_view);
+            if(!transform.isAffine()){damage.invalidate();return;}
+            const auto mapped=transform.mapRect(QRectF(QPointF(bounds.at(0).toDouble(),bounds.at(1).toDouble()),QPointF(bounds.at(2).toDouble(),bounds.at(3).toDouble())));
+            damage.add({mapped.left(),mapped.top(),mapped.right(),mapped.bottom()});
+        }
+    }
+    void presentDamage(const canvas_damage::FrameDamage &damage){
+        if(!m_partialFrames){update();return;}
+        const auto rect=damage.pixels(width(),height());
+        if(rect.full){update();return;}
+        if(rect.width>0&&rect.height>0){
+            ++m_partialFrameUpdates;
+            m_partialFramePixels+=quint64(rect.width)*quint64(rect.height);
+            update(QRect(rect.x,rect.y,rect.width,rect.height));
+        }
+    }
     void preview() {
         if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
+        canvas_damage::FrameDamage damage;
+        transientDamage(damage,m_preview);
         const size_t start=size_t(m_sent),count=m_samples.size()-start;
         const auto *tail=count?m_samples.data()+start:nullptr;
         using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
@@ -1803,7 +1841,8 @@ private:
         if(!packet||!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),m_sent!=0)){
             m_sent=0;m_preview={};m_preparedPreview.clear();fail("Preview failed");
         }else{m_preview=next;m_sent=m_samples.size();}
-        update();
+        transientDamage(damage,m_preview);
+        presentDamage(damage);
     }
     void finish() {
         m_frame.stop();
@@ -1818,8 +1857,11 @@ private:
     void hover(QPointF pos,const QString &resolved={}) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
             const auto tool=isGesture(resolved)?resolved:m_tool;
+            canvas_damage::FrameDamage damage;
+            transientDamage(damage,m_hover);
             m_hover = object(canvas_hover(tool.toUtf8().constData(), pos.x(), pos.y()));
-            update();
+            transientDamage(damage,m_hover);
+            presentDamage(damage);
         }
     }
     // A pure integer device-pixel translation can preserve the committed
@@ -2367,7 +2409,8 @@ private:
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
     std::vector<PreparedGroup> m_preparedPreview,m_preparedOverlay;
-    bool m_numericScene=true;
+    bool m_numericScene=true,m_partialFrames=true;
+    quint64 m_partialFrameUpdates=0,m_partialFramePixels=0;
     bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
     quint64 m_damageReuses=0,m_committedRepairs=0;
     bool m_repairCommitted=true;
