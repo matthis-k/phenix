@@ -65,7 +65,9 @@ fn render_ink_cached(ink:Ink,budget:usize,previous:Option<&RibbonCache>,retain:b
         } else {
             let (points,ends)=ribbon_points(&ink,&samples,width_at,previous);
             out.push(Primitive::Ribbon{sections:ribbon_sections(&points,width_at,|p|alpha(p)*base_factor),color});
-            if retain{cache=Some((points,ends));}
+            // Preview state is optional and disposable; do not pin an
+            // exceptionally dense tessellation across input frames.
+            if retain&&points.len()<=250_000{cache=Some((points,ends));}
         }
         }
         if let Some(t)=ink.texture{
