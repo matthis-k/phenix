@@ -45,44 +45,56 @@ impl ObjectType for InkType {
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
     render_ink_cached(ink,budget,None,false,out).map(|_|())
 }
-fn render_ink_cached(ink:Ink,budget:usize,previous:Option<&RibbonCache>,retain:bool,out:&mut Vec<Primitive>)->Result<Option<RibbonCache>>{
-        let mut cache=None;
-        let samples = smooth(&ink.samples, ink.smoothing);
-        let [r,g,b]=ink.color;
-        let color=Color(r,g,b);
-        let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
-        let width_at=|pressure:f64|if ink.pressure{ink.width*(0.1+0.9*pressure)}else{ink.width};
-        let base_factor=ink.texture.map_or(1.,Texture::base_factor);
-        // Constant-width translucent ink uses one path, preventing dark overlap
-        // at the joins of adjacent sample segments.
-        if base_factor>0.{
+fn render_ink_cached(ink:Ink,budget:usize,previous:Option<&InkPreviewCache>,retain:bool,out:&mut Vec<Primitive>)->Result<Option<InkPreviewCache>>{
+    let previous=previous.filter(|old|old.ink.smoothing==ink.smoothing&&ink.samples.starts_with(&old.ink.samples));
+    let stable_samples=previous.map_or(0,|old|if old.ink.samples.len()==ink.samples.len(){ink.samples.len()}else{old.ink.samples.len().saturating_sub(1)});
+    let stable_segments=previous.map_or(0,|old|if old.ink.samples.len()==ink.samples.len(){ink.samples.len()-1}else{old.ink.samples.len().saturating_sub(3)});
+    let samples=smooth_prefix(&ink.samples,ink.smoothing,previous.map(|p|(&p.smoothed[..],stable_samples)));
+    let mut commands=Vec::with_capacity(samples.len()-1);
+    if let Some(old)=previous{commands.extend_from_slice(&old.commands[..stable_segments]);}
+    commands.extend((stable_segments..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)));
+    let [r,g,b]=ink.color;
+    let color=Color(r,g,b);
+    let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
+    let width_at=|pressure:f64|if ink.pressure{ink.width*(0.1+0.9*pressure)}else{ink.width};
+    let base_factor=ink.texture.map_or(1.,Texture::base_factor);
+    let mut ribbon=None;
+    // A single continuous primitive prevents dark overlaps at sample joins.
+    if base_factor>0.{
         if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 || samples.iter().all(|s|s.pressure==samples[0].pressure) {
             let first=samples[0].position;
-            let mut commands=vec![PathCommand::Move(first)];
-            if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
-            else { commands.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing))); }
-            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
-        } else {
-            let (points,ends)=ribbon_points(&ink,&samples,width_at,previous);
-            out.push(Primitive::Ribbon{sections:ribbon_sections(&points,width_at,|p|alpha(p)*base_factor),color});
-            // Preview state is optional and disposable; do not pin an
-            // exceptionally dense tessellation across input frames.
-            if retain&&points.len()<=250_000{cache=Some((points,ends));}
+            let mut path=Vec::with_capacity(commands.len()+2);
+            path.push(PathCommand::Move(first));
+            if samples.len()==1{path.push(PathCommand::Line(Point::new(first.x+0.001,first.y)));}
+            else{path.extend_from_slice(&commands);}
+            out.push(Primitive::Path{commands:path,fill:None,stroke:Some(Stroke{color,width:width_at(samples[0].pressure),opacity:alpha(samples[0].pressure)*base_factor})});
+        }else{
+            let same_width=previous.filter(|p|p.ink.width==ink.width&&p.ink.pressure==ink.pressure);
+            let old_ribbon=same_width.and_then(|p|p.ribbon.as_ref());
+            let (points,ends,stable_points)=ribbon_points(&samples,&commands,width_at,old_ribbon,stable_segments);
+            let old_sections=same_width.filter(|p|p.ink.opacity==ink.opacity&&p.ink.flow==ink.flow&&p.ink.pressure_opacity==ink.pressure_opacity&&p.ink.texture.map_or(1.,Texture::base_factor)==base_factor)
+                .and_then(|p|p.ribbon.as_ref()).map(|r|(&r.sections[..],stable_points));
+            let sections=ribbon_sections(&points,width_at,|p|alpha(p)*base_factor,old_sections);
+            if retain&&points.len()<=250_000{
+                ribbon=Some(RibbonCache{points,ends,sections:sections.clone()});
+            }
+            out.push(Primitive::Ribbon{sections,color});
         }
-        }
-        if let Some(t)=ink.texture{
-            texture::render(t,&samples,(0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing)),color,ink.width,width_at,alpha,budget,out)?;
-        }
-        Ok(cache.map(|(points,ends)|RibbonCache{raw:ink.samples,width:ink.width,smoothing:ink.smoothing,pressure:ink.pressure,points,ends}))
+    }
+    if let Some(t)=ink.texture{
+        texture::render(t,&samples,commands.iter().cloned(),color,ink.width,width_at,alpha,budget,out)?;
+    }
+    Ok(if retain{Some(InkPreviewCache{ink,smoothed:samples,commands,ribbon})}else{None})
+}
+struct InkPreviewCache{
+    ink:Ink,smoothed:Vec<Sample>,commands:Vec<PathCommand>,ribbon:Option<RibbonCache>,
 }
 struct RibbonCache{
-    raw:Vec<Sample>,width:f64,smoothing:f64,pressure:bool,
-    points:Vec<(Point,f64)>,ends:Vec<usize>,
+    points:Vec<(Point,f64)>,ends:Vec<usize>,sections:Vec<canvas_core::RibbonSection>,
 }
 /// Retain complete centerline segments only. The symmetric filter and cubic
 /// tangents can change the last two segments when the endpoint becomes interior.
-fn ribbon_points(ink:&Ink,samples:&[Sample],width:impl Fn(f64)->f64,previous:Option<&RibbonCache>)->(Vec<(Point,f64)>,Vec<usize>){
-    let smoothing=ink.smoothing;
+fn ribbon_points(samples:&[Sample],commands:&[PathCommand],width:impl Fn(f64)->f64,previous:Option<&RibbonCache>,stable:usize)->(Vec<(Point,f64)>,Vec<usize>,usize){
     fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
@@ -97,10 +109,12 @@ fn ribbon_points(ink:&Ink,samples:&[Sample],width:impl Fn(f64)->f64,previous:Opt
     }
     let mut points=vec![(samples[0].position,samples[0].pressure)];
     let mut ends=Vec::with_capacity(samples.len()-1);
-    if let Some(old)=previous.filter(|old|old.width==ink.width&&old.smoothing==smoothing&&old.pressure==ink.pressure&&ink.samples.starts_with(&old.raw)){
-        let stable=if old.raw.len()==ink.samples.len(){old.ends.len()}else{old.raw.len().saturating_sub(3)};
+    let mut stable_points=0;
+    if let Some(old)=previous{
+        let stable=stable.min(old.ends.len());
         if stable>0{
-            points=old.points[..old.ends[stable-1]].to_vec();
+            stable_points=old.ends[stable-1];
+            points=old.points[..stable_points].to_vec();
             ends.extend_from_slice(&old.ends[..stable]);
         }
     }
@@ -108,7 +122,7 @@ fn ribbon_points(ink:&Ink,samples:&[Sample],width:impl Fn(f64)->f64,previous:Opt
     for i in ends.len()..samples.len()-1{
         let a=samples[i];let b=samples[i+1];
         segment_points.clear();
-        match segment(samples,i,smoothing){
+        match commands[i]{
             PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut segment_points),
             _=>segment_points.push((b.position,1.))
         }
@@ -119,9 +133,9 @@ fn ribbon_points(ink:&Ink,samples:&[Sample],width:impl Fn(f64)->f64,previous:Opt
         }
         ends.push(points.len());
     }
-    (points,ends)
+    (points,ends,stable_points)
 }
-fn ribbon_sections(points:&[(Point,f64)],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64)->Vec<canvas_core::RibbonSection>{
+fn ribbon_sections(points:&[(Point,f64)],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64,previous:Option<(&[canvas_core::RibbonSection],usize)>)->Vec<canvas_core::RibbonSection>{
     use canvas_core::RibbonSection;
     if points.len()<2{return vec![];}
     let dist=|a:Point,b:Point|(a.x-b.x).hypot(a.y-b.y);
@@ -139,8 +153,14 @@ fn ribbon_sections(points:&[(Point,f64)],width:impl Fn(f64)->f64,alpha:impl Fn(f
             out.push(section(offset(p,t,r*long),n,r*wide,a));
         }
     };
-    cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
-    for i in 1..points.len()-1{
+    let first_interior=if let Some((sections,stable))=previous.filter(|(s,n)|*n>=2&&s.len()>=n+11){
+        out.extend_from_slice(&sections[..stable+11]);
+        stable-1
+    }else{
+        cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
+        1
+    };
+    for i in first_interior..points.len()-1{
         let p=points[i].0;let before=unit(points[i-1].0,p);let after=unit(p,points[i+1].0);
         let n=Point::new(-before.y-after.y,before.x+after.x);
         let l=n.x.hypot(n.y);
@@ -212,7 +232,7 @@ impl Brush for InkBrush{
     fn preview_stroke(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.build_ink(samples,settings)?;
         validate_ink(&ink)?;
-        let previous=previous.and_then(|p|p.state::<RibbonCache>());
+        let previous=previous.and_then(|p|p.state::<InkPreviewCache>());
         Ok(render_ink_cached(ink,texture::COMMITTED_DABS,previous,true,out)?.map(|cache|std::sync::Arc::new(cache) as canvas_core::PreviewState))
     }
 }
@@ -273,10 +293,17 @@ fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
     PathCommand::Cubic(Point::new(a.x+ta.x*k,a.y+ta.y*k),
         Point::new(b.x-tb.x*k,b.y-tb.y*k),b)
 }
-fn smooth(samples: &[Sample], strength: f64) -> Vec<Sample> {
-    let mut result = samples.to_vec();
+#[cfg(test)]
+fn smooth(samples:&[Sample],strength:f64)->Vec<Sample>{smooth_prefix(samples,strength,None)}
+fn smooth_prefix(samples:&[Sample],strength:f64,previous:Option<(&[Sample],usize)>)->Vec<Sample>{
+    let mut result=Vec::with_capacity(samples.len());
+    let stable=if let Some((old,n))=previous{result.extend_from_slice(&old[..n]);n}else{0};
+    result.extend_from_slice(&samples[stable..]);
     // Symmetric local filter: endpoints stay fixed, pressure and raw samples survive.
-    for (dst, window) in result.iter_mut().skip(1).zip(samples.windows(3)) {
+    let start=stable.max(1);
+    for i in start..samples.len().saturating_sub(1){
+        let dst=&mut result[i];
+        let window=&samples[i-1..=i+1];
         let mid = &window[1];
         let a=window[0].position;let b=window[2].position;
         let left=(mid.position.x-a.x).hypot(mid.position.y-a.y);
