@@ -2,7 +2,45 @@
 //! Exact geometry tests remain the authority; this is only a broad phase.
 //! No dependency/lockfile changes are needed for the first implementation.
 use super::*;
-type Bounds=[f64;4];
+pub(crate) type Bounds=[f64;4];
+#[derive(Clone,Copy,Default)]
+pub(crate) enum Domain{#[default] Hit,Semantic}
+impl Domain{
+    fn editable(self,layer:&Layer)->bool{layer.visible&&(matches!(self,Self::Semantic)||!layer.locked)}
+    fn bounds(self,c:&Contributions,o:&Object)->Result<Option<Bounds>>{
+        match self{
+            Self::Hit=>c.hit_bounds(o),
+            Self::Semantic=>{
+                let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+                // Unknown or failed bounds must never exclude a provider.
+                let unbounded=[f64::NEG_INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::INFINITY];
+                let Some([l,t,r,b])=g.snap_bounds(o.schema,&o.payload).ok().flatten()else{return Ok(Some(unbounded));};
+                if ![l,t,r,b].iter().all(|v|v.is_finite())||l>r||t>b{return Ok(Some(unbounded));}
+                let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+                for p in [Point::new(l,t),Point::new(r,t),Point::new(l,b),Point::new(r,b)]{
+                    let p=o.transform.apply(p);
+                    if !p.x.is_finite()||!p.y.is_finite(){return Ok(Some(unbounded));}
+                    bounds=union(bounds,[p.x,p.y,p.x,p.y]);
+                }
+                Ok(Some(bounds))
+            }
+        }
+    }
+}
+#[derive(Default)]
+pub(crate) struct SpatialCaches{
+    pub(crate) hit:std::sync::OnceLock<SpatialIndex>,
+    pub(crate) semantic:std::sync::OnceLock<SpatialIndex>,
+}
+impl SpatialCaches{
+    pub(crate) fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges){
+        for cache in [&mut self.hit,&mut self.semantic]{
+            if let Some(index)=cache.get_mut(){
+                if !index.update(doc,c,changes).unwrap_or(false){cache.take();}
+            }
+        }
+    }
+}
 fn union(a:Bounds,b:Bounds)->Bounds{[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]}
 fn intersects(a:Bounds,b:Bounds)->bool{a[0]<=b[2]&&a[2]>=b[0]&&a[1]<=b[3]&&a[3]>=b[1]}
 #[derive(Clone,Copy)]
@@ -26,33 +64,34 @@ impl Node{
     }
 }
 #[derive(Default)]
-pub(crate) struct SpatialIndex{root:Option<Node>,delta:BTreeMap<usize,Option<Entry>>,base_len:usize}
+pub(crate) struct SpatialIndex{domain:Domain,root:Option<Node>,unbounded:Vec<Entry>,delta:BTreeMap<usize,Option<Entry>>,base_len:usize}
 impl SpatialIndex{
-    pub(crate) fn build(doc:&Document,c:&Contributions)->Result<Self>{
-        let layers:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(rank,l)|(l.id,rank)).collect();
+    pub(crate) fn build(doc:&Document,c:&Contributions,domain:Domain)->Result<Self>{
+        let layers:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|domain.editable(l)).map(|(rank,l)|(l.id,rank)).collect();
         let mut entries=vec![];
+        let mut unbounded=vec![];
         for (index,o) in doc.objects().iter().enumerate(){
             let Some(&rank)=layers.get(&o.layer)else{continue;};
-            if let Some(bounds)=c.hit_bounds(o)?{
-                if bounds.iter().all(|v|v.is_finite()){
-                    entries.push(Entry{bounds,index,rank});
-                }
+            if let Some(bounds)=domain.bounds(c,o)?{
+                let entry=Entry{bounds,index,rank};
+                if bounds.iter().all(|v|v.is_finite()){entries.push(entry);}
+                else if matches!(domain,Domain::Semantic){unbounded.push(entry);}
             }
         }
-        Ok(Self{root:Node::build(entries),delta:BTreeMap::new(),base_len:doc.objects().len()})
+        Ok(Self{domain,root:Node::build(entries),unbounded,delta:BTreeMap::new(),base_len:doc.objects().len()})
     }
     /// Local changes shadow the immutable hierarchy. Structural changes
     /// that shift existing indices and large deltas trigger a lazy rebuild.
     pub(crate) fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges)->Result<bool>{
         if changes.layers_changed||!changes.positions_preserved||!changes.resources_changed.is_empty(){return Ok(false);}
-        let ranks:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(rank,l)|(l.id,rank)).collect();
+        let ranks:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|self.domain.editable(l)).map(|(rank,l)|(l.id,rank)).collect();
         for change in changes.objects.values(){
             if !change.render_changed()&&change.before.as_ref().map(|o|o.layer)==change.after.as_ref().map(|o|o.layer){continue;}
             if let Some(i)=change.before_pos{self.delta.insert(i,None);}
             if let (Some(i),Some(o))=(change.after_pos,change.after.as_ref()){
                 if let Some(&rank)=ranks.get(&o.layer){
-                    if let Some(bounds)=c.hit_bounds(o)?{
-                        if bounds.iter().all(|v|v.is_finite()){self.delta.insert(i,Some(Entry{bounds,index:i,rank}));}
+                    if let Some(bounds)=self.domain.bounds(c,o)?{
+                        if bounds.iter().all(|v|v.is_finite())||matches!(self.domain,Domain::Semantic){self.delta.insert(i,Some(Entry{bounds,index:i,rank}));}
                     }
                 }
             }
@@ -65,6 +104,7 @@ impl SpatialIndex{
     pub(crate) fn query(&self,b:Bounds)->Vec<usize>{
         let mut entries=vec![];
         if let Some(root)=&self.root{root.query(b,&mut entries);}
+        entries.extend(self.unbounded.iter().copied());
         entries.retain(|e|!self.delta.contains_key(&e.index));
         entries.extend(self.delta.values().filter_map(|v|*v).filter(|e|intersects(e.bounds,b)));
         entries.sort_unstable_by(|a,b|(b.rank,b.index).cmp(&(a.rank,a.index)));
