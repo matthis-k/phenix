@@ -580,6 +580,50 @@ public:
             std::fprintf(stderr,"bench %s objects=%d samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),objects,samples,at(.5),at(.95),times.back());
         };
         bool ok=true;
+        // Compare the same live gesture across full and compact transport.
+        // Prepare the preceding samples outside the measured tail update.
+        for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
+            for(int count:{256,1024,4096}){
+                QJsonArray prefix,tail;
+                for(int i=0;i<count;++i){
+                    auto s=sample({20+i*.6,120+10*std::sin(i*.06)},.2+.65*(.5+.5*std::sin(i*.019)),i*4);
+                    if(i<count-16)prefix.append(s);else tail.append(s);
+                }
+                const auto prefixWire=json(prefix),tailWire=json(tail);
+                const auto toolWire=tool.toUtf8();
+                QJsonObject expected,actual;
+                qint64 fullBytes=0,compactBytes=0;
+                auto packet=[&](bool compact,const QByteArray &samples,size_t start,qint64 &bytes){
+                    auto *raw=compact?canvas_preview_delta(toolWire.constData(),samples.constData(),m_epoch,start):canvas_preview(toolWire.constData(),samples.constData(),m_epoch,start);
+                    bytes=raw?qint64(qstrlen(raw)):0;
+                    return object(raw);
+                };
+                for(bool compact:{false,true}){
+                    std::vector<double> times;
+                    for(int n=0;n<=15;++n){
+                        ++m_epoch;qint64 initialBytes=0;
+                        auto initial=packet(compact,prefixWire,0,initialBytes);
+                        if(!initial.contains("groups"))return false;
+                        QElapsedTimer timer;timer.start();
+                        qint64 bytes=0;
+                        auto final=packet(compact,tailWire,size_t(count-16),bytes);
+                        if(!expandPreview(final,initial))return false;
+                        const double ms=timer.nsecsElapsed()/1e6;
+                        if(n>0)times.push_back(ms);
+                        if(compact){actual=final;compactBytes=bytes;}
+                        else{expected=final;fullBytes=bytes;}
+                    }
+                    std::sort(times.begin(),times.end());
+                    const auto at=[&](double q){return times[std::min(times.size()-1,size_t(std::ceil(q*times.size())-1))];};
+                    const auto name=QString("preview_wire_%1/%2").arg(compact?"compact":"full",tool);
+                    report<<name<<'\t'<<0<<'\t'<<count<<'\t'<<times.size()<<'\t'<<at(.5)<<'\t'<<at(.95)<<'\t'<<times.back()<<'\n';
+                    report.flush();
+                    std::fprintf(stderr,"bench %s objects=0 samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),count,at(.5),at(.95),times.back());
+                }
+                if(expected!=actual)return smokeFailure("preview wire","reconstructed scene differs");
+                std::fprintf(stderr,"preview wire %s samples=%d full=%lld bytes compact=%lld bytes\n",qPrintable(tool),count,(long long)fullBytes,(long long)compactBytes);
+            }
+        }
         InputAdapter reference,optimized;
         if(!reference.configure(InputAdapter::defaults())||!optimized.configure(InputAdapter::defaults()))return false;
         // Repeat unchanged physical input states at pen sampling rates; compare

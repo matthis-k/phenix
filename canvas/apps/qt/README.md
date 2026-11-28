@@ -304,3 +304,10 @@ host. The Android Java full-packet adapter remains unchanged. Exact packet
 round-trip tests cover append, replacement, truncation and style changes.
 The current protocol still builds full Rust primitives and compares arrays;
 this saves transfer bytes rather than eliminating all serialization work.
+
+Texture deposition now caches local station contributions using the generic
+LocalSequence mechanism. The ordered optical accumulation still folds all
+contributions, including overlapping deposits, and the stateless renderer
+uses a reusable scratch buffer rather than retaining preview state. The Qt
+wire benchmark compares full versus compact updates after the same prefix,
+recording latency and transmitted byte counts with exact scene equality.
