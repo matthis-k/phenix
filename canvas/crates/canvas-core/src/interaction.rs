@@ -78,9 +78,9 @@ impl PointerSample{
         }
     }
 }
-pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
+pub struct GesturePreview { pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub state:Option<PreviewState> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
+    pub fn new(view: Viewport) -> Self { Self { view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],state:None } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -120,8 +120,23 @@ pub trait Tool: Send + Sync {
 #[derive(Serialize)]
 pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>,pub confirm:Option<Value>}
 /// The host supplies history only within a single uninterrupted gesture.
-#[derive(Clone,Debug,Default)]
-pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>}
+/// Disposable plugin-owned derived data, scoped to a gesture by the host.
+pub type PreviewState=std::sync::Arc<dyn std::any::Any+Send+Sync>;
+#[derive(Clone,Default)]
+pub struct PreviewHistory{pub sample_count:usize,pub hidden_objects:BTreeSet<u64>,pub state:Option<PreviewState>}
+impl std::fmt::Debug for PreviewHistory{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        f.debug_struct("PreviewHistory").field("sample_count",&self.sample_count).field("hidden_objects",&self.hidden_objects).field("has_state",&self.state.is_some()).finish()
+    }
+}
+impl PreviewHistory{
+    pub fn from_preview(sample_count:usize,preview:&GesturePreview)->Self{
+        Self{sample_count,hidden_objects:preview.hidden_objects.clone(),state:preview.state.clone()}
+    }
+    pub fn state<T:std::any::Any+Send+Sync>(&self)->Option<&T>{
+        self.state.as_deref()?.downcast_ref::<T>()
+    }
+}
 pub trait GestureTool: Send + Sync {
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
