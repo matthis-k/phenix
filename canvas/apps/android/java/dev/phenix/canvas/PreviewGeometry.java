@@ -45,4 +45,22 @@ final class PreviewGeometry {
         }
         return new Summary(blocks,alpha,left,top,right,bottom,uniform);
     }
+
+    /** Conservative contiguous range of potentially visible points. Keep
+     * intermediate blocks too, so the renderer can issue one draw call
+     * and preserve primitive order and compositing. */
+    static int[] visibleSpan(Summary summary,int length,float left,float top,float right,float bottom,float pad){
+        if(!Float.isFinite(left)||!Float.isFinite(top)||!Float.isFinite(right)||!Float.isFinite(bottom)||
+           !Float.isFinite(pad)||pad<0||left>right||top>bottom)return new int[]{0,length};
+        int first=-1,last=-1;
+        for(int i=0;i<summary.blocks.length;i+=4){
+            if(summary.blocks[i+2]+pad<left||summary.blocks[i]-pad>right||
+               summary.blocks[i+3]+pad<top||summary.blocks[i+1]-pad>bottom)continue;
+            if(first<0)first=i/4;
+            last=i/4;
+        }
+        if(first<0)return new int[]{0,0};
+        int start=first*BLOCK;
+        return new int[]{start,Math.min(length,(last+1)*BLOCK)-start};
+    }
 }
