@@ -2,7 +2,7 @@
 //! emits immutable device-space work descriptions, never pixels or resources.
 //! A GPU backend can instead consume Ribbon::sections() directly.
 use std::collections::{BTreeMap,BTreeSet};
-use crate::{coverage::{Tile,Triangle,Vertex},damage::Rect,ribbon::{Ribbon,Section}};
+use crate::{coverage::{Tile,Triangle,Vertex},damage::Rect,ribbon::{Chunk,Ribbon,Section}};
 #[repr(C)]
 #[derive(Clone,Copy,Debug)]
 pub struct Affine{pub xx:f64,pub xy:f64,pub yx:f64,pub yy:f64,pub tx:f64,pub ty:f64}
@@ -51,9 +51,19 @@ fn lattice(key:TileKey)->Bounds{
 /// dirty rectangles are in device pixels, and cached keys must describe
 /// complete, unchanged tiles on this same lattice. All work is deterministic.
 pub fn ribbon_plan(ribbon:&Ribbon,transform:Affine,width:i32,height:i32,dirty:&[Tile],cached:&[TileKey],tight:bool,cull:bool)->CoveragePlan{
+    plan_sections(ribbon.sections(),if cull{ribbon.chunks()}else{&[]},transform,width,height,dirty,cached,tight)
+}
+/// Non-affine native transforms can submit mapped vertices, preserving the
+/// adapter's precise projection convention without bringing Qt into Rust.
+pub fn mapped_plan(sections:&[Section],width:i32,height:i32,dirty:&[Tile],tight:bool)->CoveragePlan{
+    plan_sections(sections,&[],Affine::IDENTITY,width,height,dirty,&[],tight)
+}
+fn plan_sections(sections:&[Section],chunks:&[Chunk],transform:Affine,width:i32,height:i32,dirty:&[Tile],cached:&[TileKey],tight:bool)->CoveragePlan{
     let mut plan=CoveragePlan::default();
     let Some(extent)=Bounds::from_tile(Tile{x:0,y:0,width,height})else{return plan;};
-    let dirty:Vec<_>=dirty.iter().filter_map(|&t|Bounds::from_tile(t)?.intersection(extent)).collect();
+    let clipped:Vec<_>=dirty.iter().filter_map(|&t|Bounds::from_tile(t)?.intersection(extent)).collect();
+    if !dirty.is_empty()&&clipped.is_empty(){return plan;}
+    let dirty=clipped;
     let work=dirty.iter().copied().reduce(Bounds::union).unwrap_or(extent);
     let cached:BTreeSet<_>=cached.iter().copied().collect();
     let mut bins:BTreeMap<TileKey,Vec<usize>>=BTreeMap::new();
@@ -78,7 +88,6 @@ pub fn ribbon_plan(ribbon:&Ribbon,transform:Affine,width:i32,height:i32,dirty:&[
         }
         if needed{plan.triangles.push(Triangle{vertices:[a,b,c],left:bounds.l,top:bounds.t,right:bounds.r,bottom:bounds.b,area});}
     };
-    let sections=ribbon.sections();
     if sections.len()<2{return plan;}
     let mut emit_range=|first:usize,last:usize|{
         let mut a=transform.vertex(sections[first],false);
@@ -88,8 +97,8 @@ pub fn ribbon_plan(ribbon:&Ribbon,transform:Affine,width:i32,height:i32,dirty:&[
             add(a,b,c);add(b,c,d);a=c;b=d;
         }
     };
-    if cull{
-        for chunk in ribbon.chunks(){
+    if !chunks.is_empty(){
+        for chunk in chunks{
             let b=transform.bounds(chunk.bounds);
             if b.valid()&&(b.left-1.>=work.r as f64||b.right+1.<=work.l as f64||b.top-1.>=work.b as f64||b.bottom+1.<=work.t as f64){continue;}
             emit_range(chunk.first,chunk.last);
@@ -128,7 +137,7 @@ mod tests{
             let optimized=ribbon_plan(&ribbon,transform,400,200,&[],&[],true,true);
             assert_eq!(render(&reference),render(&optimized));
             let skipped=ribbon_plan(&ribbon,transform,400,200,&[],&[TileKey{x:0,y:0}],true,true);
-            assert!(skipped.tiles.iter().all(|w|w.key!=TileKey{x:0,y:0}));
+            assert!(skipped.tiles.iter().all(|w|w.key!=(TileKey{x:0,y:0})));
         }
     }
 }
