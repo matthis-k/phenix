@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "apps/android", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/paths", "plugins/media", "plugins/layers", "plugins/table"]
+members = ["crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/paths", "plugins/media", "plugins/layers", "plugins/table"]
 
 [workspace.package]
 version = "0.1.0"

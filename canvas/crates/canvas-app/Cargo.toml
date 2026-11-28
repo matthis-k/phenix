@@ -1,5 +1,5 @@
 [package]
-name = "canvas-android"
+name = "canvas-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

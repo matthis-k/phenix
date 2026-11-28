@@ -1,19 +1,8 @@
+#include "../../../crates/canvas-app/include/canvas_app.h"
 #include <jni.h>
 #include <stdbool.h>
 #include <stddef.h>
 
-extern bool canvas_open(const char *path);
-extern char *canvas_tools(void);
-extern char *canvas_scene(const char *id);
-extern char *canvas_scene_update(const char *id,bool reset);
-extern char *canvas_hover(const char *id,double x,double y);
-extern bool canvas_control_hit(const char *id,double x,double y);
-extern char *canvas_preview(const char *id, const char *samples,long long epoch,size_t start);
-extern bool canvas_commit(const char *id, const char *samples);
-extern bool canvas_undo(void);
-extern bool canvas_redo(void);
-extern bool canvas_save(void);
-extern void canvas_free_string(char *);
 
 static jstring to_java(JNIEnv *env, char *value) {
     if (!value) return NULL;
@@ -74,9 +63,6 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeUndo(JNIEnv
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeRedo(JNIEnv *env, jclass cls) { (void)env; (void)cls; return canvas_redo(); }
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeSave(JNIEnv *env, jclass cls) { (void)env; (void)cls; return canvas_save(); }
 
-extern bool canvas_action(const char *,const char *);
-extern bool canvas_view(const char *);
-extern bool canvas_export(const char *);
 JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeAction(JNIEnv *env,jclass cls,jstring id,jstring value) {
     (void)cls;
     const char *i=(*env)->GetStringUTFChars(env,id,NULL); if(!i)return JNI_FALSE;
@@ -98,8 +84,6 @@ JNIEXPORT jboolean JNICALL Java_dev_phenix_canvas_MainActivity_nativeExport(JNIE
 
 #include <stdint.h>
 #include <stddef.h>
-extern size_t canvas_asset_len(uint64_t);
-extern bool canvas_asset_copy(uint64_t,unsigned char*,size_t);
 JNIEXPORT jbyteArray JNICALL Java_dev_phenix_canvas_MainActivity_nativeAsset(JNIEnv *env,jclass cls,jlong id){
     (void)cls;
     size_t len=canvas_asset_len((uint64_t)id);

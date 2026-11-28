@@ -61,6 +61,23 @@
           cp apk-output/phenix-canvas-unsigned.apk "$out/"
         '';
       });
+      qtApp = pkgs.stdenv.mkDerivation {
+        pname = "phenix-canvas-qt";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config
+          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook ];
+        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative ];
+        cmakeDir = "../apps/qt";
+        CARGO_NET_OFFLINE = "true";
+        doCheck = true;
+        checkPhase = ''
+          runHook preCheck
+          ctest --output-on-failure
+          runHook postCheck
+        '';
+        meta.mainProgram = "phenix-canvas";
+      };
       # Production signing must happen outside the Nix store with a private key.
       apk = pkgs.runCommand "phenix-canvas-android-debug-0.1.0" {
         nativeBuildInputs = [ pkgs.jdk17 ];
@@ -96,12 +113,12 @@
         installPhase = "touch $out";
       };
     in {
-      packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; default = apk; };
+      packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; qt = qtApp; default = apk; };
       apps.${system}.sign = {
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests apk; };
+      checks.${system} = { inherit tests apk; qt = qtApp; };
       devShells.${system}.default = pkgs.mkShell (env // {
         packages = tools;
       });

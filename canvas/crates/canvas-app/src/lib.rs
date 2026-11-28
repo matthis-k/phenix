@@ -1,4 +1,4 @@
-//! Android composition root and C ABI. The platform frontend consumes only
+//! Shared application composition root and C ABI. The platform frontend consumes only
 //! gesture descriptors and render primitives; object behavior stays in plugins.
 use canvas_core::{Document, Editor, Object, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
 use serde_json::{json, Value};
