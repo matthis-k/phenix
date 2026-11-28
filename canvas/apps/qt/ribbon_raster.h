@@ -22,30 +22,50 @@ struct Vertex { QPointF p; double alpha; };
 struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
 struct Section{QPointF left,right;double alpha;};
-struct Chunk{size_t first,last;QRectF bounds;};
+struct Chunk{size_t first,last;QRectF bounds;double minimumAlpha,maximumAlpha;};
 struct Geometry{
     std::vector<Section> sections;
     std::vector<Chunk> chunks;
+    bool uniformAlpha() const {
+        if(sections.empty())return true;
+        const double a=sections.front().alpha;
+        return std::all_of(chunks.begin(),chunks.end(),[a](const Chunk &c){return c.minimumAlpha==a&&c.maximumAlpha==a;});
+    }
 };
-inline Geometry prepare(const QJsonArray &wire){
+inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
     Geometry out;
     if(wire.size()<10||wire.size()%5)return out;
-    out.sections.reserve(size_t(wire.size()/5));
-    for(qsizetype i=0;i<wire.size();i+=5){
+    const size_t count=size_t(wire.size()/5);
+    if(!prior||keep>prior->sections.size()||keep>count)keep=0;
+    out.sections.reserve(count);
+    if(keep)out.sections.insert(out.sections.end(),prior->sections.begin(),prior->sections.begin()+keep);
+    for(qsizetype i=qsizetype(keep)*5;i<wire.size();i+=5){
         out.sections.push_back({{wire.at(i).toDouble(),wire.at(i+1).toDouble()},
             {wire.at(i+2).toDouble(),wire.at(i+3).toDouble()},std::clamp(wire.at(i+4).toDouble(),0.,1.)});
     }
     constexpr size_t segments=32;
-    for(size_t first=0;first+1<out.sections.size();first+=segments){
+    size_t first=0;
+    if(keep){
+        for(const auto &chunk:prior->chunks){
+            // A chunk includes the next segment's first section. Reuse
+            // complete blocks only; a formerly short final block can grow.
+            if(chunk.last>=keep||chunk.last-chunk.first!=segments)break;
+            out.chunks.push_back(chunk);first=chunk.last;
+        }
+    }
+    for(;first+1<out.sections.size();first+=segments){
         const size_t last=std::min(first+segments,out.sections.size()-1);
         const auto p=out.sections[first].left;
         double l=p.x(),r=l,t=p.y(),b=t;
+        double low=out.sections[first].alpha,high=low;
         for(size_t i=first;i<=last;++i){
-            for(const auto &v:{out.sections[i].left,out.sections[i].right}){
+            const auto &section=out.sections[i];
+            low=std::min(low,section.alpha);high=std::max(high,section.alpha);
+            for(const auto &v:{section.left,section.right}){
                 l=std::min(l,v.x());r=std::max(r,v.x());t=std::min(t,v.y());b=std::max(b,v.y());
             }
         }
-        out.chunks.push_back({first,last,QRectF(QPointF(l,t),QPointF(r,b))});
+        out.chunks.push_back({first,last,QRectF(QPointF(l,t),QPointF(r,b)),low,high});
     }
     return out;
 }
