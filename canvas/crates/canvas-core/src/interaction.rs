@@ -251,7 +251,25 @@ impl ToolRead<'_> {
         Ok(out)
     }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
-        Ok(self.hits(point,tolerance)?.into_iter().next())
+        if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
+        // A bounded raw probe only on the top editable layer avoids the
+        // dense-overlap index gather and never skips a higher-ranked hit.
+        if self.spatial.is_some(){
+            if let Some(layer)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){
+                for object in self.document.objects().iter().rev().take(8).filter(|o|o.layer==layer.id){
+                    if let Some(paths)=self.paths(object)?{
+                        if paths.iter().any(|p|primitive_hit(p,object.transform,&[point],tolerance)){return Ok(Some(object.id));}
+                    }
+                }
+            }
+        }
+        let query=[point.x-tolerance,point.y-tolerance,point.x+tolerance,point.y+tolerance];
+        for object in self.spatial_candidates(query)?{
+            if let Some(paths)=self.paths(object)?{
+                if paths.iter().any(|p|primitive_hit(p,object.transform,&[point],tolerance)){return Ok(Some(object.id));}
+            }
+        }
+        Ok(None)
     }
     pub fn hits(&self, point: Point, tolerance: f64) -> Result<Vec<u64>> {
         self.hits_along(&[point],tolerance)
@@ -282,7 +300,6 @@ impl ToolRead<'_> {
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
         let mut ids=BTreeSet::new();
         for object in self.spatial_candidates(query)?{
-            let Some(paths)=self.paths(object)?else{continue;};
             let hit=if contained{
                 // Conservative enclosure: include the complete rendered extent,
                 // including stroke width. Concave lassos must not cut through it.
@@ -294,26 +311,35 @@ impl ToolRead<'_> {
                         let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
                         cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
                     }))
-            }else{paths.iter().any(|p|region_intersects(p,object.transform,&edge))};
+            }else{
+                let Some(paths)=self.paths(object)?else{continue;};
+                paths.iter().any(|p|region_intersects(p,object.transform,&edge))
+            };
             if hit{ids.insert(object.id);}
         }
         // A selected container already owns its descendants.
         Ok(self.selection_roots(&ids))
     }
     pub fn selection_roots(&self,ids:&BTreeSet<u64>)->BTreeSet<u64>{
+        if ids.len()<=1{return ids.clone();}
+        // Only attached objects need an ancestry lookup. Build it once for
+        // the batch instead of repeatedly scanning the entire document.
+        let parents:BTreeMap<_,_>=self.document.objects().iter()
+            .filter_map(|o|o.attachment.as_ref().map(|a|(o.id,a.parent))).collect();
         ids.iter().copied().filter(|id|{
-            let mut current=self.document.objects().iter().find(|o|o.id==*id);
-            while let Some(a)=current.and_then(|o|o.attachment.as_ref()){
-                if ids.contains(&a.parent){return false;}
-                current=self.document.objects().iter().find(|o|o.id==a.parent);
+            let mut current=*id;
+            while let Some(&parent)=parents.get(&current){
+                if ids.contains(&parent){return false;}
+                current=parent;
             }
             true
         }).collect()
     }
     pub fn selection_bounds(&self,ids:&BTreeSet<u64>)->Result<Option<[f64;4]>>{
+        if ids.len()<=1{return match ids.first(){Some(id)=>self.bounds(*id),None=>Ok(None)};}
         let mut bounds:Option<[f64;4]>=None;
-        for id in ids{
-            if let Some(b)=self.bounds(*id)?{
+        for object in self.document.objects().iter().filter(|o|ids.contains(&o.id)){
+            if let Some(b)=self.object_bounds(object)?{
                 bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
             }
         }
@@ -321,7 +347,7 @@ impl ToolRead<'_> {
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
         let Some(object) = self.document.object(id) else { return Ok(None); };
-        self.bounds_with_transform(id,object.transform)
+        self.object_bounds(object)
     }
     pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
         let Some(object)=self.document.object(id) else{return Ok(None);};
