@@ -1,6 +1,9 @@
 #pragma once
 #include "canvas_app.h"
 #include "ribbon_raster.h"
+#include "input_adapter.h"
+#include <QFocusEvent>
+#include <QSettings>
 #include <QtQuick/QQuickPaintedItem>
 #include <QtQuick/QQuickWindow>
 #include <QtQml/QQmlApplicationEngine>
@@ -77,9 +80,10 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
+    Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
-        setAcceptedMouseButtons(Qt::LeftButton);
+        setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
         setAcceptHoverEvents(true);
         setAcceptTouchEvents(true);
         setAntialiasing(true);
@@ -101,6 +105,14 @@ public:
     QString tool() const { return m_tool; }
     QVariantMap interaction() const { return m_interaction; }
     QString error() const { return m_error; }
+    QVariantList bindings() const { return m_profile.toVariantList(); }
+    Q_INVOKABLE QVariantList defaultBindings() const { return InputAdapter::defaults().toVariantList(); }
+    Q_INVOKABLE bool setBindings(const QVariantList &bindings) {
+        const auto profile=QJsonArray::fromVariantList(bindings);
+        if (!installBindings(profile)) return false;
+        QSettings().setValue("input/profile",QJsonDocument(profile).toJson(QJsonDocument::Compact));
+        return true;
+    }
     bool fingerDraw() const { return m_fingerDraw; }
     void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; emit fingerDrawChanged(); } }
     void setTool(const QString &id) {
@@ -119,6 +131,13 @@ public:
         const auto catalog = object(canvas_tools());
         m_tools = catalog.value("tools").toArray().toVariantList();
         emit toolsChanged();
+        if (!m_profileLoaded) {
+            const auto saved=QSettings().value("input/profile").toByteArray();
+            if (saved.isEmpty() || !installBindings(QJsonDocument::fromJson(saved).array()))
+                installBindings(InputAdapter::defaults());
+            m_profileLoaded=true;
+        }
+        m_input.reset();
         if (!isGesture(m_tool)) {
             m_tool.clear();
             for (const auto &id : catalog.value("default_shortcuts").toArray()) {
@@ -323,22 +342,49 @@ signals:
     void interactionChanged();
     void errorChanged();
     void fingerDrawChanged();
+    void bindingsChanged();
 protected:
     void mousePressEvent(QMouseEvent *e) override {
-        if (!m_open || m_drawing) { e->ignore(); return; }
-        begin(sample(e->position(), 1, e->timestamp()));
+        if (!m_open || m_drawing || e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        forceActiveFocus();
+        m_input.mouse(e);
+        const auto route=routeInput();
+        const auto hold=route.value("hold").toArray();
+        const QString button=mouseSignal(e->button());
+        if (e->button()!=Qt::LeftButton && !hold.contains(button)) { e->ignore(); return; }
+        m_mouseButton=e->button();
+        begin(sample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if (m_drawing && !m_tablet) { append(sample(e->position(), 1, e->timestamp())); e->accept(); }
+        m_input.mouse(e); routeInput();
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(sample(e->position(), 1, e->timestamp())); e->accept(); }
         else e->ignore();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
-        if (m_drawing && !m_tablet) { append(sample(e->position(), 1, e->timestamp())); finish(); e->accept(); }
+        m_input.mouse(e); routeInput();
+        if (m_drawing && !m_tablet && !m_touchDrawing && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
         else e->ignore();
     }
-    void mouseUngrabEvent() override { if (!m_tablet) cancel(); }
-    void hoverMoveEvent(QHoverEvent *e) override { hover(e->position()); }
+    void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
+    void hoverMoveEvent(QHoverEvent *e) override {
+        if(m_drawing) return;
+        m_input.mouseHover(e->modifiers());
+        hover(e->position(),routeInput().value("tool").toString(m_tool));
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (!m_open) { e->ignore(); return; }
+        if (!e->isAutoRepeat()) m_input.keyboard(e,true);
+        const auto route=routeInput();
+        e->setAccepted(route.value("consumed").toBool());
+    }
+    void keyReleaseEvent(QKeyEvent *e) override {
+        if (!e->isAutoRepeat()) m_input.keyboard(e,false);
+        routeInput(); e->ignore();
+    }
+    void focusOutEvent(QFocusEvent *e) override {
+        cancel(); m_input.reset(); QQuickPaintedItem::focusOutEvent(e);
+    }
     void hoverLeaveEvent(QHoverEvent *) override { m_hover = {}; update(); }
     void touchEvent(QTouchEvent *e) override {
         e->accept();
@@ -355,8 +401,9 @@ protected:
             }
         }
         if (m_fingerDraw && e->type()==QEvent::TouchBegin && e->points().size()==1) {
-            m_touchDrawing=true;
-            begin(sample(e->points().first().position(),1,e->timestamp()));
+            forceActiveFocus(); m_input.touch(e->modifiers());
+            const auto route=routeInput(); m_touchDrawing=true;
+            begin(sample(e->points().first().position(),1,e->timestamp()),route.value("tool").toString(m_tool));
             return;
         }
         QList<QPointF> points;
@@ -401,7 +448,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != m_window.data()) return false;
         if (!isEnabled()) { if (m_drawing) cancel(); return false; }
-        if (event->type() == QEvent::WindowDeactivate) { cancel(); return false; }
+        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); return false; }
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
@@ -414,19 +461,56 @@ protected:
         if (event->type() == QEvent::TabletPress) {
             if (m_touchDrawing) cancel();
             if (m_drawing) return false;
+            forceActiveFocus(); m_input.pen(e);
+            const auto route=routeInput();
             m_navigating = false;
             m_tablet = true;
-            begin(s);
+            begin(s,route.value("tool").toString(m_tool));
         } else if (m_tablet && m_drawing) {
-            append(s);
-            if (event->type() == QEvent::TabletRelease) { finish(); m_tablet = false; }
-        } else if (event->type() == QEvent::TabletMove) hover(pos);
+            m_input.pen(e); routeInput();
+            if(m_drawing) { append(s); if (event->type() == QEvent::TabletRelease) finish(); }
+        } else if (event->type() == QEvent::TabletMove) { m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
         else return false;
         e->accept();
         return true;
     }
 private:
     bool smokeFailure(const char *stage,const QString &detail) { qWarning().noquote() << "Canvas smoke failed:" << stage << detail; return false; }
+    static QString mouseSignal(Qt::MouseButton button) {
+        switch(button) {
+            case Qt::LeftButton:return "mouse.left"; case Qt::MiddleButton:return "mouse.middle";
+            case Qt::RightButton:return "mouse.right"; case Qt::BackButton:return "mouse.back";
+            case Qt::ForwardButton:return "mouse.forward"; default:return {};
+        }
+    }
+    bool installBindings(const QJsonArray &profile) {
+        for(const auto &value:profile){
+            const auto b=value.toObject();
+            if(b.value("mode").toString()!="action"&&!isGesture(b.value("target").toString()))
+                return fail("Input binding refers to an unavailable gesture");
+        }
+        if(!m_input.configure(profile)) return fail("Invalid or duplicate input binding");
+        m_profile=profile; emit bindingsChanged(); return true;
+    }
+    QJsonObject routeInput() {
+        const auto result=m_input.route(m_tool,m_drawing||m_navigating);
+        for(const auto &value:result.value("effects").toArray()){
+            const auto effect=value.toObject(); const auto target=effect.value("target").toString();
+            if(effect.value("kind").toString()=="select") { if(isGesture(target)) setTool(target); continue; }
+            if(target=="app.undo") undo();
+            else if(target=="app.redo") redo();
+            else if(target=="app.save") save();
+            else if(target=="app.confirm"||target=="app.cancel") {
+                const bool canceling=target=="app.cancel";
+                if(m_drawing||m_navigating) { if(canceling) cancel(); }
+                else {
+                    const auto input=m_interaction.value(canceling?"cancel":"confirm");
+                    if(input.isValid()&&!input.isNull()) action(m_tool,input);
+                }
+            } else action(target,effect.value("input").toVariant());
+        }
+        return result;
+    }
     bool isGesture(const QString &id) const {
         for (const auto &t : m_tools) {
             const auto map = t.toMap();
@@ -477,9 +561,10 @@ private:
         m_hover = {};
         update();
     }
-    void begin(const QJsonObject &s) {
-        if (m_tool.isEmpty()) return;
-        m_gestureTool = m_tool;
+    void begin(const QJsonObject &s, const QString &resolved={}) {
+        const auto tool=isGesture(resolved)?resolved:m_tool;
+        if (tool.isEmpty()) return;
+        m_gestureTool = tool;
         m_drawing = true;
         m_samples = {};
         m_preview = {};
@@ -509,12 +594,13 @@ private:
         if (ok) changed(); else fail("Gesture failed");
     }
     void cancel() {
-        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false;
+        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples = {}; m_preview = {}; m_hover = {}; update();
     }
-    void hover(QPointF pos) {
+    void hover(QPointF pos,const QString &resolved={}) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
-            m_hover = object(canvas_hover(m_tool.toUtf8().constData(), pos.x(), pos.y()));
+            const auto tool=isGesture(resolved)?resolved:m_tool;
+            m_hover = object(canvas_hover(tool.toUtf8().constData(), pos.x(), pos.y()));
             update();
         }
     }
@@ -627,6 +713,10 @@ private:
         }
         p->restore();
     }
+    InputAdapter m_input;
+    QJsonArray m_profile;
+    bool m_profileLoaded=false;
+    Qt::MouseButton m_mouseButton=Qt::NoButton;
     QPointer<QQuickWindow> m_window;
     QVariantList m_tools;
     QString m_tool, m_gestureTool, m_error;

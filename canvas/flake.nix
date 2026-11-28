@@ -86,7 +86,7 @@
           EOF
           export FONTCONFIG_FILE="$HOME/fonts.conf"
           export CANVAS_RENDER_ARTIFACT_DIR="$PWD/render-checks"
-          ctest --output-on-failure
+          ctest --verbose --output-on-failure || { cat Testing/Temporary/LastTest.log; exit 1; }
           runHook postCheck
         '';
         postInstall = ''

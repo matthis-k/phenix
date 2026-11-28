@@ -8,6 +8,7 @@ license.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+canvas-input.workspace = true
 canvas-core.workspace = true
 canvas-ink.workspace = true
 canvas-geometry.workspace = true

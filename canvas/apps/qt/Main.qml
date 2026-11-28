@@ -15,7 +15,8 @@ ApplicationWindow {
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"
-        enabled: !settings.opened && !openDialog.visible
+        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened
+        focus: true
         anchors.top: dock.bottom
         anchors.left: parent.left
         anchors.right: parent.right
@@ -28,6 +29,7 @@ ApplicationWindow {
             ToolButton { text: "Save"; onClicked: canvas.save() }
             ToolButton { text: "Undo"; onClicked: canvas.undo() }
             ToolButton { text: "Redo"; onClicked: canvas.redo() }
+            ToolButton { text: "Input"; onClicked: { inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings)); inputSettings.open() } }
             ToolButton { text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
             Item { Layout.fillWidth: true }
             Label { text: canvas.error; color: "#b91c1c"; elide: Text.ElideRight; Layout.maximumWidth: 300 }
@@ -75,6 +77,57 @@ ApplicationWindow {
             Button { text: "Back"; visible: !!canvas.interaction.back; onClicked: canvas.action(canvas.tool, canvas.interaction.back) }
             Button { text: "Confirm"; visible: !!canvas.interaction.confirm; onClicked: canvas.action(canvas.tool, canvas.interaction.confirm) }
             Button { text: "Cancel"; visible: !!canvas.interaction.cancel; onClicked: canvas.action(canvas.tool, canvas.interaction.cancel) }
+        }
+    }
+    Dialog {
+        id: inputSettings
+        property var draft: []
+        anchors.centerIn: parent
+        width: Math.min(root.width-16,720)
+        height: Math.min(root.height-24,640)
+        modal: true
+        title: "Input bindings"
+        standardButtons: Dialog.Cancel
+        onClosed: canvas.forceActiveFocus()
+        contentItem: ColumnLayout {
+            Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Use + to combine signals, e.g. key.space or mod.ctrl+key.z. Device scope is optional. Higher priority wins. Hold bindings select a tool for the next gesture only." }
+            ListView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: inputSettings.draft.length
+                delegate: ColumnLayout {
+                    id: bindingRow
+                    required property int index
+                    property var rule: inputSettings.draft[index]
+                    width: ListView.view.width
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TextField { Layout.fillWidth: true; text: bindingRow.rule.chord.join("+"); placeholderText: "Chord"; onTextEdited: bindingRow.rule.chord=text.split("+").map(s=>s.trim()).filter(s=>s.length) }
+                        ComboBox {
+                            model: ["hold","select","toggle","action"]
+                            currentIndex: model.indexOf(bindingRow.rule.mode)
+                            onActivated: bindingRow.rule.mode=currentText
+                        }
+                        ToolButton { text: "Remove"; onClicked: { let d=inputSettings.draft.slice(); d.splice(bindingRow.index,1); inputSettings.draft=d } }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        TextField { Layout.fillWidth: true; text: bindingRow.rule.target; placeholderText: "Target ID"; onTextEdited: bindingRow.rule.target=text }
+                        TextField { Layout.preferredWidth: 120; text: bindingRow.rule.devices.join(","); placeholderText: "Devices"; onTextEdited: bindingRow.rule.devices=text.split(",").map(s=>s.trim()).filter(s=>s.length) }
+                        SpinBox { from: -1000; to: 1000; value: bindingRow.rule.priority || 0; onValueModified: bindingRow.rule.priority=value }
+                    }
+                    CheckBox { text: "Exact modifiers"; checked: !!bindingRow.rule.exact_modifiers; onToggled: bindingRow.rule.exact_modifiers=checked }
+                    MenuSeparator { Layout.fillWidth: true }
+                }
+            }
+            RowLayout {
+                Button { text: "Add"; onClicked: inputSettings.draft=inputSettings.draft.concat([{chord:["key.space"],devices:["mouse","pen"],mode:"hold",target:canvas.tool,input:null,priority:0,exact_modifiers:true,allow_during_gesture:false}]) }
+                Button { text: "Defaults"; onClicked: inputSettings.draft=JSON.parse(JSON.stringify(canvas.defaultBindings())) }
+                Item { Layout.fillWidth: true }
+                Button { text: "Apply"; highlighted: true; onClicked: { if(canvas.setBindings(inputSettings.draft)) inputSettings.close() } }
+            }
         }
     }
     Dialog {

@@ -65,3 +65,21 @@ It requires Qt 6.10+ and does not currently list Android among supported targets
 Keep the common Rust controller independent of Qt and the working mobile ABI;
 consider the official bridge once it has Android support. Low-level canvas
 rendering/input may still need CXX-Qt or a native Qt integration.
+
+## Input architecture
+
+`canvas-input` is a device- and UI-independent Rust library. Qt normalizes
+keyboard, mouse, pen and touch events in `input_adapter.h`, then sends the
+complete signal set to the same router. Device scope and chords are data;
+priority and specificity determine precedence. A gesture latches its resolved
+tool on press, so changing modifiers cannot switch a stroke mid-flight.
+Key actions are edge-triggered and suppressed while a gesture is active, except
+explicit interrupt actions. Focus loss clears signals. The default profile is
+ordinary configuration from canvas-standard and can be edited in Input settings.
+
+Defaults: Space + mouse/pen drag pans, middle mouse pans, Z + drag zooms,
+P/E/V select pen/eraser/selection, Ctrl/Meta+Z undoes, Ctrl/Meta+Shift+Z or Y
+redoes, Ctrl/Meta+S saves, Enter confirms and Escape cancels. Pen barrel and
+inverted pen bindings override keyboard holds. Touch remains navigation by
+default with opt-in finger drawing. The old Java frontend still uses its
+existing router until removal; the Qt app uses the new common Rust router.

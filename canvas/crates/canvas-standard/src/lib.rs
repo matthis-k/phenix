@@ -41,3 +41,38 @@ pub const DEFAULT_INPUT_BINDINGS:&[(&str,&str,&str)]=&[
     ("stylus.primary","hold",canvas_ink::ERASE),
     ("stylus.inverted","hold",canvas_ink::ERASE),
 ];
+
+/// Ordinary editable profile data. The router knows neither these tools nor
+/// the application's command names. Platforms only normalize their events.
+pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
+    use canvas_input::{Binding,Mode};
+    let mut bindings=vec![
+        Binding::new(&["stylus.inverted"],&["pen"],Mode::Hold,canvas_ink::ERASE,100),
+        Binding::new(&["stylus.primary"],&["pen"],Mode::Hold,canvas_ink::ERASE,90),
+        Binding::new(&["mouse.middle"],&["mouse"],Mode::Hold,canvas_navigation::PAN,80),
+        Binding::new(&["key.space"],&["mouse","pen"],Mode::Hold,canvas_navigation::PAN,20),
+        Binding::new(&["key.z"],&["mouse","pen"],Mode::Hold,canvas_navigation::ZOOM,20),
+        Binding::new(&["key.p"],&[],Mode::Select,canvas_ink::TOOL,10),
+        Binding::new(&["key.e"],&[],Mode::Select,canvas_ink::ERASE,10),
+        Binding::new(&["key.v"],&[],Mode::Select,canvas_selection::SELECT,10),
+        Binding::new(&["key.enter"],&[],Mode::Action,"app.confirm",30),
+        Binding::new(&["key.escape"],&[],Mode::Action,"app.cancel",30),
+    ];
+    for b in &mut bindings {
+        b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key."));
+        b.allow_during_gesture=b.target=="app.cancel";
+    }
+    for modifier in ["mod.ctrl","mod.meta"] {
+        for (keys,target) in [
+            (vec![modifier,"key.z"],"app.undo"),
+            (vec![modifier,"mod.shift","key.z"],"app.redo"),
+            (vec![modifier,"key.y"],"app.redo"),
+            (vec![modifier,"key.s"],"app.save"),
+        ] {
+            let mut b=Binding::new(&keys,&[],Mode::Action,target,40);
+            b.exact_modifiers=true;
+            bindings.push(b);
+        }
+    }
+    bindings
+}

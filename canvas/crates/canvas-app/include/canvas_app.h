@@ -26,6 +26,13 @@ bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
 char *canvas_menu(const char *tool);
 char *canvas_context_menu(const char *tool, double x, double y, bool global);
 void canvas_free_string(char *value);
+// Per-frontend input router, independent of the open notebook.
+typedef struct CanvasInputRouter CanvasInputRouter;
+char *canvas_input_defaults(void);
+CanvasInputRouter *canvas_input_new(const char *profile);
+char *canvas_input_update(CanvasInputRouter *router, const char *frame);
+void canvas_input_reset(CanvasInputRouter *router);
+void canvas_input_free(CanvasInputRouter *router);
 #ifdef __cplusplus
 }
 #endif

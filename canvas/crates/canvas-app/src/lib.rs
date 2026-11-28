@@ -356,3 +356,44 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
         Ok(menu)
     })})
 }
+
+mod input_ffi {
+    use super::*;
+    use canvas_input::{Binding,Frame,Router};
+    #[no_mangle]
+    pub extern "C" fn canvas_input_defaults()->*mut c_char {
+        result_string(||Ok(serde_json::to_value(canvas_standard::desktop_input_profile())?))
+    }
+    /// # Safety
+    /// Valid NUL-terminated profile JSON; returned handle is owned by caller.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_new(profile:*const c_char)->*mut Router {
+        guard(std::ptr::null_mut(),||{
+            let bindings:Vec<Binding>=serde_json::from_str(&unsafe{string(profile)}?)?;
+            let router=Router::new(bindings)?;
+            Ok(Box::into_raw(Box::new(router)))
+        })
+    }
+    /// # Safety
+    /// Live, exclusive handle and valid frame JSON; no concurrent calls.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_update(router:*mut Router,frame:*const c_char)->*mut c_char {
+        result_string(||{
+            let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
+            let frame:Frame=serde_json::from_str(&unsafe{string(frame)}?)?;
+            Ok(serde_json::to_value(router.update(&frame))?)
+        })
+    }
+    /// # Safety
+    /// Live, exclusive handle.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_reset(router:*mut Router) {
+        if let Some(router)=unsafe{router.as_mut()} { router.reset(); }
+    }
+    /// # Safety
+    /// Non-null handle returned by canvas_input_new, freed exactly once.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_free(router:*mut Router) {
+        if !router.is_null(){drop(unsafe{Box::from_raw(router)});}
+    }
+}

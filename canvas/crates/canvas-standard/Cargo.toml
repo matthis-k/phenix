@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+canvas-input.workspace = true
 canvas-core.workspace = true
 canvas-ink.workspace = true
 canvas-geometry.workspace = true
