@@ -43,6 +43,7 @@
 #include <QSet>
 #include <QImage>
 #include <QImageReader>
+#include <QCryptographicHash>
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
@@ -533,7 +534,12 @@ public:
                     else gesture(kind,{100,80},{220,170});
                     ok &= check(m_order.size()==1,"rectangle commits through device adapter");
                     if(m_order.size()!=1)continue;
-                    auto group=m_groups.value(key(m_order.last()));group.remove("object");
+                    // Compare native geometry by rendering the single group,
+                    // independent of the chosen transport representation.
+                    QImage image(640,480,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
+                    {QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);drawCommitted(&painter,key(m_order.last()));}
+                    QByteArray pixels(reinterpret_cast<const char *>(image.constBits()),image.sizeInBytes());
+                    QJsonObject group{{"pixels",QString::fromLatin1(QCryptographicHash::hash(pixels,QCryptographicHash::Sha256).toHex())}};
                     if(reference.isEmpty())reference=group;
                     else ok &= check(reference==group,"same rectangle render geometry across devices and capture methods");
                     setTool("phenix.selection.select");
@@ -606,6 +612,9 @@ public:
         };
         bool ok=true;
         m_reuseTiles=false;
+        // Preserve the exhaustive decoder reference for the existing
+        // raster benchmarks; compare numeric transport separately below.
+        m_numericScene=false;reload(true);
         // Compare the same live gesture across full and compact transport.
         // Prepare the preceding samples outside the measured tail update.
         for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
@@ -1337,8 +1346,10 @@ public:
                 if (!hidden.contains(k)) drawCommitted(p,k,transforms.value(k).toArray());
             }
         }
-        if (!m_preview.value("replace_overlay").toBool())
-            for (const auto &g : m_overlay) drawGroup(p, g.toObject());
+        if(!m_preview.value("replace_overlay").toBool()){
+            if(m_numericScene||m_prepare){for(const auto &g:m_preparedOverlay)drawPreparedGroup(p,g);}
+            else{for(const auto &g:m_overlay)drawGroup(p,g.toObject());}
+        }
         for(const auto &g:m_preparedPreview)drawPreparedGroup(p,g);
         if (!m_drawing) for (const auto &g : m_hover.value("groups").toArray()) drawGroup(p, g.toObject());
         p->restore();
@@ -1582,8 +1593,35 @@ private:
     void changed() { reload(); m_save.start(); }
     void reload(bool reset = false) {
         if (!m_open || m_tool.isEmpty()) return;
-        const auto scene = object(m_compactScene?canvas_scene_delta(m_tool.toUtf8().constData(),reset):canvas_scene_update(m_tool.toUtf8().constData(),reset));
-        if (!scene.contains("groups")) { fail("Scene update failed"); return; }
+        using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
+        // Reference mode is reserved for the comparison fixtures. Normal
+        // operation retains native geometry, not a second JSON vertex copy.
+        const bool typed=m_numericScene;
+        Packet packet(typed?canvas_scene_geometry(m_tool.toUtf8().constData(),reset,m_compactScene):nullptr,canvas_geometry_free);
+        QJsonObject scene;
+        if(typed){
+            if(packet){
+                const auto *meta=canvas_geometry_metadata(packet.get());
+                if(meta)scene=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
+            }
+        }else scene=object(m_compactScene?canvas_scene_delta(m_tool.toUtf8().constData(),reset):canvas_scene_update(m_tool.toUtf8().constData(),reset));
+        // Validate every group before mutating frontend state. A failed
+        // delta must be recovered from the authoritative Rust snapshot.
+        const auto groups=scene.value("groups").toArray();
+        std::vector<PreparedGroup> incoming;
+        incoming.reserve(size_t(groups.size()));
+        bool valid=scene.value("groups").isArray();
+        if(valid)for(const auto &value:groups){
+            PreparedGroup prepared;
+            if(typed){
+                if(!prepareTypedGroup(value.toObject(),nullptr,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),prepared,false)){valid=false;break;}
+            }else prepared=prepareGroup(value.toObject());
+            incoming.push_back(std::move(prepared));
+        }
+        if(!valid){
+            if(!reset){reload(true);return;}
+            fail("Scene update failed");return;
+        }
         const auto nextOrder = scene.contains("order")?scene.value("order").toArray():m_order;
         // Saved raster views are only valid for the same committed scene.
         // Overlay/settings/viewport updates never invalidate them.
@@ -1604,7 +1642,7 @@ private:
         }
         if(appendOnly) for(const auto &value:scene.value("groups").toArray()) {
             const auto id=value.toObject().value("object");
-            if(!id.isNull() && m_groups.contains(key(id))) {appendOnly=false;break;}
+            if(!id.isNull() && m_preparedGroups.contains(key(id))) {appendOnly=false;break;}
         }
         // Derive damage from the old and new retained scene. A relative
         // stacking change of surviving objects is deliberately conservative.
@@ -1646,16 +1684,23 @@ private:
         if(reset || liveIds!=m_liveIds){
             QSet<QString> live;
             for(const auto &id:liveIds)live.insert(key(id));
-            for(auto it=m_groups.begin();it!=m_groups.end();) {
-                if(!live.contains(it.key())){m_preparedGroups.remove(it.key());it=m_groups.erase(it);}else ++it;
+            for(auto it=m_preparedGroups.begin();it!=m_preparedGroups.end();){
+                if(!live.contains(it.key())){m_groups.remove(it.key());it=m_preparedGroups.erase(it);}else ++it;
             }
             m_liveIds=liveIds;
         }
-        m_overlay = {};
-        for (const auto &g : scene.value("groups").toArray()) {
-            const auto group = g.toObject();
-            if (group.value("object").isNull()) m_overlay.append(g);
-            else {const auto id=key(group.value("object"));m_groups.insert(id,group);m_preparedGroups.insert(id,prepareGroup(group));}
+        m_overlay={};m_preparedOverlay.clear();
+        for(qsizetype i=0;i<groups.size();++i){
+            const auto group=groups.at(i).toObject();
+            if(group.value("object").isNull()){
+                if(!typed)m_overlay.append(group);
+                m_preparedOverlay.push_back(std::move(incoming[size_t(i)]));
+            }else{
+                const auto id=key(group.value("object"));
+                if(!typed)m_groups.insert(id,group);
+                else m_groups.remove(id);
+                m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
+            }
         }
         if(repair||preserveTiles){
             for(const auto &id:changedIds){
@@ -2141,7 +2186,7 @@ private:
     }
     // Resolve a borrowed numeric span and its retained prefix before the
     // Rust packet is released. Native rendering never parses per-vertex JSON.
-    static bool prepareTypedGroup(const QJsonObject &wire,const PreparedGroup *prior,const double *data,size_t size,PreparedGroup &out){
+    static bool prepareTypedGroup(const QJsonObject &wire,const PreparedGroup *prior,const double *data,size_t size,PreparedGroup &out,bool live=true){
         out.transform=canvas_detail::decodeTransform(wire.value("transform").toArray());
         const auto b=wire.value("bounds").toArray();
         if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
@@ -2181,8 +2226,8 @@ private:
                 for(size_t j=keep;j<sequence.size();j+=7)if(sequence[j]!=0.&&sequence[j]!=1.&&sequence[j]!=2.&&sequence[j]!=3.)return false;
             }
             path.insert(field,QJsonArray{});
-            auto prepared=preparePrimitive(path,old,patch,true,&sequence);
-            prepared.sequenceField=field;prepared.sequence=std::move(sequence);
+            auto prepared=preparePrimitive(path,old,patch,live,&sequence);
+            if(live){prepared.sequenceField=field;prepared.sequence=std::move(sequence);}
             out.primitives.push_back(std::move(prepared));
         }
         return true;
@@ -2263,7 +2308,7 @@ private:
         drawPreparedGroup(p,prepareGroup(g),replacement,dirty);
     }
     void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
-        if(m_prepare){
+        if(m_prepare||m_numericScene){
             auto it=m_preparedGroups.constFind(id);
             if(it!=m_preparedGroups.cend()){drawPreparedGroup(p,it.value(),replacement,dirty);return;}
         }
@@ -2309,7 +2354,8 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
-    std::vector<PreparedGroup> m_preparedPreview;
+    std::vector<PreparedGroup> m_preparedPreview,m_preparedOverlay;
+    bool m_numericScene=true;
     bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
     quint64 m_damageReuses=0,m_committedRepairs=0;
     bool m_repairCommitted=true;
