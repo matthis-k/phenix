@@ -51,6 +51,23 @@ impl Default for Document {
 }
 impl Document {
     pub fn objects(&self) -> &[Object] { &self.objects }
+    // Allocation order is normally monotonic. Loaded documents may retain
+    // arbitrary paint order, so a failed binary search has an exact fallback.
+    fn object_position(&self,id:u64)->Option<usize>{
+        self.objects.binary_search_by_key(&id,|o|o.id).ok()
+            .or_else(||self.objects.iter().position(|o|o.id==id))
+    }
+    pub fn object(&self,id:u64)->Option<&Object>{
+        self.object_position(id).map(|i|&self.objects[i])
+    }
+    pub fn editable_object(&self,id:u64)->Option<&Object>{
+        self.object(id).filter(|o|self.layers.iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
+    }
+    fn editable_position(&self,id:u64)->Result<usize>{
+        let i=self.object_position(id).ok_or("unknown object")?;
+        if !self.layers.iter().any(|l|l.id==self.objects[i].layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        Ok(i)
+    }
     pub fn measurement(&self)->MeasurementSettings{self.measurement}
     pub fn set_measurement(&mut self,value:MeasurementSettings)->Result<()>{value.validate()?;self.measurement=value;Ok(())}
     pub fn layers(&self) -> &[Layer] { &self.layers }
@@ -143,47 +160,62 @@ impl Document {
         Ok(())
     }
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
-        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
-        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        let i=self.editable_position(id)?;
+        let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.payload=std::sync::Arc::new(payload);Ok(())
     }
     pub fn set_construction(&mut self,id:u64,method:Value)->Result<()>{
-        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
-        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        let i=self.editable_position(id)?;
+        let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.construction=Some(method);Ok(())
     }
     pub fn set_outline(&mut self,id:u64,outline:OutlineStyle)->Result<()>{
         outline.validate()?;
-        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
-        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        let i=self.editable_position(id)?;
+        let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.outline=Some(outline);Ok(())
     }
     pub fn set_transform(&mut self,id:u64,transform:Transform)->Result<()> {
         if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
-        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
-        if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
+        let i=self.editable_position(id)?;
+        let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.transform=transform;Ok(())
     }
     pub fn translate(&mut self,id:u64,delta:Point)->Result<()>{
-        let t=self.objects.iter().find(|o|o.id==id).ok_or("unknown object")?.transform;
+        let t=self.object(id).ok_or("unknown object")?.transform;
         self.set_transform(id,t.then(Transform::translation(delta)))
     }
     pub fn validate(&self) -> Result<()> {
         self.measurement.validate()?;
-        let mut ids = BTreeSet::new();
+        let mut ids = std::collections::HashSet::with_capacity(self.layers.len()+self.assets.len()+self.objects.len());
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in self.layers.iter() { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
+        let layer_ids=ids.clone();
         for (id,a) in self.assets.iter() {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
         for o in self.objects.iter() {
             if let Some(style)=&o.outline{style.validate()?;}
             if o.layout_base.is_some_and(|t|o.attachment.is_none()||!t.0.iter().all(|v|v.is_finite())){return Err("invalid intrinsic layout transform".into());}
-            if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
+            if !layer_ids.contains(&o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
         }
-        for o in self.objects.iter().filter(|o|o.attachment.is_some()){
-            let mut seen=BTreeSet::from([o.id]);let mut current=o;
-            while let Some(a)=&current.attachment{
-                if a.slot.is_empty()||!seen.insert(a.parent){return Err("invalid container ownership".into());}
-                current=self.objects.iter().find(|p|p.id==a.parent&&p.layer==o.layer).ok_or("missing container parent")?;
+        // Resolve each ownership chain only once, including chains shared
+        // by many descendants. Iterative traversal handles deep imports.
+        if self.objects.iter().any(|o|o.attachment.is_some()){
+            let by_id:std::collections::HashMap<_,_>=self.objects.iter().map(|o|(o.id,o)).collect();
+            let mut complete=std::collections::HashSet::new();
+            let mut path=Vec::new();
+            let mut visiting=std::collections::HashSet::new();
+            for o in self.objects.iter().filter(|o|o.attachment.is_some()){
+                if complete.contains(&o.id){continue;}
+                path.clear();visiting.clear();
+                let mut current=o;
+                while !complete.contains(&current.id){
+                    if !visiting.insert(current.id){return Err("invalid container ownership".into());}
+                    path.push(current.id);
+                    let Some(a)=&current.attachment else{break;};
+                    if a.slot.is_empty(){return Err("invalid container ownership".into());}
+                    current=by_id.get(&a.parent).copied().filter(|p|p.layer==current.layer).ok_or("missing container parent")?;
+                }
+                complete.extend(path.iter().copied());
             }
         }
         Ok(())
@@ -413,9 +445,20 @@ impl Contributions {
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
         doc.validate()?;
-        let before:BTreeMap<_,_>=previous.into_iter().flat_map(|d|d.objects()).map(|o|(o.id,o)).collect();
+        if previous.is_some_and(|p|Arc::ptr_eq(&p.objects,&doc.objects)){return Ok(());}
+        // Existing objects normally retain allocation order. Merge once
+        // rather than allocating a lookup map for every drawing gesture.
+        let prior=previous.map_or(&[][..],Document::objects);
+        let ordered=|v:&[Object]|v.windows(2).all(|p|p[0].id<p[1].id);
+        let merge=ordered(prior)&&ordered(doc.objects());
+        let fallback:std::collections::HashMap<_,_>=if merge{Default::default()}else{prior.iter().map(|o|(o.id,o)).collect()};
+        let mut cursor=0;
         for o in doc.objects(){
-            if before.get(&o.id).is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&std::sync::Arc::ptr_eq(&p.payload,&o.payload)){continue;}
+            let before=if merge{
+                while cursor<prior.len()&&prior[cursor].id<o.id{cursor+=1;}
+                prior.get(cursor).filter(|p|p.id==o.id)
+            }else{fallback.get(&o.id).copied()};
+            if before.is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&Arc::ptr_eq(&p.payload,&o.payload)){continue;}
             if let Some(provider)=self.objects.get(o.type_id.as_str()){provider.0.validate(o.schema,&o.payload)?;}
         }
         validate_attachments(self,doc)?;
@@ -526,7 +569,7 @@ impl Editor {
             self.contributions.validate_changes(&next,Some(&self.document))?;
         }
         view.validate()?;
-        selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
+        selection.retain(|id| next.editable_object(*id).is_some());
         let changed = !same_document(&next,&self.document);
         if changed {
             self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
@@ -538,7 +581,7 @@ impl Editor {
         }
         self.view = view;
         self.selection = selection;
-        self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.objects().iter().any(|o|o.id==f.parent));
+        self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.object(f.parent).is_some());
         control_state.retain(|id,_|self.selection.contains(id));
         self.control_state=control_state;
         self.clipboard=clipboard;
@@ -596,7 +639,7 @@ impl Editor {
         if !result.object_transforms.is_empty(){for o in self.document.objects(){
             if let Some(a)=&o.attachment{
                 if let Some(t)=result.object_transforms.get(&a.parent).copied(){
-                    if let Some(parent)=self.document.objects().iter().find(|p|p.id==a.parent){
+                    if let Some(parent)=self.document.object(a.parent){
                         if let Some(inv)=parent.transform.inverse(){result.object_transforms.insert(o.id,o.transform.then(inv).then(t));}
                     }
                 }
