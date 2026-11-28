@@ -138,7 +138,7 @@ fn document_draft_bench(out:&mut impl Write,repeats:usize)->Result<()>{
     use std::hint::black_box;
     let mut doc=Document::default();
     for i in 0..100000usize{
-        doc.insert(0,"benchmark.object",1,serde_json::json!({"value":i}))?;
+        doc.insert(0,"benchmark.object",1,Default::default())?;
         let count=i+1;
         if ![1000,10000,100000].contains(&count){continue;}
         let iterations=repeats.max(15);
