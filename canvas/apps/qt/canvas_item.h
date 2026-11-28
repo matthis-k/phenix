@@ -643,6 +643,27 @@ public:
                 std::fprintf(stderr,"preview wire %s samples=%d full=%lld bytes compact=%lld bytes\n",qPrintable(tool),count,(long long)fullBytes,(long long)compactBytes);
             }
         }
+        // Compare both input encodings with identical sample records and
+        // the same compact output. Include serialization in the JSON path.
+        for(int count:{256,1024,4096}){
+            QJsonArray samples;
+            std::vector<CanvasPointerSample> typed;
+            typed.reserve(count);
+            for(int i=0;i<count;++i){
+                auto s=sample({20+i*.6,120+10*std::sin(i*.06)},.2+.65*(.5+.5*std::sin(i*.019)),i*4);
+                if(i%2==0)s["tilt"]=QJsonObject{{"inclination",.45},{"azimuth",-.8}};
+                samples.append(s);typed.push_back(typedSample(s));
+            }
+            const auto tool=QByteArray("phenix.ink.pen");
+            QJsonObject jsonResult,typedResult;
+            measure("pointer_json_preview",0,count,15,[&](int){
+                jsonResult=object(canvas_preview_delta(tool.constData(),json(samples).constData(),++m_epoch,0));
+            });
+            measure("pointer_typed_preview",0,count,15,[&](int){
+                typedResult=object(canvas_preview_samples(tool.constData(),typed.data(),typed.size(),++m_epoch,0));
+            });
+            ok &= jsonResult.contains("groups")&&jsonResult==typedResult;
+        }
         // Media LOD is a rendering-adapter capability, not an import-tool
         // feature. Exercise it with an ordinary image primitive's footprint.
         QImage media(2048,2048,QImage::Format_ARGB32_Premultiplied);
