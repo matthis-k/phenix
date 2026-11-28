@@ -29,11 +29,12 @@ int main(int argc,char **argv) {
     QQuickStyle::setStyle("Material");
     const auto args=app.arguments();
     const bool smoke=args.contains("--smoke-test");
+    const bool bench=args.contains("--benchmark");
     const bool shellTest=args.contains("--shell-test");
     const int scenarioIndex=args.indexOf("--input-scenario");
     const bool scenario=scenarioIndex>=0 && scenarioIndex+1<args.size();
     const auto artifacts=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
-    if(smoke||scenario||shellTest) {
+    if(smoke||scenario||shellTest||bench) {
         qInstallMessageHandler(diagnostics);
         QTemporaryDir dir;
         if(!dir.isValid()){std::fprintf(stderr,"Temporary directory: %s\n",qPrintable(dir.errorString()));return 3;}
@@ -42,13 +43,14 @@ int main(int argc,char **argv) {
         }
         // Test the actual canvas item independently of QML shell loading.
         // The shell is still a separate required test below.
-        if(smoke||scenario){
+        if(smoke||scenario||bench){
             QQuickWindow window;
             window.resize(640,480);
             auto *canvas=new CanvasItem(window.contentItem());
             canvas->setSize(QSizeF(640,480));
             // No event loop or window exposure is needed for direct event
             // scenarios. This avoids nondeterministic offscreen focus events.
+            if(bench)return canvas->benchmark(dir.filePath("bench.canvas"),artifacts.isEmpty()?QDir::currentPath()+"/qt-bench":artifacts)?0:7;
             if(scenario)return canvas->inputScenario(args.at(scenarioIndex+1),dir.filePath("input.canvas"),artifacts)?0:6;
             std::fprintf(stderr,"Canvas smoke: document lifecycle\n");
             if(!canvas->smoke(dir.filePath("smoke.canvas")))return 3;

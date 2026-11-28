@@ -21,7 +21,7 @@ run_case() {
     local name="$1" code=0
     shift
     printf '\n=== %s ===\n' "$name"
-    timeout 90 "$exe" "$@" > "$out/$name.log" 2>&1 || code=$?
+    timeout 240 "$exe" "$@" > "$out/$name.log" 2>&1 || code=$?
     cat "$out/$name.log"
     if ((code)); then
         printf '%s\tfail\t%s\n' "$name" "$code" >> "$out/results.tsv"
@@ -35,6 +35,7 @@ run_case shell --shell-test
 for kind in mouse keyboard pen touch trackpad mixed; do
     run_case "$kind" --input-scenario "$kind"
 done
+run_case benchmark --benchmark
 cat "$out/results.tsv"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
@@ -44,6 +45,9 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         tail -n +2 "$out/results.tsv" | while IFS=$'\t' read -r name status code; do
             printf '| %s | %s | %s |\n' "$name" "$status" "$code"
         done
+        if [[ -f "$out/performance.tsv" ]]; then
+            echo; echo '### CPU performance (milliseconds)'; echo '```'; cat "$out/performance.tsv"; echo '```'
+        fi
     } >> "$GITHUB_STEP_SUMMARY"
 fi
 exit "$failed"

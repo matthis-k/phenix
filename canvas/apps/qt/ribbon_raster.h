@@ -19,7 +19,7 @@ namespace canvas_ribbon {
 struct Vertex { QPointF p; double alpha; };
 struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
-inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb) {
+inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool tightTiles=true) {
     if (sections.size()<10 || sections.size()%5) return;
     const auto device=p.deviceTransform();
     const QRect extent(0,0,p.device()->width(),p.device()->height());
@@ -60,7 +60,14 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb) {
     constexpr int samples=4;
     constexpr std::array<double,2> offsets={0.25,0.75};
     for (const auto &[tile,indices]:tiles) {
-        const QRect box=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
+        const QRect tileBox=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
+        QRect box=tileBox;
+        if(tightTiles){
+            QRect covered;
+            for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
+            box=covered;
+        }
+        if(box.isEmpty())continue;
         const int w=box.width(),h=box.height();
         std::vector<unsigned char> coverage(size_t(w)*h*samples,0);
         for (const auto index:indices) {

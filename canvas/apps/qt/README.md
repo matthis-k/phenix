@@ -119,3 +119,14 @@ all the other evidence. The flake check remains strict.
 Pointer ownership also scopes mouse and tablet streams by device identity.
 Contacts rejected during ink remain rejected until the contact sequence ends;
 new touch sequences may navigate normally. Mixed scenarios verify these rules.
+
+## Performance benchmarks
+
+The installed app accepts `--benchmark` with `CANVAS_RENDER_ARTIFACT_DIR`.
+CI records per-workload p50/p95/max CPU milliseconds and notebook/ribbon PNGs.
+The comparison uses the old full-tile raster and unconditionally serialized
+input route as same-process references; optimized output must match exactly.
+Real plugin ink is exercised at 100/1000/4000 committed strokes, with 32/256/1024
+sample previews and 1080p cold/warm raster. These are CPU-stage measurements,
+not end-to-end display latency or physical tablet FPS. No wall-time threshold
+is enforced on shared CI runners yet; correctness gates remain mandatory.

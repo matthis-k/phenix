@@ -26,6 +26,10 @@
 #include <QDir>
 #include <QDebug>
 #include <cstdio>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QTextStream>
+#include <vector>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -389,6 +393,87 @@ public:
             {QPainter painter(&image);paint(&painter);}
             ok &= check(image.save(artifactDir+"/input-"+name+".png"),"capture render");
         }
+        return ok;
+    }
+    bool benchmark(const QString &path,const QString &artifactDir) {
+        if(!open(QUrl::fromLocalFile(path))||!installBindings(InputAdapter::defaults()))return false;
+        QDir().mkpath(artifactDir);
+        QFile file(artifactDir+"/performance.tsv");
+        if(!file.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream report(&file);
+        report<<"workload\tobjects\tsamples\titerations\tp50_ms\tp95_ms\tmax_ms\n";
+        auto measure=[&](const QString &name,int objects,int samples,int iterations,auto operation){
+            std::vector<double> times;times.reserve(iterations);
+            for(int i=0;i<iterations;++i){
+                QElapsedTimer timer;timer.start();operation(i);times.push_back(timer.nsecsElapsed()/1e6);
+            }
+            std::sort(times.begin(),times.end());
+            const auto at=[&](double q){return times[std::min(times.size()-1,size_t(std::ceil(q*times.size())-1))];};
+            report<<name<<'\t'<<objects<<'\t'<<samples<<'\t'<<iterations<<'\t'<<at(.50)<<'\t'<<at(.95)<<'\t'<<times.back()<<'\n';
+            report.flush();
+            std::fprintf(stderr,"bench %s objects=%d samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),objects,samples,at(.5),at(.95),times.back());
+        };
+        bool ok=true;
+        InputAdapter reference,optimized;
+        if(!reference.configure(InputAdapter::defaults())||!optimized.configure(InputAdapter::defaults()))return false;
+        // Repeat unchanged physical input states at pen sampling rates; compare
+        // to the original full serialization/router path on identical frames.
+        QJsonObject baseline,fast;
+        measure("route_uncached_batch_1000",0,1000,21,[&](int){for(int i=0;i<1000;++i)baseline=reference.route("phenix.ink.pen",true,false);});
+        measure("route_cached_batch_1000",0,1000,21,[&](int){for(int i=0;i<1000;++i)fast=optimized.route("phenix.ink.pen",true);});
+        ok &= baseline==fast;
+        // A thin varying-alpha path crossing tiles. Full-tile reference and
+        // tight-tile raster must be bit-identical, not merely look similar.
+        QJsonArray ribbon;
+        for(int i=0;i<1024;++i){
+            const double x=20+i*1.8,y=280+35*std::sin(i*.025);
+            ribbon.append(x);ribbon.append(y-2.5);ribbon.append(x);ribbon.append(y+2.5);
+            ribbon.append(.1+.85*(.5+.5*std::sin(i*.019)));
+        }
+        QImage oldRibbon(1920,1080,QImage::Format_ARGB32_Premultiplied),newRibbon(oldRibbon.size(),oldRibbon.format());
+        auto raster=[&](QImage &image,bool tight){image.fill(Qt::white);QPainter p(&image);canvas_ribbon::paint(p,ribbon,Qt::black,tight);};
+        raster(oldRibbon,false);raster(newRibbon,true);
+        ok &= oldRibbon==newRibbon;
+        measure("ribbon_full_tiles",0,1024,21,[&](int){raster(oldRibbon,false);});
+        measure("ribbon_tight_tiles",0,1024,21,[&](int){raster(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        newRibbon.save(artifactDir+"/benchmark-ribbon.png");
+        // Real plugin strokes distributed over a large notebook; a viewport
+        // contains both visible and off-screen objects. Commit, preview and
+        // paint are timed independently, with cold and retained raster.
+        QImage image(1920,1080,QImage::Format_ARGB32_Premultiplied);
+        auto frame=[&](){image.fill(QColor("#faf9f4"));QPainter painter(&image);paint(&painter);};
+        setTool("phenix.ink.pen");
+        int seeded=0;
+        for(int count:{100,1000,4000}){
+            for(;seeded<count;++seeded){
+                const double x=20+(seeded%24)*75,y=20+(seeded/24)*22;
+                QJsonArray samples;
+                for(int i=0;i<16;++i)samples.append(sample({x+i*3.,y+3*std::sin(i*.5)},.3+.6*i/15.,i*4));
+                if(!canvas_commit(m_tool.toUtf8().constData(),json(samples).constData()))return false;
+            }
+            reload();
+            if(m_order.size()!=count)return false;
+            measure("cold_paint_1080p",count,0,11,[&](int){m_cache={};m_cachedCount=0;frame();});
+            frame();
+            measure("warm_paint_1080p",count,0,31,[&](int){frame();});
+            // Fresh previews of a pressure-opacity pen, measuring exact
+            // end-to-end JSON/brush tessellation and then raster separately.
+            for(int length:{32,256,1024}){
+                measure("ink_preview",count,length,11,[&](int){
+                    begin(sample({30,120},.2,0));
+                    for(int i=1;i<length;++i)append(sample({30+i*.8,120+10*std::sin(i*.05)},.2+.7*i/length,i*4));
+                    preview();
+                });
+                if(!m_preview.contains("groups"))return false;
+                measure("ink_preview_paint_1080p",count,length,21,[&](int){frame();});
+                cancel();
+            }
+            measure("scene_reload_unchanged",count,0,21,[&](int){reload();});
+        }
+        // Final image is a concrete visual fixture, not a screenshot of a
+        // simulated FPS counter. These timings exclude the GPU/compositor.
+        frame();ok &= image.save(artifactDir+"/benchmark-notebook.png");
         return ok;
     }
     bool renderChecks(const QString &artifactDir) {

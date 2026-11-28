@@ -31,7 +31,7 @@ public:
         if(!next) return false;
         canvas_input_free(router); router=next; reset(); return true;
     }
-    void reset(){ keys.clear(); pointer.clear(); modifiers={}; if(router) canvas_input_reset(router); }
+    void reset(){ keys.clear(); pointer.clear(); modifiers={}; cached=false; if(router) canvas_input_reset(router); }
     QString keyboard(QKeyEvent *e,bool down){
         modifiers=e->modifiers();
         const auto key=keyName(e->key());
@@ -62,8 +62,9 @@ public:
     }
     void touch(Qt::KeyboardModifiers mods){ device="touch"; modifiers=mods; pointer.clear(); }
     void mouseHover(Qt::KeyboardModifiers mods){ device="mouse"; modifiers=mods; pointer.clear(); }
-    QJsonObject route(const QString &tool,bool busy) const {
+    QJsonObject route(const QString &tool,bool busy,bool reuse=true) const {
         if(!router) return {};
+        if(reuse && cached && lastKeys==keys && lastPointer==pointer && lastModifiers==modifiers && lastDevice==device && lastTool==tool && lastBusy==busy) return lastResult;
         QJsonArray activeSignals;
         for(const auto &key:keys) activeSignals.append(key);
         for(const auto &key:pointer) activeSignals.append(key);
@@ -76,6 +77,15 @@ public:
         if(!raw) return {};
         const auto result=QJsonDocument::fromJson(QByteArray(raw)).object();
         canvas_free_string(raw);
+        if(reuse && !result.isEmpty()) {
+            lastKeys=keys;lastPointer=pointer;lastModifiers=modifiers;lastDevice=device;lastTool=tool;lastBusy=busy;
+            lastResult=result;
+            // Selection and command effects are one-shot, never replay cached edges.
+            lastResult["effects"]=QJsonArray{};
+            // A select/toggle may return a different tool than the supplied
+            // active tool: recompute rather than caching a one-shot selection.
+            cached=result.value("effects").toArray().isEmpty();
+        } else cached=false;
         return result;
     }
 private:
@@ -93,4 +103,9 @@ private:
     QSet<QString> keys,pointer;
     Qt::KeyboardModifiers modifiers{};
     QString device="mouse";
+    mutable bool cached=false,lastBusy=false;
+    mutable QSet<QString> lastKeys,lastPointer;
+    mutable Qt::KeyboardModifiers lastModifiers{};
+    mutable QString lastDevice,lastTool;
+    mutable QJsonObject lastResult;
 };
