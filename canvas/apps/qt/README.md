@@ -386,3 +386,13 @@ Temporary tile images are bounded to sixteen at a time. A standalone C++17
 scheduler test checks repeatability, nested calls, concurrent callers and
 exception recovery without Qt or Rust. The Qt benchmark compares a wide
 pressure ribbon with serial and parallel coverage, requiring exact pixels.
+
+Sparse committed raster tiles can now survive viewport departure at the
+same affine scale and integer pixel phase. Only complete interior tiles
+are retained, with an 8 MiB LRU; the ordinary strip repaint restores
+cached pixels before drawing missing regions. A scene change clears the
+sparse cache, and incompatible transforms fall back to exact rendering.
+The standalone lattice/LRU test is dependency-free. Qt benchmarks compare
+revisited nonidentical views with full redraw and verify exact pixels and
+actual tile reuse. This is a first document-space cache, not a multiscale
+pyramid or selective invalidation of offscreen tiles across document edits.

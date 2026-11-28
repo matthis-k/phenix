@@ -2,6 +2,7 @@
 #include "canvas_app.h"
 #include "ribbon_raster.h"
 #include "media_cache.h"
+#include "tile_cache.h"
 #include "input_adapter.h"
 #include <QFocusEvent>
 #include <QNativeGestureEvent>
@@ -183,7 +184,7 @@ public:
         }
         m_groups.clear();m_preparedGroups.clear();
         m_cache = {};
-        m_viewCache.clear();
+        m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
         m_cachedCount = 0;
         m_order = {};
         m_liveIds = {};
@@ -582,6 +583,7 @@ public:
             std::fprintf(stderr,"bench %s objects=%d samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),objects,samples,at(.5),at(.95),times.back());
         };
         bool ok=true;
+        m_reuseTiles=false;
         // Compare the same live gesture across full and compact transport.
         // Prepare the preceding samples outside the measured tail update.
         for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
@@ -902,7 +904,28 @@ public:
             measure("mixed_zoom_revisit_cached",count,0,21,zoomFrame);
             ok &= m_viewReuses>reuse&&zoomReference==image;
             ok &= navigate(base,{0,0},{0,0},1.);frame();
+            // Return to nearby, but not identical, views after leaving the
+            // viewport entirely. Exact-view caching cannot explain reuse.
+            m_reuseViews=false;m_viewCache.clear();
+            auto revisit=[&](int i){
+                const int phase=(i+4)%4;
+                const QPointF offsets[]={{0,0},{-2050,0},{24,0},{-2082,0}};
+                ok &= navigate(base,{0,0},offsets[phase],1.);frame();
+            };
+            std::vector<QImage> expected;
+            m_reuseTiles=false;
+            for(int i=0;i<4;++i){revisit(i);expected.push_back(image.copy());}
+            measure("mixed_region_revisit_full",count,0,21,revisit);
+            m_worldTiles.clear();m_tileAnchorValid=false;m_reuseTiles=true;
+            const auto tileReuses=m_worldTileReuses;
+            measure("mixed_region_revisit_tiles",count,0,21,revisit);
+            for(int i=0;i<4;++i){revisit(i);ok &= expected[size_t(i)]==image;}
+            ok &= m_worldTileReuses>tileReuses;
+            ok &= m_worldTiles.bytes()<=8u*1024u*1024u;
+            m_reuseTiles=false;m_worldTiles.clear();m_tileAnchorValid=false;
+            m_reuseViews=true;ok &= navigate(base,{0,0},{0,0},1.);frame();
         }
+        m_reuseTiles=true;
         frame();ok &= image.save(artifactDir+"/benchmark-mixed.png");
         return ok;
     }
@@ -1013,7 +1036,7 @@ public:
         { QPainter p(&undone); paint(&p); }
         ok &= check(m_cachedCount==1 && undone==ink,"undo invalidates cache");
         const auto originalView=m_view;
-        m_reuseViews=false;m_viewCache.clear();
+        m_reuseViews=false;m_viewCache.clear();m_reuseTiles=false;m_worldTiles.clear();m_tileAnchorValid=false;
         const auto panCount=m_panReuses;
         for(const QPointF delta:QList<QPointF>{{23,-11},{-17,19},{-8,-5},{0,0}}){
             ok &= navigate(originalView,{0,0},delta,1.);
@@ -1031,7 +1054,7 @@ public:
         repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
         ok &= check(m_panReuses==fractionalCount,"fractional pan redraws");
         ok &= navigate(originalView,{0,0},{0,0},1.);
-        m_reuseViews=true;m_viewCache.clear();
+        m_reuseViews=true;m_viewCache.clear();m_reuseTiles=true;
         auto renderView=[&](double factor){
             ok &= navigate(originalView,{80,60},{80,60},factor);
             QImage result(ink.size(),ink.format());result.fill(paper);
@@ -1320,7 +1343,7 @@ private:
         for(const auto &value:scene.value("groups").toArray()){
             if(!value.toObject().value("object").isNull()){sceneChanged=true;break;}
         }
-        if(sceneChanged)m_viewCache.clear();
+        if(sceneChanged){m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;}
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
@@ -1593,6 +1616,49 @@ private:
         }
         return blitDevice(p,patch,box.topLeft(),&damage);
     }
+    // Complete device-pixel tiles are retained on an affine lattice.
+    // Fractional translation and linear-transform changes cannot reuse
+    // these exact pixels. The ordinary viewport cache remains independent.
+    bool tileOffset(const QTransform &t,canvas_tiles::Coord &x,canvas_tiles::Coord &y)const{
+        if(!m_tileAnchorValid||!t.isAffine()||!m_tileAnchor.isAffine()||
+            t.m11()!=m_tileAnchor.m11()||t.m12()!=m_tileAnchor.m12()||
+            t.m21()!=m_tileAnchor.m21()||t.m22()!=m_tileAnchor.m22())return false;
+        const double dx=t.dx()-m_tileAnchor.dx(),dy=t.dy()-m_tileAnchor.dy();
+        if(!std::isfinite(dx)||!std::isfinite(dy)||std::abs(dx)>1e9||std::abs(dy)>1e9||
+            dx!=std::round(dx)||dy!=std::round(dy))return false;
+        x=canvas_tiles::Coord(dx);y=canvas_tiles::Coord(dy);return true;
+    }
+    void retainDepartingTiles(const QSize &nextSize,const QTransform &next){
+        if(!m_reuseTiles||m_cache.isNull()||m_cachedCount!=m_order.size())return;
+        if(!m_tileAnchorValid){m_tileAnchor=m_cacheTransform;m_tileAnchorValid=true;}
+        canvas_tiles::Coord ox,oy,nx,ny;
+        if(!tileOffset(m_cacheTransform,ox,oy)||!tileOffset(next,nx,ny)){
+            m_worldTiles.clear();m_tileAnchor=next;m_tileAnchorValid=true;return;
+        }
+        constexpr int side=int(canvas_tiles::side);
+        for(const auto &tile:canvas_tiles::completeTiles(ox,oy,m_cache.width(),m_cache.height())){
+            if(canvas_tiles::contained(tile.key,nx,ny,nextSize.width(),nextSize.height())||m_worldTiles.contains(tile.key))continue;
+            auto pixels=m_cache.copy(tile.x,tile.y,side,side);
+            if(!pixels.isNull()){const auto bytes=size_t(pixels.sizeInBytes());m_worldTiles.put(tile.key,std::move(pixels),bytes);}
+        }
+    }
+    void restoreWorldTiles(QRegion &dirty){
+        if(!m_reuseTiles||dirty.isEmpty()||!m_worldTiles.bytes())return;
+        canvas_tiles::Coord tx,ty;
+        if(!tileOffset(m_cacheTransform,tx,ty))return;
+        constexpr int side=int(canvas_tiles::side);
+        QPainter backing(&m_cache);
+        backing.setCompositionMode(QPainter::CompositionMode_Source);
+        for(const auto &tile:canvas_tiles::completeTiles(tx,ty,m_cache.width(),m_cache.height())){
+            const QRect rect(tile.x,tile.y,side,side);
+            if(!dirty.intersects(rect))continue;
+            const auto *pixels=m_worldTiles.get(tile.key);
+            if(!pixels)continue;
+            backing.setClipRegion(dirty.intersected(rect));
+            backing.drawImage(rect.topLeft(),*pixels);
+            dirty=dirty.subtracted(rect);++m_worldTileReuses;
+        }
+    }
     struct CachedView{QTransform transform;QImage raster;};
     // Exact-transform LRU. Keep the current image plus at most 24 MiB
     // of other completed views. No approximate scaling of committed pixels.
@@ -1629,8 +1695,11 @@ private:
         if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
         const auto transform=p->deviceTransform();
         QRegion dirty;
-        if(!m_cache.isNull()&&(m_cache.size()!=size||m_cacheTransform!=transform))restoreView(size,transform);
+        if(!m_cache.isNull()&&(m_cache.size()!=size||m_cacheTransform!=transform)){
+            if(!restoreView(size,transform))retainDepartingTiles(size,transform);
+        }
         if(m_cache.size()==size && m_cacheTransform!=transform && shiftRaster(transform,dirty)){
+            restoreWorldTiles(dirty);
             QPainter backing(&m_cache);
             backing.setRenderHint(QPainter::Antialiasing);
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -1645,6 +1714,17 @@ private:
             m_cache.fill(Qt::transparent);
             m_cacheTransform=transform;
             m_cachedCount=0;
+            QRegion missing(QRect(QPoint(0,0),size));
+            const auto before=missing;
+            restoreWorldTiles(missing);
+            if(missing!=before){
+                QPainter backing(&m_cache);
+                backing.setRenderHint(QPainter::Antialiasing);
+                backing.setRenderHint(QPainter::SmoothPixmapTransform);
+                backing.setClipRegion(missing);backing.setWorldTransform(transform);
+                for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&missing);
+                m_cachedCount=m_order.size();
+            }
         }
         if (m_cachedCount<m_order.size()) {
             QPainter backing(&m_cache);
@@ -1813,6 +1893,10 @@ private:
     canvas_media::Cache m_images;
     QImage m_cache,m_referenceEdit;
     std::vector<CachedView> m_viewCache;
+    canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
+    QTransform m_tileAnchor;
+    bool m_tileAnchorValid=false,m_reuseTiles=true;
+    quint64 m_worldTileReuses=0;
     bool m_reuseViews=true;
     quint64 m_viewReuses=0;
     QTransform m_cacheTransform;
