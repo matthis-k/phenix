@@ -455,8 +455,12 @@ impl Editor {
     pub fn last_changes(&self)->Option<&DocumentChanges>{self.last_changes.as_deref()}
     fn record_changes(&mut self,changes:std::sync::Arc<DocumentChanges>){
         self.document_revision=changes.to_revision;
-        self.spatial.take();
         self.contributions.invalidate_changes(&changes);
+        if let Some(index)=self.spatial.get_mut(){
+            // Derived work cannot fail a valid edit. Discard the index if
+            // it cannot be maintained safely or its delta becomes too large.
+            if !index.update(&self.document,&self.contributions,&changes).unwrap_or(false){self.spatial.take();}
+        }
         self.last_changes=Some(changes);
     }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -564,9 +568,9 @@ impl Editor {
         let changed = document_changed && next != self.document;
         if changed {
             let changes=std::sync::Arc::new(DocumentChanges::between(&self.document,&next,self.document_revision,self.document_revision.wrapping_add(1)));
+            self.document=next;
             self.record_changes(changes.clone());
             self.undo.push(changes);
-            self.document=next;
             if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
         }

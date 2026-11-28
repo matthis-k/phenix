@@ -8,6 +8,8 @@ pub struct DocumentChanges {
     pub objects:BTreeMap<u64,ObjectChange>,
     pub layers_changed:bool,
     pub object_order_changed:bool,
+    /// Existing indices are stable: only a suffix can be added/removed.
+    pub(crate) positions_preserved:bool,
     pub resources_changed:BTreeSet<u64>,
     pub measurement_changed:bool,
     layers:Option<(Vec<Layer>,Vec<Layer>)>,
@@ -21,8 +23,8 @@ pub struct DocumentChanges {
 pub struct ObjectChange {
     pub before:Option<Object>,
     pub after:Option<Object>,
-    before_pos:Option<usize>,
-    after_pos:Option<usize>,
+    pub(crate) before_pos:Option<usize>,
+    pub(crate) after_pos:Option<usize>,
 }
 impl ObjectChange {
     pub fn render_changed(&self)->bool{
@@ -40,6 +42,7 @@ impl DocumentChanges {
         if out.measurement_changed{out.measurement=Some((before.measurement,after.measurement));}
         let prefix=before.objects.iter().zip(&after.objects).take_while(|(a,b)|a.id==b.id).count();
         out.object_order_changed=prefix!=before.objects.len()||prefix!=after.objects.len();
+        out.positions_preserved=prefix==before.objects.len().min(after.objects.len());
         for (index,(a,b)) in before.objects[..prefix].iter().zip(&after.objects[..prefix]).enumerate(){
             if a!=b{out.objects.insert(a.id,ObjectChange{before:Some(a.clone()),after:Some(b.clone()),before_pos:Some(index),after_pos:Some(index)});}
         }

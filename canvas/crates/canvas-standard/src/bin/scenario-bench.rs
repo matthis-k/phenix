@@ -62,7 +62,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             cold.push(t.elapsed().as_secs_f64()*1000.);
             assert_eq!(hits,editor.read(tool).exhaustive().hits(probe,2.)?);
         }
-        let editor=Editor::new(doc.clone(),canvas_standard::contributions()?)?;
+        let mut editor=Editor::new(doc.clone(),canvas_standard::contributions()?)?;
         editor.read(tool).hits(probe,2.)?;
         let mut indexed=vec![];let mut exhaustive=vec![];
         for n in 0..repeats.max(31){
@@ -75,7 +75,20 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
             assert_eq!(actual,reference);
             assert!(!actual.is_empty(),"expected hit in benchmark fixture");
         }
-        for (stage,mut times) in [("index_build_and_hit",cold),("indexed_hit",indexed),("exhaustive_hit",exhaustive)]{
+        let mut post_edit=vec![];
+        for n in 0..repeats{
+            let x=6000.+n as f64*20.;
+            editor.apply_gesture(tool,0,&[PointerSample::new(Point::new(x,0.),1.),PointerSample::new(Point::new(x+8.,8.),1.)])?;
+            let at=Point::new(x+4.,0.);
+            let t=Instant::now();let hits=editor.read(tool).hits(at,2.)?;
+            post_edit.push(t.elapsed().as_secs_f64()*1000.);
+            assert!(!hits.is_empty());
+            assert_eq!(hits,editor.read(tool).exhaustive().hits(at,2.)?);
+            assert!(editor.undo());
+            assert_eq!(editor.read(tool).hits(at,2.)?,editor.read(tool).exhaustive().hits(at,2.)?);
+            assert!(editor.read(tool).hits(at,2.)?.is_empty());
+        }
+        for (stage,mut times) in [("index_build_and_hit",cold),("indexed_hit",indexed),("exhaustive_hit",exhaustive),("indexed_hit_after_edit",post_edit)]{
             times.sort_by(f64::total_cmp);
             writeln!(out,"canvas.spatial\t{count}-objects\tcore\t{stage}\t{tool}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
         }

@@ -1,4 +1,4 @@
-//! Packed, immutable bounds hierarchy for a committed revision.
+//! Packed bounds hierarchy plus a bounded mutation overlay.
 //! Exact geometry tests remain the authority; this is only a broad phase.
 //! No dependency/lockfile changes are needed for the first implementation.
 use super::*;
@@ -26,7 +26,7 @@ impl Node{
     }
 }
 #[derive(Default)]
-pub(crate) struct SpatialIndex{root:Option<Node>}
+pub(crate) struct SpatialIndex{root:Option<Node>,delta:BTreeMap<usize,Option<Entry>>,base_len:usize}
 impl SpatialIndex{
     pub(crate) fn build(doc:&Document,c:&Contributions)->Result<Self>{
         let layers:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(rank,l)|(l.id,rank)).collect();
@@ -39,11 +39,34 @@ impl SpatialIndex{
                 }
             }
         }
-        Ok(Self{root:Node::build(entries)})
+        Ok(Self{root:Node::build(entries),delta:BTreeMap::new(),base_len:doc.objects().len()})
+    }
+    /// Local changes shadow the immutable hierarchy. Structural changes
+    /// that shift existing indices and large deltas trigger a lazy rebuild.
+    pub(crate) fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges)->Result<bool>{
+        if changes.layers_changed||!changes.positions_preserved||!changes.resources_changed.is_empty(){return Ok(false);}
+        let ranks:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(rank,l)|(l.id,rank)).collect();
+        for change in changes.objects.values(){
+            if !change.render_changed()&&change.before.as_ref().map(|o|o.layer)==change.after.as_ref().map(|o|o.layer){continue;}
+            if let Some(i)=change.before_pos{self.delta.insert(i,None);}
+            if let (Some(i),Some(o))=(change.after_pos,change.after.as_ref()){
+                if let Some(&rank)=ranks.get(&o.layer){
+                    if let Some(bounds)=c.hit_bounds(o)?{
+                        if bounds.iter().all(|v|v.is_finite()){self.delta.insert(i,Some(Entry{bounds,index:i,rank}));}
+                    }
+                }
+            }
+        }
+        // Drop tombstones beyond the original hierarchy; repeated undo of
+        // an appended object must not grow the overlay indefinitely.
+        self.delta.retain(|i,v|*i<self.base_len||v.is_some());
+        Ok(self.delta.len()<=128usize.max(self.base_len/32).min(2048))
     }
     pub(crate) fn query(&self,b:Bounds)->Vec<usize>{
         let mut entries=vec![];
         if let Some(root)=&self.root{root.query(b,&mut entries);}
+        entries.retain(|e|!self.delta.contains_key(&e.index));
+        entries.extend(self.delta.values().filter_map(|v|*v).filter(|e|intersects(e.bounds,b)));
         entries.sort_unstable_by(|a,b|(b.rank,b.index).cmp(&(a.rank,a.index)));
         entries.into_iter().map(|e|e.index).collect()
     }
@@ -54,7 +77,7 @@ mod tests{
     #[test]
     fn hierarchy_matches_exhaustive_queries_and_stacking_order(){
         let entries:Vec<_>=(0..10000).map(|i|{let x=(i%100) as f64*10.;let y=(i/100) as f64*10.;Entry{bounds:[x,y,x+8.,y+8.],index:i,rank:i%3}}).collect();
-        let tree=SpatialIndex{root:Node::build(entries.clone())};
+        let tree=SpatialIndex{root:Node::build(entries.clone()),..Default::default()};
         for b in [[0.,0.,0.,0.],[51.,29.,72.,65.],[500.,500.,800.,900.],[-30.,-50.,2000.,2000.],[1100.,1100.,1200.,1200.]]{
             let mut expected:Vec<_>=entries.iter().copied().filter(|e|intersects(e.bounds,b)).collect();
             expected.sort_unstable_by(|a,b|(b.rank,b.index).cmp(&(a.rank,a.index)));
