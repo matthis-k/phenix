@@ -2154,11 +2154,6 @@ private:
             if(length<10||length%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
             const auto keep=patch.value("field").toString()=="ribbon"?patch.value("keep").toInteger(0):0;
             out.ribbon=canvas_ribbon::prepareSequence(length,[&](size_t i){return numeric?(*numeric)[i]:a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0,live);
-            if(!out.ribbon.uniformAlpha()){
-                out.kind=PreparedPrimitive::Kind::Ribbon;
-                out.ribbonColor=color(d.value("color").toArray());
-                return out;
-            }
             // Retain the semantic ribbon even for constant opacity.
             // The native fill path is constructed only at paint time.
             out.kind=PreparedPrimitive::Kind::Ribbon;
@@ -2357,7 +2352,10 @@ private:
         case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
         case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
         case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
-        case PreparedPrimitive::Kind::Ribbon:canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);break;
+        case PreparedPrimitive::Kind::Ribbon:
+            if(d.ribbon.uniformAlpha())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
+            else canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);
+            break;
         }
         p->restore();
     }
