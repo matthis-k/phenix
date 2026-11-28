@@ -90,7 +90,6 @@ jobs:
           version: '6.8.3'
           target: android
           arch: ${{ matrix.qt }}
-          modules: qtpdf
           cache: true
           set-env: false
       - name: Build Qt Android preview APK

@@ -38,7 +38,11 @@
 #include <QImage>
 #include <QImageReader>
 #include <QMimeDatabase>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#else
 #include <QPdfDocument>
+#endif
 #include <QPdfWriter>
 #include <QUrl>
 #include <QVariant>
@@ -233,6 +237,14 @@ public:
             return true;
         };
         if(mime=="application/pdf"){
+#ifdef Q_OS_ANDROID
+            const auto result=QJniObject::callStaticObjectMethod("dev/phenix/canvas/qtpreview/PdfPreview","render",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                QJniObject::fromString(source).object<jstring>(),QJniObject::fromString(scratch.path()).object<jstring>());
+            const auto response=QJsonDocument::fromJson(result.toString().toUtf8()).object();
+            if(response.value("pages").toArray().isEmpty())return fail(response.value("error").toString("Cannot render PDF"));
+            previews=response.value("pages").toArray();
+#else
             QPdfDocument pdf(nullptr);
             if(pdf.load(source)!=QPdfDocument::Error::None)return fail("Cannot open PDF");
             if(pdf.pageCount()<1||pdf.pageCount()>64)return fail("PDF must contain 1–64 pages");
@@ -243,6 +255,7 @@ public:
                 if(pixels.width()>2048||pixels.height()>2048)pixels.scale(2048,2048,Qt::KeepAspectRatio);
                 if(!page(pdf.render(i,pixels),extent,i))return fail("Cannot render PDF page");
             }
+#endif
         }else if(mime.startsWith("image/")){
             QImageReader reader(source);
             reader.setAutoTransform(true);

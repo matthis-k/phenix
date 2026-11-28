@@ -2,7 +2,10 @@ cmake_minimum_required(VERSION 3.21)
 project(PhenixCanvas LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Pdf)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+if(NOT ANDROID)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
+endif()
 qt_standard_project_setup(REQUIRES 6.8)
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
@@ -46,10 +49,14 @@ add_dependencies(canvas_app canvas_rust)
 qt_add_executable(phenix-canvas main.cpp canvas_item.h)
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
-target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Pdf)
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2)
+if(NOT ANDROID)
+    target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
+endif()
 if(ANDROID)
     target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
     set_target_properties(phenix-canvas PROPERTIES
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
         QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
         QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
         QT_ANDROID_TARGET_SDK_VERSION 35
