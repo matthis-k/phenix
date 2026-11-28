@@ -94,7 +94,7 @@ fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
-            for o in next.objects.iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
                 if c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
                 o.attachment=Some(a.clone());
             }
@@ -118,10 +118,10 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
     // Do not decode slots or calculate bounds for unrelated tables when
     // drawing elsewhere. Only affected parents enter layout reconciliation.
     for id in parent_ids.into_iter().filter(|id|dirty.contains(id)){
-        let parent=next.objects().iter().find(|o|o.id==id).ok_or("missing parent")?.clone();
+        let parent=next.object(id).ok_or("missing parent")?.clone();
         if !c.objects.contains_key(&parent.type_id){continue;}
         let current_slots=slots(c,&parent)?;
-        let previous=old.objects().iter().find(|o|o.id==id);
+        let previous=old.object(id);
         let previous_slots=match previous{Some(o)=>slots(c,o)?,None=>vec![]};
         let keys:BTreeSet<_>=next.objects().iter().filter_map(|o|o.attachment.as_ref().filter(|a|a.parent==id).map(|a|a.slot.clone())).collect();
         for key in keys{
@@ -129,7 +129,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let prior=previous_slots.iter().find(|s|s.key==key);
             let group:Vec<_>=next.objects().iter().filter(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id&&a.slot==key)).map(|o|o.id).collect();
             let layout_changed=previous.is_none_or(|p|p.transform!=parent.transform)||prior!=Some(slot);
-            let changed=layout_changed||group.iter().any(|id|old.objects().iter().find(|o|o.id==*id)!=next.objects().iter().find(|o|o.id==*id))
+            let changed=layout_changed||group.iter().any(|id|old.object(*id)!=next.object(*id))
                 ||old.objects().iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==parent.id&&a.slot==key)&&!group.contains(&o.id));
             if !changed{continue;}
             let world_to_base=slot_origin(slot).then(parent.transform).inverse().ok_or("invalid container transform")?;
@@ -146,8 +146,8 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
                     if let Some(inverse)=o.transform.inverse(){display_to_base=inverse.then(intrinsic_world(o,p,s)?).then(inv);}
                 }
             }
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
-                let before=old.objects().iter().find(|p|p.id==o.id);
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
+                let before=old.object(o.id);
                 // A copied container carries intrinsic child coordinates.
                 if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
                 if let Some(old_child)=before{
@@ -169,7 +169,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let (sx,dx)=axis(slot.horizontal,0.,w,bounds[0],bounds[2])?;
             let (sy,dy)=axis(slot.vertical,0.,h,bounds[1],bounds[3])?;
             let adjustment=Transform([sx,0.,0.,sy,dx,dy]).then(slot_origin(slot)).then(parent.transform);
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
                 o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(adjustment);
             }
         }
@@ -271,7 +271,7 @@ impl ControlHit{
 fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     let mut controls=vec![];
     for &id in ctx.selection{
-        let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))else{continue;};
+        let Some(o)=ctx.document.editable_object(id)else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
         controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|mut control|{control.radius*=ctx.input_precision;ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}}));
     }
@@ -315,7 +315,7 @@ pub(crate) fn draw_hover(ctx:&ToolRead<'_>,at:Point,out:&mut Vec<Primitive>)->Re
 }
 pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
     for &id in ctx.selection{
-        if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+        if let Some(o)=ctx.document.editable_object(id){
             if let Some(object)=ctx.contributions.objects.get(&o.type_id){if let Some(provider)=object.0.controls(){
                 provider.overlay(ctx,o,out)?;
                 if provider.show_details(ctx,o){present_details(object.0.as_ref(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,false,out)?;}
