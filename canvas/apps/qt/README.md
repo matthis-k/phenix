@@ -320,3 +320,11 @@ Paired CI benchmarks exercise real append/undo transactions, scene updates
 and paint at 100, 1000 and 4000 objects, requiring identical final pixels and
 actual localized repair. The raster remains viewport-sized, not a global
 multi-resolution document tile cache.
+
+Pure independent sequence stages now use a bounded ordered execution policy.
+Adaptive curve flattening and retained texture station generation inherit it;
+large changed batches can use up to four available CPU workers, while small
+suffixes remain serial. The serial fold and paint order are unchanged.
+This is a first scheduling mechanism, not a persistent worker pool or a
+parallelization of every document operation. Tests force both serial and
+parallel execution and check output order and short-tail reuse.

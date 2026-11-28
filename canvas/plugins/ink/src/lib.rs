@@ -65,7 +65,7 @@ impl InkGeometry{
         let flattened=if varying{
             let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
             let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
-            Some(canvas_core::LocalSequence::update(previous,&pieces,pieces.len(),0,|i|{
+            Some(canvas_core::LocalSequence::update_independent(previous,&pieces,pieces.len(),0,|i|{
                 let width=|p:f64|if ink.pressure{ink.width*(0.1+0.9*p)}else{ink.width};
                 std::sync::Arc::new(flatten_piece(&pieces[i],width))
             }))

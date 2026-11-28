@@ -75,7 +75,7 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 /// equal-alpha dabs avoid a separate render primitive for every grain.
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
-    color:Color,width:f64,width_at:impl Fn(f64)->f64,alpha_at:impl Fn(f64)->f64,
+    color:Color,width:f64,width_at:impl Fn(f64)->f64+Sync,alpha_at:impl Fn(f64)->f64+Sync,
     budget:usize,previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
 )->Result<TextureHistory>{
     texture.validate()?;
@@ -203,7 +203,7 @@ fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&
 }
 fn render_band(
     texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
-    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,
+    width_at:&(impl Fn(f64)->f64+Sync),alpha_at:&(impl Fn(f64)->f64+Sync),
     previous:Option<&BandHistory>,retain:bool,out:&mut Vec<Primitive>
 )->Result<Option<BandHistory>>{
     let first=&polyline[0];
@@ -242,7 +242,7 @@ fn render_band(
     };
     let history=if retain{
         let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
-        let cache=LocalSequence::update(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
+        let cache=LocalSequence::update_independent(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
             let mut deposits=vec![];
             deposits_for(texture,grain,i,stations[i],width_at,alpha_at,&mut deposits);
             Arc::new(deposits)
