@@ -162,13 +162,15 @@
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
       checks.${system} = { inherit tests scenarios apk; qt = qtChecks; render = renderChecks; };
-      devShells.${system}.default = pkgs.mkShell (env // {
-        packages = tools;
-      });
-      devShells.${system}.qt = pkgs.mkShell {
-        inputsFrom = [ qtApp ];
-        packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
-        FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+      devShells.${system} = {
+        default = pkgs.mkShell (env // {
+          packages = tools;
+        });
+        qt = pkgs.mkShell {
+          inputsFrom = [ qtApp ];
+          packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
+          FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+        };
       };
     };
 }

@@ -562,7 +562,7 @@ mod preview_wire_tests{
     #[test]
     fn numeric_geometry_packets_match_full_and_incremental_json(){
         let mut previous=fixture(100,1,None);
-        for next in [fixture(120,2,None),fixture(120,3,90),fixture(40,4,None),fixture(150,5,2)]{
+        for next in [fixture(120,2,None),fixture(120,3,Some(90)),fixture(40,4,None),fixture(150,5,Some(2))]{
             for prior in [None,Some(&previous)]{
                 let mut buffer=Some(Vec::new());
                 let mut actual=scene_wire_with(&next,prior,&mut buffer);
@@ -583,7 +583,7 @@ mod preview_wire_tests{
     #[test]
     fn typed_packets_reconstruct_append_replace_truncate_and_style(){
         let mut previous=fixture(100,1,None);
-        for (index,next) in [fixture(120,2,None),fixture(120,3,90),fixture(40,4,None),fixture(150,5,2)].into_iter().enumerate(){
+        for (index,next) in [fixture(120,2,None),fixture(120,3,Some(90)),fixture(40,4,None),fixture(150,5,Some(2))].into_iter().enumerate(){
             let mut packet=scene_wire(&next,Some(&previous));
             let full=scene_wire(&next,None);
             let old=scene_wire(&previous,None);
