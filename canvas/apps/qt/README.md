@@ -88,3 +88,14 @@ editor clipboard, not the operating-system clipboard. Pen barrel and
 inverted pen bindings override keyboard holds. Touch remains navigation by
 default with opt-in finger drawing. The old Java frontend still uses its
 existing router until removal; the Qt app uses the new common Rust router.
+
+### Input scenarios
+
+The Rust application scenarios exercise normalized mouse, pressure/tilt pen,
+keyboard selection/clipboard/history and mixed touch/device input through the
+real default profile and plugin editor. Qt CTest scenarios additionally drive
+mouse, keyboard and tablet event handlers, verify gesture latching/cancellation,
+and save one PNG per scenario in the render-checks artifact. These are synthetic
+native-event tests, not physical-device certification. Android emulator startup
+and notebook persistence remain separate; touch/pinch and trackpad native-event
+coverage is not yet complete.

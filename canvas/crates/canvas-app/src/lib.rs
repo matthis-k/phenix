@@ -397,3 +397,6 @@ mod input_ffi {
         if !router.is_null(){drop(unsafe{Box::from_raw(router)});}
     }
 }
+
+#[cfg(test)]
+mod input_scenarios;

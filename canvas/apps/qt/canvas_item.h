@@ -24,6 +24,7 @@
 #include <QJsonObject>
 #include <QDir>
 #include <QDebug>
+#include <cstdio>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -202,6 +203,99 @@ public:
         if (m_order.size()!=1) return smokeFailure("reopened objects",QString::number(m_order.size()));
         return true;
     }
+    bool inputScenario(const QString &name,const QString &path,const QString &artifactDir) {
+        auto check=[&](bool ok,const char *step){
+            std::fprintf(stderr,"input/%s: %s: %s\n",qPrintable(name),step,ok?"PASS":"FAIL");
+            return ok;
+        };
+        if(!check(open(QUrl::fromLocalFile(path)),"open")) return false;
+        if(!check(installBindings(InputAdapter::defaults()),"default profile")) return false;
+        setTool("phenix.ink.pen");
+        auto keyEvent=[&](int key,Qt::KeyboardModifiers mods,bool down){
+            QKeyEvent event(down?QEvent::KeyPress:QEvent::KeyRelease,key,mods);
+            if(down) keyPressEvent(&event);else keyReleaseEvent(&event);
+        };
+        auto mouse=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            QMouseEvent event(type,p,p,button,buttons,mods);
+            if(type==QEvent::MouseButtonPress)mousePressEvent(&event);
+            else if(type==QEvent::MouseButtonRelease)mouseReleaseEvent(&event);
+            else mouseMoveEvent(&event);
+        };
+        auto drag=[&](QPointF a,QPointF b,Qt::MouseButton button=Qt::LeftButton){
+            mouse(QEvent::MouseButtonPress,a,button,button);
+            mouse(QEvent::MouseMove,b,Qt::NoButton,button);
+            mouse(QEvent::MouseButtonRelease,b,button,Qt::NoButton);
+        };
+        bool ok=true;
+        if(name=="mouse"){
+            drag({30,40},{90,50});
+            ok &= check(m_order.size()==1,"left drag creates ink");
+            const auto before=m_view;
+            drag({30,40},{80,80},Qt::MiddleButton);
+            ok &= check(m_order.size()==1 && m_view!=before,"middle drag pans");
+            mouse(QEvent::MouseButtonPress,{30,40},Qt::RightButton,Qt::RightButton);
+            ok &= check(!m_drawing,"unbound right button does not draw");
+            mouse(QEvent::MouseButtonRelease,{30,40},Qt::RightButton,Qt::NoButton);
+        }else if(name=="keyboard"){
+            drag({30,40},{90,50});
+            keyEvent(Qt::Key_Z,Qt::ControlModifier,true);
+            keyEvent(Qt::Key_Z,Qt::ControlModifier,false);
+            ok &= check(m_order.isEmpty(),"Ctrl+Z undoes");
+            keyEvent(Qt::Key_Y,Qt::ControlModifier,true);
+            keyEvent(Qt::Key_Y,Qt::ControlModifier,false);
+            ok &= check(m_order.size()==1,"Ctrl+Y redoes");
+            keyEvent(Qt::Key_Space,Qt::NoModifier,true);
+            mouse(QEvent::MouseButtonPress,{30,40},Qt::LeftButton,Qt::LeftButton);
+            ok &= check(m_gestureTool=="phenix.navigation.pan","Space + drag resolves pan");
+            keyEvent(Qt::Key_Space,Qt::NoModifier,false);
+            mouse(QEvent::MouseMove,{80,80},Qt::NoButton,Qt::LeftButton);
+            ok &= check(m_gestureTool=="phenix.navigation.pan","released modifier does not change gesture");
+            mouse(QEvent::MouseButtonRelease,{80,80},Qt::LeftButton,Qt::NoButton);
+            mouse(QEvent::MouseButtonPress,{40,60},Qt::LeftButton,Qt::LeftButton);
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,true);
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonRelease,{90,80},Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && m_order.size()==1,"Escape cancels without commit");
+        }else if(name=="pen"){
+            // Construct real Qt tablet event payloads; delivery is direct to
+            // the same window filter used by platform tablet events.
+            QPointingDevice device("Scenario pen",123,QInputDevice::DeviceType::Stylus,
+                QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure|QInputDevice::Capability::XTilt|QInputDevice::Capability::YTilt,1,3);
+            auto tablet=[&](QEvent::Type type,QPointF p,double pressure,Qt::MouseButton button,Qt::MouseButtons buttons){
+                const auto scene=mapToScene(p);
+                QTabletEvent event(type,&device,scene,scene,pressure,15,20,0,0,0,Qt::NoModifier,button,buttons);
+                eventFilter(m_window.data(),&event);
+            };
+            tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
+            tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
+            tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);
+            ok &= check(m_tablet && m_samples.size()==3,"pressure samples routed");
+            ok &= check(m_samples.first().toObject().value("tilt").isObject(),"tilt normalized");
+            tablet(QEvent::TabletRelease,{90,50},0.9,Qt::LeftButton,Qt::NoButton);
+            ok &= check(m_order.size()==1 && !m_drawing,"tablet release commits once");
+            tablet(QEvent::TabletPress,{55,40},0.8,Qt::LeftButton,Qt::LeftButton|Qt::RightButton);
+            ok &= check(m_gestureTool!=m_tool && m_gestureTool.startsWith("phenix.ink."),"barrel hold selects eraser");
+            tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
+            tablet(QEvent::TabletRelease,{55,55},0.8,Qt::LeftButton,Qt::NoButton);
+            ok &= check(m_order.isEmpty(),"eraser removes stroke");
+        }else if(name=="mixed"){
+            drag({30,40},{90,50});
+            mouse(QEvent::MouseButtonPress,{40,65},Qt::LeftButton,Qt::LeftButton);
+            QFocusEvent lost(QEvent::FocusOut,Qt::OtherFocusReason);focusOutEvent(&lost);
+            mouse(QEvent::MouseButtonRelease,{90,80},Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && m_order.size()==1,"focus loss cancels gesture");
+            drag({30,80},{90,90});
+            ok &= check(m_order.size()==2,"next gesture recovers");
+        }else return false;
+        if(!artifactDir.isEmpty()){
+            QDir().mkpath(artifactDir);
+            QImage image(240,180,QImage::Format_ARGB32_Premultiplied);
+            image.fill(QColor("#faf9f4"));
+            {QPainter painter(&image);paint(&painter);}
+            ok &= check(image.save(artifactDir+"/input-"+name+".png"),"capture render");
+        }
+        return ok;
+    }
     bool renderChecks(const QString &artifactDir) {
         const QColor paper("#faf9f4");
         QImage ink(160, 120, QImage::Format_ARGB32_Premultiplied);
@@ -363,6 +457,7 @@ protected:
         else e->ignore();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
+        if (e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
         if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
         else e->ignore();
@@ -476,7 +571,7 @@ protected:
         return true;
     }
 private:
-    bool smokeFailure(const char *stage,const QString &detail) { qWarning().noquote() << "Canvas smoke failed:" << stage << detail; return false; }
+    bool smokeFailure(const char *stage,const QString &detail) { std::fprintf(stderr,"Canvas smoke failed: %s %s\n",stage,qPrintable(detail)); return false; }
     static QString mouseSignal(Qt::MouseButton button) {
         switch(button) {
             case Qt::LeftButton:return "mouse.left"; case Qt::MiddleButton:return "mouse.middle";
