@@ -52,7 +52,7 @@ impl DocumentChanges {
             }
         }
         for (id,(i,a)) in remaining{out.objects.insert(id,ObjectChange{before:Some(a.clone()),after:None,before_pos:Some(i),after_pos:None});}
-        if out.object_order_changed{
+        if prefix<before.objects.len()&&prefix<after.objects.len(){
             let unchanged_before=before.objects.iter().filter(|o|!out.objects.contains_key(&o.id)).map(|o|o.id);
             let unchanged_after=after.objects.iter().filter(|o|!out.objects.contains_key(&o.id)).map(|o|o.id);
             if !unchanged_before.eq(unchanged_after){
@@ -107,14 +107,14 @@ impl DocumentChanges {
                 // Fast path for common append undo/redo and payload/transform
                 // replacements that do not shift any surviving object.
                 let old_len=doc.objects.len();
+                let removed=self.objects.values().filter(|c|c.after.is_none()).count();
                 let replacements=self.objects.values().all(|c|match (c.before_pos,c.after_pos){
                     (Some(a),Some(b))=>a==b,
-                    (Some(a),None)=>a>=old_len-self.objects.values().filter(|c|c.after.is_none()).count(),
+                    (Some(a),None)=>a>=old_len-removed,
                     (None,Some(b))=>b>=old_len,
                     _=>false
                 });
                 if replacements{
-                    let removed=self.objects.values().filter(|c|c.after.is_none()).count();
                     doc.objects.truncate(old_len-removed);
                     for (index,o) in placed{
                         if index<doc.objects.len(){doc.objects[index]=o.clone();}

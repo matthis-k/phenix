@@ -274,3 +274,9 @@ same change contract as a forward edit and preserve monotonically allocated
 IDs. Tests round-trip insert/delete/reorder, media assets and layer changes.
 The transaction's temporary validation copy still exists; future work can
 replace that with a mutation journal after measuring the new baseline.
+
+The release benchmark now exercises real rectangle geometry at 1k, 10k and
+100k objects, separately recording cold index construction and warm indexed
+versus exhaustive exact hits. Every timed query must match the reference
+and hit an actual rectangle. Normal tool contexts automatically use the
+index; the exhaustive adapter is a diagnostic reference, not a plugin flag.

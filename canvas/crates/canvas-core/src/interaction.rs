@@ -213,6 +213,9 @@ pub struct ToolRead<'a> {
 }
 impl ToolRead<'_> {
     pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
+    /// Reference broad phase for differential tests and performance analysis.
+    /// Ordinary callers inherit the index automatically.
+    pub fn exhaustive(mut self)->Self{self.spatial=None;self}
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn erasable(&self,id:u64)->bool{
