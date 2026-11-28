@@ -36,6 +36,9 @@ impl ObjectType for CubicType {
     }
 }
 impl GeometryProvider for CubicType {
+    fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
+        let c=decode(s,p)?;Ok(Some(c.points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
+    }
     fn anchors(&self,schema:u32,payload:&Value)->Result<Vec<Point>> {
         let curve=decode(schema,payload)?;
         Ok(vec![curve.points[0],curve.points[3],curve.point_at(0.5)])
