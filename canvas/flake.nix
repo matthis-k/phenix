@@ -73,6 +73,18 @@
         doCheck = true;
         checkPhase = ''
           runHook preCheck
+          export HOME="$TMPDIR/canvas-test-home"
+          export XDG_CACHE_HOME="$HOME/.cache"
+          mkdir -p "$XDG_CACHE_HOME/fontconfig"
+          cat > "$HOME/fonts.conf" <<EOF
+          <?xml version="1.0"?>
+          <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+          <fontconfig>
+            <dir>${pkgs.dejavu_fonts}/share/fonts</dir>
+            <cachedir>$XDG_CACHE_HOME/fontconfig</cachedir>
+          </fontconfig>
+          EOF
+          export FONTCONFIG_FILE="$HOME/fonts.conf"
           export CANVAS_RENDER_ARTIFACT_DIR="$PWD/render-checks"
           ctest --output-on-failure
           runHook postCheck
@@ -80,8 +92,7 @@
         postInstall = ''
           mkdir -p "$out/share/phenix-canvas/render-checks"
           cp render-checks/*.png "$out/share/phenix-canvas/render-checks/"
-        ''
-        ;
+        '';
         meta.mainProgram = "phenix-canvas";
       };
       # Production signing must happen outside the Nix store with a private key.

@@ -20,6 +20,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QDir>
+#include <QDebug>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -75,6 +76,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton);
@@ -99,6 +101,8 @@ public:
     QString tool() const { return m_tool; }
     QVariantMap interaction() const { return m_interaction; }
     QString error() const { return m_error; }
+    bool fingerDraw() const { return m_fingerDraw; }
+    void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; emit fingerDrawChanged(); } }
     void setTool(const QString &id) {
         if (id == m_tool || !isGesture(id)) return;
         cancel();
@@ -112,11 +116,15 @@ public:
         if (!canvas_open(url.toLocalFile().toUtf8().constData())) return fail("Could not open notebook");
         m_save.stop();
         m_open = true;
-        m_tools = object(canvas_tools()).value("tools").toArray().toVariantList();
+        const auto catalog = object(canvas_tools());
+        m_tools = catalog.value("tools").toArray().toVariantList();
         emit toolsChanged();
         if (!isGesture(m_tool)) {
             m_tool.clear();
-            for (const auto &t : m_tools) {
+            for (const auto &id : catalog.value("default_shortcuts").toArray()) {
+                if (isGesture(id.toString())) { m_tool=id.toString(); break; }
+            }
+            if (m_tool.isEmpty()) for (const auto &t : m_tools) {
                 const auto map = t.toMap();
                 if (map.value("gesture").toBool()) { m_tool = map.value("id").toString(); break; }
             }
@@ -156,20 +164,24 @@ public:
         else action(id, QVariant());
     }
     bool smoke(const QString &path) {
-        if (!open(QUrl::fromLocalFile(path))) return false;
+        if (!open(QUrl::fromLocalFile(path))) return smokeFailure("open", error());
         const QString pen = "phenix.ink.pen";
-        if (!isGesture(pen)) return false;
+        if (!isGesture(pen)) return smokeFailure("pen not registered", QString::number(m_tools.size()));
         setTool(pen);
         begin(sample({30, 40}, 0.3, 1));
         append(sample({65, 75}, 0.8, 2));
         preview();
-        if (m_preview.value("groups").toArray().isEmpty()) return false;
+        if (m_preview.value("groups").toArray().isEmpty()) return smokeFailure("preview", error());
         finish();
-        if (m_order.size() != 1) return false;
+        if (m_order.size() != 1) return smokeFailure("commit", QString::number(m_order.size()) + " " + error());
         undo();
-        if (!m_order.isEmpty()) return false;
+        if (!m_order.isEmpty()) return smokeFailure("undo", QString::number(m_order.size()));
         redo();
-        return m_order.size() == 1 && save() && open(QUrl::fromLocalFile(path)) && m_order.size() == 1;
+        if (m_order.size()!=1) return smokeFailure("redo",QString::number(m_order.size()));
+        if (!save()) return smokeFailure("save",error());
+        if (!open(QUrl::fromLocalFile(path))) return smokeFailure("reopen",error());
+        if (m_order.size()!=1) return smokeFailure("reopened objects",QString::number(m_order.size()));
+        return true;
     }
     bool renderChecks(const QString &artifactDir) {
         const QColor paper("#faf9f4");
@@ -310,6 +322,7 @@ signals:
     void toolChanged();
     void interactionChanged();
     void errorChanged();
+    void fingerDrawChanged();
 protected:
     void mousePressEvent(QMouseEvent *e) override {
         if (!m_open || m_drawing) { e->ignore(); return; }
@@ -329,8 +342,23 @@ protected:
     void hoverLeaveEvent(QHoverEvent *) override { m_hover = {}; update(); }
     void touchEvent(QTouchEvent *e) override {
         e->accept();
-        if (m_tablet || m_drawing || !m_open) { m_navigating = false; return; }
-        if (e->type() == QEvent::TouchCancel) { m_navigating = false; return; }
+        if (m_tablet || !m_open) { m_navigating = false; return; }
+        if (e->type() == QEvent::TouchCancel) { if (m_touchDrawing) cancel(); m_navigating = false; return; }
+        if (m_drawing && !m_touchDrawing) return;
+        if (m_touchDrawing) {
+            if (e->points().size() != 1) cancel();
+            else {
+                const auto &pt=e->points().first();
+                append(sample(pt.position(),1,e->timestamp()));
+                if (e->type()==QEvent::TouchEnd) finish();
+                return;
+            }
+        }
+        if (m_fingerDraw && e->type()==QEvent::TouchBegin && e->points().size()==1) {
+            m_touchDrawing=true;
+            begin(sample(e->points().first().position(),1,e->timestamp()));
+            return;
+        }
         QList<QPointF> points;
         for (const auto &point : e->points())
             if (point.state() != QEventPoint::State::Released) points.append(point.position());
@@ -355,7 +383,7 @@ protected:
         view["offset"] = QJsonObject{{"x", shifted.x()}, {"y", shifted.y()}};
         if (canvas_view(json(view).constData())) reload();
     }
-    void touchUngrabEvent() override { m_navigating = false; }
+    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; }
     void wheelEvent(QWheelEvent *e) override {
         if (m_drawing || !m_open) { e->ignore(); return; }
         const double old = m_view.value("scale").toDouble(1);
@@ -384,6 +412,7 @@ protected:
         if (std::isfinite(tx) && std::isfinite(ty))
             s["tilt"] = QJsonObject{{"inclination", std::atan(std::hypot(tx,ty))}, {"azimuth", std::atan2(tx,-ty)}};
         if (event->type() == QEvent::TabletPress) {
+            if (m_touchDrawing) cancel();
             if (m_drawing) return false;
             m_navigating = false;
             m_tablet = true;
@@ -397,6 +426,7 @@ protected:
         return true;
     }
 private:
+    bool smokeFailure(const char *stage,const QString &detail) { qWarning().noquote() << "Canvas smoke failed:" << stage << detail; return false; }
     bool isGesture(const QString &id) const {
         for (const auto &t : m_tools) {
             const auto map = t.toMap();
@@ -479,7 +509,7 @@ private:
         if (ok) changed(); else fail("Gesture failed");
     }
     void cancel() {
-        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false;
+        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false;
         m_samples = {}; m_preview = {}; m_hover = {}; update();
     }
     void hover(QPointF pos) {
@@ -614,5 +644,5 @@ private:
     QJsonObject m_navBase;
     QPointF m_navCenter;
     double m_navSpan=1;
-    bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false;
+    bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false, m_fingerDraw=false, m_touchDrawing=false;
 };

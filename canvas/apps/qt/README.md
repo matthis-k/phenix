@@ -27,7 +27,9 @@ pixel-identical Android output or device performance.
 ## Android
 
 The Qt Android preview job installs Qt 6.8.3 and its supported NDK r27c,
-builds an arm64 APK and uploads it as a separate CI artifact. It uses the
+builds an arm64 APK and x86_64 emulator APK as separate CI artifacts.
+The emulator smoke job launches the Qt app, checks that it persists a valid
+notebook and captures a screenshot. It uses the
 package ID `dev.phenix.canvas.qtpreview` so it does not overwrite the current
 Android installation or access its private notebooks. The build is experimental;
 the existing Nix APK pipeline and signing remain unchanged.
@@ -42,7 +44,7 @@ verify notebook import/export. Distribution requires Qt license compliance.
 ## Remaining parity gates
 
 - Row reordering, quickbars, palettes and workspaces. Generic number, choice, color and row-action controls are implemented but unverified.
-- Palm rejection, stylus buttons/eraser, context menus and platform input differences. Mouse, tablet events and two-finger navigation are implemented but require device tests.
+- Palm rejection, stylus buttons/eraser, context menus and platform input differences. Mouse, tablet events, optional finger drawing and two-finger navigation are implemented but require device tests.
 - Notebook library, Android content URIs, PDF/image import and export.
 - GPU retained scene renderer; the current QQuickPaintedItem is a raster
   validation backend, not a performance target. A retained committed raster
@@ -55,3 +57,11 @@ verify notebook import/export. Distribution requires Qt license compliance.
 
 Only remove the Java frontend after these gates pass. New tools must continue
 to be registered through the existing plugin composition, not QML branches.
+
+## Rust bridge direction
+
+Qt Bridge for Rust (Technology Preview) provides idiomatic Rust/QML state bindings.
+It requires Qt 6.10+ and does not currently list Android among supported targets.
+Keep the common Rust controller independent of Qt and the working mobile ABI;
+consider the official bridge once it has Android support. Low-level canvas
+rendering/input may still need CXX-Qt or a native Qt integration.

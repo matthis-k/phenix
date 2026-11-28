@@ -28,6 +28,7 @@ ApplicationWindow {
             ToolButton { text: "Save"; onClicked: canvas.save() }
             ToolButton { text: "Undo"; onClicked: canvas.undo() }
             ToolButton { text: "Redo"; onClicked: canvas.redo() }
+            ToolButton { text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
             Item { Layout.fillWidth: true }
             Label { text: canvas.error; color: "#b91c1c"; elide: Text.ElideRight; Layout.maximumWidth: 300 }
         }

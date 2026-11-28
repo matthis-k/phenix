@@ -29,13 +29,25 @@ jobs:
           path: result/share/phenix-canvas/render-checks/*.png
           if-no-files-found: error
   qt-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rust: aarch64-linux-android
+            qt: android_arm64_v8a
+            artifact: phenix-canvas-qt-preview-apk
+          - abi: x86_64
+            rust: x86_64-linux-android
+            qt: android_x86_64
+            artifact: phenix-canvas-qt-emulator-apk
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: ${{ matrix.rust }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -59,7 +71,7 @@ jobs:
         with:
           version: '6.8.3'
           target: android
-          arch: android_arm64_v8a
+          arch: ${{ matrix.qt }}
           cache: true
           set-env: false
       - name: Build Qt Android preview APK
@@ -71,7 +83,7 @@ jobs:
             -DQT_HOST_PATH="$QT_HOST_PATH" \
             -DANDROID_SDK_ROOT="$ANDROID_HOME" \
             -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-26 \
             -DCMAKE_BUILD_TYPE=Debug
           cmake --build build/qt-android --target apk --parallel 2
           mapfile -t apks < <(find build/qt-android -path '*/outputs/apk/*/*.apk' -type f)
@@ -81,9 +93,37 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/phenix-canvas-qt-preview.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: phenix-canvas-qt-preview-apk
+          name: ${{ matrix.artifact }}
           path: dist/phenix-canvas-qt-preview.apk
           if-no-files-found: error
+  qt-android-smoke:
+    needs: qt-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-qt-emulator-apk
+          path: smoke-qt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas-qt-preview.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qt-android-screenshot
+          path: qt-android-*.png
+          if-no-files-found: ignore
   android:
     runs-on: ubuntu-latest
     steps:
