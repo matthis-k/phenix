@@ -537,6 +537,29 @@ mod preview_wire_tests{
         }
     }
     #[test]
+    fn committed_numeric_scene_matches_json_and_omits_unchanged_metadata()->Result<()>{
+        let path=std::env::temp_dir().join(format!("canvas-numeric-scene-{}.canvas",std::process::id()));
+        let mut session=Session::open(path)?;
+        let samples=[PointerSample::new(Point::new(10.,20.),0.4),PointerSample::new(Point::new(30.,40.),0.8)];
+        session.commit(canvas_ink::TOOL,&samples)?;
+        let reference=session.scene_delta(canvas_ink::TOOL,true,true)?;
+        let mut geometry=Some(Vec::new());
+        let mut packet=session.scene_delta_with(canvas_ink::TOOL,true,true,&mut geometry)?;
+        expand_numeric(&mut packet,geometry.as_ref().unwrap());
+        assert_eq!(packet,reference);
+        let mut geometry=Some(Vec::new());
+        let unchanged=session.scene_delta_with(canvas_ink::TOOL,false,true,&mut geometry)?;
+        assert!(unchanged.get("order").is_none()&&unchanged.get("live_ids").is_none());
+        assert_eq!(unchanged["groups"].as_array().unwrap().len(),1);
+        session.commit(canvas_ink::TOOL,&samples)?;
+        let mut geometry=Some(Vec::new());
+        let mut changed=session.scene_delta_with(canvas_ink::TOOL,false,true,&mut geometry)?;
+        expand_numeric(&mut changed,geometry.as_ref().unwrap());
+        assert_eq!(changed["order"].as_array().unwrap().len(),2);
+        assert_eq!(changed["groups"].as_array().unwrap().len(),2);
+        Ok(())
+    }
+    #[test]
     fn numeric_geometry_packets_match_full_and_incremental_json(){
         let mut previous=fixture(100,1,None);
         for next in [fixture(120,2,None),fixture(120,3,90),fixture(40,4,None),fixture(150,5,2)]{
