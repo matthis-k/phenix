@@ -184,6 +184,33 @@ mod tests{
         Ok(())
     }
     #[test]
+    fn shared_drafts_keep_metadata_edits_sparse_and_preserve_format()->Result<()>{
+        let mut a=Document::default();
+        for i in 0..256{a.insert(0,"test",1,serde_json::json!({"i":i}))?;}
+        let mut b=a.clone();
+        assert!(Arc::ptr_eq(&a.objects,&b.objects));
+        assert!(Arc::ptr_eq(&a.layers,&b.layers));
+        b.rename_layer(0,"changed".into())?;
+        assert!(Arc::ptr_eq(&a.objects,&b.objects));
+        let patch=DocumentChanges::between(&a,&b,0,1);
+        assert!(patch.objects.is_empty()&&patch.layers_changed);
+        patch.rebased(1,true).apply(&mut b);
+        equivalent(&a,&b);
+        b.translate(128,Point::new(3.,4.))?;
+        assert!(!Arc::ptr_eq(&a.objects,&b.objects));
+        assert!(Arc::ptr_eq(&a.object(128).unwrap().payload,&b.object(128).unwrap().payload));
+        assert_eq!(DocumentChanges::between(&a,&b,0,1).objects.len(),1);
+        let serialized=serde_json::to_value(&b)?;
+        assert!(serialized["objects"].is_array()&&serialized["layers"].is_array());
+        let decoded:Document=serde_json::from_value(serialized)?;
+        assert!(decoded.same_snapshot(&b));
+        let mut imported=a.clone();Arc::make_mut(&mut imported.objects).reverse();
+        for id in 1..=256{assert_eq!(imported.object(id).unwrap().id,id);}
+        assert!(imported.object(257).is_none());
+        imported.validate()?;
+        Ok(())
+    }
+    #[test]
     fn append_and_remove_history_retains_only_changed_objects()->Result<()>{
         let mut a=Document::default();
         for _ in 0..1000{a.insert(0,"test",1,Value::Null)?;}
