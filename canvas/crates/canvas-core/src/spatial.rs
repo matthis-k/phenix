@@ -27,18 +27,40 @@ impl Domain{
         }
     }
 }
+/// Defer the hierarchy until broad-phase work can amortize building it.
+#[derive(Default)]
+pub(crate) struct AdaptiveIndex{
+    index:std::sync::OnceLock<SpatialIndex>,
+    scanned:std::sync::atomic::AtomicUsize,
+}
+impl AdaptiveIndex{
+    pub(crate) fn get_or_build(&self,doc:&Document,c:&Contributions,domain:Domain)->Result<Option<&SpatialIndex>>{
+        if let Some(index)=self.index.get(){return Ok(Some(index));}
+        let count=doc.objects().len();
+        if count<128||self.scanned.load(std::sync::atomic::Ordering::Relaxed)<count.saturating_mul(2){return Ok(None);}
+        let _=self.index.set(SpatialIndex::build(doc,c,domain)?);
+        Ok(self.index.get())
+    }
+    pub(crate) fn observe(&self,scanned:usize){
+        let _=self.scanned.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|n|Some(n.saturating_add(scanned)));
+    }
+    fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges){
+        if let Some(index)=self.index.get_mut(){
+            if !index.update(doc,c,changes).unwrap_or(false){self.index.take();}
+        }
+        // Retain observed demand across edits; a frequently queried
+        // document should not pay several exhaustive scans after mutation.
+    }
+}
 #[derive(Default)]
 pub(crate) struct SpatialCaches{
-    pub(crate) hit:std::sync::OnceLock<SpatialIndex>,
-    pub(crate) semantic:std::sync::OnceLock<SpatialIndex>,
+    pub(crate) hit:AdaptiveIndex,
+    pub(crate) semantic:AdaptiveIndex,
 }
 impl SpatialCaches{
     pub(crate) fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges){
-        for cache in [&mut self.hit,&mut self.semantic]{
-            if let Some(index)=cache.get_mut(){
-                if !index.update(doc,c,changes).unwrap_or(false){cache.take();}
-            }
-        }
+        self.hit.update(doc,c,changes);
+        self.semantic.update(doc,c,changes);
     }
 }
 fn union(a:Bounds,b:Bounds)->Bounds{[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]}
@@ -114,6 +136,13 @@ impl SpatialIndex{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn adaptive_demand_is_saturating(){
+        let cache=AdaptiveIndex::default();
+        cache.observe(usize::MAX-1);cache.observe(4);
+        assert_eq!(cache.scanned.load(std::sync::atomic::Ordering::Relaxed),usize::MAX);
+        assert!(cache.index.get().is_none());
+    }
     #[test]
     fn semantic_unbounded_entries_preserve_order_and_delta_shadowing(){
         let near=Entry{bounds:[0.,0.,10.,10.],index:0,rank:0};
