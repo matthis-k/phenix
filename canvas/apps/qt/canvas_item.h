@@ -647,6 +647,15 @@ public:
             measure("scene_reload_full_metadata",count,0,31,[&](int){reload();});
             m_compactScene=true;
             measure("scene_reload_unchanged",count,0,31,[&](int){reload();});
+            // Navigation through the actual plugin transaction, not only
+            // the lightweight native viewport adapter.
+            const auto startView=m_view;
+            const QJsonArray panSamples{sample({30,40},1,0),sample({46,64},1,8)};
+            const auto panWire=json(panSamples);
+            measure("pan_tool_commit",count,2,31,[&](int){
+                ok &= canvas_commit("phenix.navigation.pan",panWire.constData());
+            });
+            ok &= canvas_view(json(startView).constData());reload();
             // Append a real stroke and undo it outside the timed segment.
             // Keep document size stable between measured transactions.
             QJsonArray commitSamples;

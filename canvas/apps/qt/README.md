@@ -243,3 +243,10 @@ object comparisons; Qt requests compact deltas that omit unchanged arrays.
 The full-array C API remains available to the existing Android adapter, with
 the same revision-aware backend. Overlay and interaction are regenerated.
 Benchmarks compare full metadata and compact packets on identical scenes.
+
+Transaction validation now compares unchanged object-order prefixes directly,
+building an ID lookup only for displaced objects. Validation membership sets
+use hash lookups, and pure viewport/selection/settings transactions bypass
+layout reconciliation and document validation when the document is exactly
+unchanged. The mixed and large-notebook benchmarks include actual pan-tool
+commits in addition to the native viewport adapter.

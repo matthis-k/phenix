@@ -169,7 +169,8 @@ impl Document {
     }
     pub fn validate(&self) -> Result<()> {
         self.measurement.validate()?;
-        let mut ids = BTreeSet::new();
+        // Membership only; no observable ordering requirement.
+        let mut ids = std::collections::HashSet::with_capacity(self.layers.len()+self.assets.len()+self.objects.len());
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in &self.layers { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
         for (id,a) in &self.assets {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
@@ -399,7 +400,7 @@ impl Contributions {
         Ok(bounds)
     }
     fn prune_hit_bounds(&self,doc:&Document){
-        let ids:BTreeSet<_>=doc.objects().iter().map(|o|o.id).collect();
+        let ids:std::collections::HashSet<_>=doc.objects().iter().map(|o|o.id).collect();
         if let Ok(mut cache)=self.hit_bounds.lock(){cache.retain(|id,_|ids.contains(id));}
         if let Ok(mut cache)=self.geometry_cache.lock(){
             let removed:Vec<_>=cache.entries.keys().filter(|id|!ids.contains(id)).copied().collect();
@@ -409,9 +410,17 @@ impl Contributions {
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
         doc.validate()?;
-        let before:BTreeMap<_,_>=previous.into_iter().flat_map(|d|d.objects()).map(|o|(o.id,o)).collect();
-        for o in doc.objects(){
-            if before.get(&o.id).is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&std::sync::Arc::ptr_eq(&p.payload,&o.payload)){continue;}
+        // Most edits retain object order, including appending a stroke or
+        // editing an existing payload. Compare by position until the first
+        // displaced ID; build a lookup only for actual structural edits.
+        let prior=previous.map_or(&[][..],Document::objects);
+        let prefix=prior.iter().zip(doc.objects()).take_while(|(a,b)|a.id==b.id).count();
+        let displaced=if prefix<prior.len()&&prefix<doc.objects().len(){
+            prior[prefix..].iter().map(|o|(o.id,o)).collect::<std::collections::HashMap<_,_>>()
+        }else{std::collections::HashMap::new()};
+        for (index,o) in doc.objects().iter().enumerate(){
+            let before=if index<prefix{Some(&prior[index])}else{displaced.get(&o.id).copied()};
+            if before.is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&std::sync::Arc::ptr_eq(&p.payload,&o.payload)){continue;}
             if let Some(provider)=self.objects.get(o.type_id.as_str()){provider.0.validate(o.schema,&o.payload)?;}
         }
         validate_attachments(self,doc)?;
@@ -524,11 +533,17 @@ impl Editor {
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
         edit(tool.0.as_ref(),&mut ToolContext { input_precision:self.input_precision, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
-        reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
-        self.contributions.validate_changes(&next,Some(&self.document))?;
+        // Pure viewport/selection/settings operations do not change the
+        // already-validated document. Avoid attachment scans, envelope
+        // validation and provider lookups in these frequent transactions.
+        let document_changed=next!=self.document;
+        if document_changed{
+            reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
+            self.contributions.validate_changes(&next,Some(&self.document))?;
+        }
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
-        let changed = next != self.document;
+        let changed = document_changed && next != self.document;
         if changed {
             self.document_revision=self.document_revision.wrapping_add(1);
             self.undo.push(std::mem::replace(&mut self.document, next));
