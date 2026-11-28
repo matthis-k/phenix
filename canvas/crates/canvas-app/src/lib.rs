@@ -16,7 +16,7 @@ struct Session {
     live:Option<LivePreview>,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Value>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -126,37 +126,80 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-fn scene_json(scene: Scene) -> Value {
-    let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives, object)| {
-        let bounds=canvas_core::render_bounds(&primitives);
-        let paths: Vec<_> = primitives.into_iter().map(|p| match p {
-            Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
-            Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
-            Primitive::Ribbon{sections,color}=>json!({"ribbon":sections.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect::<Vec<_>>(),"color":[color.0,color.1,color.2]}),
-            Primitive::Path { commands, fill, stroke } => {
-                let stroke=stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}));
-                // Transport compact point batches for generic round-cap
-                // microsegments, matching the existing Android renderer.
-                // The canonical scene and vector export stay unchanged.
-                if fill.is_none()&&stroke.is_some()&&!commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
-                    matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
-                }){
-                    let points:Vec<f64>=commands.chunks_exact(2).flat_map(|c|match c[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect();
-                    return json!({"points":points,"fill":null,"stroke":stroke});
-                }
-                let commands: Vec<_> = commands.into_iter().map(|c| match c {
-                    PathCommand::Move(p) => json!(["M",p.x,p.y]),
-                    PathCommand::Line(p) => json!(["L",p.x,p.y]),
-                    PathCommand::Cubic(a,b,c) => json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
-                    PathCommand::Close => json!(["Z"]),
-                }).collect();
-                json!({"commands":commands,"fill":fill.map(|c| [c.0,c.1,c.2]),
-                    "stroke":stroke})
-            }
-        }).collect();
+fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
+/// Compare typed geometry before allocating its JSON representation. The
+/// full and delta encoders use the same vocabulary, styles and bounds.
+fn scene_wire(scene:&Scene,previous:Option<&Scene>)->Value{
+    let groups:Vec<_>=scene.groups.iter().enumerate().map(|(gi,(transform,primitives,object))|{
+        let bounds=canvas_core::render_bounds(primitives);
+        let prior=previous.and_then(|p|p.groups.get(gi)).map(|(_,p,_)|p.as_slice()).unwrap_or(&[]);
+        let paths:Vec<_>=primitives.iter().enumerate().map(|(pi,p)|primitive_wire(p,prior.get(pi))).collect();
         json!({"transform":transform.0,"paths":paths,"object":object,"bounds":bounds})
     }).collect();
     json!({"groups":groups,"unavailable":scene.unavailable})
+}
+fn point_batch(commands:&[PathCommand],fill:bool,stroke:bool)->bool{
+    !fill&&stroke&&!commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
+        matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
+    })
+}
+/// All lengths are in the wire field's array elements. Each typed item
+/// contributes stride elements (one command, two point coordinates or
+/// five ribbon coordinates). Only the replacement tail is serialized.
+fn sequence_wire<T:PartialEq>(
+    path:&mut Value,field:&str,values:&[T],previous:Option<&[T]>,stride:usize,
+    encode:impl Fn(&[T])->Value
+){
+    if let Some(old)=previous{
+        let prefix=old.iter().zip(values).take_while(|(a,b)|a==b).count();
+        let keep=prefix*stride;
+        if keep>=16&&keep>=values.len()*stride/2{
+            path["sequence_patch"]=json!({"field":field,"base_len":old.len()*stride,"keep":keep,"tail":encode(&values[prefix..])});
+            return;
+        }
+    }
+    path[field]=encode(values);
+}
+fn command_json(c:&PathCommand)->Value{
+    match c{
+        PathCommand::Move(p)=>json!(["M",p.x,p.y]),
+        PathCommand::Line(p)=>json!(["L",p.x,p.y]),
+        PathCommand::Cubic(a,b,c)=>json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
+        PathCommand::Close=>json!(["Z"]),
+    }
+}
+fn primitive_wire(p:&Primitive,prior:Option<&Primitive>)->Value{
+    match p{
+        Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
+        Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
+        Primitive::Ribbon{sections,color}=>{
+            let previous=match prior{Some(Primitive::Ribbon{sections,..})=>Some(sections.as_slice()),_=>None};
+            let mut path=json!({"color":[color.0,color.1,color.2]});
+            sequence_wire(&mut path,"ribbon",sections,previous,5,|s|json!(s.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect::<Vec<_>>()));
+            path
+        }
+        Primitive::Path{commands,fill,stroke}=>{
+            let points=point_batch(commands,fill.is_some(),stroke.is_some());
+            let previous=match prior{
+                Some(Primitive::Path{commands,fill,stroke}) if point_batch(commands,fill.is_some(),stroke.is_some())==points=>Some(commands.as_slice()),
+                _=>None,
+            };
+            let mut path=json!({"fill":fill.map(|c|[c.0,c.1,c.2]),"stroke":stroke.as_ref().map(|s|json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))});
+            if points{
+                // Canonical points are Move/Line pairs. Comparing both
+                // commands is conservative even if the encoded point alone
+                // would have matched.
+                let prefix=previous.map_or(0,|old|old.chunks_exact(2).zip(commands.chunks_exact(2)).take_while(|(a,b)|a==b).count()*2);
+                let encode=|c:&[PathCommand]|json!(c.chunks_exact(2).flat_map(|pair|match pair[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect::<Vec<_>>());
+                if let Some(old)=previous.filter(|_|prefix>=16&&prefix>=commands.len()/2){
+                    path["sequence_patch"]=json!({"field":"points","base_len":old.len(),"keep":prefix,"tail":encode(&commands[prefix..])});
+                }else{path["points"]=encode(commands);}
+            }else{
+                sequence_wire(&mut path,"commands",commands,previous,1,|s|Value::Array(s.iter().map(command_json).collect()));
+            }
+            path
+        }
+    }
 }
 /// # Safety
 /// path must be a valid NUL-terminated UTF-8 string for the call.
@@ -259,60 +302,59 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
-            let mut value=scene_json(Scene { groups, unavailable: vec![] });
+            let scene=Scene{groups,unavailable:vec![]};
+            let mut value=scene_wire(&scene,if compact{live.wire.as_ref()}else{None});
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
             value["replace_overlay"]=json!(preview.replace_overlay);
-            if compact{
-                let packet=preview_wire_delta(live.wire.as_ref(),&value);
-                live.wire=Some(value);
-                Ok(packet)
-            }else{live.wire=None;Ok(value)}
+            live.wire=compact.then_some(scene);
+            Ok(value)
         })
     })
-}
-/// Transport optimization for every primitive with sequence-valued
-/// geometry. The plugin supplies ordinary primitives; no opt-in flags.
-/// Preserve complete metadata and order, replacing only array prefixes
-/// that the consumer already holds from the same uninterrupted stream.
-fn preview_wire_delta(previous:Option<&Value>,next:&Value)->Value{
-    let mut packet=next.clone();
-    let Some(previous)=previous else{return packet;};
-    let Some(groups)=packet["groups"].as_array_mut()else{return packet;};
-    for (gi,group) in groups.iter_mut().enumerate(){
-        let Some(paths)=group["paths"].as_array_mut()else{continue;};
-        for (pi,path) in paths.iter_mut().enumerate(){
-            let prior=&previous["groups"][gi]["paths"][pi];
-            for field in ["commands","ribbon","points"]{
-                let (Some(before),Some(after))=(prior[field].as_array(),path[field].as_array())else{continue;};
-                let prefix=before.iter().zip(after).take_while(|(a,b)|a==b).count();
-                if prefix<16||prefix<after.len()/2{continue;}
-                let patch=json!({"field":field,"base_len":before.len(),"keep":prefix,"tail":&after[prefix..]});
-                path.as_object_mut().expect("primitive wire object").remove(field);
-                path["sequence_patch"]=patch;
-                break;
-            }
-        }
-    }
-    packet
 }
 #[cfg(test)]
 mod preview_wire_tests{
     use super::*;
+    use canvas_core::{Point,Color,RibbonSection,Stroke};
+    fn expand(packet:&mut Value,previous:&Value){
+        for (gi,g) in packet["groups"].as_array_mut().unwrap().iter_mut().enumerate(){
+            for (pi,p) in g["paths"].as_array_mut().unwrap().iter_mut().enumerate(){
+                let Some(patch)=p.as_object_mut().unwrap().remove("sequence_patch")else{continue;};
+                let field=patch["field"].as_str().unwrap();
+                let prior=previous["groups"][gi]["paths"][pi][field].as_array().unwrap();
+                assert_eq!(prior.len(),patch["base_len"].as_u64().unwrap() as usize);
+                let keep=patch["keep"].as_u64().unwrap() as usize;
+                let mut result=prior[..keep].to_vec();
+                result.extend(patch["tail"].as_array().unwrap().iter().cloned());
+                p[field]=json!(result);
+            }
+        }
+    }
+    fn fixture(count:usize,style:u8,edit:Option<usize>)->Scene{
+        let point=|i:usize|Point::new(i as f64,if Some(i)==edit{3.}else{1.});
+        let color=Color(style,2,3);
+        let sections=(0..count).map(|i|RibbonSection{left:point(i),right:Point::new(i as f64,4.),opacity:0.5}).collect();
+        let commands=(0..count).map(|i|if i==0{PathCommand::Move(point(i))}else{PathCommand::Line(point(i))}).collect();
+        let points=(0..count).flat_map(|i|{let p=point(i);[PathCommand::Move(p),PathCommand::Line(Point::new(p.x+0.001,p.y))]}).collect();
+        let stroke=Some(Stroke{color,width:1.,opacity:1.});
+        Scene{groups:vec![(Transform::default(),vec![
+            Primitive::Ribbon{sections,color},
+            Primitive::Path{commands,fill:None,stroke:stroke.clone()},
+            Primitive::Path{commands:points,fill:None,stroke},
+        ],None)],unavailable:vec![]}
+    }
     #[test]
-    fn sequence_packets_reconstruct_append_replace_truncate_and_style(){
-        let mut previous=json!({"groups":[{"paths":[{"ribbon":(0..100).collect::<Vec<_>>(),"color":[1,2,3]}]}]});
-        for values in [(0..120).collect::<Vec<_>>(),(0..80).chain(200..240).collect(),(0..40).collect()]{
-            let next=json!({"groups":[{"paths":[{"ribbon":values,"color":[4,5,6]}]}]});
-            let mut packet=preview_wire_delta(Some(&previous),&next);
-            let path=&mut packet["groups"][0]["paths"][0];
-            let patch=path.as_object_mut().unwrap().remove("sequence_patch").unwrap();
-            let keep=patch["keep"].as_u64().unwrap() as usize;
-            let mut reconstructed=previous["groups"][0]["paths"][0]["ribbon"].as_array().unwrap()[..keep].to_vec();
-            reconstructed.extend(patch["tail"].as_array().unwrap().iter().cloned());
-            path["ribbon"]=json!(reconstructed);
-            assert_eq!(packet,next);
+    fn typed_packets_reconstruct_append_replace_truncate_and_style(){
+        let mut previous=fixture(100,1,None);
+        for (index,next) in [fixture(120,2,None),fixture(120,3,90),fixture(40,4,None),fixture(150,5,2)].into_iter().enumerate(){
+            let mut packet=scene_wire(&next,Some(&previous));
+            let full=scene_wire(&next,None);
+            let old=scene_wire(&previous,None);
+            if index<3{
+                assert!(packet["groups"][0]["paths"].as_array().unwrap().iter().all(|p|p.get("sequence_patch").is_some()));
+            }
+            expand(&mut packet,&old);assert_eq!(packet,full);
             previous=next;
         }
     }

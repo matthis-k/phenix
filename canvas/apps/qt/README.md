@@ -344,3 +344,11 @@ invalidates the other views; navigation and overlays preserve them. Integer
 pan keeps its existing strip path. CI compares alternating zoom views with
 fresh rendering and checks pixel equality. This is deliberately a bounded
 viewport cache, not yet a spatially persistent document tile pyramid.
+
+Compact preview encoding now compares retained typed primitives before JSON
+allocation. Only the changed command, point-pair or ribbon-section suffix is
+serialized; full packets use the same encoder. The retained state is a typed
+Scene rather than a deeply cloned JSON tree. Tests expand typed deltas and
+compare with full packets for append, replacement, truncation, style change
+and an early modification that requires a full fallback. Bounds and complete
+primitive emission still require full geometry traversal.
