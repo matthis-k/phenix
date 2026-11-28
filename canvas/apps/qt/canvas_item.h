@@ -1,5 +1,6 @@
 #pragma once
 #include "canvas_app.h"
+#include "ribbon_raster.h"
 #include <QtQuick/QQuickPaintedItem>
 #include <QtQuick/QQuickWindow>
 #include <QtQml/QQmlApplicationEngine>
@@ -14,7 +15,6 @@
 #include <QTouchEvent>
 #include <QPointer>
 #include <QPolygonF>
-#include <QLinearGradient>
 #include <QLineF>
 #include <QJsonDocument>
 #include <QJsonArray>
@@ -219,8 +219,37 @@ public:
         ok &= check(low>mid && mid>high && high<90,"ribbon opacity progression");
         const auto uniform=image.pixelColor(60,143);
         ok &= check(uniform.red()>125 && uniform.red()<150 && uniform.blue()>195 && uniform.blue()<220,"uniform ribbon alpha");
+        // A folded ribbon must not darken at shared or repeated triangles.
+        // The slope crosses tile boundaries and has fractional outer edges.
+        QImage seams(300,100,QImage::Format_ARGB32_Premultiplied);
+        seams.fill(Qt::white);
+        {
+            QPainter p(&seams);
+            const QJsonArray folded{10,20.5,10,40.5,0.5,
+                145,20.5,145,40.5,0.5, 280,20.5,280,40.5,0.75,
+                145,20.5,145,40.5,0.5, 10,20.5,10,40.5,0.5};
+            canvas_ribbon::paint(p,folded,Qt::black);
+        }
+        for (int x=15;x<140;++x)
+            ok &= check(std::abs(seams.pixelColor(x,30).red()-127)<=1,"triangle/tile seam or double blend");
+        ok &= check(seams.pixelColor(75,20).red()>180 && seams.pixelColor(75,20).red()<205,"fractional edge coverage");
+        ok &= check(seams.pixelColor(75,19)==QColor(Qt::white),"outside ribbon coverage");
+        ok &= check(seams.pixelColor(260,30).red()<90,"variable opacity after tile boundary");
+        // The physical-pixel path must respect device pixel ratio and world transform.
+        QImage hidpi(200,100,QImage::Format_ARGB32_Premultiplied);
+        hidpi.setDevicePixelRatio(2);
+        hidpi.fill(Qt::white);
+        {
+            QPainter p(&hidpi);
+            p.translate(5,5);
+            canvas_ribbon::paint(p,QJsonArray{10,10,10,20,0.5,40,10,40,20,0.8},Qt::black);
+        }
+        ok &= check(hidpi.pixelColor(60,40).red()<110,"HiDPI transform");
+        ok &= check(hidpi.pixelColor(10,10)==QColor(Qt::white),"HiDPI outside");
         if (!artifactDir.isEmpty()) {
             ok &= QDir().mkpath(artifactDir);
+            ok &= seams.save(artifactDir+"/ribbon-seams.png");
+            ok &= hidpi.save(artifactDir+"/ribbon-hidpi.png");
             ok &= ink.save(artifactDir+"/committed-ink.png");
             ok &= image.save(artifactDir+"/render-primitives.png");
         }
@@ -462,17 +491,7 @@ private:
                     for (qsizetype i=a.size()-5;i>=0;i-=5) contour.lineTo(point(a,i+2));
                     contour.closeSubpath(); p->fillPath(contour,color(rgb,a.at(4).toDouble()));
                 } else {
-                    // Initial raster adapter: non-AA internal boundaries avoid segment halos.
-                    // A retained triangle strip is the production replacement.
-                    p->setRenderHint(QPainter::Antialiasing,false);
-                    for (qsizetype i=0;i+9<a.size();i+=5) {
-                        const auto l=point(a,i), r=point(a,i+2), nl=point(a,i+5), nr=point(a,i+7);
-                        QLinearGradient grad((l+r)/2,(nl+nr)/2);
-                        grad.setColorAt(0,color(rgb,a.at(i+4).toDouble()));
-                        grad.setColorAt(1,color(rgb,a.at(i+9).toDouble()));
-                        QPolygonF polygon; polygon << l << nl << nr << r;
-                        p->setBrush(QBrush(grad)); p->drawPolygon(polygon);
-                    }
+                    canvas_ribbon::paint(*p,a,color(rgb));
                 }
             }
         } else {
