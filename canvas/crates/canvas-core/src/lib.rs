@@ -2,6 +2,7 @@
 //! No knowledge of the standard plugins.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, path::Path};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -37,15 +38,15 @@ pub struct Object {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Document {
-    next_id: u64, layers: Vec<Layer>, objects: Vec<Object>,
+    next_id: u64, layers: Arc<Vec<Layer>>, objects: Arc<Vec<Object>>,
     #[serde(default)] measurement:MeasurementSettings,
-    #[serde(skip)] assets: BTreeMap<u64, Asset>,
+    #[serde(skip)] assets: Arc<BTreeMap<u64, Asset>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Asset { pub mime: String, pub bytes: std::sync::Arc<[u8]> }
 impl Default for Document {
     fn default() -> Self {
-        Self { next_id: 1, layers: vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }], objects: vec![], measurement:MeasurementSettings::default(), assets:BTreeMap::new() }
+        Self { next_id: 1, layers: Arc::new(vec![Layer { id: 0, name: "Layer 1".into(), visible: true, locked: false }]), objects: Default::default(), measurement:MeasurementSettings::default(), assets:Default::default() }
     }
 }
 impl Document {
@@ -65,45 +66,45 @@ impl Document {
         let total=self.assets.values().map(|a|a.bytes.len()).sum::<usize>();
         if total.saturating_add(bytes.len())>256*1024*1024{return Err("document asset budget exceeded".into());}
         let id=self.allocate()?;
-        self.assets.insert(id,Asset{mime:mime.into(),bytes:bytes.into()});
+        Arc::make_mut(&mut self.assets).insert(id,Asset{mime:mime.into(),bytes:bytes.into()});
         Ok(id)
     }
     pub fn add_background_layer(&mut self,name:impl Into<String>)->Result<u64> {
         let id=self.allocate()?;
-        self.layers.insert(0,Layer{id,name:name.into(),visible:true,locked:false});
+        Arc::make_mut(&mut self.layers).insert(0,Layer{id,name:name.into(),visible:true,locked:false});
         Ok(id)
     }
     pub fn move_layer(&mut self,id:u64,direction:i32)->Result<()>{
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         let next=(i as i64+direction as i64).clamp(0,self.layers.len() as i64-1) as usize;
-        self.layers.swap(i,next);Ok(())
+        Arc::make_mut(&mut self.layers).swap(i,next);Ok(())
     }
     pub fn reorder_layer(&mut self,id:u64,target:u64)->Result<()>{
         let from=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         let to=self.layers.iter().position(|l|l.id==target).ok_or("unknown target layer")?;
-        if from!=to{let layer=self.layers.remove(from);self.layers.insert(to,layer);}
+        if from!=to{let layer=Arc::make_mut(&mut self.layers).remove(from);Arc::make_mut(&mut self.layers).insert(to,layer);}
         Ok(())
     }
     pub fn remove_layer(&mut self,id:u64)->Result<()>{
         if self.layers.len()<=1{return Err("cannot remove last layer".into());}
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         if self.layers[i].locked{return Err("layer locked".into());}
-        self.objects.retain(|o|o.layer!=id);self.layers.remove(i);Ok(())
+        Arc::make_mut(&mut self.objects).retain(|o|o.layer!=id);Arc::make_mut(&mut self.layers).remove(i);Ok(())
     }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
-        self.layers.iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
+        Arc::make_mut(&mut self.layers).iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
         Ok(())
     }
     pub fn set_layer_locked(&mut self,layer:u64,locked:bool)->Result<()> {
-        self.layers.iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.locked=locked; Ok(())
+        Arc::make_mut(&mut self.layers).iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.locked=locked; Ok(())
     }
     pub fn rename_layer(&mut self,layer:u64,name:String)->Result<()> {
         if name.trim().is_empty() || name.len()>128 {return Err("invalid layer name".into());}
-        self.layers.iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.name=name; Ok(())
+        Arc::make_mut(&mut self.layers).iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.name=name; Ok(())
     }
     pub fn add_layer(&mut self, name: impl Into<String>) -> Result<u64> {
         let id = self.allocate()?;
-        self.layers.push(Layer { id, name: name.into(), visible: true, locked: false });
+        Arc::make_mut(&mut self.layers).push(Layer { id, name: name.into(), visible: true, locked: false });
         Ok(id)
     }
     fn allocate(&mut self) -> Result<u64> {
@@ -119,7 +120,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        self.objects.push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -132,34 +133,34 @@ impl Document {
         let mut removed=ids.clone();
         loop {
             let n=removed.len();
-            for o in &self.objects {
+            for o in self.objects.iter() {
                 if o.attachment.as_ref().is_some_and(|a|removed.contains(&a.parent)){removed.insert(o.id);}
             }
             if removed.len()==n{break;}
         }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
-        self.objects.retain(|o|!removed.contains(&o.id));
+        Arc::make_mut(&mut self.objects).retain(|o|!removed.contains(&o.id));
         Ok(())
     }
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
-        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.payload=std::sync::Arc::new(payload);Ok(())
     }
     pub fn set_construction(&mut self,id:u64,method:Value)->Result<()>{
-        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.construction=Some(method);Ok(())
     }
     pub fn set_outline(&mut self,id:u64,outline:OutlineStyle)->Result<()>{
         outline.validate()?;
-        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.outline=Some(outline);Ok(())
     }
     pub fn set_transform(&mut self,id:u64,transform:Transform)->Result<()> {
         if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
-        let object=self.objects.iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
+        let object=Arc::make_mut(&mut self.objects).iter_mut().find(|o|o.id==id).ok_or("unknown object")?;
         if !self.layers.iter().any(|l|l.id==object.layer&&l.visible&&!l.locked){return Err("layer not editable".into());}
         object.transform=transform;Ok(())
     }
@@ -171,9 +172,9 @@ impl Document {
         self.measurement.validate()?;
         let mut ids = BTreeSet::new();
         if self.layers.is_empty() { return Err("missing layers".into()); }
-        for l in &self.layers { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
-        for (id,a) in &self.assets {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
-        for o in &self.objects {
+        for l in self.layers.iter() { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
+        for (id,a) in self.assets.iter() {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
+        for o in self.objects.iter() {
             if let Some(style)=&o.outline{style.validate()?;}
             if o.layout_base.is_some_and(|t|o.attachment.is_none()||!t.0.iter().all(|v|v.is_finite())){return Err("invalid intrinsic layout transform".into());}
             if !self.layers.iter().any(|l| l.id == o.layer) || !ids.insert(o.id) || o.id >= self.next_id || o.type_id.is_empty() || o.resources.iter().any(|id|!self.assets.contains_key(id)) || !o.transform.0.iter().all(|v| v.is_finite()) { return Err("invalid object envelope".into()); }
@@ -767,7 +768,7 @@ pub fn save(path: impl AsRef<Path>, document: &Document) -> Result<()> {
     for id in old_ids {
         if !document.assets.contains_key(&id) {tx.execute("DELETE FROM assets WHERE id=?1",[id])?;}
     }
-    for (id,asset) in &document.assets {
+    for (id,asset) in document.assets.iter() {
         tx.execute("INSERT INTO assets(id,mime,data) VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET mime=excluded.mime,data=excluded.data WHERE assets.mime<>excluded.mime OR assets.data<>excluded.data",rusqlite::params![id,asset.mime,asset.bytes.as_ref()])?;
     }
     tx.execute("INSERT INTO document (id,version,payload) VALUES (1,2,?1) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload", [serde_json::to_vec(document)?])?;
@@ -785,7 +786,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<Document> {
         if total>256*1024*1024 || max>128*1024*1024 {return Err("document asset budget exceeded".into());}
         let mut stmt=db.prepare("SELECT id,mime,data FROM assets")?;
         let rows=stmt.query_map([],|r|Ok((r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?)))?;
-        for row in rows {let (id,mime,bytes)=row?;doc.assets.insert(id,Asset{mime,bytes:bytes.into()});}
+        for row in rows {let (id,mime,bytes)=row?;Arc::make_mut(&mut doc.assets).insert(id,Asset{mime,bytes:bytes.into()});}
     }
     doc.validate()?; Ok(doc)
 }
