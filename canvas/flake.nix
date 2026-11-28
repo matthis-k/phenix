@@ -108,6 +108,15 @@
       };
       # A single pinned toolchain and vendored dependency closure for local
       # and CI checks. Test output is available in the derivation build log.
+      # Renderer mechanisms can be checked without Qt, Android or Cargo dependencies.
+      renderChecks = pkgs.runCommand "phenix-canvas-render-checks" {
+        nativeBuildInputs = [ rust ];
+      } ''
+        mkdir -p "$out"
+        rustc --edition=2021 --test ${./crates/canvas-render/src}/lib.rs -o renderer-tests
+        set -o pipefail
+        ./renderer-tests | tee "$out/results.txt"
+      '';
       tests = pkgs.stdenv.mkDerivation {
         pname = "phenix-canvas-tests";
         version = "0.1.0";
@@ -152,7 +161,7 @@
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests scenarios apk; qt = qtChecks; };
+      checks.${system} = { inherit tests scenarios apk; qt = qtChecks; render = renderChecks; };
       devShells.${system}.default = pkgs.mkShell (env // {
         packages = tools;
       });
