@@ -251,10 +251,10 @@ impl SpatialIndex{
                 let Some(b)=g.snap_bounds(o.schema,&o.payload)?else{unbounded.push(o.id);return Ok(());};
                 if !b.iter().all(|v|v.is_finite())||b[0]>b[2]||b[1]>b[3]{unbounded.push(o.id);return Ok(());}
                 let [x,y,r,b]=b;
-                let mut corners=[Point::new(x,y),Point::new(r,y),Point::new(x,b),Point::new(r,b)].map(|p|o.transform.apply(p));
+                let corners=[Point::new(x,y),Point::new(r,y),Point::new(x,b),Point::new(r,b)].map(|p|o.transform.apply(p));
                 if corners.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){unbounded.push(o.id);return Ok(());}
                 let first=corners[0];
-                Some(corners.iter_mut().skip(1).fold([first.x,first.y,first.x,first.y],|a,p|union_bounds(a,[p.x,p.y,p.x,p.y])))
+                Some(corners.iter().skip(1).fold([first.x,first.y,first.x,first.y],|a,p|union_bounds(a,[p.x,p.y,p.x,p.y])))
             }
         };
         let Some(bounds)=bounds else{return Ok(());};
@@ -264,6 +264,7 @@ impl SpatialIndex{
         entries.push(SpatialEntry{id:o.id,bounds});
         Ok(())
     }
+    #[cfg(test)]
     fn build(d:&Document,c:&Contributions)->Result<Self>{Self::build_domain(d,c,SpatialDomain::Hit)}
     fn build_domain(d:&Document,c:&Contributions,domain:SpatialDomain)->Result<Self>{
         let locations=Self::locations(d,domain);
@@ -697,12 +698,41 @@ mod query_tests {
     struct LineObject;
     impl ObjectType for LineObject {
         fn id(&self)->&'static str{"test.query.line"}
+        fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
         fn validate(&self,_:u32,_:&Value)->Result<()>{Ok(())}
         fn render(&self,_:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
             let x=p.as_f64().unwrap();
             out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(x,0.)),PathCommand::Line(Point::new(x,100.))],fill:None,stroke:Some(Stroke{color:Color(0,0,0),width:2.,opacity:1.})});
             Ok(())
         }
+    }
+    struct VerticalCurve(f64);
+    impl Curve for VerticalCurve{
+        fn point_at(&self,t:f64)->Point{Point::new(self.0,t*100.)}
+    }
+    impl GeometryProvider for LineObject{
+        fn snap_bounds(&self,_:u32,p:&Value)->Result<Option<[f64;4]>>{
+            let x=p.as_f64().unwrap();Ok(Some([x,0.,x,100.]))
+        }
+        fn anchors(&self,_:u32,p:&Value)->Result<Vec<Point>>{
+            Ok(vec![Point::new(p.as_f64().unwrap(),0.)])
+        }
+        fn curves(&self,_:u32,p:&Value)->Result<Vec<Box<dyn Curve>>>{
+            Ok(vec![Box::new(VerticalCurve(p.as_f64().unwrap()))])
+        }
+    }
+    struct UnboundedGuide;
+    impl ObjectType for UnboundedGuide{
+        fn id(&self)->&'static str{"test.query.guide"}
+        fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
+        fn validate(&self,_:u32,_:&Value)->Result<()>{Ok(())}
+        fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
+    }
+    impl GeometryProvider for UnboundedGuide{
+        fn anchors(&self,_:u32,p:&Value)->Result<Vec<Point>>{
+            Ok(vec![Point::new(p.as_f64().unwrap(),50.)])
+        }
+        fn curves(&self,_:u32,_:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![])}
     }
     struct EditTool;
     impl Tool for EditTool{
@@ -728,6 +758,7 @@ mod query_tests {
     impl phenix_plugin::PluginInstance for QueryPlugin {
         fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
             r.add(ObjectContribution(Box::new(LineObject)))?;
+            r.add(ObjectContribution(Box::new(UnboundedGuide)))?;
             r.add(ToolContribution(Box::new(EditTool)))
         }
     }
@@ -922,6 +953,60 @@ mod query_tests {
             let iterations=100;
             let start=Instant::now();
             for _ in 0..iterations{black_box(query.hits(at,2.).unwrap());}
+            println!("canvas_bench scenario={name} objects=10003 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        }
+    }
+
+    #[test]
+    fn semantic_index_preserves_locked_and_unbounded_guides(){
+        let mut d=Document::default();
+        for i in 0..512{d.insert(0,"test.query.line",1,serde_json::json!(i as f64*20.)).unwrap();}
+        let locked=d.add_layer("locked").unwrap();
+        let line=d.insert(locked,"test.query.line",1,serde_json::json!(13.)).unwrap();
+        let guide=d.insert(locked,"test.query.guide",1,serde_json::json!(17.)).unwrap();
+        d.set_layer_locked(locked,true).unwrap();
+        let hidden=d.add_layer("hidden").unwrap();
+        d.insert(hidden,"test.query.guide",1,serde_json::json!(15.)).unwrap();
+        d.set_layer_visibility(hidden,false).unwrap();
+        let mut e=fixture(d,0);
+        {
+            let read=e.read("");
+            for _ in 0..3{read.snap_hit(Point::new(15.,50.),3.).unwrap();}
+            assert!(e.semantic_spatial.index.get().and_then(Option::as_ref).is_some());
+            let ids:Vec<_>=read.semantic_candidates([12.,49.,18.,51.]).map(|o|o.id).collect();
+            assert_eq!(ids,vec![guide,line]);
+            assert_eq!(read.nearest_curve(Point::new(13.,50.),1.).unwrap().unwrap().object_id,line);
+            assert_eq!(read.snap(Point::new(17.,50.),1.).unwrap(),Point::new(17.,50.));
+            let mut linear=e.read("");linear.semantic_spatial=None;
+            for p in [Point::new(13.,50.),Point::new(17.,50.),Point::new(200.,50.),Point::new(-50.,50.)]{
+                let compare=|r:&ToolRead<'_>|r.snap_hit(p,3.).unwrap().map(|h|(h.point,h.kind,h.distance));
+                assert_eq!(compare(&read),compare(&linear));
+            }
+            let a=Point::new(10.,0.);let b=Point::new(16.,0.);let axis=Point::new(0.,1.);
+            let compare=|r:&ToolRead<'_>|r.snap_segment_along(a,b,axis,3.).unwrap().map(|(p,h)|(p,h.point,h.kind));
+            assert_eq!(compare(&read),compare(&linear));
+        }
+        e.apply("test.query.edit",0,serde_json::json!({"op":"visibility","layer":locked,"visible":false})).unwrap();
+        assert!(e.semantic_spatial.index.get().is_some());
+        assert!(e.read("").snap_hit(Point::new(17.,50.),1.).unwrap().is_none());
+        assert!(e.undo());
+        assert_eq!(e.read("").snap(Point::new(17.,50.),1.).unwrap(),Point::new(17.,50.));
+    }
+    #[test]
+    #[ignore = "release-mode speed reference"]
+    fn semantic_snap_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let e=sparse_fixture(10000);
+        let read=e.read("");
+        let p=Point::new(200.,50.);
+        for _ in 0..3{read.snap_hit(p,3.).unwrap();}
+        assert!(e.semantic_spatial.index.get().and_then(Option::as_ref).is_some());
+        let mut linear=e.read("");linear.semantic_spatial=None;
+        assert_eq!(read.snap(p,3.).unwrap(),linear.snap(p,3.).unwrap());
+        for (name,r) in [("semantic_snap_indexed",&read),("semantic_snap_linear",&linear)]{
+            let iterations=20;
+            let start=Instant::now();
+            for _ in 0..iterations{black_box(r.snap_hit(p,3.).unwrap());}
             println!("canvas_bench scenario={name} objects=10003 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
         }
     }
