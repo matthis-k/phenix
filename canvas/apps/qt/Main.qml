@@ -83,16 +83,34 @@ ApplicationWindow {
         anchors.bottom: parent.bottom
     }
     header: ToolBar {
-        RowLayout {
-            anchors.fill: parent
+        contentItem: GridLayout {
+            columns: root.width < 520 ? 3 : 7
+            columnSpacing: 2
+            rowSpacing: 0
             ToolButton { text: "Open"; onClicked: openDialog.open() }
             ToolButton { text: "Save"; onClicked: { canvas.save(); canvas.forceActiveFocus() } }
             ToolButton { text: "Undo"; onClicked: { canvas.undo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Redo"; onClicked: { canvas.redo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Input"; onClicked: { inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings)); inputSettings.open() } }
-            ToolButton { objectName: "fingerDrawButton"; text: "Finger ink"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
-            Item { Layout.fillWidth: true }
-            Label { text: canvas.error; color: "#b91c1c"; elide: Text.ElideRight; Layout.maximumWidth: 300 }
+            ToolButton {
+                objectName: "fingerDrawButton"
+                text: "Finger ink"
+                checkable: true
+                checked: canvas.fingerDraw
+                onClicked: { canvas.fingerDraw = checked; canvas.forceActiveFocus() }
+                Accessible.name: "Finger drawing"
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: canvas.fingerDraw
+            }
+            Label {
+                text: canvas.error
+                visible: text.length > 0 || root.width >= 520
+                color: "#b91c1c"
+                elide: Text.ElideRight
+                Layout.fillWidth: true
+                Layout.columnSpan: root.width < 520 ? 3 : 1
+            }
         }
     }
     FileDialog {

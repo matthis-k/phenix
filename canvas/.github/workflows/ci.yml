@@ -188,7 +188,7 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          target: default
           disable-animations: true
           script: bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas-qt-preview.apk
       - uses: actions/upload-artifact@v4
@@ -271,7 +271,7 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          target: default
           disable-animations: true
           script: bash nix/smoke-android.sh smoke-apk/phenix-canvas.apk
       - name: Upload smoke failure screenshot

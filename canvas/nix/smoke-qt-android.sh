@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
+set -x
 pkg=dev.phenix.canvas.qtpreview
 trap 'adb logcat -d -b crash; adb logcat -d -t 1000 | tail -200; adb exec-out screencap -p > qt-android-failure.png' ERR
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "${1:?APK path required}"
 adb shell am wait-for-broadcast-idle
 adb logcat -c
@@ -60,6 +62,14 @@ adb shell input swipe "$x1" "$y1" "$x2" "$y2" 400
 sleep 1
 check_strokes 0
 adb shell input tap "$fx" "$fy"
+adb shell uiautomator dump /sdcard/canvas-ui.xml
+adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+nodes=list(ET.parse("/tmp/canvas-ui.xml").iter("node"))
+toggles=[n.attrib for n in nodes if n.get("content-desc")=="Finger drawing" or n.get("text")=="Finger drawing"]
+assert any(n.get("checked")=="true" for n in toggles), ("Finger ink toggle did not activate", toggles)
+PY
 adb shell input swipe "$x1" "$y1" "$x2" "$y2" 400
 sleep 2
 check_strokes 1
