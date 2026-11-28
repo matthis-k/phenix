@@ -708,7 +708,16 @@ public:
                     preview();
                     ok &= m_preview.contains("groups");
                 });
-                measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
+                const bool editing=!m_preview.value("hidden_objects").toArray().isEmpty()||!m_preview.value("object_transforms").toObject().isEmpty();
+                if(editing){
+                    m_damagePreview=false;
+                    measure("mixed_edit_full_paint/"+tool,count,64,21,[&](int){frame();});
+                    const auto fullEdit=image.copy();
+                    m_damagePreview=true;
+                    const auto reuses=m_damageReuses;
+                    measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
+                    if(m_damageReuses>reuses)ok &= fullEdit==image;
+                }else measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
                 cancel();
             }
             setTool("phenix.ink.pen");
@@ -870,11 +879,10 @@ public:
         QSet<QString> hidden;
         for (const auto &id : m_preview.value("hidden_objects").toArray()) hidden.insert(key(id));
         const auto transforms = m_preview.value("object_transforms").toObject();
-        // The normal ink/hover preview should not repaint all committed
-        // paths. Selection and eraser previews can edit the committed scene
-        // provisionally, so those fall back to a direct paint.
+        // The preview protocol already identifies hidden and transformed
+        // objects. Combine their bounds with the retained raster automatically.
         const bool stable = hidden.isEmpty() && transforms.isEmpty();
-        if (!stable || !drawCached(p)) {
+        if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
             for (const auto &id : m_order) {
                 const auto k = key(id);
                 if (!hidden.contains(k)) drawCommitted(p,k,transforms.value(k).toArray());
@@ -1243,7 +1251,67 @@ private:
         ++m_panReuses;
         return true;
     }
-    bool drawCached(QPainter *p) {
+    // A single physical-pixel compositing convention for retained and
+    // damaged regions, independent of the caller's viewport transform.
+    bool blitDevice(QPainter *p,const QImage &image,QPoint at,const QRegion *clip=nullptr){
+        p->save();p->resetTransform();
+        bool invertible=false;
+        const auto inverse=p->deviceTransform().inverted(&invertible);
+        if(!invertible){p->restore();return false;}
+        p->setWorldTransform(inverse);
+        if(clip)p->setClipRegion(*clip,Qt::IntersectClip);
+        p->setRenderHint(QPainter::SmoothPixmapTransform,false);
+        p->drawImage(at,image);p->restore();return true;
+    }
+    bool drawEdited(QPainter *p,const QSet<QString> &hidden,const QJsonObject &transforms){
+        const QRect viewport(0,0,p->device()->width(),p->device()->height());
+        if(viewport.isEmpty()||qint64(viewport.width())*viewport.height()>16000000)return false;
+        const auto device=p->deviceTransform();
+        QRegion damage;
+        bool localized=m_damagePreview;
+        auto add=[&](const QString &id,const QJsonArray &replacement={}){
+            const auto it=m_preparedGroups.constFind(id);
+            if(it==m_preparedGroups.cend()||!it->hasBounds){localized=false;return;}
+            const auto transform=replacement.isEmpty()?it->transform:canvas_detail::decodeTransform(replacement);
+            const auto bounds=(transform*device).mapRect(it->bounds).adjusted(-2,-2,2,2);
+            if(!std::isfinite(bounds.left())||!std::isfinite(bounds.top())||!std::isfinite(bounds.right())||!std::isfinite(bounds.bottom())){localized=false;return;}
+            const auto clipped=bounds.intersected(QRectF(viewport));
+            if(!clipped.isEmpty())damage+=clipped.toAlignedRect().intersected(viewport);
+        };
+        if(localized){
+            for(const auto &id:hidden)add(id);
+            for(auto it=transforms.begin();it!=transforms.end();++it){
+                add(it.key());if(!hidden.contains(it.key()))add(it.key(),it.value().toArray());
+            }
+        }
+        if(localized && damage.isEmpty())return drawCached(p);
+        auto box=damage.boundingRect();
+        if(!localized||qint64(box.width())*box.height()>qint64(viewport.width())*viewport.height()/2){
+            localized=false;damage=QRegion(viewport);box=viewport;
+        }
+        QImage patch(box.size(),QImage::Format_ARGB32_Premultiplied);
+        if(patch.isNull())return false;
+        patch.fill(Qt::transparent);
+        const auto localDamage=damage.translated(-box.topLeft());
+        {
+            QPainter backing(&patch);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setClipRegion(localDamage);
+            backing.setWorldTransform(device*QTransform::fromTranslate(-box.x(),-box.y()));
+            for(const auto &id:m_order){
+                const auto k=key(id);
+                if(!hidden.contains(k))drawCommitted(&backing,k,transforms.value(k).toArray(),&localDamage);
+            }
+        }
+        if(localized){
+            const auto outside=QRegion(viewport).subtracted(damage);
+            if(!drawCached(p,&outside))return false;
+            ++m_damageReuses;
+        }
+        return blitDevice(p,patch,box.topLeft(),&damage);
+    }
+    bool drawCached(QPainter *p,const QRegion *clip=nullptr) {
         const QSize size(p->device()->width(),p->device()->height());
         if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
         const auto transform=p->deviceTransform();
@@ -1272,16 +1340,7 @@ private:
                 drawCommitted(&backing,key(m_order.at(i)));
             m_cachedCount=m_order.size();
         }
-        p->save();
-        p->resetTransform();
-        bool invertible=false;
-        const auto inverse=p->deviceTransform().inverted(&invertible);
-        if (!invertible) { p->restore(); return false; }
-        p->setWorldTransform(inverse);
-        p->setRenderHint(QPainter::SmoothPixmapTransform,false);
-        p->drawImage(QPoint(0,0),m_cache);
-        p->restore();
-        return true;
+        return blitDevice(p,m_cache,QPoint(0,0),clip);
     }
     struct PreparedPrimitive {
         enum class Kind { Dynamic, Path, Points, Fill } kind=Kind::Dynamic;
@@ -1429,7 +1488,8 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
-    bool m_prepare=true,m_reusePan=true,m_compactScene=true;
+    bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
+    quint64 m_damageReuses=0;
     quint64 m_panReuses=0;
     QHash<qint64,QImage> m_images;
     QImage m_cache;

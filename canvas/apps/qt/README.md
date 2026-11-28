@@ -259,3 +259,10 @@ control previews. A revision-scoped shared bounds hierarchy accelerates exact
 point, swept and region queries without any plugin-specific registrations.
 Mutable/speculative contexts retain exhaustive queries. The first hierarchy is
 rebuilt lazily on revision changes; incremental maintenance is future work.
+
+Preview damage derives automatically from hidden-object IDs, replacement
+transforms and conservative bounds already supplied by scene primitives.
+The compositor retains pixels outside old/new extents and renders a clipped
+patch in original stacking order. Unknown or large damage falls back to a
+full transparent layer. Mixed selection/erase benchmarks compare both paths
+and require equal pixels when localized rendering is exercised.

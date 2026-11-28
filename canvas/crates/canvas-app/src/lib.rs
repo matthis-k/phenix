@@ -52,7 +52,7 @@ impl Session {
             let order:Vec<_>=visible.iter().map(|o|o.id).collect();
             // A contiguous revision can consume the authoritative changes.
             // A skipped revision/reset still compares the retained snapshot.
-            let changes=self.editor.last_changes().filter(|c|!reset&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
+            let changes=self.editor.last_changes().filter(|c|!reset&&!c.layers_changed&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
             let changed:BTreeSet<_>=if let Some(c)=changes{
                 let ids=c.render_ids();
                 visible.iter().filter(|o|ids.contains(&o.id)||!self.published.contains_key(&o.id)).map(|o|o.id).collect()
@@ -61,7 +61,10 @@ impl Session {
             };
             scene=self.editor.render_subset(&changed)?;
             let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
-            self.published.retain(|id,_|live.contains(id));
+            // A hidden object is not synchronized. Drop its published identity
+            // so a later visibility change always sends its current geometry.
+            let visible_ids:BTreeSet<_>=order.iter().copied().collect();
+            self.published.retain(|id,_|visible_ids.contains(id));
             self.published.extend(visible.into_iter().filter(|o|changed.contains(&o.id)).map(|o|(o.id,o.clone())));
             self.published_order=order;
             self.published_live=live.into_iter().collect();
