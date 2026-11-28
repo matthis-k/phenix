@@ -22,7 +22,13 @@ if(ANDROID)
     string(REPLACE "-" "_" RUST_UPPER "${RUST_UPPER}")
     string(REPLACE "-" "_" RUST_LOWER "${RUST_TRIPLE}")
     get_filename_component(NDK_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
-    set(NDK_CLANG "${NDK_BIN}/${RUST_TRIPLE}${CMAKE_SYSTEM_VERSION}-clang")
+    # Qt's Android toolchain can report CMAKE_SYSTEM_VERSION=1, not the
+    # actual Android API. Use the shared app minimum explicitly.
+    set(CANVAS_ANDROID_MIN_SDK 26 CACHE STRING "Minimum Android API")
+    set(NDK_CLANG "${NDK_BIN}/${RUST_TRIPLE}${CANVAS_ANDROID_MIN_SDK}-clang")
+    if(NOT EXISTS "${NDK_CLANG}")
+        message(FATAL_ERROR "NDK compiler not found: ${NDK_CLANG}")
+    endif()
     list(APPEND RUST_ENV "CARGO_TARGET_${RUST_UPPER}_LINKER=${NDK_CLANG}"
         "CC_${RUST_LOWER}=${NDK_CLANG}" "AR_${RUST_LOWER}=${NDK_BIN}/llvm-ar")
     list(APPEND RUST_ARGS --target "${RUST_TRIPLE}")
@@ -45,7 +51,7 @@ if(ANDROID)
     target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
     set_target_properties(phenix-canvas PROPERTIES
         QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
-        QT_ANDROID_MIN_SDK_VERSION 26
+        QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
         QT_ANDROID_TARGET_SDK_VERSION 35
         QT_ANDROID_VERSION_NAME "0.1.0"
         QT_ANDROID_VERSION_CODE 1

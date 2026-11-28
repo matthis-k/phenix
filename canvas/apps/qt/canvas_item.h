@@ -123,6 +123,8 @@ public:
             emit toolChanged();
         }
         m_groups.clear();
+        m_cache = {};
+        m_cachedCount = 0;
         m_order = {};
         m_images.clear();
         reload(true);
@@ -181,6 +183,16 @@ public:
         for (int y=0; y<ink.height(); ++y)
             for (int x=0; x<ink.width(); ++x)
                 if (ink.pixelColor(x,y) != paper) ++changedPixels;
+        QImage repeat(ink.size(),ink.format());
+        repeat.fill(paper);
+        {
+            QPainter p(&repeat);
+            paint(&p);
+        }
+        if (repeat!=ink || m_cachedCount!=m_order.size()) {
+            qWarning("Committed raster cache differs on repeat paint");
+            return false;
+        }
         if (changedPixels < 10 || ink.pixelColor(159,119) != paper) {
             qWarning("Committed ink is missing or outside expected bounds");
             return false;
@@ -246,6 +258,18 @@ public:
         }
         ok &= check(hidpi.pixelColor(60,40).red()<110,"HiDPI transform");
         ok &= check(hidpi.pixelColor(10,10)==QColor(Qt::white),"HiDPI outside");
+        // Exercise cache invalidation, append-only reuse and undo using
+        // actual plugin gestures, not just synthetic wire primitives.
+        begin(sample({90,30},0.7,3));
+        append(sample({120,35},0.7,4));
+        finish();
+        QImage appended(ink.size(),ink.format()); appended.fill(paper);
+        { QPainter p(&appended); paint(&p); }
+        ok &= check(m_cachedCount==2 && appended!=ink,"append cache update");
+        undo();
+        QImage undone(ink.size(),ink.format()); undone.fill(paper);
+        { QPainter p(&undone); paint(&p); }
+        ok &= check(m_cachedCount==1 && undone==ink,"undo invalidates cache");
         if (!artifactDir.isEmpty()) {
             ok &= QDir().mkpath(artifactDir);
             ok &= seams.save(artifactDir+"/ribbon-seams.png");
@@ -264,9 +288,16 @@ public:
         QSet<QString> hidden;
         for (const auto &id : m_preview.value("hidden_objects").toArray()) hidden.insert(key(id));
         const auto transforms = m_preview.value("object_transforms").toObject();
-        for (const auto &id : m_order) {
-            const auto k = key(id);
-            if (!hidden.contains(k)) drawGroup(p, m_groups.value(k), transforms.value(k).toArray());
+        // The normal ink/hover preview should not repaint all committed
+        // paths. Selection and eraser previews can edit the committed scene
+        // provisionally, so those fall back to a direct paint.
+        const bool stable = hidden.isEmpty() && transforms.isEmpty()
+            && (previewView.isEmpty() || previewView == m_view);
+        if (!stable || !drawCached(p)) {
+            for (const auto &id : m_order) {
+                const auto k = key(id);
+                if (!hidden.contains(k)) drawGroup(p, m_groups.value(k), transforms.value(k).toArray());
+            }
         }
         if (!m_preview.value("replace_overlay").toBool())
             for (const auto &g : m_overlay) drawGroup(p, g.toObject());
@@ -379,8 +410,24 @@ private:
         if (!m_open || m_tool.isEmpty()) return;
         const auto scene = object(canvas_scene_update(m_tool.toUtf8().constData(), reset));
         if (!scene.contains("groups")) { fail("Scene update failed"); return; }
+        const auto nextOrder = scene.value("order").toArray();
+        // Append-only scene deltas can extend the existing raster. Any
+        // reordering, deletion or change to an existing object invalidates it.
+        bool appendOnly = !reset && nextOrder.size() >= m_order.size();
+        QSet<QString> previous;
+        for (qsizetype i=0;i<m_order.size();++i) {
+            previous.insert(key(m_order.at(i)));
+            appendOnly &= i<nextOrder.size() && m_order.at(i)==nextOrder.at(i);
+        }
+        for (const auto &value:scene.value("groups").toArray()) {
+            const auto id=value.toObject().value("object");
+            if (!id.isNull() && previous.contains(key(id))) appendOnly=false;
+        }
+        if (!appendOnly || scene.value("view").toObject()!=m_view) {
+            m_cache={}; m_cachedCount=0;
+        }
         if (reset) m_groups.clear();
-        m_order = scene.value("order").toArray();
+        m_order = nextOrder;
         QSet<QString> live;
         for (const auto &id : scene.value("live_ids").toArray()) live.insert(key(id));
         for (auto it = m_groups.begin(); it != m_groups.end();) {
@@ -440,6 +487,37 @@ private:
             m_hover = object(canvas_hover(m_tool.toUtf8().constData(), pos.x(), pos.y()));
             update();
         }
+    }
+    bool drawCached(QPainter *p) {
+        const QSize size(p->device()->width(),p->device()->height());
+        if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
+        const auto transform=p->deviceTransform();
+        if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
+            m_cache=QImage(size,QImage::Format_ARGB32_Premultiplied);
+            if (m_cache.isNull()) return false;
+            m_cache.fill(Qt::transparent);
+            m_cacheTransform=transform;
+            m_cachedCount=0;
+        }
+        if (m_cachedCount<m_order.size()) {
+            QPainter backing(&m_cache);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setWorldTransform(transform);
+            for (qsizetype i=m_cachedCount;i<m_order.size();++i)
+                drawGroup(&backing,m_groups.value(key(m_order.at(i))));
+            m_cachedCount=m_order.size();
+        }
+        p->save();
+        p->resetTransform();
+        bool invertible=false;
+        const auto inverse=p->deviceTransform().inverted(&invertible);
+        if (!invertible) { p->restore(); return false; }
+        p->setWorldTransform(inverse);
+        p->setRenderHint(QPainter::SmoothPixmapTransform,false);
+        p->drawImage(QPoint(0,0),m_cache);
+        p->restore();
+        return true;
     }
     void drawGroup(QPainter *p, const QJsonObject &g, const QJsonArray &replacement = {}) {
         p->save();
@@ -525,6 +603,9 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<qint64,QImage> m_images;
+    QImage m_cache;
+    QTransform m_cacheTransform;
+    qsizetype m_cachedCount=0;
     QJsonArray m_order, m_overlay, m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QTimer m_frame, m_save;

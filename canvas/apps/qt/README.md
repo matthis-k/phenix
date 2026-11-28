@@ -45,7 +45,9 @@ verify notebook import/export. Distribution requires Qt license compliance.
 - Palm rejection, stylus buttons/eraser, context menus and platform input differences. Mouse, tablet events and two-finger navigation are implemented but require device tests.
 - Notebook library, Android content URIs, PDF/image import and export.
 - GPU retained scene renderer; the current QQuickPaintedItem is a raster
-  validation backend, not a performance target. Varying-alpha ribbons use
+  validation backend, not a performance target. A retained committed raster
+  avoids full redraws on stable ink and hover previews and appends new objects
+  incrementally. Edits and viewport changes invalidate it. Varying-alpha ribbons use
   tiled supersampled triangle coverage, interpolating alpha per vertex and
   compositing one coverage field (maximum alpha for self-overlap). Android
   self-intersection parity and device performance still need verification.
