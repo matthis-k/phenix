@@ -86,6 +86,11 @@ inline QJsonObject sample(QPointF pos, double pressure, quint64 time) {
     return {{"position", QJsonObject{{"x", pos.x()}, {"y", pos.y()}}},
             {"pressure", std::clamp(pressure, 0.0, 1.0)}, {"time_ms", qint64(time)}};
 }
+inline CanvasPointerSample pointerSample(QPointF pos,double pressure,quint64 time){
+    CanvasPointerSample out{};
+    out.x=pos.x();out.y=pos.y();out.pressure=std::clamp(pressure,0.,1.);
+    out.flags=CANVAS_SAMPLE_TIME;out.time_ms=double(time);return out;
+}
 inline CanvasPointerSample typedSample(const QJsonObject &s){
     CanvasPointerSample out{};
     const auto position=s.value("position").toObject();
@@ -650,8 +655,8 @@ public:
             std::vector<CanvasPointerSample> typed;
             typed.reserve(count);
             for(int i=0;i<count;++i){
-                auto s=sample({20+i*.6,120+10*std::sin(i*.06)},.2+.65*(.5+.5*std::sin(i*.019)),i*4);
-                if(i%2==0)s["tilt"]=QJsonObject{{"inclination",.45},{"azimuth",-.8}};
+                auto s=sample({20+i*.625,120+(i%17)*.125},.25+(i%9)/16.,i*4);
+                if(i%2==0)s["tilt"]=QJsonObject{{"inclination",.375},{"azimuth",-.75}};
                 samples.append(s);typed.push_back(typedSample(s));
             }
             const auto tool=QByteArray("phenix.ink.pen");
@@ -1245,19 +1250,19 @@ protected:
         if (e->button()!=Qt::LeftButton && !hold.contains(button)) { if(e->button()==Qt::RightButton && showContext(e->position()))e->accept();else e->ignore(); return; }
         m_mouseButton=e->button();
         m_pointerDeviceId=e->pointingDevice()->systemId();
-        begin(sample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
+        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
-        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(sample(e->position(), 1, e->timestamp())); e->accept(); }
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(pointerSample(e->position(), 1, e->timestamp())); e->accept(); }
         else e->ignore();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
-        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(pointerSample(e->position(),1,e->timestamp())); finish(); e->accept(); }
         else e->ignore();
     }
     void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
@@ -1310,9 +1315,9 @@ protected:
         if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;m_navCount=0;return; }
         if (m_drawing && !m_touchDrawing) return;
         if (m_touchDrawing) {
-            if (phase==QEvent::TouchEnd && points.isEmpty()) {append(sample(release,1,timestamp));finish();return;}
+            if (phase==QEvent::TouchEnd && points.isEmpty()) {append(pointerSample(release,1,timestamp));finish();return;}
             if (points.size()!=1) cancel();
-            else {append(sample(points.first(),1,timestamp));return;}
+            else {append(pointerSample(points.first(),1,timestamp));return;}
         }
         if (phase==QEvent::TouchBegin && points.size()==1) {
             inputPrecision(1.5);
@@ -1323,7 +1328,7 @@ protected:
             m_hold.start();
             if(fingerGesture(tool,points.first())){
                 m_touchDrawing=true;
-                begin(sample(points.first(),1,timestamp),tool);
+                begin(pointerSample(points.first(),1,timestamp),tool);
                 return;
             }
         }
@@ -1382,11 +1387,13 @@ protected:
         if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
             e->accept();return true;
         }
-        auto s = sample(pos, e->pressure(), e->timestamp());
+        auto s=pointerSample(pos,e->pressure(),e->timestamp());
         const double tx = std::tan(e->xTilt()*3.141592653589793/180);
         const double ty = std::tan(e->yTilt()*3.141592653589793/180);
-        if (std::isfinite(tx) && std::isfinite(ty))
-            s["tilt"] = QJsonObject{{"inclination", std::atan(std::hypot(tx,ty))}, {"azimuth", std::atan2(tx,-ty)}};
+        if(std::isfinite(tx)&&std::isfinite(ty)){
+            s.flags|=CANVAS_SAMPLE_TILT|CANVAS_SAMPLE_AZIMUTH;
+            s.inclination=std::atan(std::hypot(tx,ty));s.azimuth=std::atan2(tx,-ty);
+        }
         if (event->type() == QEvent::TabletPress) {
             if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
@@ -1561,7 +1568,8 @@ private:
         m_hover = {};
         update();
     }
-    void begin(const QJsonObject &s, const QString &resolved={}) {
+    void begin(const QJsonObject &s,const QString &resolved={}){begin(typedSample(s),resolved);}
+    void begin(const CanvasPointerSample &s,const QString &resolved={}){
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
         m_gestureTool = tool;
@@ -1573,9 +1581,10 @@ private:
         m_sent = 0;
         append(s);
     }
-    void append(const QJsonObject &s) {
-        if (m_samples.size() >= 20000) return;
-        m_samples.push_back(typedSample(s));
+    void append(const QJsonObject &s){append(typedSample(s));}
+    void append(const CanvasPointerSample &s){
+        if(m_samples.size()>=20000)return;
+        m_samples.push_back(s);
         if (!m_frame.isActive()) m_frame.start();
     }
     // Reconstruct the ordinary scene before rendering. Sequence patches
