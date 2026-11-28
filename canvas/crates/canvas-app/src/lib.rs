@@ -41,6 +41,9 @@ impl Session {
     /// document revision has not changed. Legacy full-array consumers can
     /// still avoid walking the objects by reading the cached metadata.
     fn scene_delta(&mut self,id:&str,reset:bool,compact:bool)->Result<Value>{
+        self.scene_delta_with(id,reset,compact,&mut None)
+    }
+    fn scene_delta_with(&mut self,id:&str,reset:bool,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         let requested=self.editor.take_requested_tool();
         let id=requested.as_deref().unwrap_or(id);
         let revision=self.editor.document_revision();
@@ -78,7 +81,7 @@ impl Session {
             self.published.clear();self.published_revision=None;
         }
         scene.groups.push((Transform::default(),overlay?,None));
-        let mut value=scene_json(scene);
+        let mut value=scene_wire_with(&scene,None,buffer);
         if !compact||!unchanged{
             value["order"]=json!(self.published_order);
             value["live_ids"]=json!(self.published_live);
@@ -353,6 +356,24 @@ pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const 
 /// Owned, immutable geometry packet. The consumer borrows both views
 /// until freeing the packet. No Qt or platform-specific types enter Rust.
 pub struct CanvasGeometryPacket{metadata:CString,geometry:Vec<f64>}
+fn geometry_packet(value:Value,geometry:Option<Vec<f64>>)->Result<*mut CanvasGeometryPacket>{
+    let metadata=CString::new(serde_json::to_string(&value)?)?;
+    Ok(Box::into_raw(Box::new(CanvasGeometryPacket{metadata,geometry:geometry.unwrap_or_default()})))
+}
+/// # Safety
+/// id is a valid NUL-terminated UTF-8 string. Returned packet owns its views.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compact:bool)->*mut CanvasGeometryPacket{
+    guard(std::ptr::null_mut(),||{
+        let id=unsafe{string(id)}?;
+        let mut geometry=Some(Vec::new());
+        session(|s|{
+            let result=s.scene_delta_with(&id,reset,compact,&mut geometry).and_then(|value|geometry_packet(value,geometry));
+            if result.is_err(){s.published.clear();s.published_revision=None;}
+            result
+        })
+    })
+}
 /// # Safety
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
@@ -362,30 +383,29 @@ pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const
         let samples=unsafe{typed_samples(samples,count)}?;
         let mut geometry=Some(Vec::new());
         let value=preview_samples_packet_with(&id,samples,epoch,start,true,&mut geometry)?;
-        let metadata=CString::new(serde_json::to_string(&value)?)?;
-        Ok(Box::into_raw(Box::new(CanvasGeometryPacket{metadata,geometry:geometry.unwrap_or_default()})))
+        geometry_packet(value,geometry)
     })
 }
 /// # Safety
-/// packet is null or a live handle returned by canvas_preview_geometry.
+/// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_metadata(packet:*const CanvasGeometryPacket)->*const c_char{
     unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.metadata.as_ptr())
 }
 /// # Safety
-/// packet is null or a live handle returned by canvas_preview_geometry.
+/// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_data(packet:*const CanvasGeometryPacket)->*const f64{
     unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.geometry.as_ptr())
 }
 /// # Safety
-/// packet is null or a live handle returned by canvas_preview_geometry.
+/// packet is null or a live geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_count(packet:*const CanvasGeometryPacket)->usize{
     unsafe{packet.as_ref()}.map_or(0,|p|p.geometry.len())
 }
 /// # Safety
-/// packet is null or an unfreed handle returned by canvas_preview_geometry.
+/// packet is null or an unfreed geometry packet handle.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
     if !packet.is_null(){drop(unsafe{Box::from_raw(packet)});}
