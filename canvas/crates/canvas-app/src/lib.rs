@@ -130,10 +130,13 @@ fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
 /// Compare typed geometry before allocating its JSON representation. The
 /// full and delta encoders use the same vocabulary, styles and bounds.
 fn scene_wire(scene:&Scene,previous:Option<&Scene>)->Value{
+    scene_wire_with(scene,previous,&mut None)
+}
+fn scene_wire_with(scene:&Scene,previous:Option<&Scene>,buffer:&mut Option<Vec<f64>>)->Value{
     let groups:Vec<_>=scene.groups.iter().enumerate().map(|(gi,(transform,primitives,object))|{
         let bounds=canvas_core::render_bounds(primitives);
         let prior=previous.and_then(|p|p.groups.get(gi)).map(|(_,p,_)|p.as_slice()).unwrap_or(&[]);
-        let paths:Vec<_>=primitives.iter().enumerate().map(|(pi,p)|primitive_wire(p,prior.get(pi))).collect();
+        let paths:Vec<_>=primitives.iter().enumerate().map(|(pi,p)|primitive_wire(p,prior.get(pi),buffer)).collect();
         json!({"transform":transform.0,"paths":paths,"object":object,"bounds":bounds})
     }).collect();
     json!({"groups":groups,"unavailable":scene.unavailable})
@@ -148,7 +151,7 @@ fn point_batch(commands:&[PathCommand],fill:bool,stroke:bool)->bool{
 /// five ribbon coordinates). Only the replacement tail is serialized.
 fn sequence_wire<T:PartialEq>(
     path:&mut Value,field:&str,values:&[T],previous:Option<&[T]>,stride:usize,
-    encode:impl Fn(&[T])->Value
+    mut encode:impl FnMut(&[T])->Value
 ){
     if let Some(old)=previous{
         let prefix=old.iter().zip(values).take_while(|(a,b)|a==b).count();
@@ -168,14 +171,30 @@ fn command_json(c:&PathCommand)->Value{
         PathCommand::Close=>json!(["Z"]),
     }
 }
-fn primitive_wire(p:&Primitive,prior:Option<&Primitive>)->Value{
+fn numeric_sequence(buffer:&mut Option<Vec<f64>>,values:impl Iterator<Item=f64>)->Value{
+    if let Some(buffer)=buffer.as_mut(){
+        let offset=buffer.len();buffer.extend(values);
+        json!({"offset":offset,"count":buffer.len()-offset})
+    }else{json!(values.collect::<Vec<_>>())}
+}
+fn command_sequence(buffer:&mut Option<Vec<f64>>,commands:&[PathCommand])->Value{
+    if buffer.is_none(){return Value::Array(commands.iter().map(command_json).collect());}
+    // Seven doubles per command: opcode and up to three points.
+    numeric_sequence(buffer,commands.iter().flat_map(|c|match c{
+        PathCommand::Move(p)=>[0.,p.x,p.y,0.,0.,0.,0.],
+        PathCommand::Line(p)=>[1.,p.x,p.y,0.,0.,0.,0.],
+        PathCommand::Cubic(a,b,c)=>[2.,a.x,a.y,b.x,b.y,c.x,c.y],
+        PathCommand::Close=>[3.,0.,0.,0.,0.,0.,0.],
+    }))
+}
+fn primitive_wire(p:&Primitive,prior:Option<&Primitive>,buffer:&mut Option<Vec<f64>>)->Value{
     match p{
         Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
         Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
         Primitive::Ribbon{sections,color}=>{
             let previous=match prior{Some(Primitive::Ribbon{sections,..})=>Some(sections.as_slice()),_=>None};
             let mut path=json!({"color":[color.0,color.1,color.2]});
-            sequence_wire(&mut path,"ribbon",sections,previous,5,|s|json!(s.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect::<Vec<_>>()));
+            sequence_wire(&mut path,"ribbon",sections,previous,5,|s|numeric_sequence(buffer,s.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity])));
             path
         }
         Primitive::Path{commands,fill,stroke}=>{
@@ -190,12 +209,12 @@ fn primitive_wire(p:&Primitive,prior:Option<&Primitive>)->Value{
                 // commands is conservative even if the encoded point alone
                 // would have matched.
                 let prefix=previous.map_or(0,|old|old.chunks_exact(2).zip(commands.chunks_exact(2)).take_while(|(a,b)|a==b).count()*2);
-                let encode=|c:&[PathCommand]|json!(c.chunks_exact(2).flat_map(|pair|match pair[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect::<Vec<_>>());
+                let mut encode=|c:&[PathCommand]|numeric_sequence(buffer,c.chunks_exact(2).flat_map(|pair|match pair[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}));
                 if let Some(old)=previous.filter(|_|prefix>=16&&prefix>=commands.len()/2){
                     path["sequence_patch"]=json!({"field":"points","base_len":old.len(),"keep":prefix,"tail":encode(&commands[prefix..])});
                 }else{path["points"]=encode(commands);}
             }else{
-                sequence_wire(&mut path,"commands",commands,previous,1,|s|Value::Array(s.iter().map(command_json).collect()));
+                sequence_wire(&mut path,"commands",commands,previous,1,|s|command_sequence(buffer,s));
             }
             path
         }
@@ -331,6 +350,46 @@ pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const 
         preview_samples_packet(&id,samples,epoch,start,true)
     })
 }
+/// Owned, immutable geometry packet. The consumer borrows both views
+/// until freeing the packet. No Qt or platform-specific types enter Rust.
+pub struct CanvasGeometryPacket{metadata:CString,geometry:Vec<f64>}
+/// # Safety
+/// Same buffer and string requirements as canvas_preview_samples.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut CanvasGeometryPacket{
+    guard(std::ptr::null_mut(),||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        let mut geometry=Some(Vec::new());
+        let value=preview_samples_packet_with(&id,samples,epoch,start,true,&mut geometry)?;
+        let metadata=CString::new(serde_json::to_string(&value)?)?;
+        Ok(Box::into_raw(Box::new(CanvasGeometryPacket{metadata,geometry:geometry.unwrap_or_default()})))
+    })
+}
+/// # Safety
+/// packet is null or a live handle returned by canvas_preview_geometry.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_metadata(packet:*const CanvasGeometryPacket)->*const c_char{
+    unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.metadata.as_ptr())
+}
+/// # Safety
+/// packet is null or a live handle returned by canvas_preview_geometry.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_data(packet:*const CanvasGeometryPacket)->*const f64{
+    unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.geometry.as_ptr())
+}
+/// # Safety
+/// packet is null or a live handle returned by canvas_preview_geometry.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_count(packet:*const CanvasGeometryPacket)->usize{
+    unsafe{packet.as_ref()}.map_or(0,|p|p.geometry.len())
+}
+/// # Safety
+/// packet is null or an unfreed handle returned by canvas_preview_geometry.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
+    if !packet.is_null(){drop(unsafe{Box::from_raw(packet)});}
+}
 /// # Safety
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
@@ -349,6 +408,9 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
     })
 }
 fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
+    preview_samples_packet_with(id,samples,epoch,start,compact,&mut None)
+}
+fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         session(|s| {
             if start==0{
                 s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None});
@@ -362,7 +424,7 @@ fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usi
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let scene=Scene{groups,unavailable:vec![]};
-            let mut value=scene_wire(&scene,if compact{live.wire.as_ref()}else{None});
+            let mut value=scene_wire_with(&scene,if compact{live.wire.as_ref()}else{None},buffer);
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
