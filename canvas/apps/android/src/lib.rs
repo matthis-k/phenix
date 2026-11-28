@@ -13,7 +13,7 @@ struct Session {
     live:Option<LivePreview>,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,scene:Option<Scene>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -88,36 +88,92 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-fn scene_json(scene: Scene) -> Value {
-    let groups: Vec<_> = scene.groups.into_iter().map(|(transform, primitives, object)| {
-        let paths: Vec<_> = primitives.into_iter().map(|p| match p {
-            Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
-            Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
-            Primitive::Ribbon{sections,color}=>json!({"ribbon":sections.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect::<Vec<_>>(),"color":[color.0,color.1,color.2]}),
-            Primitive::Path { commands, fill, stroke } => {
-                let stroke=stroke.map(|s| json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}));
-                // Transport compact point batches for generic round-cap
-                // microsegments, matching the existing Android renderer.
-                // The canonical scene and vector export stay unchanged.
-                if fill.is_none()&&stroke.is_some()&&!commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
-                    matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
-                }){
-                    let points:Vec<f64>=commands.chunks_exact(2).flat_map(|c|match c[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect();
-                    return json!({"points":points,"fill":null,"stroke":stroke});
-                }
-                let commands: Vec<_> = commands.into_iter().map(|c| match c {
-                    PathCommand::Move(p) => json!(["M",p.x,p.y]),
-                    PathCommand::Line(p) => json!(["L",p.x,p.y]),
-                    PathCommand::Cubic(a,b,c) => json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
-                    PathCommand::Close => json!(["Z"]),
-                }).collect();
-                json!({"commands":commands,"fill":fill.map(|c| [c.0,c.1,c.2]),
-                    "stroke":stroke})
+fn compact_points(commands:&[PathCommand])->bool{
+    !commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
+        matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
+    })
+}
+fn stroke_json(stroke:&Option<canvas_core::Stroke>)->Value{
+    stroke.as_ref().map_or(Value::Null,|s|json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))
+}
+fn point_json(commands:&[PathCommand])->Vec<f64>{
+    commands.chunks_exact(2).flat_map(|c|match c[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}).collect()
+}
+fn command_json(commands:&[PathCommand])->Vec<Value>{
+    commands.iter().map(|c|match *c{
+        PathCommand::Move(p)=>json!(["M",p.x,p.y]),
+        PathCommand::Line(p)=>json!(["L",p.x,p.y]),
+        PathCommand::Cubic(a,b,c)=>json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
+        PathCommand::Close=>json!(["Z"]),
+    }).collect()
+}
+fn ribbon_json(sections:&[canvas_core::RibbonSection])->Vec<f64>{
+    sections.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity]).collect()
+}
+fn primitive_json(p:&Primitive)->Value{
+    match p{
+        Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
+        Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
+        Primitive::Ribbon{sections,color}=>json!({"ribbon":ribbon_json(sections),"color":[color.0,color.1,color.2]}),
+        Primitive::Path{commands,fill,stroke}=>{
+            let stroke_value=stroke_json(stroke);
+            if fill.is_none()&&stroke.is_some()&&compact_points(commands){
+                json!({"points":point_json(commands),"fill":null,"stroke":stroke_value})
+            }else{
+                json!({"commands":command_json(commands),"fill":fill.map(|c|[c.0,c.1,c.2]),"stroke":stroke_value})
             }
-        }).collect();
+        }
+    }
+}
+fn scene_json(scene:Scene)->Value{
+    preview_scene_json(&scene,None)
+}
+fn prefix_len<T:PartialEq>(a:&[T],b:&[T])->usize{
+    a.iter().zip(b).take_while(|(a,b)|a==b).count()
+}
+/// A patch replaces a complete primitive or retains an exact sequence prefix
+/// and sends the new suffix. Sequence units match the wire array, not samples.
+/// No brush or tool identity is involved.
+fn primitive_patch(p:&Primitive,previous:Option<&Primitive>)->Value{
+    if let Some(old)=previous{
+        if old==p{return json!({"reuse":true});}
+        match (p,old){
+            (Primitive::Ribbon{sections,color},Primitive::Ribbon{sections:before,..})=>{
+                let keep=prefix_len(sections,before);
+                if keep>=8{return json!({"keep":keep*5,"ribbon":ribbon_json(&sections[keep..]),"color":[color.0,color.1,color.2]});}
+            }
+            (Primitive::Path{commands,fill,stroke},Primitive::Path{commands:before,fill:old_fill,stroke:old_stroke})=>{
+                let compact=fill.is_none()&&stroke.is_some()&&compact_points(commands);
+                let old_compact=old_fill.is_none()&&old_stroke.is_some()&&compact_points(before);
+                let keep=prefix_len(commands,before);
+                if compact&&old_compact&&keep>=16{
+                    let keep=keep/2*2;
+                    return json!({"keep":keep,"points":point_json(&commands[keep..]),"fill":null,"stroke":stroke_json(stroke)});
+                }
+                if !compact&&!old_compact&&keep>=8{
+                    return json!({"keep":keep,"commands":command_json(&commands[keep..]),"fill":fill.map(|c|[c.0,c.1,c.2]),"stroke":stroke_json(stroke)});
+                }
+            }
+            _=>{}
+        }
+    }
+    primitive_json(p)
+}
+fn preview_scene_json(scene:&Scene,previous:Option<&Scene>)->Value{
+    let groups:Vec<_>=scene.groups.iter().enumerate().map(|(i,(transform,primitives,object))|{
+        let old=previous.and_then(|s|s.groups.get(i)).filter(|(t,_,o)|t==transform&&o==object);
+        let paths:Vec<_>=primitives.iter().enumerate().map(|(j,p)|primitive_patch(p,old.and_then(|(_,paths,_)|paths.get(j)))).collect();
         json!({"transform":transform.0,"paths":paths,"object":object})
     }).collect();
     json!({"groups":groups,"unavailable":scene.unavailable})
+}
+fn preview_cost(scene:&Scene)->usize{
+    scene.groups.iter().flat_map(|(_,p,_)|p).fold(0usize,|total,p|total.saturating_add(match p{
+        Primitive::Ribbon{sections,..}=>sections.len().saturating_mul(5),
+        Primitive::Path{commands,..}=>commands.len().saturating_mul(7),
+        Primitive::OverlayLabel{text,..}=>text.len().saturating_add(16),
+        Primitive::Image{..}=>16,
+    }))
 }
 /// # Safety
 /// path must be a valid NUL-terminated UTF-8 string for the call.
@@ -196,16 +252,20 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
         session(|s| {
             if start==0{
-                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None});
+                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None,scene:None});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
-            if start!=live.samples.len(){live.history=None;}
+            if start!=live.samples.len(){live.history=None;live.scene=None;}
             live.samples.truncate(start);live.samples.extend(samples);
             let preview=s.editor.preview_incremental(&id,&live.samples,live.history.as_ref())?;
             live.history=Some(canvas_core::PreviewHistory::from_preview(live.samples.len(),&preview));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
-            let mut value=scene_json(Scene { groups, unavailable: vec![] });
+            let scene=Scene{groups,unavailable:vec![]};
+            let mut value=preview_scene_json(&scene,live.scene.as_ref());
+            // A bounded, disposable transport cache; exceptionally large
+            // previews remain independent full frames.
+            live.scene=if preview_cost(&scene)<=500_000{Some(scene)}else{None};
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
