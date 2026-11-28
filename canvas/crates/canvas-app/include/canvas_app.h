@@ -28,6 +28,17 @@ enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
        CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
 char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
 bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,size_t count);
+// Immutable packet; borrowed metadata and numeric data live until free.
+// Sequence descriptors contain offset/count in doubles. Commands have
+// stride 7 (opcode 0 move, 1 line, 2 cubic, 3 close), points stride 2,
+// ribbons stride 5. Patch base_len/keep retain the JSON sequence units.
+typedef struct CanvasGeometryPacket CanvasGeometryPacket;
+CanvasGeometryPacket *canvas_preview_geometry(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
+const char *canvas_geometry_metadata(const CanvasGeometryPacket *packet);
+const double *canvas_geometry_data(const CanvasGeometryPacket *packet);
+size_t canvas_geometry_count(const CanvasGeometryPacket *packet);
+void canvas_geometry_free(CanvasGeometryPacket *packet);
+
 
 bool canvas_action(const char *tool, const char *input);
 bool canvas_view(const char *input);
