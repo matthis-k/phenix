@@ -160,6 +160,69 @@ mod tests{
         assert!(same_document(&a,&decoded));
     }
     #[test]
+    fn lookup_preserves_imported_order_and_rejects_missing_ids(){
+        let mut d=fixture(256);
+        Arc::make_mut(&mut d.objects).reverse();
+        for id in 1..=256{assert_eq!(d.object(id).unwrap().id,id);}
+        assert!(d.object(0).is_none());
+        assert!(d.object(257).is_none());
+        d.validate().unwrap();
+        d.set_layer_locked(0,true).unwrap();
+        let before=d.objects.clone();
+        assert!(d.translate(128,Point::new(2.,3.)).is_err());
+        assert!(Arc::ptr_eq(&before,&d.objects));
+        assert!(d.editable_object(128).is_none());
+    }
+    #[test]
+    fn ownership_chains_validate_and_remove_independent_of_order(){
+        let mut d=fixture(512);
+        for o in Arc::make_mut(&mut d.objects).iter_mut().skip(1){
+            o.attachment=Some(Attachment{parent:o.id-1,slot:"slot".into()});
+        }
+        Arc::make_mut(&mut d.objects).reverse();
+        d.validate().unwrap();
+        let mut invalid=d.clone();
+        let root=invalid.object_position(1).unwrap();
+        Arc::make_mut(&mut invalid.objects)[root].attachment=Some(Attachment{parent:512,slot:"slot".into()});
+        assert!(invalid.validate().is_err());
+        let mut invalid=d.clone();
+        let leaf=invalid.object_position(512).unwrap();
+        Arc::make_mut(&mut invalid.objects)[leaf].attachment=Some(Attachment{parent:600,slot:"slot".into()});
+        assert!(invalid.validate().is_err());
+        d.remove(256).unwrap();
+        assert_eq!(d.objects().len(),255);
+        assert!(d.object(256).is_none());
+        d.validate().unwrap();
+    }
+    #[test]
+    fn validation_rejects_duplicate_object_and_metadata_ids(){
+        let mut d=fixture(12);
+        Arc::make_mut(&mut d.objects)[5].id=5;
+        assert!(d.validate().is_err());
+        let mut d=fixture(12);
+        Arc::make_mut(&mut d.objects)[0].id=0;
+        assert!(d.validate().is_err());
+    }
+    #[test]
+    #[ignore="release-mode speed reference"]
+    fn document_lookup_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let d=fixture(10000);
+        let ids:Vec<_>=(0..10000).map(|i|1+(i*7919%10000) as u64).collect();
+        for (label,indexed) in [("document_lookup_binary",true),("document_lookup_linear",false)]{
+            let start=Instant::now();
+            for id in &ids{
+                let result=if indexed{d.object(*id)}else{d.objects().iter().find(|o|o.id==*id)};
+                assert_eq!(black_box(result).unwrap().id,*id);
+            }
+            println!("canvas_bench scenario={label} objects=10000 iterations={} ns_per_op={}",ids.len(),start.elapsed().as_nanos()/ids.len() as u128);
+        }
+        let iterations=100;
+        let start=Instant::now();
+        for _ in 0..iterations{black_box(d.validate().unwrap());}
+        println!("canvas_bench scenario=document_validate objects=10000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+    }
+    #[test]
     #[ignore="release-mode speed reference"]
     fn history_storage_speed_reference(){
         use std::{hint::black_box,time::Instant};
