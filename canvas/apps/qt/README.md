@@ -228,3 +228,11 @@ images, labels and variable-opacity ribbons remain transform-dependent.
 Benchmark rows compare retained geometry with fresh decoding under identical
 culling, checking pixel equality. Ink decoding borrows the JSON tree rather
 than cloning it; tessellation reuses its segment scratch buffer.
+
+Integer device-pixel panning (including pan-tool previews) now shifts the
+retained premultiplied raster in-place and redraws only exposed strips. Dirty
+strips use conservative bounds and original paint order. Zoom, fractional
+pan, scene changes and oversized shifts still fully redraw. The render test
+compares shifted and fresh pixels in multiple directions and tests fractional
+fallback. Mixed pan benchmarks measure the full-redraw and strip paths using
+the same viewport sequence, and require matching final pixels.

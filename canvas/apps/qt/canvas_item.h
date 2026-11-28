@@ -12,6 +12,8 @@
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRegion>
+#include <cstring>
 #include <QMouseEvent>
 #include <QHoverEvent>
 #include <QTabletEvent>
@@ -699,10 +701,18 @@ public:
             }
             setTool("phenix.ink.pen");
             const auto base=m_view;
-            measure("mixed_pan_and_paint_1080p",count,0,21,[&](int i){
-                ok &= navigate(base,{0,0},{double(i*40),-double(i*60)},1.);
+            auto panFrame=[&](int i){
+                ok &= navigate(base,{0,0},{double(i*16),-double(i*24)},1.);
                 frame();
-            });
+            };
+            m_reusePan=false;
+            measure("mixed_pan_full_redraw_1080p",count,0,31,panFrame);
+            const auto referencePan=image.copy();
+            m_reusePan=true;
+            ok &= navigate(base,{0,0},{0,0},1.);frame();
+            const auto panReuses=m_panReuses;
+            measure("mixed_pan_and_paint_1080p",count,0,31,panFrame);
+            ok &= m_panReuses>panReuses && referencePan==image;
             ok &= navigate(base,{0,0},{0,0},1.);
         }
         frame();ok &= image.save(artifactDir+"/benchmark-mixed.png");
@@ -812,6 +822,24 @@ public:
         QImage undone(ink.size(),ink.format()); undone.fill(paper);
         { QPainter p(&undone); paint(&p); }
         ok &= check(m_cachedCount==1 && undone==ink,"undo invalidates cache");
+        const auto originalView=m_view;
+        const auto panCount=m_panReuses;
+        for(const QPointF delta:QList<QPointF>{{23,-11},{-17,19},{-8,-5},{0,0}}){
+            ok &= navigate(originalView,{0,0},delta,1.);
+            QImage shifted(ink.size(),ink.format());shifted.fill(paper);
+            {QPainter p(&shifted);paint(&p);}
+            m_reusePan=false;m_cache={};m_cachedCount=0;
+            QImage full(ink.size(),ink.format());full.fill(paper);
+            {QPainter p(&full);paint(&p);}
+            m_reusePan=true;
+            ok &= check(shifted==full,"integer pan strip repaint equals full redraw");
+        }
+        ok &= check(m_panReuses>panCount,"integer pan reused raster");
+        const auto fractionalCount=m_panReuses;
+        ok &= navigate(originalView,{0,0},{0.25,0.5},1.);
+        repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
+        ok &= check(m_panReuses==fractionalCount,"fractional pan redraws");
+        ok &= navigate(originalView,{0,0},{0,0},1.);
         if (!artifactDir.isEmpty()) {
             ok &= QDir().mkpath(artifactDir);
             ok &= seams.save(artifactDir+"/ribbon-seams.png");
@@ -833,8 +861,7 @@ public:
         // The normal ink/hover preview should not repaint all committed
         // paths. Selection and eraser previews can edit the committed scene
         // provisionally, so those fall back to a direct paint.
-        const bool stable = hidden.isEmpty() && transforms.isEmpty()
-            && (previewView.isEmpty() || previewView == m_view);
+        const bool stable = hidden.isEmpty() && transforms.isEmpty();
         if (!stable || !drawCached(p)) {
             for (const auto &id : m_order) {
                 const auto k = key(id);
@@ -1101,7 +1128,7 @@ private:
             const auto id=value.toObject().value("object");
             if(!id.isNull() && m_groups.contains(key(id))) {appendOnly=false;break;}
         }
-        if (!appendOnly || scene.value("view").toObject()!=m_view) {
+        if (!appendOnly) {
             m_cache={}; m_cachedCount=0;
         }
         if (reset) {m_groups.clear();m_preparedGroups.clear();}
@@ -1172,10 +1199,51 @@ private:
             update();
         }
     }
+    // A pure integer device-pixel translation can preserve the committed
+    // coverage field exactly. Scroll in-place, then paint only exposed strips
+    // in original object order. Fractional translation/zoom falls back to a
+    // full redraw; no resampling or stale scaled pixels.
+    bool shiftRaster(const QTransform &next,QRegion &dirty) {
+        if(!m_reusePan||m_cache.isNull()||m_cachedCount!=m_order.size()||
+            m_cacheTransform.m11()!=next.m11()||m_cacheTransform.m12()!=next.m12()||
+            m_cacheTransform.m21()!=next.m21()||m_cacheTransform.m22()!=next.m22()||
+            !m_cacheTransform.isAffine()||!next.isAffine())return false;
+        const double x=next.dx()-m_cacheTransform.dx(),y=next.dy()-m_cacheTransform.dy();
+        const int w=m_cache.width(),h=m_cache.height();
+        if(!std::isfinite(x)||!std::isfinite(y)||std::abs(x)>=w||std::abs(y)>=h||
+            x!=std::round(x)||y!=std::round(y))return false;
+        const int dx=int(x),dy=int(y);
+        if(!dx&&!dy)return false;
+        const int left=std::max(0,dx),right=std::min(w,w+dx);
+        auto *bits=m_cache.bits();
+        const qsizetype stride=m_cache.bytesPerLine();
+        for(int n=0;n<h;++n){
+            const int row=dy>0?h-1-n:n,source=row-dy;
+            auto *dest=bits+qsizetype(row)*stride;
+            if(source<0||source>=h){std::memset(dest,0,size_t(w)*4);continue;}
+            std::memmove(dest+size_t(left)*4,bits+qsizetype(source)*stride+size_t(left-dx)*4,size_t(right-left)*4);
+            if(left)std::memset(dest,0,size_t(left)*4);
+            if(right<w)std::memset(dest+size_t(right)*4,0,size_t(w-right)*4);
+        }
+        const QRect viewport(0,0,w,h);
+        dirty=QRegion(viewport).subtracted(QRegion(viewport.translated(dx,dy)));
+        m_cacheTransform=next;
+        ++m_panReuses;
+        return true;
+    }
     bool drawCached(QPainter *p) {
         const QSize size(p->device()->width(),p->device()->height());
         if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
         const auto transform=p->deviceTransform();
+        QRegion dirty;
+        if(m_cache.size()==size && m_cacheTransform!=transform && shiftRaster(transform,dirty)){
+            QPainter backing(&m_cache);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setClipRegion(dirty);
+            backing.setWorldTransform(transform);
+            for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
+        }
         if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
             m_cache=QImage(size,QImage::Format_ARGB32_Premultiplied);
             if (m_cache.isNull()) return false;
@@ -1265,10 +1333,11 @@ private:
         for(const auto &v:paths)group.primitives.push_back(preparePrimitive(v.toObject()));
         return group;
     }
-    bool groupVisible(QPainter *p,const QTransform &transform,bool hasBounds,const QRectF &bounds)const{
+    bool groupVisible(QPainter *p,const QTransform &transform,bool hasBounds,const QRectF &bounds,const QRegion *dirty=nullptr)const{
         if(!m_cull||!hasBounds)return true;
         const auto device=(transform*p->deviceTransform()).mapRect(bounds).adjusted(-2,-2,2,2);
-        return device.intersects(QRectF(0,0,p->device()->width(),p->device()->height()));
+        const auto clipped=device.intersected(QRectF(0,0,p->device()->width(),p->device()->height()));
+        return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
     }
     void paintPrepared(QPainter *p,const PreparedPrimitive &d){
         p->save();
@@ -1281,27 +1350,27 @@ private:
         }
         p->restore();
     }
-    void drawPreparedGroup(QPainter *p,const PreparedGroup &g,const QJsonArray &replacement={}){
+    void drawPreparedGroup(QPainter *p,const PreparedGroup &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
-        if(!groupVisible(p,transform,g.hasBounds,g.bounds))return;
+        if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
         p->save();p->setWorldTransform(transform,true);
         for(const auto &d:g.primitives)paintPrepared(p,d);
         p->restore();
     }
-    void drawGroup(QPainter *p,const QJsonObject &g,const QJsonArray &replacement={}){
+    void drawGroup(QPainter *p,const QJsonObject &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         // Transient groups and the uncached benchmark reference share the
         // same decoder. Cull before parsing expensive offscreen geometry.
         const auto transform=canvas_detail::decodeTransform(replacement.isEmpty()?g.value("transform").toArray():replacement);
         const auto b=g.value("bounds").toArray();
-        if(b.size()==4&&!groupVisible(p,transform,true,QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()))))return;
-        drawPreparedGroup(p,prepareGroup(g),replacement);
+        if(b.size()==4&&!groupVisible(p,transform,true,QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble())),dirty))return;
+        drawPreparedGroup(p,prepareGroup(g),replacement,dirty);
     }
-    void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={}){
+    void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         if(m_prepare){
             auto it=m_preparedGroups.constFind(id);
-            if(it!=m_preparedGroups.cend()){drawPreparedGroup(p,it.value(),replacement);return;}
+            if(it!=m_preparedGroups.cend()){drawPreparedGroup(p,it.value(),replacement,dirty);return;}
         }
-        drawGroup(p,m_groups.value(id),replacement);
+        drawGroup(p,m_groups.value(id),replacement,dirty);
     }
     void paintDynamic(QPainter *p,const QJsonObject &d){
         if (d.contains("label")) {
@@ -1348,7 +1417,8 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
-    bool m_prepare=true;
+    bool m_prepare=true,m_reusePan=true;
+    quint64 m_panReuses=0;
     QHash<qint64,QImage> m_images;
     QImage m_cache;
     QTransform m_cacheTransform;
