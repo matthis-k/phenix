@@ -357,13 +357,14 @@ protected:
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
+        if (e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
         if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(sample(e->position(), 1, e->timestamp())); e->accept(); }
         else e->ignore();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         m_input.mouse(e); routeInput();
-        if (m_drawing && !m_tablet && !m_touchDrawing && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
         else e->ignore();
     }
     void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
@@ -374,9 +375,9 @@ protected:
     }
     void keyPressEvent(QKeyEvent *e) override {
         if (!m_open) { e->ignore(); return; }
-        if (!e->isAutoRepeat()) m_input.keyboard(e,true);
+        const auto signal=e->isAutoRepeat()?InputAdapter::signalForKey(e->key()):m_input.keyboard(e,true);
         const auto route=routeInput();
-        e->setAccepted(route.value("consumed").toBool());
+        e->setAccepted(route.value("consumed_signals").toArray().contains(QJsonValue(signal)));
     }
     void keyReleaseEvent(QKeyEvent *e) override {
         if (!e->isAutoRepeat()) m_input.keyboard(e,false);

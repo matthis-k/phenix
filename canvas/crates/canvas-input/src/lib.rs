@@ -44,10 +44,12 @@ pub struct Resolution {
     pub hold:Vec<String>,
     pub effects:Vec<Effect>,
     pub consumed:bool,
+    pub consumed_signals:Vec<String>,
 }
 pub struct Router {
     bindings:Vec<Binding>,
     pressed:BTreeSet<usize>,
+    signals:BTreeSet<String>,
     toggle_return:BTreeMap<usize,String>,
 }
 impl Router {
@@ -71,9 +73,9 @@ impl Router {
         bindings.sort_by(|a,b|b.priority.cmp(&a.priority)
             .then_with(||b.chord.len().cmp(&a.chord.len()))
             .then_with(||a.devices.is_empty().cmp(&b.devices.is_empty())));
-        Ok(Self{bindings,pressed:BTreeSet::new(),toggle_return:BTreeMap::new()})
+        Ok(Self{bindings,pressed:BTreeSet::new(),signals:BTreeSet::new(),toggle_return:BTreeMap::new()})
     }
-    pub fn reset(&mut self) { self.pressed.clear(); }
+    pub fn reset(&mut self) { self.pressed.clear(); self.signals.clear(); }
     pub fn update(&mut self,frame:&Frame)->Resolution {
         let matched:BTreeSet<usize>=self.bindings.iter().enumerate().filter_map(|(i,b)| {
             let device=b.devices.is_empty()||b.devices.contains(&frame.device);
@@ -81,13 +83,24 @@ impl Router {
             let modifiers=!b.exact_modifiers||frame.signals.iter().filter(|s|s.starts_with("mod.")).all(|s|b.chord.contains(s));
             (device&&chord&&modifiers).then_some(i)
         }).collect();
-        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],effects:vec![],consumed:false};
-        // Consume every edge, even when busy or shadowed by a stronger chord.
-        // Releasing a modifier must not execute a previously shadowed action.
-        if let Some(i)=matched.iter().next().copied() {
+        let consumed_signals:BTreeSet<_>=matched.iter().flat_map(|i|self.bindings[*i].chord.iter().cloned()).collect();
+        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],effects:vec![],
+            consumed:!matched.is_empty(),consumed_signals:consumed_signals.into_iter().collect()};
+        // Holds and command edges are separate channels: holding a pen barrel
+        // or mouse button must not suppress an independent cancel shortcut.
+        // A release or change of pointer device never creates a command edge.
+        let edge=matched.iter().copied().find(|i|{
+            let b=&self.bindings[*i];
+            b.mode!=Mode::Hold && !self.pressed.contains(i)
+                && b.chord.iter().any(|s|!self.signals.contains(s))
+                && !matched.iter().any(|higher| {
+                    let h=&self.bindings[*higher];
+                    *higher<*i && h.mode==Mode::Hold && h.chord.iter().any(|s|b.chord.contains(s))
+                })
+        });
+        if let Some(i)=edge {
             let b=&self.bindings[i];
-            out.consumed=true;
-            if !self.pressed.contains(&i) && (!frame.busy||b.allow_during_gesture) {
+            if !frame.busy||b.allow_during_gesture {
                 match b.mode {
                     Mode::Hold=>{},
                     Mode::Select=>out.effects.push(Effect::Select{target:b.target.clone()}),
@@ -104,10 +117,17 @@ impl Router {
             }
             if let Some(Effect::Select{target})=out.effects.first() { out.tool=target.clone(); }
         }
-        if let Some(i)=matched.iter().find(|i|self.bindings[**i].mode==Mode::Hold) {
+        if let Some(i)=matched.iter().find(|i|{
+            let h=&self.bindings[**i];
+            h.mode==Mode::Hold && !matched.iter().any(|higher|{
+                let b=&self.bindings[*higher];
+                *higher<**i && b.mode!=Mode::Hold && b.chord.iter().any(|s|h.chord.contains(s))
+            })
+        }) {
             let b=&self.bindings[*i]; out.tool=b.target.clone(); out.hold=b.chord.clone();
         }
         self.pressed=matched;
+        self.signals=frame.signals.clone();
         out
     }
 }
@@ -155,6 +175,23 @@ mod tests {
         assert_eq!(r.update(&frame("pen",&["stylus.primary"],"ink",false)).tool,"eraser");
         r.reset();
         assert_eq!(r.update(&frame("pen",&["stylus.primary"],"eraser",false)).tool,"ink");
+    }
+    #[test] fn independent_cancel_is_not_blocked_by_pen_hold() {
+        let mut cancel=binding(&["key.escape"],&[],Mode::Action,"cancel",10);cancel.allow_during_gesture=true;
+        let mut r=Router::new(vec![binding(&["stylus.primary"],&["pen"],Mode::Hold,"eraser",100),cancel]).unwrap();
+        r.update(&frame("pen",&["stylus.primary"],"ink",true));
+        let out=r.update(&frame("pen",&["stylus.primary","key.escape"],"ink",true));
+        assert_eq!(out.effects,vec![Effect::Action{target:"cancel".into(),input:Value::Null}]);
+        assert_eq!(out.hold,vec!["stylus.primary"]);
+    }
+    #[test] fn modifier_release_and_device_switch_do_not_fire_commands() {
+        let mut a=binding(&["key.e"],&["mouse"],Mode::Select,"eraser",0);a.exact_modifiers=true;
+        let mut r=Router::new(vec![a]).unwrap();
+        assert!(r.update(&frame("mouse",&["mod.ctrl","key.e"],"ink",false)).effects.is_empty());
+        assert!(r.update(&frame("mouse",&["key.e"],"ink",false)).effects.is_empty());
+        r.update(&frame("pen",&[],"ink",false));
+        assert!(r.update(&frame("pen",&["key.e"],"ink",false)).effects.is_empty());
+        assert!(r.update(&frame("mouse",&["key.e"],"ink",false)).effects.is_empty());
     }
     #[test] fn invalid_duplicates_rejected() {
         let a=binding(&["a","b"],&[],Mode::Hold,"x",0);

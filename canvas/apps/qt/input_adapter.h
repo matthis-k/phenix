@@ -32,10 +32,18 @@ public:
         canvas_input_free(router); router=next; reset(); return true;
     }
     void reset(){ keys.clear(); pointer.clear(); modifiers={}; if(router) canvas_input_reset(router); }
-    void keyboard(QKeyEvent *e,bool down){
+    QString keyboard(QKeyEvent *e,bool down){
         modifiers=e->modifiers();
         const auto key=keyName(e->key());
         if(!key.isEmpty()) { if(down) keys.insert(key); else keys.remove(key); }
+        return signalForKey(e->key());
+    }
+    static QString signalForKey(int key){
+        if(key==Qt::Key_Control) return "mod.ctrl";
+        if(key==Qt::Key_Shift) return "mod.shift";
+        if(key==Qt::Key_Alt) return "mod.alt";
+        if(key==Qt::Key_Meta) return "mod.meta";
+        return keyName(key);
     }
     void mouse(QMouseEvent *e){
         device="mouse"; modifiers=e->modifiers(); pointer.clear();

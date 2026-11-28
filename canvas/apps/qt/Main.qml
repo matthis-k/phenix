@@ -26,9 +26,9 @@ ApplicationWindow {
         RowLayout {
             anchors.fill: parent
             ToolButton { text: "Open"; onClicked: openDialog.open() }
-            ToolButton { text: "Save"; onClicked: canvas.save() }
-            ToolButton { text: "Undo"; onClicked: canvas.undo() }
-            ToolButton { text: "Redo"; onClicked: canvas.redo() }
+            ToolButton { text: "Save"; onClicked: { canvas.save(); canvas.forceActiveFocus() } }
+            ToolButton { text: "Undo"; onClicked: { canvas.undo(); canvas.forceActiveFocus() } }
+            ToolButton { text: "Redo"; onClicked: { canvas.redo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Input"; onClicked: { inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings)); inputSettings.open() } }
             ToolButton { text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
             Item { Layout.fillWidth: true }
@@ -38,7 +38,8 @@ ApplicationWindow {
     FileDialog {
         id: openDialog
         nameFilters: ["Canvas documents (*.canvas)"]
-        onAccepted: canvas.open(selectedFile)
+        onAccepted: { canvas.open(selectedFile); canvas.forceActiveFocus() }
+        onRejected: canvas.forceActiveFocus()
     }
     ColumnLayout {
         id: dock
@@ -64,7 +65,7 @@ ApplicationWindow {
                                 settings.toolId = modelData.id
                                 settings.menuData = canvas.menu(modelData.id)
                                 settings.open()
-                            } else canvas.activate(modelData.id)
+                            } else { canvas.activate(modelData.id); canvas.forceActiveFocus() }
                         }
                     }
                 }
@@ -159,6 +160,7 @@ ApplicationWindow {
     }
     Dialog {
         id: settings
+        onClosed: canvas.forceActiveFocus()
         property string toolId
         property var menuData: ({})
         function applyParameter(key, value) {
