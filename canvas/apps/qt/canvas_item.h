@@ -2159,13 +2159,10 @@ private:
                 out.ribbonColor=color(d.value("color").toArray());
                 return out;
             }
-            out.kind=PreparedPrimitive::Kind::Fill;
-            out.brush=QBrush(color(d.value("color").toArray(),out.ribbon.sections.front().alpha));
-            out.path.setFillRule(Qt::WindingFill);out.path.moveTo(out.ribbon.sections.front().left);
-            for(size_t i=1;i<out.ribbon.sections.size();++i)out.path.lineTo(out.ribbon.sections[i].left);
-            for(auto it=out.ribbon.sections.rbegin();it!=out.ribbon.sections.rend();++it)out.path.lineTo(it->right);
-            out.path.closeSubpath();
-            if(!live)out.ribbon={};
+            // Retain the semantic ribbon even for constant opacity.
+            // The native fill path is constructed only at paint time.
+            out.kind=PreparedPrimitive::Kind::Ribbon;
+            out.ribbonColor=color(d.value("color").toArray());
             return out;
         }
         const auto stroke=d.value("stroke").toObject();
