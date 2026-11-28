@@ -11,33 +11,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Test dependency-free renderer mechanisms
-        run: |
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o /tmp/canvas-ordered-workers-test
-          timeout 30 /tmp/canvas-ordered-workers-test
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapps/qt apps/qt/tests/tile_cache_test.cpp -o /tmp/canvas-tile-cache-test
-          timeout 30 /tmp/canvas-tile-cache-test
-      - run: cargo test --workspace --locked
+      - uses: cachix/install-nix-action@v31
+      - name: Run pinned workspace checks
+        run: nix build .#checks.x86_64-linux.tests --no-link --print-build-logs
       - name: Plugin scenario matrix
+        if: success() || failure()
         run: |
+          nix build .#checks.x86_64-linux.scenarios --out-link result-scenarios --print-build-logs
           mkdir -p scenario-results
-          status=0
-          cargo run --locked -p canvas-standard --bin scenario-matrix > scenario-results/matrix.tsv || status=$?
-          python3 nix/summarize-scenarios.py scenario-results/matrix.tsv | tee scenario-results/matrix.md
+          cp result-scenarios/* scenario-results/
           cat scenario-results/matrix.md >> "$GITHUB_STEP_SUMMARY"
-          exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: plugin-scenario-matrix
           path: scenario-results/
           if-no-files-found: warn
-      - name: Test platform-independent input bindings
-        run: |
-          mkdir -p /tmp/canvas-input-tests
-          javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
-          java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
   performance:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -76,7 +65,7 @@ jobs:
       - uses: cachix/install-nix-action@v31
       - run: nix build .#qt --print-build-logs
       - name: Test installed Qt app
-        run: bash nix/test-qt.sh result/bin/phenix-canvas qt-results
+        run: nix develop .#qt --command bash nix/test-qt.sh result/bin/phenix-canvas qt-results
       - name: Compare prior Qt performance reference
         if: always()
         continue-on-error: true
