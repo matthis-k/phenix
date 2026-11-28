@@ -485,6 +485,58 @@ mod preview_wire_tests{
             Primitive::Path{commands:points,fill:None,stroke},
         ],None)],unavailable:vec![]}
     }
+    // Reconstruct the reference wire using the numeric packet alone. This
+    // tests the platform-neutral ABI without needing a Qt or Android SDK.
+    fn expand_numeric(packet:&mut Value,buffer:&[f64]){
+        fn decode(field:&str,span:&Value,buffer:&[f64])->Value{
+            let offset=span["offset"].as_u64().unwrap() as usize;
+            let count=span["count"].as_u64().unwrap() as usize;
+            let values=&buffer[offset..offset+count];
+            if field!="commands"{return json!(values);}
+            assert_eq!(values.len()%7,0);
+            Value::Array(values.chunks_exact(7).map(|v|match v[0]{
+                0.=>json!(["M",v[1],v[2]]),
+                1.=>json!(["L",v[1],v[2]]),
+                2.=>json!(["C",v[1],v[2],v[3],v[4],v[5],v[6]]),
+                3.=>json!(["Z"]),
+                _=>panic!("invalid command opcode"),
+            }).collect())
+        }
+        for group in packet["groups"].as_array_mut().unwrap(){
+            for path in group["paths"].as_array_mut().unwrap(){
+                if let Some(patch)=path.get_mut("sequence_patch"){
+                    let field=patch["field"].as_str().unwrap().to_owned();
+                    let tail=decode(&field,&patch["tail"],buffer);
+                    patch["tail"]=tail;
+                }else{
+                    for field in ["ribbon","points","commands"]{
+                        if let Some(span)=path.get(field){let sequence=decode(field,span,buffer);path[field]=sequence;break;}
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn numeric_geometry_packets_match_full_and_incremental_json(){
+        let mut previous=fixture(100,1,None);
+        for next in [fixture(120,2,None),fixture(120,3,90),fixture(40,4,None),fixture(150,5,2)]{
+            for prior in [None,Some(&previous)]{
+                let mut buffer=Some(Vec::new());
+                let mut actual=scene_wire_with(&next,prior,&mut buffer);
+                expand_numeric(&mut actual,buffer.as_ref().unwrap());
+                assert_eq!(actual,scene_wire(&next,prior));
+                if let Some(prior)=prior{expand(&mut actual,&scene_wire(prior,None));}
+                assert_eq!(actual,scene_wire(&next,None));
+            }
+            previous=next;
+        }
+        let commands=[PathCommand::Move(Point::new(1.,2.)),PathCommand::Cubic(Point::new(3.,4.),Point::new(5.,6.),Point::new(7.,8.)),PathCommand::Close];
+        let mut buffer=Some(Vec::new());
+        let descriptor=command_sequence(&mut buffer,&commands);
+        let mut packet=json!({"groups":[{"paths":[{"commands":descriptor}]}]});
+        expand_numeric(&mut packet,buffer.as_ref().unwrap());
+        assert_eq!(packet["groups"][0]["paths"][0]["commands"],command_sequence(&mut None,&commands));
+    }
     #[test]
     fn typed_packets_reconstruct_append_replace_truncate_and_style(){
         let mut previous=fixture(100,1,None);
