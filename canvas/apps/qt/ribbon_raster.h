@@ -32,16 +32,16 @@ struct Geometry{
         return std::all_of(chunks.begin(),chunks.end(),[a](const Chunk &c){return c.minimumAlpha==a&&c.maximumAlpha==a;});
     }
 };
-inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
+template<class Read> inline Geometry prepareSequence(size_t length,Read read,const Geometry *prior=nullptr,size_t keep=0){
     Geometry out;
-    if(wire.size()<10||wire.size()%5)return out;
-    const size_t count=size_t(wire.size()/5);
+    if(length<10||length%5)return out;
+    const size_t count=length/5;
     if(!prior||keep>prior->sections.size()||keep>count)keep=0;
     out.sections.reserve(count);
     if(keep)out.sections.insert(out.sections.end(),prior->sections.begin(),prior->sections.begin()+keep);
-    for(qsizetype i=qsizetype(keep)*5;i<wire.size();i+=5){
-        out.sections.push_back({{wire.at(i).toDouble(),wire.at(i+1).toDouble()},
-            {wire.at(i+2).toDouble(),wire.at(i+3).toDouble()},std::clamp(wire.at(i+4).toDouble(),0.,1.)});
+    for(size_t i=keep*5;i<length;i+=5){
+        out.sections.push_back({{read(i),read(i+1)},
+            {read(i+2),read(i+3)},std::clamp(read(i+4),0.,1.)});
     }
     constexpr size_t segments=32;
     size_t first=0;
@@ -68,6 +68,9 @@ inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,siz
         out.chunks.push_back({first,last,QRectF(QPointF(l,t),QPointF(r,b)),low,high});
     }
     return out;
+}
+inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
+    return prepareSequence(size_t(wire.size()),[&](size_t i){return wire.at(qsizetype(i)).toDouble();},prior,keep);
 }
 inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr,bool cullChunks=true,bool parallel=true) {
     if (geometry.sections.size()<2) return;
