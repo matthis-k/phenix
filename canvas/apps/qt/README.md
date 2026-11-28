@@ -210,3 +210,8 @@ The Qt suite includes same-process culled/unculled exact pixel comparisons and
 mixed notebooks with six brushes, geometry, guides and tables, plus selection,
 erase, pan and preview paint timings. Android uses its platform PDF decoder
 because the Android Qt kit does not distribute QtPdf.
+
+CI also downloads the newest complete performance artifact on the same branch
+and reports matched-workload p95 changes. The runner model, architecture and
+schema are recorded; heterogeneous runners are explicitly flagged. Timing
+comparisons are advisory and unrelated failures do not erase benchmark data.
