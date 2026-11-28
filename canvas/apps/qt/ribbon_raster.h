@@ -1,5 +1,6 @@
 #pragma once
 #include "ordered_workers.h"
+#include "canvas_app.h"
 #include <QPainter>
 #include <QImage>
 #include <QJsonArray>
@@ -20,7 +21,8 @@ namespace canvas_ribbon {
 // same ribbon use maximum sample opacity. Separate objects still use
 // ordinary source-over. Tiles bound the working raster allocation.
 struct Vertex { QPointF p; double alpha; };
-struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
+using Triangle=CanvasCoverageTriangle;
+inline QRect triangleBounds(const Triangle &t){return QRect(t.left,t.top,t.right-t.left,t.bottom-t.top);}
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
 struct Section{QPointF left,right;double alpha;};
 struct Chunk{size_t first,last;QRectF bounds;double minimumAlpha,maximumAlpha;};
@@ -178,7 +180,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
                 if(dirty&&!dirty->intersects(QRect(x*tileSize,y*tileSize,tileSize,tileSize)))continue;
                 tiles[key].push_back(index);needed=true;
             }
-        if(needed)triangles.push_back({{a,b,c},bounds,area});
+        if(needed)triangles.push_back({{{a.p.x(),a.p.y(),a.alpha},{b.p.x(),b.p.y(),b.alpha},{c.p.x(),c.p.y(),c.alpha}},bounds.left(),bounds.top(),bounds.right()+1,bounds.bottom()+1,area});
     };
     auto emit=[&](size_t first,size_t last){
         auto a=vertex(first,0),b=vertex(first,1);
@@ -204,8 +206,6 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     if (!invertible) { p.restore(); return; }
     p.setWorldTransform(inverse);
     p.setRenderHint(QPainter::SmoothPixmapTransform,false);
-    constexpr int samples=4;
-    constexpr std::array<double,2> offsets={0.25,0.75};
     struct Work{std::pair<int,int> key;QRect box;const std::vector<size_t> *indices;};
     std::vector<Work> workItems;
     // The cache contains complete, disjoint tiles from the same device
@@ -220,7 +220,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
         QRect box=tileBox.intersected(work);
         if(tightTiles){
             QRect covered;
-            for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
+            for(const auto index:indices) covered=covered.united(tileBox.intersected(triangleBounds(triangles[index])));
             box=covered.intersected(work);
         }
         if(!box.isEmpty())workItems.push_back({tile,box,&indices});
@@ -233,41 +233,17 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
         const auto &box=item.box;
         const auto &indices=*item.indices;
         const int w=box.width(),h=box.height();
-        // The largest tile is 128x128 with four samples (64 KiB).
-        // Each worker reuses its own bounded scratch; independent calls
-        // on different threads do not share mutable coverage.
-        thread_local std::vector<unsigned char> coverage;
-        coverage.assign(size_t(w)*h*samples,0);
-        for (const auto index:indices) {
-            const auto &tri=triangles[index];
-            const auto &a=tri.v[0], &b=tri.v[1], &c=tri.v[2];
-            const auto region=box.intersected(tri.bounds);
-            for (int y=region.top();y<=region.bottom();++y) {
-                for (int x=region.left();x<=region.right();++x) {
-                    const size_t pixel=(size_t(y-box.top())*w+(x-box.left()))*samples;
-                    int i=0;
-                    for (double sy:offsets) for (double sx:offsets) {
-                        const QPointF q(x+sx,y+sy);
-                        const double wb=cross(q-a.p,c.p-a.p)/tri.area;
-                        const double wc=cross(b.p-a.p,q-a.p)/tri.area;
-                        const double wa=1-wb-wc;
-                        if (wa>=-1e-8&&wb>=-1e-8&&wc>=-1e-8) {
-                            const auto alpha=static_cast<unsigned char>(std::lround(255*std::clamp(wa*a.alpha+wb*b.alpha+wc*c.alpha,0.0,1.0)));
-                            coverage[pixel+i]=std::max(coverage[pixel+i],alpha);
-                        }
-                        ++i;
-                    }
-                }
-            }
-        }
+        // Rust computes the exact coverage field in one borrowed-buffer
+        // call per tile. Qt only packs pixels into its native image format.
+        thread_local std::vector<uint8_t> alpha;
+        alpha.resize(size_t(w)*size_t(h));
+        if(!canvas_render_coverage({box.x(),box.y(),w,h},triangles.data(),triangles.size(),indices.data(),indices.size(),alpha.data(),alpha.size()))return {};
         QImage image(w,h,QImage::Format_ARGB32_Premultiplied);
         if (image.isNull()) return {};
         for (int y=0;y<h;++y) {
             auto *line=reinterpret_cast<QRgb *>(image.scanLine(y));
             for (int x=0;x<w;++x) {
-                const size_t k=(size_t(y)*w+x)*samples;
-                const int alpha=(coverage[k]+coverage[k+1]+coverage[k+2]+coverage[k+3]+2)/samples;
-                line[x]=palette[size_t(alpha)];
+                line[x]=palette[alpha[size_t(y)*size_t(w)+size_t(x)]];
             }
         }
         return image;
