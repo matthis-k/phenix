@@ -236,3 +236,10 @@ pan, scene changes and oversized shifts still fully redraw. The render test
 compares shifted and fresh pixels in multiple directions and tests fractional
 fallback. Mixed pan benchmarks measure the full-redraw and strip paths using
 the same viewport sequence, and require matching final pixels.
+
+Committed scene revisions advance on transactions and undo/redo. Unchanged
+revisions reuse published order and live-ID metadata and skip all document
+object comparisons; Qt requests compact deltas that omit unchanged arrays.
+The full-array C API remains available to the existing Android adapter, with
+the same revision-aware backend. Overlay and interaction are regenerated.
+Benchmarks compare full metadata and compact packets on identical scenes.

@@ -10,6 +10,9 @@ struct Session {
     file: PathBuf,
     dirty: bool,
     published:BTreeMap<u64,Object>,
+    published_revision:Option<u64>,
+    published_order:Vec<u64>,
+    published_live:Vec<u64>,
     live:Option<LivePreview>,
 }
 
@@ -21,7 +24,7 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),live:None,
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,
             file,
         })
     }
@@ -32,25 +35,47 @@ impl Session {
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
-        if reset{self.published.clear();}
+        self.scene_delta(id,reset,false)
+    }
+    /// Compact consumers omit the order/live arrays when the committed
+    /// document revision has not changed. Legacy full-array consumers can
+    /// still avoid walking the objects by reading the cached metadata.
+    fn scene_delta(&mut self,id:&str,reset:bool,compact:bool)->Result<Value>{
         let requested=self.editor.take_requested_tool();
         let id=requested.as_deref().unwrap_or(id);
-        let visible:Vec<_>=self.editor.visible_objects().collect();
-        let order:Vec<_>=visible.iter().map(|o|o.id).collect();
-        let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
-        let mut scene=self.editor.render_subset(&changed)?;
-        scene.groups.push((Transform::default(),self.editor.overlay(id)?,None));
+        let revision=self.editor.document_revision();
+        let unchanged=!reset&&self.published_revision==Some(revision);
+        if reset{self.published.clear();self.published_revision=None;}
+        let mut scene=Scene::default();
+        if !unchanged{
+            let visible:Vec<_>=self.editor.visible_objects().collect();
+            let order:Vec<_>=visible.iter().map(|o|o.id).collect();
+            let changed:BTreeSet<_>=visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
+            scene=self.editor.render_subset(&changed)?;
+            let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
+            self.published.retain(|id,_|live.contains(id));
+            self.published.extend(visible.into_iter().filter(|o|changed.contains(&o.id)).map(|o|(o.id,o.clone())));
+            self.published_order=order;
+            self.published_live=live.into_iter().collect();
+        }
+        // Overlay and interaction state may change even on an unchanged
+        // document. Always regenerate those; never reuse a stale overlay.
+        let overlay=self.editor.overlay(id);
+        let interaction=self.editor.interaction_status(id);
+        if overlay.is_err()||interaction.is_err(){
+            // No delta reached the consumer; force a complete retry.
+            self.published.clear();self.published_revision=None;
+        }
+        scene.groups.push((Transform::default(),overlay?,None));
         let mut value=scene_json(scene);
-        value["order"]=json!(order);
+        if !compact||!unchanged{
+            value["order"]=json!(self.published_order);
+            value["live_ids"]=json!(self.published_live);
+        }
         value["requested_tool"]=json!(requested);
         value["view"]=serde_json::to_value(self.editor.view())?;
-        value["interaction"]=serde_json::to_value(self.editor.interaction_status(id)?)?;
-        let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
-        value["live_ids"]=json!(live);
-        self.published.retain(|id,_|live.contains(id));
-        // Only changed render identities need a new retained snapshot. Do not
-        // clone every object and its metadata on every viewport or tool update.
-        self.published.extend(visible.into_iter().filter(|o|changed.contains(&o.id)).map(|o|(o.id,o.clone())));
+        value["interaction"]=serde_json::to_value(interaction?)?;
+        self.published_revision=Some(revision);
         Ok(value)
     }
     fn save(&mut self) -> Result<()> {
@@ -171,6 +196,11 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
 pub unsafe extern "C" fn canvas_scene_update(id:*const c_char,reset:bool)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id,reset))})
 }
+/// Compact scene packet: absent order/live_ids means unchanged, not empty.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_delta(id:*const c_char,reset:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_delta(&id,reset,true))})
+}
 /// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
@@ -271,9 +301,16 @@ mod tests {
             assert_eq!(update["groups"].as_array().unwrap().len(),2);
         }
         assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),1);
+        let revision=s.editor.document_revision();
+        s.editor.set_view(canvas_core::Viewport::default().reanchor(Point::new(0.,0.),Point::new(20.,30.),1.)?)?;
+        let compact=s.scene_delta(canvas_ink::TOOL,false,true)?;
+        assert!(compact.get("order").is_none()&&compact.get("live_ids").is_none());
+        assert_eq!(compact["groups"].as_array().unwrap().len(),1);
+        assert_eq!(s.editor.document_revision(),revision);
         assert!(s.editor.undo());
-        let update=s.scene_update(canvas_ink::TOOL,false)?;
+        let update=s.scene_delta(canvas_ink::TOOL,false,true)?;
         assert_eq!(update["order"].as_array().unwrap().len(),255);
+        assert_ne!(s.editor.document_revision(),revision);
         assert_eq!(update["groups"].as_array().unwrap().len(),1);
         assert!(s.editor.redo());
         assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),2);

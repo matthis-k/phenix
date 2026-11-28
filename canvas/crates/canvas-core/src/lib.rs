@@ -422,14 +422,17 @@ impl Contributions {
 /// Snapshot transactions are intentionally a small experimental implementation.
 /// Bound retained history until incremental document changes replace snapshots.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { input_precision:f64, document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
+        Ok(Self { document_revision:0, input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
+    /// Runtime-only revision; changes on every successful document mutation,
+    /// including undo/redo, but not on view, selection or tool settings.
+    pub fn document_revision(&self)->u64{self.document_revision}
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
     /// Screen-space control hit precision, not a change to geometry or ink.
@@ -527,6 +530,7 @@ impl Editor {
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
         let changed = next != self.document;
         if changed {
+            self.document_revision=self.document_revision.wrapping_add(1);
             self.undo.push(std::mem::replace(&mut self.document, next));
             if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
@@ -642,13 +646,13 @@ impl Editor {
     pub fn undo(&mut self) -> bool {
         if let Some(mut prior) = self.undo.pop() {
             prior.next_id = prior.next_id.max(self.document.next_id);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
+            self.redo.push(std::mem::replace(&mut self.document, prior)); self.document_revision=self.document_revision.wrapping_add(1); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(mut next) = self.redo.pop() {
             next.next_id = next.next_id.max(self.document.next_id);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
+            self.undo.push(std::mem::replace(&mut self.document, next)); self.document_revision=self.document_revision.wrapping_add(1); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}

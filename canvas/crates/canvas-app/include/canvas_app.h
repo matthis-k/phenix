@@ -11,6 +11,8 @@ bool canvas_open(const char *path);
 char *canvas_tools(void);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
+// On an unchanged revision, order and live_ids are omitted.
+char *canvas_scene_delta(const char *tool, bool reset);
 char *canvas_hover(const char *tool, double x, double y);
 bool canvas_control_hit(const char *tool, double x, double y);
 char *canvas_preview(const char *tool, const char *samples, int64_t epoch, size_t start);

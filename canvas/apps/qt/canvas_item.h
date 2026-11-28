@@ -643,7 +643,10 @@ public:
                 measure("ink_preview_paint_1080p",count,length,21,[&](int){frame();});
                 cancel();
             }
-            measure("scene_reload_unchanged",count,0,21,[&](int){reload();});
+            m_compactScene=false;
+            measure("scene_reload_full_metadata",count,0,31,[&](int){reload();});
+            m_compactScene=true;
+            measure("scene_reload_unchanged",count,0,31,[&](int){reload();});
             // Append a real stroke and undo it outside the timed segment.
             // Keep document size stable between measured transactions.
             QJsonArray commitSamples;
@@ -1111,9 +1114,9 @@ private:
     void changed() { reload(); m_save.start(); }
     void reload(bool reset = false) {
         if (!m_open || m_tool.isEmpty()) return;
-        const auto scene = object(canvas_scene_update(m_tool.toUtf8().constData(), reset));
+        const auto scene = object(m_compactScene?canvas_scene_delta(m_tool.toUtf8().constData(),reset):canvas_scene_update(m_tool.toUtf8().constData(),reset));
         if (!scene.contains("groups")) { fail("Scene update failed"); return; }
-        const auto nextOrder = scene.value("order").toArray();
+        const auto nextOrder = scene.contains("order")?scene.value("order").toArray():m_order;
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
@@ -1133,7 +1136,7 @@ private:
         }
         if (reset) {m_groups.clear();m_preparedGroups.clear();}
         m_order = nextOrder;
-        const auto liveIds=scene.value("live_ids").toArray();
+        const auto liveIds=scene.contains("live_ids")?scene.value("live_ids").toArray():m_liveIds;
         if(reset || liveIds!=m_liveIds){
             QSet<QString> live;
             for(const auto &id:liveIds)live.insert(key(id));
@@ -1417,7 +1420,7 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
-    bool m_prepare=true,m_reusePan=true;
+    bool m_prepare=true,m_reusePan=true,m_compactScene=true;
     quint64 m_panReuses=0;
     QHash<qint64,QImage> m_images;
     QImage m_cache;
