@@ -55,12 +55,25 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         Binding::new(&["key.p"],&[],Mode::Select,canvas_ink::TOOL,10),
         Binding::new(&["key.e"],&[],Mode::Select,canvas_ink::ERASE,10),
         Binding::new(&["key.v"],&[],Mode::Select,canvas_selection::SELECT,10),
+        Binding::new(&["key.l"],&[],Mode::Select,canvas_selection::LASSO,10),
+        Binding::new(&["key.delete"],&[],Mode::Action,canvas_selection::DELETE,30),
         Binding::new(&["key.enter"],&[],Mode::Action,"app.confirm",30),
         Binding::new(&["key.escape"],&[],Mode::Action,"app.cancel",30),
     ];
     for b in &mut bindings {
         b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key."));
         b.allow_during_gesture=b.target=="app.cancel";
+        if b.allow_during_gesture {b.input=format!(r#"{{"target":"{}","input":{{"context":"clear"}}}}"#,canvas_selection::SELECT).parse().expect("static command");}
+    }
+    // Modifier scopes preserve drawing/geometry-specific meanings of Shift.
+    for (tool,add,toggle,subtract) in [
+        (canvas_selection::SELECT,canvas_selection::ADD,canvas_selection::TOGGLE,canvas_selection::SUBTRACT),
+        (canvas_selection::LASSO,canvas_selection::LASSO_ADD,canvas_selection::LASSO_TOGGLE,canvas_selection::LASSO_SUBTRACT),
+    ] {
+        for (signal,target) in [("mod.shift",add),("mod.ctrl",toggle),("mod.meta",toggle),("mod.alt",subtract)] {
+            let mut b=Binding::new(&[signal],&["mouse","pen"],Mode::Hold,target,10);
+            b.tools=vec![tool.into()];b.exact_modifiers=true;bindings.push(b);
+        }
     }
     for modifier in ["mod.ctrl","mod.meta"] {
         for (keys,target) in [
@@ -72,6 +85,10 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
             let mut b=Binding::new(&keys,&[],Mode::Action,target,40);
             b.exact_modifiers=true;
             bindings.push(b);
+        }
+        for (key,operation) in [("key.a","all"),("key.c","copy"),("key.x","cut"),("key.v","paste"),("key.d","duplicate")] {
+            let mut b=Binding::new(&[modifier,key],&[],Mode::Action,canvas_selection::SELECT,40);
+            b.exact_modifiers=true;b.input=format!(r#"{{"context":"{}"}}"#,operation).parse().expect("static command");bindings.push(b);
         }
     }
     bindings

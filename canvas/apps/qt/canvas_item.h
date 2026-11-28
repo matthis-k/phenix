@@ -507,6 +507,10 @@ private:
                 else {
                     const auto input=m_interaction.value(canceling?"cancel":"confirm");
                     if(input.isValid()&&!input.isNull()) action(m_tool,input);
+                    else if(canceling && effect.value("input").isObject()) {
+                        const auto fallback=effect.value("input").toObject();
+                        if(fallback.contains("target")) action(fallback.value("target").toString(),fallback.value("input").toVariant());
+                    }
                 }
             } else action(target,effect.value("input").toVariant());
         }

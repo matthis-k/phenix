@@ -14,6 +14,7 @@ pub enum Mode { Hold, Select, Toggle, Action }
 pub struct Binding {
     pub chord: Vec<String>,
     #[serde(default)] pub devices: Vec<String>,
+    #[serde(default)] pub tools: Vec<String>,
     pub mode: Mode,
     pub target: String,
     #[serde(default)] pub input: Value,
@@ -24,7 +25,7 @@ pub struct Binding {
 impl Binding {
     pub fn new(chord:&[&str],devices:&[&str],mode:Mode,target:&str,priority:i32)->Self {
         Self { chord:chord.iter().map(|s|s.to_string()).collect(),
-            devices:devices.iter().map(|s|s.to_string()).collect(),mode,
+            devices:devices.iter().map(|s|s.to_string()).collect(),tools:vec![],mode,
             target:target.into(),input:Value::Null,priority,exact_modifiers:false,allow_during_gesture:false }
     }
 }
@@ -56,22 +57,23 @@ impl Router {
     pub fn new(mut bindings:Vec<Binding>)->Result<Self,&'static str> {
         for b in &mut bindings {
             if b.chord.is_empty() || b.target.trim().is_empty() ||
-                b.chord.iter().chain(&b.devices).any(|s|s.trim().is_empty()) {
+                b.chord.iter().chain(&b.devices).chain(&b.tools).any(|s|s.trim().is_empty()) {
                 return Err("empty input chord, device or target");
             }
             if b.allow_during_gesture && b.mode!=Mode::Action { return Err("only actions may interrupt a gesture"); }
-            b.chord.sort(); b.chord.dedup(); b.devices.sort(); b.devices.dedup();
+            b.chord.sort(); b.chord.dedup(); b.devices.sort(); b.devices.dedup(); b.tools.sort(); b.tools.dedup();
         }
         // Priority, chord specificity, then device specificity. Equal rules
         // keep their profile order; exact duplicates are rejected.
         for (i,a) in bindings.iter().enumerate() {
-            if bindings[..i].iter().any(|b|a.chord==b.chord && a.devices==b.devices &&
+            if bindings[..i].iter().any(|b|a.chord==b.chord && a.devices==b.devices && a.tools==b.tools &&
                 a.priority==b.priority && a.exact_modifiers==b.exact_modifiers) {
                 return Err("ambiguous duplicate input chord");
             }
         }
         bindings.sort_by(|a,b|b.priority.cmp(&a.priority)
             .then_with(||b.chord.len().cmp(&a.chord.len()))
+            .then_with(||a.tools.is_empty().cmp(&b.tools.is_empty()))
             .then_with(||a.devices.is_empty().cmp(&b.devices.is_empty())));
         Ok(Self{bindings,pressed:BTreeSet::new(),signals:BTreeSet::new(),toggle_return:BTreeMap::new()})
     }
@@ -79,9 +81,10 @@ impl Router {
     pub fn update(&mut self,frame:&Frame)->Resolution {
         let matched:BTreeSet<usize>=self.bindings.iter().enumerate().filter_map(|(i,b)| {
             let device=b.devices.is_empty()||b.devices.contains(&frame.device);
+            let tool=b.tools.is_empty()||b.tools.contains(&frame.active_tool);
             let chord=b.chord.iter().all(|s|frame.signals.contains(s));
             let modifiers=!b.exact_modifiers||frame.signals.iter().filter(|s|s.starts_with("mod.")).all(|s|b.chord.contains(s));
-            (device&&chord&&modifiers).then_some(i)
+            (device&&tool&&chord&&modifiers).then_some(i)
         }).collect();
         let consumed_signals:BTreeSet<_>=matched.iter().flat_map(|i|self.bindings[*i].chord.iter().cloned()).collect();
         let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],effects:vec![],
@@ -192,6 +195,16 @@ mod tests {
         r.update(&frame("pen",&[],"ink",false));
         assert!(r.update(&frame("pen",&["key.e"],"ink",false)).effects.is_empty());
         assert!(r.update(&frame("mouse",&["key.e"],"ink",false)).effects.is_empty());
+    }
+    #[test] fn modifier_is_contextual_and_does_not_hijack_drawing() {
+        let mut add=binding(&["mod.shift"],&["mouse","pen"],Mode::Hold,"add",10);
+        add.tools=vec!["select".into()]; add.exact_modifiers=true;
+        let mut r=Router::new(vec![add]).unwrap();
+        assert_eq!(r.update(&frame("mouse",&["mod.shift"],"ink",false)).tool,"ink");
+        assert_eq!(r.update(&frame("mouse",&["mod.shift"],"select",false)).tool,"add");
+        assert_eq!(r.update(&frame("pen",&["mod.shift"],"select",false)).tool,"add");
+        assert_eq!(r.update(&frame("touch",&["mod.shift"],"select",false)).tool,"select");
+        assert_eq!(r.update(&frame("mouse",&["mod.shift","mod.ctrl"],"select",false)).tool,"select");
     }
     #[test] fn invalid_duplicates_rejected() {
         let a=binding(&["a","b"],&[],Mode::Hold,"x",0);

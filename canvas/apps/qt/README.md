@@ -78,8 +78,13 @@ explicit interrupt actions. Focus loss clears signals. The default profile is
 ordinary configuration from canvas-standard and can be edited in Input settings.
 
 Defaults: Space + mouse/pen drag pans, middle mouse pans, Z + drag zooms,
-P/E/V select pen/eraser/selection, Ctrl/Meta+Z undoes, Ctrl/Meta+Shift+Z or Y
-redoes, Ctrl/Meta+S saves, Enter confirms and Escape cancels. Pen barrel and
+P/E/V/L select pen/eraser/selection/lasso, Ctrl/Meta+Z undoes, Ctrl/Meta+Y
+or Shift+Z redoes, Ctrl/Meta+S saves, A/C/X/V/D with Ctrl/Meta select all,
+copy, cut, paste or duplicate. Delete removes selected objects. Enter confirms
+and Escape cancels or clears selection. With select/lasso active, Shift adds,
+Ctrl/Meta toggles and Alt subtracts by click or drag. Tool scopes keep these
+modifiers free for other tools. Clipboard commands currently use the document
+editor clipboard, not the operating-system clipboard. Pen barrel and
 inverted pen bindings override keyboard holds. Touch remains navigation by
 default with opt-in finger drawing. The old Java frontend still uses its
 existing router until removal; the Qt app uses the new common Rust router.

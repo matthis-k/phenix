@@ -84,6 +84,7 @@ private:
         if(key==Qt::Key_Space) return "key.space";
         if(key==Qt::Key_Return||key==Qt::Key_Enter) return "key.enter";
         if(key==Qt::Key_Escape) return "key.escape";
+        if(key==Qt::Key_Delete) return "key.delete";
         if(key==Qt::Key_unknown) return {};
         const auto name=QKeySequence(key).toString(QKeySequence::PortableText).toLower();
         return name.isEmpty()?QString():"key."+name;
