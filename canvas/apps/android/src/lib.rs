@@ -202,7 +202,7 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
             if start!=live.samples.len(){live.history=None;}
             live.samples.truncate(start);live.samples.extend(samples);
             let preview=s.editor.preview_incremental(&id,&live.samples,live.history.as_ref())?;
-            live.history=Some(canvas_core::PreviewHistory{sample_count:live.samples.len(),hidden_objects:preview.hidden_objects.clone()});
+            live.history=Some(canvas_core::PreviewHistory::from_preview(live.samples.len(),&preview));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let mut value=scene_json(Scene { groups, unavailable: vec![] });
