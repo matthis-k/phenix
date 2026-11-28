@@ -31,10 +31,8 @@ impl Tool for Pan {
 }
 impl GestureTool for Pan {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {
-        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
-        view.offset.x+=b.x-a.x; view.offset.y+=b.y-a.y;
-        view.validate()?; Ok(Some(serde_json::to_value(view)?))
+        Ok(Some(serde_json::to_value(ctx.view.reanchor(a,b,1.)?)?))
     }
     fn preview(&self,_:&ToolRead<'_>,input:&Value)->Result<GesturePreview> { Ok(GesturePreview::new(decode(input)?)) }
 }
@@ -56,12 +54,9 @@ impl Tool for Zoom {
 }
 impl GestureTool for Zoom {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {
-        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
-        let anchor=view.to_document(a);
-        view.scale=(view.scale*((a.y-b.y)/180.).exp()).clamp(0.01,100.);
-        view.offset=Point::new(a.x-anchor.x*view.scale,a.y-anchor.y*view.scale);
-        view.validate()?; Ok(Some(serde_json::to_value(view)?))
+        let factor=((a.y-b.y)/180.).clamp(-30.,30.).exp();
+        Ok(Some(serde_json::to_value(ctx.view.reanchor(a,a,factor)?)?))
     }
     fn preview(&self,_:&ToolRead<'_>,input:&Value)->Result<GesturePreview> { Ok(GesturePreview::new(decode(input)?)) }
 }

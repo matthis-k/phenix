@@ -181,3 +181,9 @@ WebEngine package providing QtPdf; Android kits request qtpdf). The media
 scenario decodes actual PNG/PDF fixtures and verifies persisted objects.
 Tool categories derive from contributed groups; row-panel reordering uses
 plugin-provided command templates, with keyboard/touch-accessible arrows.
+
+Pan, pinch, wheel and explicit zoom tools now share the same Rust viewport
+anchor/scale invariant. The parity scenario compares actual retained render
+geometry after drag and two-point capture across mouse, pen, trackpad and
+touch, and checks selection/deletion through each adapter. Device-scoped
+keyboard modifiers include trackpad and touch with a connected keyboard.

@@ -452,6 +452,53 @@ public:
             ok &= check(m_view==during,"scroll cannot interrupt active ink");
             ok &= check(!handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}) && m_view==during,"pinch cannot interrupt ink");
             mouse(QEvent::MouseButtonRelease,{60,90},Qt::LeftButton,Qt::NoButton);
+        }else if(name=="parity"){
+            // Same construction result through each frontend adapter, using
+            // both capture gestures for the same representation.
+            QPointingDevice penDevice("Parity pen",987,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
+                QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,3);
+            QPointingDevice padDevice("Parity pad",988,QInputDevice::DeviceType::TouchPad,QPointingDevice::PointerType::Finger,
+                QInputDevice::Capability::Position,2,3);
+            QJsonObject reference;
+            auto gesture=[&](const QString &kind,QPointF a,QPointF b){
+                if(kind=="touch"){
+                    handleTouch(QEvent::TouchBegin,{a},{},1,Qt::NoModifier);
+                    if(a!=b)handleTouch(QEvent::TouchUpdate,{b},{},2,Qt::NoModifier);
+                    handleTouch(QEvent::TouchEnd,{},b,3,Qt::NoModifier);
+                }else if(kind=="pen"){
+                    auto tablet=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons){
+                        const auto scene=mapToScene(p);
+                        QTabletEvent event(type,&penDevice,scene,scene,0.6,15,20,0,0,0,Qt::NoModifier,button,buttons);
+                        eventFilter(m_window.data(),&event);
+                    };
+                    tablet(QEvent::TabletPress,a,Qt::LeftButton,Qt::LeftButton);
+                    if(a!=b)tablet(QEvent::TabletMove,b,Qt::NoButton,Qt::LeftButton);
+                    tablet(QEvent::TabletRelease,b,Qt::LeftButton,Qt::NoButton);
+                }else if(kind=="trackpad"){
+                    QMouseEvent press(QEvent::MouseButtonPress,a,a,a,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier,&padDevice);
+                    mousePressEvent(&press);
+                    if(a!=b){QMouseEvent move(QEvent::MouseMove,b,b,b,Qt::NoButton,Qt::LeftButton,Qt::NoModifier,&padDevice);mouseMoveEvent(&move);}
+                    QMouseEvent release(QEvent::MouseButtonRelease,b,b,b,Qt::LeftButton,Qt::NoButton,Qt::NoModifier,&padDevice);
+                    mouseReleaseEvent(&release);
+                }else drag(a,b);
+            };
+            for(const auto &kind:QStringList{"mouse","pen","touch","trackpad"}){
+                for(int taps=0;taps<2;++taps){
+                    if(!open(QUrl::fromLocalFile(path+"-"+kind+QString::number(taps))))return false;
+                    setFingerDraw(false);setTool("phenix.geometry.rectangle-tool");
+                    if(taps){gesture(kind,{100,80},{100,80});ok &= check(m_order.isEmpty() && m_interaction.value("pending").toBool(),"first point remains pending");gesture(kind,{220,170},{220,170});}
+                    else gesture(kind,{100,80},{220,170});
+                    ok &= check(m_order.size()==1,"rectangle commits through device adapter");
+                    if(m_order.size()!=1)continue;
+                    auto group=m_groups.value(key(m_order.last()));group.remove("object");
+                    if(reference.isEmpty())reference=group;
+                    else ok &= check(reference==group,"same rectangle render geometry across devices and capture methods");
+                    setTool("phenix.selection.select");
+                    gesture(kind,{160,80},{160,80});
+                    action("phenix.selection.delete",QVariant());
+                    ok &= check(m_order.isEmpty(),"same selection and deletion outcome");
+                }
+            }
         }else if(name=="media"){
             QTemporaryDir files;
             QImage img(64,32,QImage::Format_ARGB32);img.fill(QColor("#4477aa"));
@@ -828,56 +875,30 @@ protected:
             m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
             return;
         }
-        const double old=m_navBase.value("scale").toDouble(1);
-        const double next=std::clamp(old*span/m_navSpan,0.05,64.0);
-        const auto offset=m_navBase.value("offset").toObject();
-        const QPointF origin(offset.value("x").toDouble(),offset.value("y").toDouble());
-        const QPointF shifted=center+(origin-m_navCenter)*(next/old);
-        auto view=m_navBase;
-        view["scale"]=next;
-        view["offset"]=QJsonObject{{"x",shifted.x()},{"y",shifted.y()}};
-        if(canvas_view(json(view).constData()))reload();
+        navigate(m_navBase,m_navCenter,center,span/m_navSpan);
     }
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
+    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor){
+        if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
+        reload();return true;
+    }
     void wheelEvent(QWheelEvent *e) override {
         if (m_drawing || m_navigating || !m_open) { e->ignore(); return; }
-        // Pixel deltas carry precise trackpad scrolling; a regular wheel
-        // retains the existing zoom behavior. Ctrl + precise scroll zooms.
         const auto pixels=e->pixelDelta();
-        if(!pixels.isNull() && !(e->modifiers()&Qt::ControlModifier)){
-            auto view=m_view;
-            const auto offset=view.value("offset").toObject();
-            view["offset"]=QJsonObject{{"x",offset.value("x").toDouble()+pixels.x()},{"y",offset.value("y").toDouble()+pixels.y()}};
-            if(canvas_view(json(view).constData()))reload();
-            e->accept();return;
+        const auto pivot=e->position();
+        if(!pixels.isNull() && !(e->modifiers()&Qt::ControlModifier))
+            navigate(m_view,pivot,pivot+QPointF(pixels),1.);
+        else {
+            const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.;
+            navigate(m_view,pivot,pivot,std::pow(1.0015,delta));
         }
-        const double old = m_view.value("scale").toDouble(1);
-        const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.0;
-        const double next = std::clamp(old * std::pow(1.0015, delta), 0.05, 64.0);
-        const QPointF pivot = e->position();
-        const auto offset = m_view.value("offset").toObject();
-        const QPointF origin(offset.value("x").toDouble(), offset.value("y").toDouble());
-        const QPointF shifted = pivot + (origin-pivot)*(next/old);
-        auto view = m_view;
-        view["scale"] = next;
-        view["offset"] = QJsonObject{{"x", shifted.x()}, {"y", shifted.y()}};
-        if (canvas_view(json(view).constData())) reload();
         e->accept();
     }
     bool handleNativeGesture(Qt::NativeGestureType kind,QPointF pivot,double value,QPointF delta) {
         if(!m_open||m_drawing||m_navigating)return false;
         if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
-        if(kind!=Qt::ZoomNativeGesture && kind!=Qt::PanNativeGesture)return false;
-        auto view=m_view;
-        const auto offset=view.value("offset").toObject();
-        QPointF origin(offset.value("x").toDouble(),offset.value("y").toDouble());
-        if(kind==Qt::ZoomNativeGesture){
-            const double old=view.value("scale").toDouble(1);
-            const double next=std::clamp(old*(1+value),0.05,64.0);
-            origin=pivot+(origin-pivot)*(next/old);view["scale"]=next;
-        }else origin+=delta;
-        view["offset"]=QJsonObject{{"x",origin.x()},{"y",origin.y()}};
-        if(canvas_view(json(view).constData())){reload();return true;}
+        if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value);
+        if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.);
         return false;
     }
     bool eventFilter(QObject *watched, QEvent *event) override {

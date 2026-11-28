@@ -318,6 +318,16 @@ pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
         session(|s|{s.live=None;s.editor.set_view(view)?; Ok(true)})
     })
 }
+/// Apply a normalized navigation gesture against an explicit starting view.
+/// The host owns contact tracking, not viewport math or scale limits.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f64,to_x:f64,to_y:f64,factor:f64)->bool{
+    guard(false,||{
+        let view:canvas_core::Viewport=serde_json::from_str(&unsafe{string(base)}?)?;
+        let next=view.reanchor(canvas_core::Point::new(from_x,from_y),canvas_core::Point::new(to_x,to_y),factor)?;
+        session(|s|{s.live=None;s.editor.set_view(next)?;Ok(true)})
+    })
+}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_export(path:*const c_char)->bool {
     guard(false,||{

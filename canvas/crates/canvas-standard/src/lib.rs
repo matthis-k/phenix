@@ -49,9 +49,9 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
     let mut bindings=vec![
         Binding::new(&["stylus.inverted"],&["pen"],Mode::Hold,canvas_ink::ERASE,100),
         Binding::new(&["stylus.primary"],&["pen"],Mode::Hold,canvas_ink::ERASE,90),
-        Binding::new(&["mouse.middle"],&["mouse"],Mode::Hold,canvas_navigation::PAN,80),
-        Binding::new(&["key.space"],&["mouse","pen"],Mode::Hold,canvas_navigation::PAN,20),
-        Binding::new(&["key.z"],&["mouse","pen"],Mode::Hold,canvas_navigation::ZOOM,20),
+        Binding::new(&["mouse.middle"],&["mouse","trackpad"],Mode::Hold,canvas_navigation::PAN,80),
+        Binding::new(&["key.space"],&["mouse","pen","trackpad","touch"],Mode::Hold,canvas_navigation::PAN,20),
+        Binding::new(&["key.z"],&["mouse","pen","trackpad","touch"],Mode::Hold,canvas_navigation::ZOOM,20),
         Binding::new(&["key.p"],&[],Mode::Select,canvas_ink::TOOL,10),
         Binding::new(&["key.e"],&[],Mode::Select,canvas_ink::ERASE,10),
         Binding::new(&["key.v"],&[],Mode::Select,canvas_selection::SELECT,10),
@@ -71,7 +71,7 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         (canvas_selection::LASSO,canvas_selection::LASSO_ADD,canvas_selection::LASSO_TOGGLE,canvas_selection::LASSO_SUBTRACT),
     ] {
         for (signal,target) in [("mod.shift",add),("mod.ctrl",toggle),("mod.meta",toggle),("mod.alt",subtract)] {
-            let mut b=Binding::new(&[signal],&["mouse","pen"],Mode::Hold,target,10);
+            let mut b=Binding::new(&[signal],&["mouse","pen","trackpad","touch"],Mode::Hold,target,10);
             b.tools=vec![tool.into()];b.exact_modifiers=true;bindings.push(b);
         }
     }

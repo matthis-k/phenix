@@ -46,7 +46,7 @@ public:
         return keyName(key);
     }
     void mouse(QMouseEvent *e){
-        device="mouse"; modifiers=e->modifiers(); pointer.clear();
+        device=e->pointingDevice()->type()==QInputDevice::DeviceType::TouchPad?"trackpad":"mouse"; modifiers=e->modifiers(); pointer.clear();
         if(e->buttons()&Qt::LeftButton) pointer.insert("mouse.left");
         if(e->buttons()&Qt::MiddleButton) pointer.insert("mouse.middle");
         if(e->buttons()&Qt::RightButton) pointer.insert("mouse.right");

@@ -9,6 +9,16 @@ impl Viewport {
     pub fn to_document(self, p: Point) -> Point {
         Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
     }
+    /// Keep the document coordinate at the old screen anchor under the new
+    /// screen anchor. Used for pan, pinch, wheel and explicit zoom tools.
+    pub fn reanchor(self,from:Point,to:Point,factor:f64)->Result<Self>{
+        self.validate()?;
+        if !factor.is_finite()||factor<=0.||![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
+        let scale=(self.scale*factor).clamp(0.01,100.);
+        let anchor=self.to_document(from);
+        let next=Self{scale,offset:Point::new(to.x-anchor.x*scale,to.y-anchor.y*scale)};
+        next.validate()?;Ok(next)
+    }
     pub fn validate(self) -> Result<()> {
         if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
     }
