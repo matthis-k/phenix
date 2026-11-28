@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QPointF>
 #include <QRect>
+#include <QRegion>
 #include <QColor>
 #include <algorithm>
 #include <array>
@@ -19,11 +20,15 @@ namespace canvas_ribbon {
 struct Vertex { QPointF p; double alpha; };
 struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
-inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool tightTiles=true) {
+inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr) {
     if (sections.size()<10 || sections.size()%5) return;
     const auto device=p.deviceTransform();
     const QRect extent(0,0,p.device()->width(),p.device()->height());
-    if (extent.isEmpty()) return;
+    if (extent.isEmpty()||(dirty&&dirty->isEmpty())) return;
+    // Dirty regions are supplied in physical device pixels, just like the
+    // retained raster. Never evaluate coverage outside their bounding box.
+    const QRect work=dirty?extent.intersected(dirty->boundingRect()):extent;
+    if(work.isEmpty())return;
     std::vector<Triangle> triangles;
     constexpr int tileSize=128;
     std::map<std::pair<int,int>,std::vector<size_t>> tiles;
@@ -39,16 +44,20 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool 
         const double r=std::min(double(extent.width()),std::ceil(std::max({a.p.x(),b.p.x(),c.p.x()})));
         const double d=std::min(double(extent.height()),std::ceil(std::max({a.p.y(),b.p.y(),c.p.y()})));
         if (!(l<r&&t<d)) return;
-        QRect bounds(int(l),int(t),int(r-l),int(d-t));
+        const QRect bounds=QRect(int(l),int(t),int(r-l),int(d-t)).intersected(work);
+        if(bounds.isEmpty()||(dirty&&!dirty->intersects(bounds)))return;
         const size_t index=triangles.size();
         triangles.push_back({{a,b,c},bounds,area});
         for (int y=bounds.top()/tileSize;y<=bounds.bottom()/tileSize;++y)
             for (int x=bounds.left()/tileSize;x<=bounds.right()/tileSize;++x)
-                tiles[{x,y}].push_back(index);
+                if(!dirty||dirty->intersects(QRect(x*tileSize,y*tileSize,tileSize,tileSize)))
+                    tiles[{x,y}].push_back(index);
     };
-    for (qsizetype i=0;i+9<sections.size();i+=5) {
-        const auto a=vertex(i,0),b=vertex(i,1),c=vertex(i+5,0),d=vertex(i+5,1);
+    auto a=vertex(0,0),b=vertex(0,1);
+    for (qsizetype i=5;i+4<sections.size();i+=5) {
+        const auto c=vertex(i,0),d=vertex(i,1);
         add(a,b,c); add(b,c,d);
+        a=c;b=d;
     }
     p.save();
     p.resetTransform();
@@ -61,11 +70,11 @@ inline void paint(QPainter &p,const QJsonArray &sections,const QColor &rgb,bool 
     constexpr std::array<double,2> offsets={0.25,0.75};
     for (const auto &[tile,indices]:tiles) {
         const QRect tileBox=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
-        QRect box=tileBox;
+        QRect box=tileBox.intersected(work);
         if(tightTiles){
             QRect covered;
             for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
-            box=covered;
+            box=covered.intersected(work);
         }
         if(box.isEmpty())continue;
         const int w=box.width(),h=box.height();

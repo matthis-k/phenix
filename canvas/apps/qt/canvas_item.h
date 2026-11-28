@@ -649,6 +649,26 @@ public:
         measure("ribbon_tight_tiles",0,1024,21,[&](int){raster(newRibbon,true);});
         ok &= oldRibbon==newRibbon;
         newRibbon.save(artifactDir+"/benchmark-ribbon.png");
+        // Identical painter clip in both paths; the optimized renderer also
+        // knows that clip while constructing and evaluating its triangles.
+        const QRegion damage=QRegion(QRect(350,220,64,160)).united(QRect(1400,220,32,160));
+        auto rasterDamage=[&](QImage &image,bool localized){
+            image.fill(Qt::white);QPainter p(&image);p.setClipRegion(damage);
+            canvas_ribbon::paint(p,ribbon,Qt::black,true,localized?&damage:nullptr);
+        };
+        measure("ribbon_dirty_full",0,1024,21,[&](int){rasterDamage(oldRibbon,false);});
+        measure("ribbon_dirty_culled",0,1024,21,[&](int){rasterDamage(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // Dirty repaint must work for a transformed, fractional-position ribbon.
+        QImage dirtyReference(400,240,QImage::Format_ARGB32_Premultiplied),dirtyActual(dirtyReference.size(),dirtyReference.format());
+        const QRegion patch(QRect(21,30,100,70));
+        for(bool optimized:{false,true}){
+            auto &target=optimized?dirtyActual:dirtyReference;
+            target.fill(Qt::white);
+            QPainter p(&target);p.setClipRegion(patch);p.translate(-14.25,-35.5);p.scale(.65,.65);
+            canvas_ribbon::paint(p,ribbon,Qt::black,true,optimized?&patch:nullptr);
+        }
+        ok &= dirtyReference==dirtyActual;
         // Real plugin strokes distributed over a large notebook; a viewport
         // contains both visible and off-screen objects. Commit, preview and
         // paint are timed independently, with cold and retained raster.
@@ -1634,14 +1654,14 @@ private:
         const auto clipped=device.intersected(QRectF(0,0,p->device()->width(),p->device()->height()));
         return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
     }
-    void paintPrepared(QPainter *p,const PreparedPrimitive &d){
+    void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
         p->save();
         p->setPen(d.pen);p->setBrush(d.brush);
         switch(d.kind){
         case PreparedPrimitive::Kind::Path:p->drawPath(d.path);break;
         case PreparedPrimitive::Kind::Points:p->drawPoints(d.points);break;
         case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
-        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic);break;
+        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
         }
         p->restore();
     }
@@ -1649,7 +1669,7 @@ private:
         const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
         if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
         p->save();p->setWorldTransform(transform,true);
-        for(const auto &d:g.primitives)paintPrepared(p,d);
+        for(const auto &d:g.primitives)paintPrepared(p,d,dirty);
         p->restore();
     }
     void drawGroup(QPainter *p,const QJsonObject &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
@@ -1667,7 +1687,7 @@ private:
         }
         drawGroup(p,m_groups.value(id),replacement,dirty);
     }
-    void paintDynamic(QPainter *p,const QJsonObject &d){
+    void paintDynamic(QPainter *p,const QJsonObject &d,const QRegion *dirty=nullptr){
         if (d.contains("label")) {
             const auto pos = point(d.value("position").toArray(), 0);
             QFont font = p->font(); font.setPixelSize(std::max(1, int(d.value("size").toDouble(12))));
@@ -1697,7 +1717,7 @@ private:
             const auto r = d.value("rect").toArray();
             p->drawImage(QRectF(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble()),m_images.value(id));
         } else if(d.contains("ribbon")) {
-            canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()));
+            canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()),true,dirty);
         }
     }
     InputAdapter m_input;

@@ -352,3 +352,10 @@ Scene rather than a deeply cloned JSON tree. Tests expand typed deltas and
 compare with full packets for append, replacement, truncation, style change
 and an early modification that requires a full fallback. Bounds and complete
 primitive emission still require full geometry traversal.
+
+Dirty-region ribbon rendering now propagates physical-pixel damage through
+prepared primitives to the coverage rasterizer. Triangle bounds and tile
+work are clipped before rasterization; each shared section is transformed
+only once. No change is made to sample coverage, maximum-alpha blending or
+stored geometry. CI compares identical painter clips with and without
+internal culling, including disjoint regions and fractional transforms.
