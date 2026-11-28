@@ -2138,7 +2138,14 @@ private:
         bool hasBounds=false;
         std::vector<PreparedPrimitive> primitives;
     };
-    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false,const std::vector<double> *numeric=nullptr) {
+    struct NumericView{
+        const double *values;
+        size_t length;
+        size_t size()const{return length;}
+        const double *data()const{return values;}
+        double operator[](size_t i)const{return values[i];}
+    };
+    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false,const NumericView *numeric=nullptr) {
         PreparedPrimitive out;
         if(d.contains("label")||d.contains("image")){out.dynamic=d;return out;}
         if(d.contains("ribbon")){
@@ -2265,23 +2272,34 @@ private:
             const size_t stride=field=="commands"?7:field=="points"?2:5;
             if(!patch.isEmpty()){
                 const auto base=patch.value("base_len").toInteger(-1),prefix=patch.value("keep").toInteger(-1);
-                if(!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||size_t(base)>std::numeric_limits<size_t>::max()/unit||size_t(base)*unit!=old->sequence.size())return false;
+                if(!live||!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||uint64_t(base)>std::numeric_limits<size_t>::max()/unit||size_t(base)*unit!=old->sequence.size())return false;
                 keep=size_t(prefix)*unit;
                 if(keep%stride)return false;
             }
             const auto offset=span.value("offset").toInteger(-1),count=span.value("count").toInteger(-1);
             if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||size_t(count)>std::numeric_limits<size_t>::max()-keep)return false;
             if(count&&!data)return false;
-            std::vector<double> sequence;
-            sequence.reserve(keep+size_t(count));
-            if(keep)sequence.insert(sequence.end(),old->sequence.begin(),old->sequence.begin()+keep);
-            if(count)sequence.insert(sequence.end(),data+size_t(offset),data+size_t(offset)+size_t(count));
+            // A committed group has no retained sequence patch. Prepare
+            // Qt geometry directly from the Rust-owned span; only a live
+            // preview keeps coordinates for reconstructing later patches.
+            const auto *tail=count?data+size_t(offset):nullptr;
             if(field=="commands"){
-                for(size_t j=keep;j<sequence.size();j+=7)if(sequence[j]!=0.&&sequence[j]!=1.&&sequence[j]!=2.&&sequence[j]!=3.)return false;
+                for(size_t j=0;j<size_t(count);j+=7)if(tail[j]!=0.&&tail[j]!=1.&&tail[j]!=2.&&tail[j]!=3.)return false;
+            }
+            std::vector<double> sequence;
+            NumericView numeric{tail,size_t(count)};
+            if(keep){
+                sequence.reserve(keep+size_t(count));
+                sequence.insert(sequence.end(),old->sequence.begin(),old->sequence.begin()+keep);
+                if(count)sequence.insert(sequence.end(),tail,tail+size_t(count));
+                numeric={sequence.data(),sequence.size()};
             }
             path.insert(field,QJsonArray{});
-            auto prepared=preparePrimitive(path,old,patch,live,&sequence);
-            if(live){prepared.sequenceField=field;prepared.sequence=std::move(sequence);}
+            auto prepared=preparePrimitive(path,old,patch,live,&numeric);
+            if(live){
+                if(!keep&&count)sequence.assign(tail,tail+size_t(count));
+                prepared.sequenceField=field;prepared.sequence=std::move(sequence);
+            }
             out.primitives.push_back(std::move(prepared));
         }
         return true;
