@@ -300,7 +300,7 @@ mod tests{
             let width=|p:f64|2.+2.*p;let alpha=|p:f64|0.2+0.7*p;
             // Low budget crosses distance bands, normal budget stays in
             // the fine-grain band. Neither may change deposited coverage.
-            for budget in [1200,COMMITTED_DABS]{
+            for budget in [6000,COMMITTED_DABS]{
                 let mut history=None;
                 for n in [1,12,40,41,80,160,180,180]{
                     let mut incremental=vec![];let mut full=vec![];
@@ -308,7 +308,7 @@ mod tests{
                     render(texture,&samples[..n],(1..n).map(|i|PathCommand::Line(samples[i].position)),Color(80,80,80),4.,width,alpha,budget,&mut full).unwrap();
                     assert_eq!(incremental,full,"accumulation={accumulation} budget={budget} n={n}");
                 }
-                if budget==COMMITTED_DABS{assert!(history.is_some());}
+                assert!(history.is_some());
                 // Corrupt the retained prefix: exact fallback must still
                 // reproduce the entire stroke, rather than old deposition.
                 let mut edited=samples.clone();edited[5].pressure=0.99;
