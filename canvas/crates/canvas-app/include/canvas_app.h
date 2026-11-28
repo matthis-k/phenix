@@ -61,6 +61,20 @@ CanvasInputRouter *canvas_input_new(const char *profile);
 char *canvas_input_update(CanvasInputRouter *router, const char *frame);
 void canvas_input_reset(CanvasInputRouter *router);
 void canvas_input_free(CanvasInputRouter *router);
+// Platform-independent renderer policies and coverage. All arrays are
+// borrowed for the call; the destination must be writable and disjoint.
+typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
+typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;
+CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t count,bool known,double width,double height,double padding);
+int32_t canvas_render_image_level(int32_t width,int32_t height,double projected_x,double projected_y);
+typedef struct CanvasCoverageVertex { double x,y,alpha; } CanvasCoverageVertex;
+typedef struct CanvasCoverageTriangle {
+    CanvasCoverageVertex vertices[3];
+    int32_t left,top,right,bottom;
+    double area;
+} CanvasCoverageTriangle;
+typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTile;
+bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
 #ifdef __cplusplus
 }
 #endif
