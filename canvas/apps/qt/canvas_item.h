@@ -1114,7 +1114,8 @@ public:
         }
         if (!m_preview.value("replace_overlay").toBool())
             for (const auto &g : m_overlay) drawGroup(p, g.toObject());
-        for (const auto &g : m_preview.value("groups").toArray()) drawGroup(p, g.toObject());
+        if(m_prepare){for(const auto &g:m_preparedPreview)drawPreparedGroup(p,g);}
+        else{for(const auto &g:m_preview.value("groups").toArray())drawGroup(p,g.toObject());}
         if (!m_drawing) for (const auto &g : m_hover.value("groups").toArray()) drawGroup(p, g.toObject());
         p->restore();
     }
@@ -1464,7 +1465,7 @@ private:
         m_gestureTool = tool;
         m_drawing = true;
         m_samples = {};
-        m_preview = {};
+        m_preview = {};m_preparedPreview.clear();
         m_hover = {};
         ++m_epoch;
         m_sent = 0;
@@ -1508,8 +1509,12 @@ private:
         QJsonArray delta;
         for (qsizetype i = m_sent; i < m_samples.size(); ++i) delta.append(m_samples.at(i));
         auto next = object(canvas_preview_delta(m_gestureTool.toUtf8().constData(), json(delta).constData(), m_epoch, size_t(m_sent)));
-        if (!expandPreview(next,m_sent==0?QJsonObject{}:m_preview)) { m_sent = 0; m_preview = {}; fail("Preview failed"); }
-        else { m_preview = next; m_sent = m_samples.size(); }
+        const auto wire=next;
+        if (!expandPreview(next,m_sent==0?QJsonObject{}:m_preview)) { m_sent = 0; m_preview = {};m_preparedPreview.clear(); fail("Preview failed"); }
+        else {
+            preparePreview(next,wire,m_sent!=0);
+            m_preview = next; m_sent = m_samples.size();
+        }
         update();
     }
     void finish() {
@@ -1520,7 +1525,7 @@ private:
     }
     void cancel() {
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
-        m_samples = {}; m_preview = {}; m_hover = {}; update();
+        m_samples = {}; m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
     }
     void hover(QPointF pos,const QString &resolved={}) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
@@ -1784,6 +1789,8 @@ private:
     struct PreparedPrimitive {
         enum class Kind { Dynamic, Path, Points, Fill, Ribbon } kind=Kind::Dynamic;
         QPainterPath path;
+        QPainterPath checkpoint;
+        qsizetype checkpointCount=0;
         QPolygonF points;
         QPen pen{Qt::NoPen};
         QBrush brush{Qt::NoBrush};
@@ -1797,47 +1804,64 @@ private:
         bool hasBounds=false;
         std::vector<PreparedPrimitive> primitives;
     };
-    static PreparedPrimitive preparePrimitive(const QJsonObject &d) {
+    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false) {
         PreparedPrimitive out;
         if(d.contains("label")||d.contains("image")){out.dynamic=d;return out;}
         if(d.contains("ribbon")){
             const auto a=d.value("ribbon").toArray();
             if(a.size()<10||a.size()%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
-            const auto alpha=a.at(4).toDouble();
-            for(qsizetype i=9;i<a.size();i+=5)if(a.at(i).toDouble()!=alpha){
+            const auto keep=patch.value("field").toString()=="ribbon"?patch.value("keep").toInteger(0):0;
+            out.ribbon=canvas_ribbon::prepare(a,prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0);
+            if(!out.ribbon.uniformAlpha()){
                 out.kind=PreparedPrimitive::Kind::Ribbon;
-                out.ribbon=canvas_ribbon::prepare(a);
                 out.ribbonColor=color(d.value("color").toArray());
                 return out;
             }
             out.kind=PreparedPrimitive::Kind::Fill;
-            out.brush=QBrush(color(d.value("color").toArray(),alpha));
-            out.path.setFillRule(Qt::WindingFill);out.path.moveTo(point(a,0));
-            for(qsizetype i=5;i<a.size();i+=5)out.path.lineTo(point(a,i));
-            for(qsizetype i=a.size()-5;i>=0;i-=5)out.path.lineTo(point(a,i+2));
-            out.path.closeSubpath();return out;
+            out.brush=QBrush(color(d.value("color").toArray(),out.ribbon.sections.front().alpha));
+            out.path.setFillRule(Qt::WindingFill);out.path.moveTo(out.ribbon.sections.front().left);
+            for(size_t i=1;i<out.ribbon.sections.size();++i)out.path.lineTo(out.ribbon.sections[i].left);
+            for(auto it=out.ribbon.sections.rbegin();it!=out.ribbon.sections.rend();++it)out.path.lineTo(it->right);
+            out.path.closeSubpath();
+            if(!live)out.ribbon={};
+            return out;
         }
         const auto stroke=d.value("stroke").toObject();
         if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
         if(d.value("fill").isArray())out.brush=QBrush(color(d.value("fill").toArray()));
         if(d.contains("points")){
             out.kind=PreparedPrimitive::Kind::Points;
-            const auto a=d.value("points").toArray();out.points.reserve(a.size()/2);
-            for(qsizetype i=0;i+1<a.size();i+=2)out.points.append(point(a,i));
+            const auto a=d.value("points").toArray();
+            auto keep=patch.value("field").toString()=="points"?patch.value("keep").toInteger(0):0;
+            if(prior&&prior->kind==PreparedPrimitive::Kind::Points&&keep>=0&&keep%2==0&&keep/2<=prior->points.size()&&keep<=a.size()){
+                out.points=prior->points;out.points.resize(keep/2);
+            }else keep=0;
+            out.points.reserve(a.size()/2);
+            for(qsizetype i=keep;i+1<a.size();i+=2)out.points.append(point(a,i));
         }else{
             out.kind=PreparedPrimitive::Kind::Path;
             out.path.setFillRule(Qt::WindingFill);
-            for(const auto &command:d.value("commands").toArray()){
-                const auto c=command.toArray();const auto op=c.at(0).toString();
+            const auto commands=d.value("commands").toArray();
+            auto keep=patch.value("field").toString()=="commands"?patch.value("keep").toInteger(0):0;
+            qsizetype start=0;
+            const qsizetype stable=live?std::max<qsizetype>(0,commands.size()-32):0;
+            if(prior&&prior->kind==PreparedPrimitive::Kind::Path&&prior->checkpointCount<=keep&&prior->checkpointCount<=stable&&prior->checkpointCount>0){
+                out.path=prior->checkpoint;start=prior->checkpointCount;
+            }
+            auto append=[&](qsizetype i){
+                const auto c=commands.at(i).toArray();const auto op=c.at(0).toString();
                 if(op=="M")out.path.moveTo(point(c,1));
                 else if(op=="L")out.path.lineTo(point(c,1));
                 else if(op=="C")out.path.cubicTo(point(c,1),point(c,3),point(c,5));
                 else if(op=="Z")out.path.closeSubpath();
-            }
+            };
+            for(auto i=start;i<stable;++i)append(i);
+            if(stable){out.checkpoint=out.path;out.checkpointCount=stable;}
+            for(auto i=stable;i<commands.size();++i)append(i);
         }
         return out;
     }
-    static PreparedGroup prepareGroup(const QJsonObject &g){
+    static PreparedGroup prepareGroup(const QJsonObject &g,const PreparedGroup *prior=nullptr,const QJsonObject &wire={},bool live=false){
         PreparedGroup group;
         group.transform=canvas_detail::decodeTransform(g.value("transform").toArray());
         const auto b=g.value("bounds").toArray();
@@ -1847,8 +1871,23 @@ private:
         }
         const auto paths=g.value("paths").toArray();
         group.primitives.reserve(paths.size());
-        for(const auto &v:paths)group.primitives.push_back(preparePrimitive(v.toObject()));
+        const auto patches=wire.value("paths").toArray();
+        for(qsizetype i=0;i<paths.size();++i){
+            const auto *old=prior&&size_t(i)<prior->primitives.size()?&prior->primitives[size_t(i)]:nullptr;
+            const auto patch=i<patches.size()?patches.at(i).toObject().value("sequence_patch").toObject():QJsonObject{};
+            group.primitives.push_back(preparePrimitive(paths.at(i).toObject(),old,patch,live));
+        }
         return group;
+    }
+    void preparePreview(const QJsonObject &next,const QJsonObject &wire,bool reuse){
+        std::vector<PreparedGroup> prepared;
+        const auto groups=next.value("groups").toArray(),patches=wire.value("groups").toArray();
+        prepared.reserve(groups.size());
+        for(qsizetype i=0;i<groups.size();++i){
+            const auto *prior=reuse&&size_t(i)<m_preparedPreview.size()?&m_preparedPreview[size_t(i)]:nullptr;
+            prepared.push_back(prepareGroup(groups.at(i).toObject(),prior,patches.at(i).toObject(),true));
+        }
+        m_preparedPreview=std::move(prepared);
     }
     bool groupVisible(QPainter *p,const QTransform &transform,bool hasBounds,const QRectF &bounds,const QRegion *dirty=nullptr)const{
         if(!m_cull||!hasBounds)return true;
@@ -1930,6 +1969,7 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
+    std::vector<PreparedGroup> m_preparedPreview;
     bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
     quint64 m_damageReuses=0,m_committedRepairs=0;
     bool m_repairCommitted=true;
