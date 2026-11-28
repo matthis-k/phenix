@@ -383,6 +383,11 @@ impl Contributions {
         Ok(Some(paths))
     }
     fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
+        // Scene assembly may revisit unchanged geometry on full redraws.
+        // Keep the previously derived bounds, including cached empty bounds.
+        if self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).is_some_and(|(p,_)|p.same_render(o)){
+            return Ok(());
+        }
         let bounds=interaction::conservative_bounds(paths,o.transform);
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(())
