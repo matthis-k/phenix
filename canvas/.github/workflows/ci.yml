@@ -26,8 +26,8 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo test --release --locked -p canvas-core -p canvas-demo speed_reference -- --ignored --nocapture --test-threads=1 | tee canvas-bench.log
-          grep '^canvas_bench ' canvas-bench.log > canvas-bench.txt
+          cargo test --release --locked -p canvas-core -p canvas-demo speed_reference -- --ignored --nocapture --test-threads=1 2>&1 | tee canvas-bench.log
+          grep -o 'canvas_bench scenario=.*' canvas-bench.log > canvas-bench.txt
           echo '### Canvas speed references (ns/op)' >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat canvas-bench.txt >> "$GITHUB_STEP_SUMMARY"
