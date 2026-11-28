@@ -2,6 +2,7 @@
 #include "ordered_workers.h"
 #include "canvas_app.h"
 #include <QPainter>
+#include <QPainterPath>
 #include <QImage>
 #include <QJsonArray>
 #include <QPointF>
@@ -61,6 +62,7 @@ struct RasterCache{
 };
 struct Geometry{
     std::shared_ptr<CanvasRibbonGeometry> retained;
+    mutable std::shared_ptr<QPainterPath> nativeContour;
     std::shared_ptr<RasterCache> raster;
     const CanvasRibbonSection *sections(size_t &count)const{return canvas_ribbon_sections(retained.get(),&count);}
     size_t count()const{size_t n=0;sections(n);return n;}
@@ -97,6 +99,22 @@ template<class Read> inline Geometry prepareSequence(size_t length,Read read,con
 }
 inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
     return prepareSequence(size_t(wire.size()),[&](size_t i){return wire.at(qsizetype(i)).toDouble();},prior,keep);
+}
+// Qt's winding fill is retained for uniform-alpha contours, matching the
+// previous renderer. Construct the native path only when first presented.
+inline void paintUniform(QPainter &p,const Geometry &geometry,const QColor &rgb){
+    size_t count=0;const auto *sections=geometry.sections(count);
+    if(count<2)return;
+    if(!geometry.nativeContour){
+        auto path=std::make_shared<QPainterPath>();
+        path->setFillRule(Qt::WindingFill);
+        path->moveTo(sections[0].left_x,sections[0].left_y);
+        for(size_t i=1;i<count;++i)path->lineTo(sections[i].left_x,sections[i].left_y);
+        for(size_t i=count;i>0;--i)path->lineTo(sections[i-1].right_x,sections[i-1].right_y);
+        path->closeSubpath();geometry.nativeContour=std::move(path);
+    }
+    QColor color=rgb;color.setAlphaF(sections[0].alpha);
+    p.fillPath(*geometry.nativeContour,QBrush(color));
 }
 inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool tightTiles=true,const QRegion *dirty=nullptr,bool cullChunks=true,bool parallel=true) {
     if (geometry.count()<2) return;
