@@ -56,6 +56,51 @@ fn ordered_independent<O:Send>(start:usize,end:usize,compute:&(impl Fn(usize)->O
         output
     })
 }
+
+/// Exact incremental reduction of ordered batches into independent keys.
+///
+/// The producer supplies the stable batch prefix (for example,
+/// LocalSequence::retained()). The core rolls back only the superseded
+/// suffix and folds the replacement batches, in original order. The fold
+/// need not be associative, commutative or invertible. No approximate
+/// subtraction of floating point state is used.
+pub struct KeyedFold<K,V>{
+    values:std::collections::BTreeMap<K,V>,
+    undo:Vec<std::sync::Arc<Vec<(K,Option<V>)>>>,
+}
+impl<K:Ord+Clone,V:Clone> KeyedFold<K,V>{
+    pub fn update<B,D,T>(
+        previous:Option<&Self>,retained:usize,batches:impl IntoIterator<Item=B>,
+        mut fold:impl FnMut(Option<&V>,T)->V
+    )->Self
+    where B:IntoIterator<Item=(K,T),IntoIter=D>,D:Iterator<Item=(K,T)>{
+        let retained=previous.map_or(0,|p|retained.min(p.undo.len()));
+        let mut values=previous.map_or_else(std::collections::BTreeMap::new,|p|p.values.clone());
+        let mut undo=previous.map_or_else(Vec::new,|p|p.undo[..retained].to_vec());
+        if let Some(old)=previous{
+            for batch in old.undo[retained..].iter().rev(){
+                for (key,value) in batch.iter().rev(){
+                    match value{
+                        Some(v)=>{values.insert(key.clone(),v.clone());}
+                        None=>{values.remove(key);}
+                    }
+                }
+            }
+        }
+        for batch in batches.into_iter().skip(retained){
+            let mut journal=vec![];
+            for (key,input) in batch{
+                let next=fold(values.get(&key),input);
+                let old=values.insert(key.clone(),next);
+                journal.push((key,old));
+            }
+            undo.push(std::sync::Arc::new(journal));
+        }
+        Self{values,undo}
+    }
+    pub fn values(&self)->impl Iterator<Item=(&K,&V)>{self.values.iter()}
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -74,6 +119,23 @@ mod tests{
             cache=Some(next);
             match step{0=>input.push(6),1=>input[4]=9,2=>input.truncate(3),_=>{}}
         }
+    }
+    #[test]
+    fn keyed_fold_reverses_only_changed_batches_in_exact_order(){
+        let fold=|old:Option<&u64>,n:u64|old.copied().unwrap_or(0)*10+n;
+        let inputs=vec![vec![(1,2),(2,3),(1,4)],vec![(2,7),(3,1)],vec![(1,5),(3,6)]];
+        let first=KeyedFold::update(None,0,inputs.clone(),fold);
+        let next=vec![inputs[0].clone(),vec![(1,8),(4,9)]];
+        let mut calls=0;
+        let changed=KeyedFold::update(Some(&first),1,next.clone(),|a,b|{calls+=1;fold(a,b)});
+        let full=KeyedFold::update(None,0,next.clone(),fold);
+        assert_eq!(changed.values().collect::<Vec<_>>(),full.values().collect::<Vec<_>>());
+        assert_eq!(calls,2);
+        let truncated=KeyedFold::update(Some(&changed),1,next[..1].to_vec(),fold);
+        let reference=KeyedFold::update(None,0,next[..1].to_vec(),fold);
+        assert_eq!(truncated.values().collect::<Vec<_>>(),reference.values().collect::<Vec<_>>());
+        let empty=KeyedFold::update(Some(&truncated),0,Vec::<Vec<(i32,u64)>>::new(),fold);
+        assert_eq!(empty.values().count(),0);
     }
     #[test]
     fn independent_results_preserve_order_and_retain_short_tail(){

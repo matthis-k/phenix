@@ -328,3 +328,11 @@ suffixes remain serial. The serial fold and paint order are unchanged.
 This is a first scheduling mechanism, not a persistent worker pool or a
 parallelization of every document operation. Tests force both serial and
 parallel execution and check output order and short-tail reuse.
+
+The core KeyedFold adapter derives exact incremental keyed reductions from
+LocalSequence's retained prefix. It journals old keyed values and replays
+only the changed suffix, without assuming associative or reversible
+floating-point operations. Graphite accumulation uses it automatically.
+The ordered map is still cloned for immutable history and complete primitive
+emission remains necessary; future persistent structures can replace the
+map without changing the plugin contract.

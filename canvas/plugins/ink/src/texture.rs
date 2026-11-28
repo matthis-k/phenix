@@ -4,7 +4,7 @@ use canvas_core::{Color,PathCommand,Point,Primitive,Result,Stroke};
 use serde::{Serialize,Deserialize};
 use crate::Sample;
 use std::sync::Arc;
-use canvas_core::LocalSequence;
+use canvas_core::{KeyedFold,LocalSequence};
 
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Texture{
@@ -42,7 +42,7 @@ struct PigmentDab{position:Point,size:usize,alpha:f64}
 struct Station{sample:Sample,dx:f64,dy:f64}
 #[derive(Clone,Copy)]
 struct Deposit{site:Option<(i64,i64)>,dab:PigmentDab}
-struct BandHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>}
+struct BandHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<(i64,i64),PigmentDab>>}
 #[derive(Default)]
 pub(crate) struct TextureHistory{bands:Vec<BandHistory>}
 fn accumulate(old:f64,new:f64,strength:f64)->f64{
@@ -230,15 +230,12 @@ fn render_band(
 
     let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
     let mut pigment=std::collections::BTreeMap::<(i64,i64),PigmentDab>::new();
-    // The optical accumulation remains globally ordered. Only the local
-    // contact/seed computation is cached; overlapping deposits still fold
-    // in the same order and yield the same saturation as a full render.
-    let mut merge=|d:Deposit|{
-        if let Some(site)=d.site{
-            let entry=pigment.entry(site).or_insert(PigmentDab{alpha:0.,..d.dab});
-            entry.size=entry.size.max(d.dab.size);
-            entry.alpha=accumulate(entry.alpha,d.dab.alpha,texture.accumulation);
-        }else{emit_dab(&mut buckets,d.dab);}
+    // Same ordered fold for both the incremental and full paths.
+    let combine=|old:Option<&PigmentDab>,dab:PigmentDab|{
+        let mut value=old.copied().unwrap_or(PigmentDab{alpha:0.,..dab});
+        value.size=value.size.max(dab.size);
+        value.alpha=accumulate(value.alpha,dab.alpha,texture.accumulation);
+        value
     };
     let history=if retain{
         let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
@@ -247,13 +244,24 @@ fn render_band(
             deposits_for(texture,grain,i,stations[i],width_at,alpha_at,&mut deposits);
             Arc::new(deposits)
         });
-        for deposits in cache.values(){for &d in deposits.iter(){merge(d);}}
-        Some(BandHistory{texture,grain,stations:cache})
+        let retained_pigment=if texture.accumulation>0.{
+            let reduced=KeyedFold::update(previous.and_then(|p|p.pigment.as_ref()),cache.retained(),
+                cache.values().iter().map(|batch|batch.iter().filter_map(|d|d.site.map(|site|(site,d.dab)))),combine);
+            for (_,dab) in reduced.values(){emit_dab(&mut buckets,*dab);}
+            Some(reduced)
+        }else{
+            for deposits in cache.values(){for d in deposits.iter(){emit_dab(&mut buckets,d.dab);}}
+            None
+        };
+        Some(BandHistory{texture,grain,stations:cache,pigment:retained_pigment})
     }else{
         let mut scratch=vec![];
         for (i,&station) in stations.iter().enumerate(){
             scratch.clear();deposits_for(texture,grain,i,station,width_at,alpha_at,&mut scratch);
-            for &d in &scratch{merge(d);}
+            for &d in &scratch{
+                if let Some(site)=d.site{let next=combine(pigment.get(&site),d.dab);pigment.insert(site,next);}
+                else{emit_dab(&mut buckets,d.dab);}
+            }
         }
         None
     };
