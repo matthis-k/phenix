@@ -115,3 +115,7 @@ Run the installed executable checks with `nix build .#checks.x86_64-linux.qt` or
 `bash nix/test-qt.sh result/bin/phenix-canvas qt-results` after `nix build .#qt`.
 The package build and test gate are separate so a failed scenario cannot hide
 all the other evidence. The flake check remains strict.
+
+Pointer ownership also scopes mouse and tablet streams by device identity.
+Contacts rejected during ink remain rejected until the contact sequence ends;
+new touch sequences may navigate normally. Mixed scenarios verify these rules.

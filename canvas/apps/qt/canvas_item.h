@@ -298,6 +298,14 @@ public:
             ok &= check(m_tablet && m_samples.size()==count && !m_navigating,"palm contact cannot interrupt pen");
             tablet(QEvent::TabletRelease,{90,50},0.9,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.size()==1 && !m_drawing,"tablet release commits once");
+            const auto beforePalm=m_view;
+            handleTouch(QEvent::TouchUpdate,{{10,10},{40,40}},{},2,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{5,5},{70,70}},{},3,Qt::NoModifier);
+            ok &= check(!m_navigating && m_view==beforePalm,"palm remains ignored after pen lift");
+            handleTouch(QEvent::TouchEnd,{},QPointF(70,70),4,Qt::NoModifier);
+            handleTouch(QEvent::TouchBegin,{{20,20},{50,50}},{},5,Qt::NoModifier);
+            ok &= check(m_navigating,"new touch sequence can navigate");
+            handleTouch(QEvent::TouchEnd,{},QPointF(50,50),6,Qt::NoModifier);
             tablet(QEvent::TabletPress,{55,40},0.8,Qt::LeftButton,Qt::LeftButton|Qt::RightButton);
             ok &= check(m_gestureTool!=m_tool && m_gestureTool.startsWith("phenix.ink."),"barrel hold selects eraser");
             tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
@@ -361,6 +369,18 @@ public:
             ok &= check(!m_drawing && m_order.size()==1,"focus loss cancels gesture");
             drag({30,80},{90,90});
             ok &= check(m_order.size()==2,"next gesture recovers");
+            mouse(QEvent::MouseButtonPress,{30,110},Qt::LeftButton,Qt::LeftButton);
+            const auto before=m_samples.size();
+            QPointingDevice otherPen("Other pen",456,QInputDevice::DeviceType::Stylus,
+                QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,3);
+            QTabletEvent foreign(QEvent::TabletPress,&otherPen,mapToScene({50,120}),mapToScene({50,120}),0.5,0,0,0,0,0,Qt::NoModifier,Qt::LeftButton,Qt::LeftButton);
+            eventFilter(m_window.data(),&foreign);
+            ok &= check(m_drawing && !m_tablet && m_samples.size()==before,"pen cannot steal mouse gesture");
+            handleTouch(QEvent::TouchBegin,{{20,20},{40,40}},{},1,Qt::NoModifier);
+            mouse(QEvent::MouseButtonRelease,{90,115},Qt::LeftButton,Qt::NoButton);
+            handleTouch(QEvent::TouchUpdate,{{15,15},{50,50}},{},2,Qt::NoModifier);
+            ok &= check(!m_navigating && m_order.size()==3,"foreign touch cannot resume after mouse release");
+            handleTouch(QEvent::TouchEnd,{},QPointF(50,50),3,Qt::NoModifier);
         }else return false;
         if(!artifactDir.isEmpty()){
             QDir().mkpath(artifactDir);
@@ -514,7 +534,7 @@ signals:
     void bindingsChanged();
 protected:
     void mousePressEvent(QMouseEvent *e) override {
-        if (!m_open || m_drawing || e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        if (!m_open || m_drawing || m_navigating || e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
         forceActiveFocus();
         m_input.mouse(e);
         const auto route=routeInput();
@@ -522,24 +542,25 @@ protected:
         const QString button=mouseSignal(e->button());
         if (e->button()!=Qt::LeftButton && !hold.contains(button)) { e->ignore(); return; }
         m_mouseButton=e->button();
+        m_pointerDeviceId=e->pointingDevice()->systemId();
         begin(sample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
-        if (e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
         if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(sample(e->position(), 1, e->timestamp())); e->accept(); }
         else e->ignore();
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
-        if (e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
         m_input.mouse(e); routeInput();
         if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(sample(e->position(),1,e->timestamp())); finish(); e->accept(); }
         else e->ignore();
     }
     void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
     void hoverMoveEvent(QHoverEvent *e) override {
-        if(m_drawing) return;
+        if(m_drawing || m_navigating) return;
         m_input.mouseHover(e->modifiers());
         hover(e->position(),routeInput().value("tool").toString(m_tool));
     }
@@ -571,7 +592,16 @@ protected:
     // frame can be replayed without requiring a physical touchscreen.
     void handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPointF release,
                      quint64 timestamp,Qt::KeyboardModifiers modifiers) {
-        if (m_tablet || !m_open) { m_navigating=false; return; }
+        const bool terminal=phase==QEvent::TouchEnd || phase==QEvent::TouchCancel;
+        m_touchContacts=!terminal;
+        if(phase==QEvent::TouchBegin)m_touchBlocked=false;
+        // A contact sequence ignored while another device owns the canvas
+        // must stay ignored until every finger has lifted.
+        if(m_tablet || (m_drawing && !m_touchDrawing))m_touchBlocked=true;
+        if(m_touchBlocked || !m_open){
+            if(terminal)m_touchBlocked=false;
+            return;
+        }
         if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;return; }
         if (m_drawing && !m_touchDrawing) return;
         if (m_touchDrawing) {
@@ -603,9 +633,9 @@ protected:
         view["offset"]=QJsonObject{{"x",shifted.x()},{"y",shifted.y()}};
         if(canvas_view(json(view).constData()))reload();
     }
-    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; }
+    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
     void wheelEvent(QWheelEvent *e) override {
-        if (m_drawing || !m_open) { e->ignore(); return; }
+        if (m_drawing || m_navigating || !m_open) { e->ignore(); return; }
         // Pixel deltas carry precise trackpad scrolling; a regular wheel
         // retains the existing zoom behavior. Ctrl + precise scroll zooms.
         const auto pixels=e->pixelDelta();
@@ -630,7 +660,7 @@ protected:
         e->accept();
     }
     bool handleNativeGesture(Qt::NativeGestureType kind,QPointF pivot,double value,QPointF delta) {
-        if(!m_open||m_drawing)return false;
+        if(!m_open||m_drawing||m_navigating)return false;
         if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
         if(kind!=Qt::ZoomNativeGesture && kind!=Qt::PanNativeGesture)return false;
         auto view=m_view;
@@ -662,23 +692,28 @@ protected:
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
         if (!m_open || (!m_tablet && !contains(pos))) return false;
+        if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
+            e->accept();return true;
+        }
         auto s = sample(pos, e->pressure(), e->timestamp());
         const double tx = std::tan(e->xTilt()*3.141592653589793/180);
         const double ty = std::tan(e->yTilt()*3.141592653589793/180);
         if (std::isfinite(tx) && std::isfinite(ty))
             s["tilt"] = QJsonObject{{"inclination", std::atan(std::hypot(tx,ty))}, {"azimuth", std::atan2(tx,-ty)}};
         if (event->type() == QEvent::TabletPress) {
+            if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
-            if (m_drawing) return false;
+            if (m_drawing) {e->accept();return true;}
             forceActiveFocus(); m_input.pen(e);
             const auto route=routeInput();
             m_navigating = false;
             m_tablet = true;
+            m_pointerDeviceId=e->pointingDevice()->systemId();
             begin(s,route.value("tool").toString(m_tool));
         } else if (m_tablet && m_drawing) {
             m_input.pen(e); routeInput();
             if(m_drawing) { append(s); if (event->type() == QEvent::TabletRelease) finish(); }
-        } else if (event->type() == QEvent::TabletMove) { m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
+        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
         else return false;
         e->accept();
         return true;
@@ -930,6 +965,8 @@ private:
     QJsonArray m_profile;
     bool m_profileLoaded=false;
     Qt::MouseButton m_mouseButton=Qt::NoButton;
+    qint64 m_pointerDeviceId=0;
+    bool m_touchContacts=false,m_touchBlocked=false;
     QPointer<QQuickWindow> m_window;
     QVariantList m_tools;
     QString m_tool, m_gestureTool, m_error;
