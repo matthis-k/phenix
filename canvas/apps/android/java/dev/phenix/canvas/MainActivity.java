@@ -1836,7 +1836,7 @@ public final class MainActivity extends Activity {
                     d.points=new float[keep+points.length()];
                     if(keep>0)System.arraycopy(old,0,d.points,0,keep);
                     for(int j=0;j<points.length();j++)d.points[keep+j]=(float)points.getDouble(j);
-                    if(previous!=null)d.vertexSummary=PreviewGeometry.summarize(d.points,null,keep==0?null:before.vertexSummary,keep);
+                    if(previous!=null||d.points.length>=2048)d.vertexSummary=PreviewGeometry.summarize(d.points,null,keep==0?null:before.vertexSummary,keep);
                 }else{
                     decodeCommands(d,data,before,previous!=null);
                 }
@@ -2137,6 +2137,22 @@ public final class MainActivity extends Activity {
             if(bitmap!=null)images.put(key,bitmap);
             return bitmap;
         }
+        private void drawPointBatch(Canvas canvas,DrawPath d,Matrix objectMatrix,Matrix screenView){
+            if(screenView==null||d.vertexSummary==null||d.points.length<2048){
+                canvas.drawPoints(d.points,d.stroke);return;
+            }
+            // Bounds are in primitive-local coordinates. Include two device
+            // pixels of conservative antialiasing margin under affine scale.
+            Matrix combined=new Matrix();combined.setConcat(screenView,objectMatrix);
+            Matrix inverse=new Matrix();
+            if(!combined.invert(inverse)){canvas.drawPoints(d.points,d.stroke);return;}
+            float[] axes={1,0,0,1};inverse.mapVectors(axes);
+            float pad=d.stroke.getStrokeWidth()/2f+2f*Math.max(Math.abs(axes[0])+Math.abs(axes[2]),Math.abs(axes[1])+Math.abs(axes[3]))/density;
+            android.graphics.Rect clip=new android.graphics.Rect();
+            if(!canvas.getClipBounds(clip))return;
+            int[] span=PreviewGeometry.visibleSpan(d.vertexSummary,d.points.length,clip.left,clip.top,clip.right,clip.bottom,pad);
+            if(span[1]>0)canvas.drawPoints(d.points,span[0],span[1],d.stroke);
+        }
         private void drawPaths(Canvas canvas,List<DrawPath> paths,boolean applyPreview,Matrix screenView){
             for (DrawPath d : paths) {
                 if(applyPreview && (d.object==null?replaceOverlay:hiddenObjects.contains(d.object)))continue;
@@ -2157,7 +2173,7 @@ public final class MainActivity extends Activity {
                     }
                 }else if(d.mesh!=null){
                     canvas.drawVertices(Canvas.VertexMode.TRIANGLE_STRIP,d.mesh.length,d.mesh,0,null,0,d.meshColors,0,null,0,0,d.fill);
-                }else if(d.points!=null&&d.stroke!=null){canvas.drawPoints(d.points,d.stroke);}
+                }else if(d.points!=null&&d.stroke!=null){drawPointBatch(canvas,d,matrix==null?d.transform:matrix,screenView);}
                 else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
                 canvas.restore();
             }
