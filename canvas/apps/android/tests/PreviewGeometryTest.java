@@ -37,6 +37,25 @@ public final class PreviewGeometryTest {
                 same(PreviewGeometry.summarize(vertices,colors,before,vertices.length),before);
             }
         }
+        // Long ordered batches: clip selection must retain every potentially
+        // visible point, including the stroke margin and disjoint blocks.
+        float[] ordered=new float[8192];
+        for(int i=0;i<ordered.length;i+=2){ordered[i]=i/2;ordered[i+1]=0;}
+        PreviewGeometry.Summary summary=PreviewGeometry.summarize(ordered,null,null,0);
+        int[] span=PreviewGeometry.visibleSpan(summary,ordered.length,1000,-10,1200,10,2);
+        if(span[1]>=ordered.length/4||span[1]==0)throw new AssertionError("Expected narrow span");
+        for(int i=0;i<1000;i++){
+            float left=rng.nextFloat()*5000-500,right=left+rng.nextFloat()*500;
+            float top=rng.nextFloat()*20-10,bottom=top+rng.nextFloat()*20;
+            float pad=rng.nextFloat()*20;
+            span=PreviewGeometry.visibleSpan(summary,ordered.length,left,top,right,bottom,pad);
+            for(int j=0;j<ordered.length;j+=2){
+                boolean visible=ordered[j]+pad>=left&&ordered[j]-pad<=right&&ordered[j+1]+pad>=top&&ordered[j+1]-pad<=bottom;
+                if(visible&&(j<span[0]||j>=span[0]+span[1]))throw new AssertionError("Visible point omitted");
+            }
+        }
+        span=PreviewGeometry.visibleSpan(summary,ordered.length,Float.NaN,0,0,0,1);
+        if(span[0]!=0||span[1]!=ordered.length)throw new AssertionError("Invalid clip must preserve all points");
         System.out.println("PreviewGeometryTest passed");
     }
 }
