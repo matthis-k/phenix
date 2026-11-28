@@ -9,6 +9,9 @@ extern "C" {
 // Returned strings belong to Rust; release them with canvas_free_string.
 bool canvas_open(const char *path);
 char *canvas_tools(void);
+// Test-only replay, using the ordinary session and renderer.
+char *canvas_scenario_catalog(void);
+bool canvas_scenario_replay(const char *tool,size_t index,const char *temporary_path);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
 // On an unchanged revision, order and live_ids are omitted.

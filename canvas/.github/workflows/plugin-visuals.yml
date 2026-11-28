@@ -1,0 +1,87 @@
+name: Plugin visual review
+on:
+  pull_request:
+    paths:
+      - 'crates/canvas-app/**'
+      - 'apps/qt/**'
+      - 'plugins/**'
+      - 'crates/canvas-core/**'
+      - 'crates/canvas-render/**'
+      - 'crates/canvas-standard/**'
+      - '.github/workflows/plugin-visuals.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gallery:
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [current, reference]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Use pre-optimization Qt reference with identical capture instrumentation
+        if: matrix.revision == 'reference'
+        run: |
+          git diff 8a2ff2c4f8330d89afc59db704d3c45f993a9933 HEAD -- crates/canvas-app/src/lib.rs crates/canvas-app/include/canvas_app.h apps/qt/main.cpp apps/qt/canvas_item.h > /tmp/gallery.patch
+          git checkout --detach b341070529eecb8ac0d6568421e5b4e55a2d2ff6
+          git apply /tmp/gallery.patch
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#qt --print-build-logs
+      - name: Capture every plugin scenario with the Qt renderer
+        run: |
+          mkdir -p gallery
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export CANVAS_RENDER_ARTIFACT_DIR="$PWD/gallery"
+          nix develop .#qt --command result/bin/phenix-canvas --plugin-gallery
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-gallery-${{ matrix.revision }}
+          path: gallery/
+          if-no-files-found: error
+  compare:
+    needs: gallery
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: plugin-gallery-*
+          path: galleries
+      - name: Compare decoded pixel hashes
+        run: |
+          python3 - <<'PY'
+          import csv, pathlib
+          def load(revision):
+              path=pathlib.Path("galleries")/f"plugin-gallery-{revision}"/"manifest.tsv"
+              rows=list(csv.DictReader(path.open(),delimiter="\t"))
+              result={}
+              for row in rows:
+                  key=tuple(row[k] for k in ("tool","method","device","index"))
+                  assert key not in result, key
+                  assert (path.parent/row["file"]).is_file(), row["file"]
+                  result[key]=row
+              return result
+          a,b=load("reference"),load("current")
+          assert a and b
+          with open("comparison.tsv","w") as f:
+              f.write("tool\tmethod\tdevice\tindex\tstatus\treference_blank\tcurrent_blank\n")
+              equal=0
+              for key in sorted(a.keys()|b.keys()):
+                  x,y=a.get(key),b.get(key)
+                  same=x is not None and y is not None and x["pixel_sha256"]==y["pixel_sha256"]
+                  equal+=same
+                  f.write("\t".join((*key,"identical" if same else "review",x["blank"] if x else "-",y["blank"] if y else "-"))+"\n")
+          summary=f"{equal}/{len(a.keys()|b.keys())} final scenario frames pixel-identical; {sum(r['blank']=='1' for r in b.values())} blank current frames (may be intentional)."
+          print(summary)
+          import os
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:f.write(summary+"\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-visual-comparison
+          path: comparison.tsv

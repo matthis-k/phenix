@@ -129,6 +129,41 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
+// Diagnostic replay uses the very same plugin fixtures as scenario-matrix.
+// No fixture-specific rendering or persistent user notebook is involved.
+#[no_mangle]
+pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
+    result_string(||{
+        let composition=canvas_standard::contributions()?;
+        let mut rows=Vec::new();
+        for tool in composition.tools(){
+            for (index,case) in tool.scenarios()?.iter().enumerate(){
+                rows.push(json!({"tool":tool.id(),"method":case.method,"device":case.device,"index":index}));
+            }
+        }
+        Ok(json!({"cases":rows}))
+    })
+}
+/// # Safety
+/// Both inputs are valid NUL-terminated UTF-8. Only the diagnostic process
+/// calls this, with a private temporary notebook path.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,path:*const c_char)->bool{
+    guard(false,||{
+        let id=unsafe{string(tool)}?;
+        let path=PathBuf::from(unsafe{string(path)}?);
+        let composition=canvas_standard::contributions()?;
+        let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
+        let cases=provider.scenarios()?;
+        let case=cases.get(index).ok_or("unknown scenario index")?;
+        let mut s=Session::open(path)?;
+        canvas_core::run_tool_scenario(&mut s.editor,&id,case)?;
+        // Never persist diagnostic state or write over another notebook.
+        s.dirty=false;
+        *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
+        Ok(true)
+    })
+}
 fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
 /// Compare typed geometry before allocating its JSON representation. The
 /// full and delta encoders use the same vocabulary, styles and bounds.
