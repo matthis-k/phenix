@@ -15,9 +15,10 @@ jobs:
       - name: Test platform-independent input bindings
         run: |
           mkdir -p /tmp/canvas-input-tests
-          javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java apps/android/java/dev/phenix/canvas/PreviewGeometry.java apps/android/tests/PreviewGeometryTest.java
+          javac -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java apps/android/java/dev/phenix/canvas/PreviewGeometry.java apps/android/tests/PreviewGeometryTest.java apps/android/java/dev/phenix/canvas/ImageSampling.java apps/android/tests/ImageSamplingTest.java
           java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
           java -cp /tmp/canvas-input-tests dev.phenix.canvas.PreviewGeometryTest
+          java -cp /tmp/canvas-input-tests dev.phenix.canvas.ImageSamplingTest
   speed-reference:
     runs-on: ubuntu-latest
     steps:
