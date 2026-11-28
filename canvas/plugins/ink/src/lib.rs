@@ -52,6 +52,8 @@ struct InkGeometry {
     width:f64,
     pressure:bool,
     flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
+    texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
+    texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
 }
 impl InkGeometry{
     fn update(ink:&Ink,previous:Option<&Self>)->Self{
@@ -68,14 +70,16 @@ impl InkGeometry{
                 std::sync::Arc::new(flatten_piece(&pieces[i],width))
             }))
         }else{None};
-        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened}
+        let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
+        let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
+        Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened,texture_style,texture_history}
     }
 }
 fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
-    let geometry=InkGeometry::update(&ink,None);
-    render_geometry(&ink,&geometry,budget,out)
+    let mut geometry=InkGeometry::update(&ink,None);
+    render_geometry(&ink,&mut geometry,budget,false,out)
 }
-fn render_geometry(ink:&Ink,geometry:&InkGeometry,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
+fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
         let samples=geometry.samples.values();
         let segments=geometry.segments.values();
         let [r,g,b]=ink.color;
@@ -97,7 +101,8 @@ fn render_geometry(ink:&Ink,geometry:&InkGeometry,budget:usize,out:&mut Vec<Prim
         }
         }
         if let Some(t)=ink.texture{
-            texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,budget,out)?;
+            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,budget,geometry.texture_history.as_deref(),retain,out)?;
+            geometry.texture_history=retain.then(||std::sync::Arc::new(history));
         }
         Ok(())
 }
@@ -244,8 +249,8 @@ impl Brush for InkBrush{
     }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.ink(samples,settings)?;
-        let geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
-        render_geometry(&ink,&geometry,texture::COMMITTED_DABS,out)?;
+        let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
+        render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,out)?;
         Ok(Some(canvas_core::PreviewState::new(geometry)))
     }
 }
@@ -447,8 +452,8 @@ mod incremental_geometry_tests{
             let mut previous=None;
             for n in [1,2,7,32,64,128,40,80]{
                 let ink=brush.ink(&samples[..n],&settings)?;
-                let geometry=InkGeometry::update(&ink,previous.as_ref());
-                let mut actual=vec![];render_geometry(&ink,&geometry,texture::COMMITTED_DABS,&mut actual)?;
+                let mut geometry=InkGeometry::update(&ink,previous.as_ref());
+                let mut actual=vec![];render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,&mut actual)?;
                 let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
                 assert_eq!(actual,full,"{} {n}",brush.id);
                 previous=Some(geometry);

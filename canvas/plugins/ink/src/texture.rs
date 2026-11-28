@@ -3,6 +3,8 @@
 use canvas_core::{Color,PathCommand,Point,Primitive,Result,Stroke};
 use serde::{Serialize,Deserialize};
 use crate::Sample;
+use std::sync::Arc;
+use canvas_core::LocalSequence;
 
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Texture{
@@ -36,6 +38,13 @@ const SIZES:usize=3;
 /// Internal pigment record independent of the final drawing vocabulary.
 #[derive(Clone,Copy,Debug)]
 struct PigmentDab{position:Point,size:usize,alpha:f64}
+#[derive(Clone,Copy,PartialEq)]
+struct Station{sample:Sample,dx:f64,dy:f64}
+#[derive(Clone,Copy)]
+struct Deposit{site:Option<(i64,i64)>,dab:PigmentDab}
+struct BandHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>}
+#[derive(Default)]
+pub(crate) struct TextureHistory{bands:Vec<BandHistory>}
 fn accumulate(old:f64,new:f64,strength:f64)->f64{
     // Saturating optical coverage. Repeated passes deposit more pigment,
     // but a pause does not generate additional deposition events.
@@ -67,10 +76,11 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
     color:Color,width:f64,width_at:impl Fn(f64)->f64,alpha_at:impl Fn(f64)->f64,
-    budget:usize,out:&mut Vec<Primitive>
-)->Result<()>{
+    budget:usize,previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<TextureHistory>{
     texture.validate()?;
-    if texture.strength==0.||texture.coverage==0.{return Ok(());}
+    let mut history=TextureHistory::default();
+    if texture.strength==0.||texture.coverage==0.{return Ok(history);}
     let first=&samples[0];
     let mut polyline=vec![*first];
     for (i,command) in segments.enumerate(){
@@ -125,7 +135,8 @@ pub fn render(
         // The first band uses the original seed. Other bands use a fixed
         // seed derived from their index, not from the eventual stroke length.
         if band>0{local.seed^=band.wrapping_mul(0x9e3779b97f4a7c15);}
-        render_band(local,&chunk,color,width,grain,max_width,&width_at,&alpha_at,out)?;
+        let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
+        if let Some(cache)=render_band(local,&chunk,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
         if end>=total||index+1>=polyline.len(){break;}
         start_sample=*chunk.last().unwrap();start=end;remaining=remaining.saturating_sub(stations*lanes);
         if remaining<MAX_LANES*4{
@@ -133,28 +144,17 @@ pub fn render(
             // preserve all already rendered bands and cover the remaining tail.
             let mut tail=vec![start_sample];tail.extend_from_slice(&polyline[index+1..]);
             let grain=grain.max((total-start)/(0.75*32.));
-            render_band(local,&tail,color,width,grain,max_width,&width_at,&alpha_at,out)?;
+            let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
+            if let Some(cache)=render_band(local,&tail,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
             break;
         }
         grain*=4.;band+=1;
     }
-    Ok(())
+    Ok(history)
 }
 fn distance_between(a:Point,b:Point)->f64{distance(a,b)}
-fn render_band(
-    texture:Texture,polyline:&[Sample],color:Color,width:f64,grain:f64,contact_width:f64,
-    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,out:&mut Vec<Primitive>
-)->Result<()>{
-    let first=&polyline[0];
-    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
-    let step=grain*0.75;
-    let _=width;
-    let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
-    let mut station=0usize;
-    // Pigment is a device- and renderer-independent spatial representation.
-    // Each site stores optical coverage, not a time-integrated brush opacity.
-    let mut pigment=std::collections::BTreeMap::<(i64,i64),PigmentDab>::new();
-    let mut emit=|sample:Sample,dx:f64,dy:f64|{
+fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,deposits:&mut Vec<Deposit>){
+    let Station{sample,dx,dy}=input;
         let p=sample.position;let pressure=sample.pressure;
         let inclination=sample.tilt.map_or(0.,|t|t.inclination.sin());
         let side=1.+texture.tilt_gain*inclination.powi(2);
@@ -196,16 +196,23 @@ fn render_band(
                 let site=((q.x/spacing).floor() as i64,(q.y/spacing).floor() as i64);
                 let site_seed=(site.0 as u64).wrapping_mul(0x9e3779b97f4a7c15)^(site.1 as u64).wrapping_mul(0xd6e8feb86659fd93);
                 let center=Point::new((site.0 as f64+0.2+0.6*unit(site_seed))*spacing,(site.1 as f64+0.2+0.6*unit(site_seed^0x8ebc6af09c88c6e3))*spacing);
-                let entry=pigment.entry(site).or_insert(PigmentDab{position:center,size,alpha:0.});
-                entry.size=entry.size.max(size);
-                entry.alpha=accumulate(entry.alpha,alpha,texture.accumulation);
-            }else{emit_dab(&mut buckets,PigmentDab{position:q,size,alpha});}
+                deposits.push(Deposit{site:Some(site),dab:PigmentDab{position:center,size,alpha}});
+            }else{deposits.push(Deposit{site:None,dab:PigmentDab{position:q,size,alpha}});}
         }
-        station+=1;
-    };
+
+}
+fn render_band(
+    texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
+    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,
+    previous:Option<&BandHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<Option<BandHistory>>{
+    let first=&polyline[0];
+    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
+    let step=grain*0.75;
+    let mut stations=vec![];
     let mut traveled=0.;
     let mut next=0.;
-    if total==0.{emit(*first,1.,0.);}
+    if total==0.{stations.push(Station{sample:*first,dx:1.,dy:0.});}
     else{
         for pair in polyline.windows(2){
             let a=pair[0];let b=pair[1];
@@ -214,12 +221,42 @@ fn render_band(
             let dx=(b.position.x-a.position.x)/len;let dy=(b.position.y-a.position.y)/len;
             while next<=traveled+len&&next<=total{
                 let t=((next-traveled)/len).clamp(0.,1.);
-                emit(a.interpolate(b,t),dx,dy);
+                stations.push(Station{sample:a.interpolate(b,t),dx,dy});
                 next+=step;
             }
             traveled+=len;
         }
     }
+
+    let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
+    let mut pigment=std::collections::BTreeMap::<(i64,i64),PigmentDab>::new();
+    // The optical accumulation remains globally ordered. Only the local
+    // contact/seed computation is cached; overlapping deposits still fold
+    // in the same order and yield the same saturation as a full render.
+    let mut merge=|d:Deposit|{
+        if let Some(site)=d.site{
+            let entry=pigment.entry(site).or_insert(PigmentDab{alpha:0.,..d.dab});
+            entry.size=entry.size.max(d.dab.size);
+            entry.alpha=accumulate(entry.alpha,d.dab.alpha,texture.accumulation);
+        }else{emit_dab(&mut buckets,d.dab);}
+    };
+    let history=if retain{
+        let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
+        let cache=LocalSequence::update(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
+            let mut deposits=vec![];
+            deposits_for(texture,grain,i,stations[i],width_at,alpha_at,&mut deposits);
+            Arc::new(deposits)
+        });
+        for deposits in cache.values(){for &d in deposits.iter(){merge(d);}}
+        Some(BandHistory{texture,grain,stations:cache})
+    }else{
+        let mut scratch=vec![];
+        for (i,&station) in stations.iter().enumerate(){
+            scratch.clear();deposits_for(texture,grain,i,station,width_at,alpha_at,&mut scratch);
+            for &d in &scratch{merge(d);}
+        }
+        None
+    };
     for dab in pigment.into_values(){emit_dab(&mut buckets,dab);}
     for (size,levels) in buckets.into_iter().enumerate(){
         for (i,commands) in levels.into_iter().enumerate(){
@@ -228,7 +265,8 @@ fn render_band(
             }
         }
     }
-    Ok(())
+
+    Ok(history)
 }
 
 #[cfg(test)]
