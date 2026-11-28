@@ -63,6 +63,12 @@ jobs:
           python3 nix/summarize-performance.py perf-results/plugin-performance.tsv | tee perf-results/summary.md >> "$GITHUB_STEP_SUMMARY"
           if [[ "$status" == 0 ]]; then touch perf-results/benchmark-complete; fi
           exit "$status"
+      - name: Revision-independent mixed workload
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
+          set -o pipefail
+          cargo test --release --locked -p canvas-demo --test revision_reference -- --ignored --nocapture | tee perf-results/revision-reference.log
       - name: Compare prior performance reference
         if: always()
         continue-on-error: true

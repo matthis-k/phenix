@@ -1,6 +1,7 @@
 //! Retained, renderer-independent ribbon geometry in local coordinates.
 //! No device dimensions, pixel buffers, Qt objects or GPU handles.
 use crate::damage::Rect;
+use std::sync::Arc;
 #[repr(C)]
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Section{pub left_x:f64,pub left_y:f64,pub right_x:f64,pub right_y:f64,pub alpha:f64}
@@ -9,10 +10,10 @@ impl Section{
 }
 #[derive(Clone,Copy,Debug)]
 pub struct Chunk{pub first:usize,pub last:usize,pub bounds:Rect,pub min_alpha:f64,pub max_alpha:f64}
-#[derive(Debug)]
-pub struct Ribbon{sections:Vec<Section>,chunks:Vec<Chunk>,uniform_alpha:bool}
+#[derive(Clone,Debug)]
+pub struct Ribbon{sections:Arc<Vec<Section>>,chunks:Arc<Vec<Chunk>>,uniform_alpha:bool}
 impl Default for Ribbon{
-    fn default()->Self{Self{sections:Vec::new(),chunks:Vec::new(),uniform_alpha:true}}
+    fn default()->Self{Self{sections:Arc::new(Vec::new()),chunks:Arc::new(Vec::new()),uniform_alpha:true}}
 }
 impl Ribbon{
     pub fn sections(&self)->&[Section]{&self.sections}
@@ -31,6 +32,7 @@ impl Ribbon{
     /// transfer through the native bridge.
     pub fn prepare_tail(values:&[f64],prior:Option<&Self>,keep:usize)->Option<Self>{
         if values.len()%5!=0||keep>prior.map_or(0,|p|p.sections.len()){return None;}
+        if let Some(p)=prior.filter(|p|keep==p.sections.len()&&values.is_empty()){return Some(p.clone());}
         let count=keep.checked_add(values.len()/5)?;
         if count<2{return Some(Self::default());}
         let mut sections=Vec::with_capacity(count);
@@ -43,7 +45,7 @@ impl Ribbon{
         let mut first=0;
         const BLOCK:usize=32;
         if keep>0{
-            for c in &prior?.chunks{
+            for c in prior?.chunks.iter(){
                 if c.last>=keep||c.last-c.first!=BLOCK{break;}
                 chunks.push(*c);first=c.last;
             }
@@ -60,7 +62,7 @@ impl Ribbon{
         }
         let alpha=sections[0].alpha;
         let uniform_alpha=chunks.iter().all(|c|c.min_alpha==alpha&&c.max_alpha==alpha);
-        Some(Self{sections,chunks,uniform_alpha})
+        Some(Self{sections:Arc::new(sections),chunks:Arc::new(chunks),uniform_alpha})
     }
     /// Old and new mutable tail, including the first segment that joins
     /// the retained prefix. Bounds are local and can serve any backend.
@@ -91,6 +93,17 @@ impl Ribbon{
 mod tests{
     use super::*;
     fn fixture(n:usize)->Vec<f64>{(0..n).flat_map(|i|[i as f64,0.,i as f64,5.,(i%7) as f64/7.]).collect()}
+    #[test]
+    fn unchanged_ribbon_shares_sections_and_alpha_summaries(){
+        let old=Ribbon::prepare(&fixture(129),None,0).unwrap();
+        let same=Ribbon::prepare_tail(&[],Some(&old),129).unwrap();
+        assert!(Arc::ptr_eq(&old.sections,&same.sections));
+        assert!(Arc::ptr_eq(&old.chunks,&same.chunks));
+        assert!(same.changed_bounds(&old,129).is_none());
+        let short=Ribbon::prepare_tail(&[],Some(&old),64).unwrap();
+        assert_eq!(short.sections(),&old.sections()[..64]);
+        assert!(!Arc::ptr_eq(&old.sections,&short.sections));
+    }
     #[test]
     fn chunk_suffix_damage_matches_exact_section_scan(){
         let values:Vec<_>=(0..257).flat_map(|i|{
@@ -131,7 +144,7 @@ mod tests{
             let fresh=Ribbon::prepare(&next,None,0).unwrap();
             assert_eq!(actual.sections(),fresh.sections());
             assert_eq!(actual.chunks.len(),fresh.chunks.len());
-            for (a,b) in actual.chunks.iter().zip(&fresh.chunks){assert_eq!((a.first,a.last,a.bounds.left,a.bounds.bottom,a.min_alpha,a.max_alpha),(b.first,b.last,b.bounds.left,b.bounds.bottom,b.min_alpha,b.max_alpha));}
+            for (a,b) in actual.chunks.iter().zip(fresh.chunks.iter()){assert_eq!((a.first,a.last,a.bounds.left,a.bounds.bottom,a.min_alpha,a.max_alpha),(b.first,b.last,b.bounds.left,b.bounds.bottom,b.min_alpha,b.max_alpha));}
             assert!(actual.changed_bounds(&previous,keep).is_some());
             previous=actual;values=next;
         }

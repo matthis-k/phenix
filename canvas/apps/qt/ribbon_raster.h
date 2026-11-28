@@ -75,6 +75,7 @@ inline Geometry prepareTail(const double *values,size_t length,const Geometry *p
     const size_t count=keep+length/5;
     out.retained=std::shared_ptr<CanvasRibbonGeometry>(canvas_ribbon_prepare(prior?prior->retained.get():nullptr,keep,values,length),canvas_ribbon_free);
     if(!out.retained)return out;
+    if(prior&&length==0&&keep==prior->count())out.nativeContour=prior->nativeContour;
     if(retainRaster){
         out.raster=std::make_shared<RasterCache>();
         if(keep&&prior->raster&&prior->raster->valid){

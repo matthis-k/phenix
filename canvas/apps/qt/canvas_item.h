@@ -1286,9 +1286,32 @@ public:
             }
             wire.insert("paths",paths);
             auto retained=prepareGroup(next,&prepared,wire,true);
+            if(next==previous){
+                const auto oldView=canvas_render_geometry_view(prepared.primitives[0].geometry.get());
+                const auto newView=canvas_render_geometry_view(retained.primitives[0].geometry.get());
+                ok &= check(oldView.values==newView.values&&retained.primitives[0].pathReady,
+                    "unchanged path shares Rust geometry and native path");
+                size_t oldCount=0,newCount=0;
+                const auto *oldSections=prepared.primitives[2].ribbon.sections(oldCount);
+                const auto *newSections=retained.primitives[2].ribbon.sections(newCount);
+                ok &= check(oldCount==newCount&&oldSections==newSections,"unchanged ribbon shares Rust sections");
+            }
             ok &= check(preparedImage(retained)==preparedImage(prepareGroup(next)),"incremental prepared geometry pixel equivalence");
             prepared=std::move(retained);previous=next;
         }
+        // Recolor an unchanged uniform ribbon without rebuilding its
+        // contour or changing its winding/overlap semantics.
+        auto uniformGroup=prepareGroup(sequences(128,false),nullptr,{},true);
+        preparedImage(uniformGroup);
+        const auto &uniformGeometry=uniformGroup.primitives[2].ribbon;
+        auto uniformReuse=canvas_ribbon::prepareTail(nullptr,0,&uniformGeometry,uniformGeometry.count(),true);
+        ok &= check(uniformGeometry.nativeContour&&uniformReuse.nativeContour==uniformGeometry.nativeContour,
+            "unchanged uniform ribbon retains native contour");
+        uniformGroup.primitives[2].ribbon=std::move(uniformReuse);
+        uniformGroup.primitives[2].ribbonColor=Qt::red;
+        auto uniformReference=prepareGroup(sequences(128,false));
+        uniformReference.primitives[2].ribbonColor=Qt::red;
+        ok &= check(preparedImage(uniformGroup)==preparedImage(uniformReference),"recolored retained contour pixel equivalence");
         // Exercise cache invalidation, append-only reuse and undo using
         // actual plugin gestures, not just synthetic wire primitives.
         begin(sample({90,30},0.7,3));
@@ -2158,6 +2181,11 @@ private:
         if(prior&&prior->kind==out.kind){
             if(out.kind==PreparedPrimitive::Kind::Path&&prior->checkpointCount<=keep){
                 out.checkpoint=prior->checkpoint;out.checkpointCount=prior->checkpointCount;
+                // Exact empty-tail patches can retain the complete native
+                // path. Style is prepared separately, so recoloring is safe.
+                if(count==0&&keep==canvas_render_geometry_view(prior->geometry.get()).count/7){
+                    out.path=prior->path;out.pathReady=prior->pathReady;
+                }
             }else if(out.kind==PreparedPrimitive::Kind::Points&&prior->pointsReady&&prior->pointStart<=keep&&size_t(prior->points.size())<=keep-prior->pointStart){
                 out.points=prior->points;out.pointStart=prior->pointStart;out.pointsReady=true;
             }

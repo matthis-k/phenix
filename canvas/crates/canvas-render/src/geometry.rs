@@ -1,14 +1,15 @@
 //! Retained local-space command and point sequences, independent of any
 //! native path, polygon, GPU buffer, paint device or viewport.
 use crate::damage::Rect;
+use std::sync::Arc;
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum Kind{Commands,Points}
 impl Kind{
     pub fn stride(self)->usize{match self{Self::Commands=>7,Self::Points=>2}}
 }
-#[derive(Debug)]
+#[derive(Clone,Debug)]
 pub struct Geometry{
-    kind:Kind,values:Vec<f64>,blocks:Vec<Rect>
+    kind:Kind,values:Arc<Vec<f64>>,blocks:Arc<Vec<Rect>>
 }
 const BLOCK:usize=256;
 impl Geometry{
@@ -23,6 +24,9 @@ impl Geometry{
         let prior=prior.filter(|p|p.kind==kind);
         if keep>prior.map_or(0,Self::len)||tail.len()%stride!=0||!tail.iter().all(|v|v.is_finite()){return None;}
         if kind==Kind::Commands&&tail.chunks_exact(stride).any(|v|![0.,1.,2.,3.].contains(&v[0])){return None;}
+        // An empty replacement of the complete sequence is an immutable
+        // reference, not another geometry allocation. Native style may differ.
+        if let Some(p)=prior.filter(|p|keep==p.len()&&tail.is_empty()){return Some(p.clone());}
         let prefix=keep.checked_mul(stride)?;
         let mut values=Vec::with_capacity(prefix.checked_add(tail.len())?);
         if prefix>0{values.extend_from_slice(&prior?.values[..prefix]);}
@@ -36,7 +40,7 @@ impl Geometry{
                 blocks.push(bounds);
             }
         }
-        Some(Self{kind,values,blocks})
+        Some(Self{kind,values:Arc::new(values),blocks:Arc::new(blocks)})
     }
     /// A conservative contiguous span preserves point order and the
     /// original batching/blending semantics. Invalid bounds use all points.
@@ -67,6 +71,37 @@ mod tests{
             assert_eq!(span,full.visible_points(q));
             for (i,p) in new.values().chunks_exact(2).enumerate(){
                 if q.left<=p[0]&&p[0]<=q.right{assert!(i>=span.0&&i<span.0+span.1);}
+            }
+        }
+    }
+    #[test]fn unchanged_geometry_shares_storage_but_truncation_does_not(){
+        let values:Vec<_>=(0..1024).flat_map(|i|[i as f64,0.]).collect();
+        let old=Geometry::prepare(Kind::Points,None,0,&values).unwrap();
+        let same=Geometry::prepare(Kind::Points,Some(&old),1024,&[]).unwrap();
+        assert!(Arc::ptr_eq(&old.values,&same.values));
+        assert!(Arc::ptr_eq(&old.blocks,&same.blocks));
+        let short=Geometry::prepare(Kind::Points,Some(&old),700,&[]).unwrap();
+        assert_eq!(short.values(),&values[..1400]);
+        assert!(!Arc::ptr_eq(&old.values,&short.values));
+        assert_eq!(old.len(),1024);
+    }
+    #[test]fn randomized_retained_spans_never_omit_visible_points(){
+        let mut seed=42u64;
+        let mut next=||{seed=seed.wrapping_mul(6364136223846793005).wrapping_add(1);(seed>>32) as f64/u32::MAX as f64};
+        let values:Vec<_>=(0..2048).flat_map(|i|[i as f64*0.5,next()*100.-50.]).collect();
+        let old=Geometry::prepare(Kind::Points,None,0,&values).unwrap();
+        let tail:Vec<_>=(0..513).flat_map(|i|[800.-i as f64*0.7,next()*100.-50.]).collect();
+        let retained=Geometry::prepare(Kind::Points,Some(&old),1301,&tail).unwrap();
+        let full=Geometry::prepare(Kind::Points,None,0,retained.values()).unwrap();
+        for _ in 0..1000{
+            let left=next()*1200.-100.;let top=next()*120.-60.;let pad=next()*8.;
+            let query=Rect{left:left-pad,top:top-pad,right:left+next()*100.+pad,bottom:top+next()*20.+pad};
+            let (start,count)=retained.visible_points(query);
+            assert_eq!((start,count),full.visible_points(query));
+            for (i,p) in retained.values().chunks_exact(2).enumerate(){
+                if p[0]>=query.left&&p[0]<=query.right&&p[1]>=query.top&&p[1]<=query.bottom{
+                    assert!(i>=start&&i<start+count);
+                }
             }
         }
     }
