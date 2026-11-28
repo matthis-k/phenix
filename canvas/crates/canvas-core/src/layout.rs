@@ -31,11 +31,21 @@ fn slots(c:&Contributions,o:&Object)->Result<Vec<LayoutSlot>>{
     Ok(slots)
 }
 pub(crate) fn validate_attachments(c:&Contributions,d:&Document)->Result<()>{
+    let mut parents:std::collections::HashMap<u64,Option<BTreeSet<String>>>=Default::default();
     for o in d.objects(){
         if let Some(a)=&o.attachment{
-            let parent=d.objects().iter().find(|p|p.id==a.parent).ok_or("missing parent")?;
-            // Unknown providers preserve ownership and payloads.
-            if c.objects.contains_key(&parent.type_id)&&!slots(c,parent)?.iter().any(|s|s.key==a.slot){return Err("unknown layout slot".into());}
+            let keys=match parents.entry(a.parent){
+                std::collections::hash_map::Entry::Occupied(e)=>e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e)=>{
+                    let parent=d.object(a.parent).ok_or("missing parent")?;
+                    // Unknown providers preserve ownership and payloads.
+                    let keys=if c.objects.contains_key(&parent.type_id){
+                        Some(slots(c,parent)?.into_iter().map(|s|s.key).collect())
+                    }else{None};
+                    e.insert(keys)
+                }
+            };
+            if keys.as_ref().is_some_and(|keys|!keys.contains(&a.slot)){return Err("unknown layout slot".into());}
         }
     }
     Ok(())
@@ -118,10 +128,10 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
     // Do not decode slots or calculate bounds for unrelated tables when
     // drawing elsewhere. Only affected parents enter layout reconciliation.
     for id in parent_ids.into_iter().filter(|id|dirty.contains(id)){
-        let parent=next.objects().iter().find(|o|o.id==id).ok_or("missing parent")?.clone();
+        let parent=next.object(id).ok_or("missing parent")?.clone();
         if !c.objects.contains_key(&parent.type_id){continue;}
         let current_slots=slots(c,&parent)?;
-        let previous=old.objects().iter().find(|o|o.id==id);
+        let previous=old.object(id);
         let previous_slots=match previous{Some(o)=>slots(c,o)?,None=>vec![]};
         let keys:BTreeSet<_>=next.objects().iter().filter_map(|o|o.attachment.as_ref().filter(|a|a.parent==id).map(|a|a.slot.clone())).collect();
         for key in keys{
@@ -129,7 +139,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let prior=previous_slots.iter().find(|s|s.key==key);
             let group:Vec<_>=next.objects().iter().filter(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id&&a.slot==key)).map(|o|o.id).collect();
             let layout_changed=previous.is_none_or(|p|p.transform!=parent.transform)||prior!=Some(slot);
-            let changed=layout_changed||group.iter().any(|id|old.objects().iter().find(|o|o.id==*id)!=next.objects().iter().find(|o|o.id==*id))
+            let changed=layout_changed||group.iter().any(|id|old.object(*id)!=next.object(*id))
                 ||old.objects().iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==parent.id&&a.slot==key)&&!group.contains(&o.id));
             if !changed{continue;}
             let world_to_base=slot_origin(slot).then(parent.transform).inverse().ok_or("invalid container transform")?;
@@ -147,7 +157,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
                 }
             }
             for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
-                let before=old.objects().iter().find(|p|p.id==o.id);
+                let before=old.object(o.id);
                 // A copied container carries intrinsic child coordinates.
                 if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
                 if let Some(old_child)=before{
@@ -269,7 +279,7 @@ impl ControlHit{
 fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     let mut controls=vec![];
     for &id in ctx.selection{
-        let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))else{continue;};
+        let Some(o)=ctx.document.editable_object(id)else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
         controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|control|ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}));
     }
@@ -313,7 +323,7 @@ pub(crate) fn draw_hover(ctx:&ToolRead<'_>,at:Point,out:&mut Vec<Primitive>)->Re
 }
 pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
     for &id in ctx.selection{
-        if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
+        if let Some(o)=ctx.document.editable_object(id){
             if let Some(object)=ctx.contributions.objects.get(&o.type_id){if let Some(provider)=object.0.controls(){
                 provider.overlay(ctx,o,out)?;
                 if provider.show_details(ctx,o){present_details(object.0.as_ref(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,false,out)?;}
