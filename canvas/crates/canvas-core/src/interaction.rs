@@ -200,7 +200,7 @@ fn union_bounds(a:Bounds,b:Bounds)->Bounds{
     [a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]
 }
 #[derive(Clone,Copy)]
-struct SpatialEntry{object:usize,layer:usize,bounds:Bounds}
+struct SpatialEntry{id:u64,bounds:Bounds}
 struct SpatialNode{bounds:Bounds,children:SpatialChildren}
 enum SpatialChildren{Leaf(Vec<SpatialEntry>),Branch(Box<SpatialNode>,Box<SpatialNode>)}
 impl SpatialNode{
@@ -216,35 +216,92 @@ impl SpatialNode{
         };
         Self{bounds,children}
     }
-    fn query(&self,bounds:Bounds,out:&mut Vec<(usize,usize)>){
+    fn query(&self,bounds:Bounds,out:&mut Vec<u64>){
         if !intersects(self.bounds,bounds){return;}
         match &self.children{
-            SpatialChildren::Leaf(entries)=>out.extend(entries.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|(e.layer,e.object))),
+            SpatialChildren::Leaf(entries)=>out.extend(entries.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|e.id)),
             SpatialChildren::Branch(a,b)=>{a.query(bounds,out);b.query(bounds,out);}
         }
     }
 }
-struct SpatialIndex{root:Option<SpatialNode>}
+// Store stable IDs in the tree. Current paint order and vector positions
+// are independent of its partitioning, so removals and reordering are cheap.
+type Locations=std::collections::HashMap<u64,(usize,usize)>;
+struct SpatialIndex{
+    root:Option<SpatialNode>,
+    locations:Locations,
+    dirty:BTreeSet<u64>,
+    delta:std::sync::OnceLock<Option<Vec<SpatialEntry>>>,
+}
 impl SpatialIndex{
-    fn build(d:&Document,c:&Contributions)->Result<Self>{
+    fn locations(d:&Document)->Locations{
         let ranks:BTreeMap<_,_>=d.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(i,l)|(l.id,i)).collect();
-        let mut entries=Vec::new();
-        for (i,o) in d.objects().iter().enumerate(){
-            let Some(&layer)=ranks.get(&o.layer)else{continue;};
-            let Some(bounds)=c.hit_bounds(o)?else{continue;};
-            if !bounds.iter().all(|v|v.is_finite())||bounds[0]>bounds[2]||bounds[1]>bounds[3]{
-                return Err("unindexable bounds".into());
-            }
-            entries.push(SpatialEntry{object:i,layer,bounds});
-        }
-        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(&mut entries))}})
+        d.objects().iter().enumerate().filter_map(|(i,o)|ranks.get(&o.layer).map(|&layer|(o.id,(layer,i)))).collect()
     }
-    fn candidates(&self,bounds:Bounds)->Vec<usize>{
+    fn entry(o:&Object,c:&Contributions)->Result<Option<SpatialEntry>>{
+        let Some(bounds)=c.hit_bounds(o)?else{return Ok(None);};
+        if !bounds.iter().all(|v|v.is_finite())||bounds[0]>bounds[2]||bounds[1]>bounds[3]{
+            return Err("unindexable bounds".into());
+        }
+        Ok(Some(SpatialEntry{id:o.id,bounds}))
+    }
+    fn build(d:&Document,c:&Contributions)->Result<Self>{
+        let locations=Self::locations(d);
+        let mut entries=Vec::with_capacity(locations.len());
+        for o in d.objects(){
+            if locations.contains_key(&o.id){
+                if let Some(entry)=Self::entry(o,c)?{entries.push(entry);}
+            }
+        }
+        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(&mut entries))},locations,dirty:BTreeSet::new(),delta:Default::default()})
+    }
+    /// Advance the base tree to a new committed snapshot without invoking
+    /// plugin rendering. Changed bounds are resolved lazily on the next query.
+    /// Return false when accumulated edits warrant a fresh balanced tree.
+    fn advance(&mut self,old:&Document,next:&Document)->bool{
+        let locations=Self::locations(next);
+        let budget=(locations.len()/8).max(32).min(512);
+        let mut changed=false;
+        for (&id,&(_,i)) in &locations{
+            if !self.locations.get(&id).is_some_and(|&(_,j)|old.objects()[j].same_render(&next.objects()[i])){
+                changed=true;
+                self.dirty.insert(id);
+                if self.dirty.len()>budget{return false;}
+            }
+        }
+        for id in self.locations.keys(){
+            if !locations.contains_key(id){
+                changed=true;
+                self.dirty.insert(*id);
+                if self.dirty.len()>budget{return false;}
+            }
+        }
+        self.locations=locations;
+        if changed{self.delta=Default::default();}
+        true
+    }
+    fn candidates(&self,d:&Document,c:&Contributions,bounds:Bounds)->Option<Vec<usize>>{
+        let delta=self.delta.get_or_init(||{
+            let mut entries=Vec::new();
+            for id in &self.dirty{
+                if let Some(&(_,i))=self.locations.get(id){
+                    match Self::entry(&d.objects()[i],c){
+                        Ok(Some(entry))=>entries.push(entry),
+                        Ok(None)=>{},
+                        Err(_)=>return None,
+                    }
+                }
+            }
+            Some(entries)
+        }).as_ref()?;
         let mut found=Vec::new();
         if let Some(root)=&self.root{root.query(bounds,&mut found);}
-        // The index partitions space, not paint order. Restore exact picking order.
-        found.sort_unstable_by(|a,b|b.cmp(a));
-        found.into_iter().map(|(_,i)|i).collect()
+        found.retain(|id|!self.dirty.contains(id));
+        found.extend(delta.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|e.id));
+        // Resolve current placement and restore exact front-to-back order.
+        let mut ranked:Vec<_>=found.into_iter().filter_map(|id|self.locations.get(&id).copied()).collect();
+        ranked.sort_unstable_by(|a,b|b.cmp(a));
+        Some(ranked.into_iter().map(|(_,i)|i).collect())
     }
 }
 #[derive(Default)]
@@ -262,7 +319,22 @@ impl SpatialCache{
         if !self.ready(d.objects().len()){return None;}
         // A failed build (e.g. invalid plugin output) leaves the exact fallback
         // available. Do not keep retrying a failed build on the same snapshot.
-        self.index.get_or_init(||SpatialIndex::build(d,c).ok()).as_ref().map(|i|i.candidates(bounds))
+        self.index.get_or_init(||SpatialIndex::build(d,c).ok()).as_ref().and_then(|i|i.candidates(d,c,bounds))
+    }
+    pub(crate) fn advance(&mut self,old:&Document,next:&Document){
+        let n=next.objects().len();
+        if n<128{*self=Self::default();return;}
+        match self.index.get_mut(){
+            Some(Some(index))=>{
+                if !index.advance(old,next){
+                    self.index=Default::default();
+                }
+                // A previously warm document rebuilds on demand rather than
+                // paying several more linear scans after a large edit.
+                *self.scanned.get_mut()=n.saturating_mul(2);
+            }
+            _=>{*self=Self::default();}
+        }
     }
     fn observe(&self,n:usize){
         if self.index.get().is_none(){
