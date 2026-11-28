@@ -3,6 +3,65 @@ use serde_json::{Value,json};
 use std::collections::BTreeSet;
 pub const SELECT:&str="phenix.selection.select";
 pub struct Select;
+
+use canvas_core::{ScenarioMethod,ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,ACTION_DEVICES,scenario_gesture,scenario_samples};
+fn seed_stroke(device:&str,y:f64)->ScenarioStep{
+    ScenarioStep::Gesture{tool:Some("phenix.ink.pen".into()),samples:scenario_samples(device,&[Point::new(35.,y),Point::new(95.,y)])}
+}
+fn select_first(device:&str)->ScenarioStep{
+    ScenarioStep::Gesture{tool:Some(SELECT.into()),samples:scenario_samples(device,&[Point::new(65.,40.)])}
+}
+fn expectation(objects:usize,selection:usize)->ScenarioStep{
+    ScenarioStep::Expect(ScenarioExpectation{objects:Some(objects),selection:Some(selection),..Default::default()})
+}
+fn region(y:f64,lasso:bool)->Vec<Point>{
+    if lasso{vec![Point::new(15.,y-20.),Point::new(115.,y-20.),Point::new(115.,y+20.),Point::new(15.,y+20.),Point::new(15.,y-20.)]}
+    else{vec![Point::new(15.,y-20.),Point::new(115.,y+20.)]}
+}
+fn selection_methods(lasso:bool)->Vec<ScenarioMethod>{
+    let mut methods=vec![ScenarioMethod::pointer("tap"),ScenarioMethod::pointer(if lasso{"lasso"}else{"rectangle"}),ScenarioMethod::pointer("move")];
+    if !lasso{
+        methods.extend(["select-all","clear","copy","cut","paste","duplicate","delete"].into_iter().map(ScenarioMethod::action));
+    }
+    methods
+}
+fn action_step(operation:&str)->ScenarioStep{ScenarioStep::Action{tool:None,input:json!({"context":operation})}}
+fn selection_scenarios(lasso:bool)->Vec<ToolScenario>{
+    let mut out=vec![];
+    for device in POINTER_DEVICES{
+        for method in ["tap",if lasso{"lasso"}else{"rectangle"},"move"]{
+            let mut steps=vec![seed_stroke(device,40.)];
+            if method=="move"{
+                steps.push(scenario_gesture(device,&[Point::new(65.,40.)]));
+                steps.push(scenario_gesture(device,&[Point::new(65.,40.),Point::new(90.,65.)]));
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),selection:Some(1),transform:Some(Transform::translation(Point::new(25.,25.))),..Default::default()}));
+            }else{
+                steps.push(seed_stroke(device,100.));
+                let points=if method=="tap"{vec![Point::new(65.,40.)]}else{region(40.,lasso)};
+                steps.push(scenario_gesture(device,&points));
+                steps.push(expectation(2,1));
+            }
+            out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+        }
+    }
+    if !lasso{
+        for device in ACTION_DEVICES{
+            for (method,op) in [("select-all","all"),("clear","clear"),("copy","copy"),("cut","cut"),("paste","paste"),("duplicate","duplicate"),("delete","delete")]{
+                let mut steps=vec![seed_stroke("mouse",40.),seed_stroke("mouse",100.),select_first("mouse")];
+                if op=="paste"{steps.push(action_step("copy"));}
+                steps.push(action_step(op));
+                let (n,selected,clipboard)=match op{
+                    "all"=>(2,2,false),"clear"=>(2,0,false),"copy"=>(2,1,true),
+                    "cut"=>(1,0,true),"paste"=>(3,1,true),"duplicate"=>(3,1,false),"delete"=>(1,0,false),_=>unreachable!()
+                };
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(n),selection:Some(selected),clipboard:Some(clipboard),..Default::default()}));
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+            }
+        }
+    }
+    out
+}
+
 pub const ADD:&str="phenix.selection.add";
 pub const TOGGLE:&str="phenix.selection.toggle";
 pub const SUBTRACT:&str="phenix.selection.subtract";
@@ -34,6 +93,8 @@ impl Tool for Select {
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(false))}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(false))}
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
     fn edit_selection_after_action(&self)->bool{true}
@@ -178,6 +239,8 @@ pub const LASSO:&str="phenix.selection.lasso";
 pub struct Lasso;
 impl Tool for Lasso{
     fn id(&self)->&'static str{LASSO}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(true))}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(true))}
     fn label(&self)->&'static str{"Lasso"}
     fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
     fn icon(&self)->Option<&'static str>{Some("M 5 16 C -1 8 6 2 14 3 C 24 4 24 15 14 17 L 7 17 M 7 17 C 2 22 10 24 10 17")}
@@ -281,6 +344,19 @@ impl SelectionVariant {
 }
 impl Tool for SelectionVariant{
     fn id(&self)->&'static str{self.id}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("tap"),ScenarioMethod::pointer(if self.lasso{"lasso"}else{"rectangle"})])}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut cases=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["tap",if self.lasso{"lasso"}else{"rectangle"}]{
+                let add=matches!(self.combine,Combine::Add);
+                let y=if add{100.}else{40.};
+                let points=if method=="tap"{vec![Point::new(65.,y)]}else{region(y,self.lasso)};
+                cases.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![seed_stroke(device,40.),seed_stroke(device,100.),select_first(device),scenario_gesture(device,&points),expectation(2,if add{2}else{0})]});
+            }
+        }
+        Ok(cases)
+    }
     fn label(&self)->&'static str{self.label}
     fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
     fn icon(&self)->Option<&'static str>{if self.lasso{Lasso.icon()}else{Select.icon()}}
@@ -353,6 +429,7 @@ pub const DELETE:&str="phenix.selection.delete";
 pub struct Delete;
 impl Tool for Delete {
     fn id(&self)-> &'static str { DELETE }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(ACTION_DEVICES.iter().map(|device|ToolScenario{method:"action".into(),device:(*device).into(),steps:vec![seed_stroke("mouse",40.),select_first("mouse"),ScenarioStep::Action{tool:None,input:Value::Null},expectation(0,0)]}).collect())}
     fn label(&self)-> &'static str { "Delete" }
     fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 M 8 6 L 8 3 L 16 3 L 16 6 M 5 6 L 7 21 L 17 21 L 19 6 M 10 9 L 10 17 M 14 9 L 14 17")}
     fn apply(&self,ctx:&mut ToolContext<'_>,_:Value)->Result<()> {

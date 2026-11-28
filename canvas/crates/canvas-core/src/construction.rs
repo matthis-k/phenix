@@ -250,6 +250,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let Some(points)=self.0.scenario_points(&full)else{continue;};
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
+            let expected=self.0.build(&points,&full)?;
             for device in &method.devices{
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
                 let mut i=0;
@@ -272,7 +273,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
                     steps.push(ScenarioStep::Confirm);
                 }
-                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),pending:Some(false),..Default::default()}));
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                 cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});
             }
         }

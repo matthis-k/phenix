@@ -153,3 +153,11 @@ Android scenarios test delivery separately. Complex tools should override the
 fallback gesture/action row with their real supported workflows. Run
 `cargo run --locked -p canvas-standard --bin scenario-matrix` to generate TSV.
 CI publishes a collapsible per-tool report and raw rows.
+
+Selection cases exercise tap/rectangle/lasso, move, membership operations,
+clipboard actions and delete; eraser cases distinguish tap, sweep and miss.
+Construction assertions also compare committed payload, placement and method
+against the plugin's fixture geometry. Table, layer and media tools declare
+additional expected workflows even before fixtures exist. Cross-plugin setup
+(e.g. seed ink before selection) is an explicit fixture dependency of the
+standard composition; it is not a runtime dependency between tools.

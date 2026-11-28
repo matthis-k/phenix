@@ -286,6 +286,24 @@ fn erased_excluding(ctx:&canvas_core::ToolRead<'_>,points:&[Point],excluded:&std
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
+        Ok(["tap","sweep","miss"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+    }
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["tap","sweep","miss"]{
+                let points=match method{"tap"=>vec![Point::new(65.,40.)],"sweep"=>vec![Point::new(65.,15.),Point::new(65.,65.)],_=>vec![Point::new(65.,100.),Point::new(95.,110.)]};
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
+                    ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
+                    scenario_gesture(device,&points),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(if method=="miss"{1}else{0}),..Default::default()})
+                ]});
+            }
+        }
+        Ok(out)
+    }
     fn label(&self)-> &'static str { "Erase" }
     fn icon(&self)->Option<&'static str>{Some("M 3 14 L 13 4 Q 15 2 17 4 L 22 9 Q 24 11 22 13 L 14 21 L 9 21 Z M 8 9 L 19 20 M 14 21 L 22 21")}
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }

@@ -17,7 +17,8 @@ jobs:
           mkdir -p scenario-results
           status=0
           cargo run --locked -p canvas-standard --bin scenario-matrix > scenario-results/matrix.tsv || status=$?
-          python3 nix/summarize-scenarios.py scenario-results/matrix.tsv | tee scenario-results/matrix.md >> "$GITHUB_STEP_SUMMARY"
+          python3 nix/summarize-scenarios.py scenario-results/matrix.tsv | tee scenario-results/matrix.md
+          cat scenario-results/matrix.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()

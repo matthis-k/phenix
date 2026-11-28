@@ -339,6 +339,19 @@ impl Tool for TableTool{
     fn label(&self)->&'static str{"Table"}
     fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(["create","select-cell","move","alignment-range","row-column-header","resize-control"].into_iter().map(ScenarioMethod::pointer).collect())
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            out.push(ToolScenario{method:"create".into(),device:(*device).into(),steps:vec![
+                scenario_gesture(device,&[Point::new(40.,40.),Point::new(240.,200.)]),
+                ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),selection:Some(1),..Default::default()})
+            ]});
+        }
+        Ok(out)
+    }
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{
         Ok(target(ctx,at).and_then(|(id,_,_)|ctx.document.objects().iter().find(|o|o.id==id))

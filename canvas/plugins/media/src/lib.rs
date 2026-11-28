@@ -64,6 +64,7 @@ impl Tool for ImportTool {
     fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 17 L 9 11 L 13 15 L 16 12 L 21 17 M 15 6 L 18 6 L 18 9 L 15 9 Z")}
     fn file_input(&self)->Option<&'static [&'static str]>{Some(&["image/*","application/pdf"])}
     fn edit_selection_after_action(&self)->bool{true}
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::action("image-import"),canvas_core::ScenarioMethod::action("pdf-import")])}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let import:Import=serde_json::from_value(input)?;
         if import.previews.is_empty() || import.previews.len()>64 || !import.origin.x.is_finite() || !import.origin.y.is_finite(){return Err("invalid import".into());}

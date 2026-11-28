@@ -6,7 +6,7 @@ totals=Counter(r["status"] for r in rows)
 print("### Plugin input × construction/gesture scenario coverage")
 print(f'{totals["pass"]} passed · {totals["missing"]} missing (advisory) · {totals["fail"]} failed')
 if totals["missing"]:
-    print(f'::warning::{totals["missing"]} plugin scenario cells missing; see plugin-scenario-matrix artifact')
+    print(f'::warning::{totals["missing"]} plugin scenario cells missing; see plugin-scenario-matrix artifact', file=sys.stderr)
 tools=defaultdict(list)
 for row in rows: tools[row["tool"]].append(row)
 for tool,cells in tools.items():

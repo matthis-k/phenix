@@ -33,6 +33,10 @@ pub enum ScenarioStep {
 pub struct ScenarioExpectation {
     pub objects:Option<usize>,
     pub object_type:Option<String>,
+    pub payload:Option<Value>,
+    pub transform:Option<Transform>,
+    pub layers:Option<usize>,
+    pub clipboard:Option<bool>,
     pub construction:Option<Value>,
     pub selection:Option<usize>,
     pub view_changed:Option<bool>,
@@ -85,6 +89,14 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
                 if let Some(id)=&e.object_type{
                     if !objects.last().is_some_and(|o|&o.type_id==id){return Err(format!("expected final object type {id}").into());}
                 }
+                if let Some(payload)=&e.payload{
+                    if !objects.last().is_some_and(|o|o.payload.as_ref()==payload){return Err("unexpected object payload".into());}
+                }
+                if let Some(transform)=e.transform{
+                    if !objects.last().is_some_and(|o|o.transform==transform){return Err("unexpected object transform".into());}
+                }
+                if e.layers.is_some_and(|n|editor.document().layers().len()!=n){return Err("unexpected layer count".into());}
+                if e.clipboard.is_some_and(|has|editor.clipboard().is_some()!=has){return Err("unexpected clipboard state".into());}
                 if let Some(method)=&e.construction{
                     if !objects.last().is_some_and(|o|o.construction.as_ref()==Some(method)){return Err("unexpected stored construction method".into());}
                 }

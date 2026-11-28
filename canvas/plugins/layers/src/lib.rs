@@ -5,6 +5,16 @@ pub struct Layers;
 impl Tool for Layers {
     fn id(&self)-> &'static str {TOOL}
     fn label(&self)-> &'static str {"Layers"}
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
+        Ok(["add","rename","visibility","lock","reorder","delete","activate"].into_iter().map(canvas_core::ScenarioMethod::action).collect())
+    }
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,ACTION_DEVICES};
+        Ok(ACTION_DEVICES.iter().map(|device|ToolScenario{method:"add".into(),device:(*device).into(),steps:vec![
+            ScenarioStep::Action{tool:None,input:json!({"op":"add","name":"Scenario layer"})},
+            ScenarioStep::Expect(ScenarioExpectation{layers:Some(2),..Default::default()})
+        ]}).collect())
+    }
     fn icon(&self)->Option<&'static str>{Some("M 2 8 L 12 2 L 22 8 L 12 14 Z M 2 12 L 12 18 L 22 12 M 2 16 L 12 22 L 22 16")}
     fn has_menu(&self)->bool {true}
     fn row_panel(&self,ctx:&ToolRead<'_>)->Result<Option<RowPanel>>{
