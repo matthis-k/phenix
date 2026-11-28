@@ -53,7 +53,7 @@ struct InkGeometry {
     pressure:bool,
     flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
     ribbon_style:(f64,bool,f64,f64,f64,f64),
-    ribbon_history:Option<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>,
+    ribbon_history:Option<std::sync::Arc<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>>,
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
 }
@@ -101,8 +101,8 @@ fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,o
             else { commands.extend_from_slice(segments); }
             out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
         } else {
-            let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor,geometry.ribbon_history.as_ref());
-            geometry.ribbon_history=retain.then_some(history);
+            let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor,geometry.ribbon_history.as_deref());
+            geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
             out.push(Primitive::Ribbon{sections,color});
         }
         }
@@ -453,6 +453,27 @@ mod typed_preview_tests{
 #[cfg(test)]
 mod incremental_geometry_tests{
     use super::*;
+    #[test]
+    fn ribbon_join_cache_retains_stable_neighborhoods_and_rebuilds_style()->Result<()>{
+        use canvas_core::{scenario_samples,resolve_parameters};
+        let points:Vec<_>=(0..512).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.07).sin()*12.)).collect();
+        let samples=scenario_samples("pen",&points);
+        let settings=resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        let mut previous=None;
+        for (n,style_change) in [(256,false),(272,false),(192,false),(320,true),(512,true)]{
+            let mut ink=PEN.ink(&samples[..n],&settings)?;
+            if style_change{ink.width*=1.4;ink.pressure_opacity=0.6;}
+            let mut next=InkGeometry::update(&ink,previous.as_ref());
+            let mut actual=vec![];render_geometry(&ink,&mut next,texture::COMMITTED_DABS,true,&mut actual)?;
+            let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
+            assert_eq!(actual,full);
+            let retained=next.ribbon_history.as_ref().ok_or("missing retained ribbon joins")?.retained();
+            if n==272||n==192||n==512{assert!(retained>0);}
+            if n==320{assert_eq!(retained,0);}
+            previous=Some(next);
+        }
+        Ok(())
+    }
     #[test]
     fn incremental_geometry_matches_full_for_all_brushes()->Result<()>{
         use canvas_core::{scenario_samples,resolve_parameters};
