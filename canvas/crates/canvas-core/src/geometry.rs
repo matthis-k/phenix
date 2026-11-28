@@ -112,6 +112,10 @@ pub fn sampled_projection<C: Curve + ?Sized>(curve:&C,query:Point,transform:Tran
 /// Optional capability of a semantic object provider. Curves and anchors use
 /// object-local coordinates; callers can apply the generic object transform.
 pub trait GeometryProvider: Send + Sync {
+    /// Optional conservative local AABB of every semantic anchor and curve.
+    /// None keeps the provider eligible for every query; render bounds alone
+    /// cannot establish this contract (e.g. invisible construction guides).
+    fn snap_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn anchors(&self, schema:u32,payload:&Value)->Result<Vec<Point>>;
     fn curves(&self, schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>>;
 }
@@ -177,8 +181,9 @@ impl ToolRead<'_> {
         if !det.is_finite()||extent==0.||det.abs()<extent*1e-8{return Ok(None);}
         let margin=tolerance/extent;
         let mut best:Option<(Point,SnapHit)>=None;
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
-            for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+        let pad=tolerance*2.;
+        let bounds=[a.x.min(b.x)-pad,a.y.min(b.y)-pad,a.x.max(b.x)+pad,a.y.max(b.y)+pad];
+        for o in self.semantic_candidates(bounds){
                 let Some(geometry)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
                 for local in geometry.anchors(o.schema,&o.payload)?{
                     let point=o.transform.apply(local);let d=Point::new(point.x-a.x,point.y-a.y);
@@ -188,7 +193,6 @@ impl ToolRead<'_> {
                         best=Some((Point::new(n.x*shift,n.y*shift),SnapHit{point,distance:shift.abs(),kind:SnapKind::Anchor}));
                     }
                 }
-            }
         }
         Ok(best)
     }
@@ -214,8 +218,8 @@ impl ToolRead<'_> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
         let mut best:Option<CurveGuide<'_>>=None;
         let mut distance=tolerance;
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible) {
-            for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id) {
+        let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
+        for object in self.semantic_candidates(bounds) {
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str()) else { continue; };
                 let Some(geometry)=provider.0.geometry() else { continue; };
                 for curve in geometry.curves(object.schema,&object.payload)? {
@@ -226,7 +230,6 @@ impl ToolRead<'_> {
                         }
                     }
                 }
-            }
         }
         Ok(best)
     }
@@ -236,8 +239,9 @@ impl ToolRead<'_> {
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
         let mut best:Option<SnapHit>=None;
         let mut curves:Vec<(CurveGuide<'_>,Projection)>=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
-            for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+        let radius=tolerance*2.;
+        let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
+        for object in self.semantic_candidates(bounds){
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str())else{continue;};
                 let Some(geometry)=provider.0.geometry()else{continue;};
                 for anchor in geometry.anchors(object.schema,&object.payload)?{
@@ -251,7 +255,6 @@ impl ToolRead<'_> {
                         curves.sort_by(|a,b|a.1.distance.total_cmp(&b.1.distance));curves.truncate(8);
                     }
                 }
-            }
         }
         for i in 0..curves.len(){for j in i+1..curves.len(){
             let(a,x)=&curves[i];let(b,y)=&curves[j];
