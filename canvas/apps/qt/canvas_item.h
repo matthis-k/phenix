@@ -2117,15 +2117,17 @@ private:
         return blitDevice(p,m_cache,QPoint(0,0),clip);
     }
     struct PreparedPrimitive {
-        enum class Kind { Dynamic, Path, Points, Fill, Ribbon } kind=Kind::Dynamic;
-        QPainterPath path;
-        QPainterPath checkpoint;
-        qsizetype checkpointCount=0;
+        enum class Kind { Dynamic, Path, Points, Ribbon } kind=Kind::Dynamic;
+        std::shared_ptr<CanvasRenderGeometry> geometry;
         QString sequenceField;
-        std::vector<double> sequence;
-        QPolygonF points;
-        // Local coordinate bounds of consecutive 256-point blocks.
-        std::vector<QRectF> pointBlocks;
+        bool live=false;
+        // These native caches are lazy presentation artifacts, not scene data.
+        mutable QPainterPath path,checkpoint;
+        mutable size_t checkpointCount=0;
+        mutable bool pathReady=false;
+        mutable QPolygonF points;
+        mutable size_t pointStart=0;
+        mutable bool pointsReady=false;
         QPen pen{Qt::NoPen};
         QBrush brush{Qt::NoBrush};
         QJsonObject dynamic;
@@ -2138,86 +2140,63 @@ private:
         bool hasBounds=false;
         std::vector<PreparedPrimitive> primitives;
     };
-    struct NumericView{
-        const double *values;
-        size_t length;
-        size_t size()const{return length;}
-        const double *data()const{return values;}
-        double operator[](size_t i)const{return values[i];}
-    };
-    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false,const NumericView *numeric=nullptr) {
+    static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
+        const auto stroke=d.value("stroke").toObject();
+        if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+        if(d.value("fill").isArray())out.brush=QBrush(color(d.value("fill").toArray()));
+    }
+    static PreparedPrimitive retainGeometry(const QJsonObject &d,const QString &field,const PreparedPrimitive *prior,size_t keep,const double *tail,size_t count,bool live){
+        PreparedPrimitive out;
+        out.live=live;
+        out.sequenceField=field;
+        out.kind=field=="points"?PreparedPrimitive::Kind::Points:PreparedPrimitive::Kind::Path;
+        prepareStyle(out,d);
+        const auto kind=field=="points"?CANVAS_GEOMETRY_POINTS:CANVAS_GEOMETRY_COMMANDS;
+        out.geometry=std::shared_ptr<CanvasRenderGeometry>(
+            canvas_render_geometry_prepare(kind,prior?prior->geometry.get():nullptr,keep,tail,count),canvas_render_geometry_free);
+        if(!out.geometry)return out;
+        if(prior&&prior->kind==out.kind){
+            if(out.kind==PreparedPrimitive::Kind::Path&&prior->checkpointCount<=keep){
+                out.checkpoint=prior->checkpoint;out.checkpointCount=prior->checkpointCount;
+            }else if(out.kind==PreparedPrimitive::Kind::Points&&prior->pointsReady&&prior->pointStart<=keep&&size_t(prior->points.size())<=keep-prior->pointStart){
+                out.points=prior->points;out.pointStart=prior->pointStart;out.pointsReady=true;
+            }
+        }
+        return out;
+    }
+    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false) {
         PreparedPrimitive out;
         if(d.contains("label")||d.contains("image")){out.dynamic=d;return out;}
         if(d.contains("ribbon")){
             const auto a=d.value("ribbon").toArray();
-            const auto length=numeric?numeric->size():size_t(a.size());
-            if(length<10||length%5){out.kind=PreparedPrimitive::Kind::Fill;return out;}
             const auto keep=patch.value("field").toString()=="ribbon"?patch.value("keep").toInteger(0):0;
-            out.ribbon=canvas_ribbon::prepareSequence(length,[&](size_t i){return numeric?(*numeric)[i]:a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0,live);
-            // Retain the semantic ribbon even for constant opacity.
-            // The native fill path is constructed only at paint time.
+            out.ribbon=canvas_ribbon::prepareSequence(size_t(a.size()),[&](size_t i){return a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0,live);
             out.kind=PreparedPrimitive::Kind::Ribbon;
             out.ribbonColor=color(d.value("color").toArray());
             return out;
         }
-        const auto stroke=d.value("stroke").toObject();
-        if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
-        if(d.value("fill").isArray())out.brush=QBrush(color(d.value("fill").toArray()));
-        if(d.contains("points")){
-            out.kind=PreparedPrimitive::Kind::Points;
-            const auto a=d.value("points").toArray();
-            const qsizetype length=numeric?qsizetype(numeric->size()):a.size();
-            auto keep=patch.value("field").toString()=="points"?patch.value("keep").toInteger(0):0;
-            if(prior&&prior->kind==PreparedPrimitive::Kind::Points&&keep>=0&&keep%2==0&&keep/2<=prior->points.size()&&keep<=length){
-                out.points=prior->points;out.points.resize(keep/2);
-            }else keep=0;
-            out.points.reserve(length/2);
-            for(qsizetype i=keep;i+1<length;i+=2)out.points.append(numeric?QPointF((*numeric)[size_t(i)],(*numeric)[size_t(i+1)]):point(a,i));
-            if(out.points.size()>=512){
-                constexpr qsizetype block=256;
-                const qsizetype reused=prior?std::min<qsizetype>(keep/2/block,qsizetype(prior->pointBlocks.size())):0;
-                if(reused>0)out.pointBlocks.insert(out.pointBlocks.end(),prior->pointBlocks.begin(),prior->pointBlocks.begin()+reused);
-                for(qsizetype first=reused*block;first<out.points.size();first+=block){
-                    const auto p=out.points.at(first);
-                    double l=p.x(),r=l,t=p.y(),b=t;
-                    for(auto i=first+1;i<std::min(first+block,out.points.size());++i){
-                        const auto q=out.points.at(i);
-                        l=std::min(l,q.x());r=std::max(r,q.x());t=std::min(t,q.y());b=std::max(b,q.y());
-                    }
-                    out.pointBlocks.emplace_back(QPointF(l,t),QPointF(r,b));
-                }
-            }
+        // The JSON reference and typed transport share one retained model.
+        const bool points=d.contains("points");
+        const QString field=points?"points":"commands";
+        const auto a=d.value(field).toArray();
+        const size_t stride=points?2:7;
+        const size_t length=points?size_t(a.size())/2:size_t(a.size());
+        const auto prefix=patch.value("field").toString()==field?patch.value("keep").toInteger(0):0;
+        size_t keep=prefix>=0?(points?size_t(prefix)/2:size_t(prefix)):0;
+        if(!prior||prior->sequenceField!=field||keep>length||keep>canvas_render_geometry_view(prior->geometry.get()).count/stride)keep=0;
+        std::vector<double> tail;tail.reserve((length-keep)*stride);
+        if(points){
+            for(size_t i=keep*2;i<length*2;++i)tail.push_back(a.at(qsizetype(i)).toDouble());
         }else{
-            out.kind=PreparedPrimitive::Kind::Path;
-            out.path.setFillRule(Qt::WindingFill);
-            const auto commands=d.value("commands").toArray();
-            const qsizetype length=numeric?qsizetype(numeric->size()/7):commands.size();
-            auto keep=patch.value("field").toString()=="commands"?patch.value("keep").toInteger(0):0;
-            qsizetype start=0;
-            const qsizetype stable=live?std::max<qsizetype>(0,length-32):0;
-            if(prior&&prior->kind==PreparedPrimitive::Kind::Path&&prior->checkpointCount<=keep&&prior->checkpointCount<=stable&&prior->checkpointCount>0){
-                out.path=prior->checkpoint;start=prior->checkpointCount;
+            for(size_t i=keep;i<length;++i){
+                const auto c=a.at(qsizetype(i)).toArray();
+                const auto op=c.at(0).toString();
+                const double code=op=="M"?0.:op=="L"?1.:op=="C"?2.:op=="Z"?3.:-1.;
+                tail.push_back(code);
+                for(qsizetype j=1;j<7;++j)tail.push_back(j<c.size()?c.at(j).toDouble():0.);
             }
-            auto append=[&](qsizetype i){
-                if(numeric){
-                    const auto *v=numeric->data()+size_t(i)*7;
-                    if(v[0]==0.)out.path.moveTo(v[1],v[2]);
-                    else if(v[0]==1.)out.path.lineTo(v[1],v[2]);
-                    else if(v[0]==2.)out.path.cubicTo(v[1],v[2],v[3],v[4],v[5],v[6]);
-                    else if(v[0]==3.)out.path.closeSubpath();
-                    return;
-                }
-                const auto c=commands.at(i).toArray();const auto op=c.at(0).toString();
-                if(op=="M")out.path.moveTo(point(c,1));
-                else if(op=="L")out.path.lineTo(point(c,1));
-                else if(op=="C")out.path.cubicTo(point(c,1),point(c,3),point(c,5));
-                else if(op=="Z")out.path.closeSubpath();
-            };
-            for(auto i=start;i<stable;++i)append(i);
-            if(stable){out.checkpoint=out.path;out.checkpointCount=stable;}
-            for(auto i=stable;i<length;++i)append(i);
         }
-        return out;
+        return retainGeometry(d,field,prior,keep,tail.data(),tail.size(),live);
     }
     static PreparedGroup prepareGroup(const QJsonObject &g,const PreparedGroup *prior=nullptr,const QJsonObject &wire={},bool live=false){
         PreparedGroup group;
@@ -2265,7 +2244,7 @@ private:
             if(!patch.isEmpty()){
                 const auto base=patch.value("base_len").toInteger(-1),prefix=patch.value("keep").toInteger(-1);
                 if(!live||!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||uint64_t(base)>std::numeric_limits<size_t>::max()/unit)return false;
-                const size_t previousLength=field=="ribbon"?old->ribbon.count()*5:old->sequence.size();
+                const size_t previousLength=field=="ribbon"?old->ribbon.count()*5:canvas_render_geometry_view(old->geometry.get()).count;
                 if(size_t(base)*unit!=previousLength)return false;
                 keep=size_t(prefix)*unit;
                 if(keep%stride)return false;
@@ -2289,23 +2268,8 @@ private:
                 out.primitives.push_back(std::move(prepared));
                 continue;
             }
-            if(field=="commands"){
-                for(size_t j=0;j<size_t(count);j+=7)if(tail[j]!=0.&&tail[j]!=1.&&tail[j]!=2.&&tail[j]!=3.)return false;
-            }
-            std::vector<double> sequence;
-            NumericView numeric{tail,size_t(count)};
-            if(keep){
-                sequence.reserve(keep+size_t(count));
-                sequence.insert(sequence.end(),old->sequence.begin(),old->sequence.begin()+keep);
-                if(count)sequence.insert(sequence.end(),tail,tail+size_t(count));
-                numeric={sequence.data(),sequence.size()};
-            }
-            path.insert(field,QJsonArray{});
-            auto prepared=preparePrimitive(path,old,patch,live,&numeric);
-            if(live){
-                if(!keep&&count)sequence.assign(tail,tail+size_t(count));
-                prepared.sequenceField=field;prepared.sequence=std::move(sequence);
-            }
+            auto prepared=retainGeometry(path,field,old,keep/stride,tail,size_t(count),live);
+            if(!prepared.geometry)return false;
             out.primitives.push_back(std::move(prepared));
         }
         return true;
@@ -2331,40 +2295,58 @@ private:
         return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
     }
     void paintPoints(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty){
-        if(!m_cull||d.pointBlocks.empty()||!p->deviceTransform().isAffine()){
-            p->drawPoints(d.points);return;
+        const auto view=canvas_render_geometry_view(d.geometry.get());
+        CanvasPointSpan span{0,view.count/2};
+        if(m_cull&&p->deviceTransform().isAffine()){
+            bool invertible=false;
+            const auto inverse=p->deviceTransform().inverted(&invertible);
+            if(invertible){
+                auto extent=QRect(0,0,p->device()->width(),p->device()->height());
+                if(dirty)extent=extent.intersected(dirty->boundingRect());
+                if(extent.isEmpty())return;
+                const double pad=d.pen.isCosmetic()?0.:std::max(0.,d.pen.widthF()/2.);
+                const auto query=inverse.mapRect(QRectF(extent).adjusted(-2,-2,2,2)).adjusted(-pad,-pad,pad,pad);
+                span=canvas_render_visible_points(d.geometry.get(),{query.left(),query.top(),query.right(),query.bottom()});
+            }
         }
-        bool invertible=false;
-        const auto inverse=p->deviceTransform().inverted(&invertible);
-        if(!invertible){p->drawPoints(d.points);return;}
-        auto extent=QRect(0,0,p->device()->width(),p->device()->height());
-        if(dirty)extent=extent.intersected(dirty->boundingRect());
-        if(extent.isEmpty())return;
-        const double pad=d.pen.isCosmetic()?0.:std::max(0.,d.pen.widthF()/2.);
-        const auto query=inverse.mapRect(QRectF(extent).adjusted(-2,-2,2,2)).adjusted(-pad,-pad,pad,pad);
-        if(!std::isfinite(query.left())||!std::isfinite(query.right())||!std::isfinite(query.top())||!std::isfinite(query.bottom())){
-            p->drawPoints(d.points);return;
+        if(!span.count)return;
+        // Materialize only the visible span and reuse it on repeated paints.
+        if(!d.pointsReady||d.pointStart!=span.start||size_t(d.points.size())!=span.count){
+            d.points.clear();d.points.reserve(qsizetype(span.count));
+            for(size_t i=span.start;i<span.start+span.count;++i)
+                d.points.append(QPointF(view.values[i*2],view.values[i*2+1]));
+            d.pointStart=span.start;d.pointsReady=true;
         }
-        constexpr qsizetype block=256;
-        qsizetype first=-1,last=-1;
-        for(qsizetype i=0;i<qsizetype(d.pointBlocks.size());++i){
-            const auto &b=d.pointBlocks[size_t(i)];
-            if(b.right()<query.left()||b.left()>query.right()||b.bottom()<query.top()||b.top()>query.bottom())continue;
-            if(first<0)first=i;
-            last=i;
+        p->drawPoints(d.points);
+    }
+    static void paintPath(QPainter *p,const PreparedPrimitive &d){
+        if(!d.pathReady){
+            const auto view=canvas_render_geometry_view(d.geometry.get());
+            const size_t length=view.count/7;
+            const size_t stable=d.live&&length>32?length-32:0;
+            size_t start=0;
+            d.path=QPainterPath();d.path.setFillRule(Qt::WindingFill);
+            if(d.checkpointCount&&d.checkpointCount<=stable){d.path=d.checkpoint;start=d.checkpointCount;}
+            auto append=[&](size_t i){
+                const auto *v=view.values+i*7;
+                if(v[0]==0.)d.path.moveTo(v[1],v[2]);
+                else if(v[0]==1.)d.path.lineTo(v[1],v[2]);
+                else if(v[0]==2.)d.path.cubicTo(v[1],v[2],v[3],v[4],v[5],v[6]);
+                else if(v[0]==3.)d.path.closeSubpath();
+            };
+            for(size_t i=start;i<stable;++i)append(i);
+            if(stable){d.checkpoint=d.path;d.checkpointCount=stable;}
+            for(size_t i=stable;i<length;++i)append(i);
+            d.pathReady=true;
         }
-        if(first<0)return;
-        const auto start=first*block,end=std::min((last+1)*block,d.points.size());
-        // Preserve order and one draw call, including any intervening blocks.
-        p->drawPoints(d.points.constData()+start,int(end-start));
+        p->drawPath(d.path);
     }
     void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
         p->save();
         p->setPen(d.pen);p->setBrush(d.brush);
         switch(d.kind){
-        case PreparedPrimitive::Kind::Path:p->drawPath(d.path);break;
+        case PreparedPrimitive::Kind::Path:paintPath(p,d);break;
         case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
-        case PreparedPrimitive::Kind::Fill:p->fillPath(d.path,d.brush);break;
         case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
         case PreparedPrimitive::Kind::Ribbon:
             if(d.ribbon.uniformAlpha())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
