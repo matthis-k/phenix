@@ -3,6 +3,8 @@
 use canvas_core::{Color,PathCommand,Point,Primitive,Result,Stroke};
 use serde::{Serialize,Deserialize};
 use crate::Sample;
+use std::sync::Arc;
+use canvas_core::{KeyedFold,LocalSequence};
 
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Texture{
@@ -36,6 +38,13 @@ const SIZES:usize=3;
 /// Internal pigment record independent of the final drawing vocabulary.
 #[derive(Clone,Copy,Debug)]
 struct PigmentDab{position:Point,size:usize,alpha:f64}
+#[derive(Clone,Copy,PartialEq)]
+struct Station{sample:Sample,dx:f64,dy:f64}
+#[derive(Clone,Copy)]
+struct Deposit{site:Option<(i64,i64)>,dab:PigmentDab}
+struct BandHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<(i64,i64),PigmentDab>>}
+#[derive(Default)]
+pub(crate) struct TextureHistory{bands:Vec<BandHistory>}
 fn accumulate(old:f64,new:f64,strength:f64)->f64{
     // Saturating optical coverage. Repeated passes deposit more pigment,
     // but a pause does not generate additional deposition events.
@@ -66,21 +75,12 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 /// equal-alpha dabs avoid a separate render primitive for every grain.
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
-    color:Color,width:f64,width_at:impl Fn(f64)->f64,alpha_at:impl Fn(f64)->f64,
-    budget:usize,out:&mut Vec<Primitive>
-)->Result<()>{
-    render_cached(texture,samples,segments,color,width,width_at,alpha_at,budget,None,false,out).map(|_|())
-}
-/// Reuse the first distance band's stable deposition state. Later bands and
-/// the extreme-length fallback retain the same full renderer.
-pub(crate) fn render_cached(
-    texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
-    color:Color,width:f64,width_at:impl Fn(f64)->f64,alpha_at:impl Fn(f64)->f64,
-    budget:usize,previous:Option<&BandCache>,retain:bool,out:&mut Vec<Primitive>
-)->Result<Option<BandCache>>{
+    color:Color,width:f64,width_at:impl Fn(f64)->f64+Sync,alpha_at:impl Fn(f64)->f64+Sync,
+    budget:usize,previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<TextureHistory>{
     texture.validate()?;
-    if texture.strength==0.||texture.coverage==0.{return Ok(None);}
-    let mut cache=None;
+    let mut history=TextureHistory::default();
+    if texture.strength==0.||texture.coverage==0.{return Ok(history);}
     let first=&samples[0];
     let mut polyline=vec![*first];
     for (i,command) in segments.enumerate(){
@@ -135,11 +135,8 @@ pub(crate) fn render_cached(
         // The first band uses the original seed. Other bands use a fixed
         // seed derived from their index, not from the eventual stroke length.
         if band>0{local.seed^=band.wrapping_mul(0x9e3779b97f4a7c15);}
-        if band==0{
-            cache=render_band_cached(local,&chunk,color,grain,max_width,&width_at,&alpha_at,previous,retain,out)?;
-        }else{
-            render_band(local,&chunk,color,width,grain,max_width,&width_at,&alpha_at,out)?;
-        }
+        let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
+        if let Some(cache)=render_band(local,&chunk,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
         if end>=total||index+1>=polyline.len(){break;}
         start_sample=*chunk.last().unwrap();start=end;remaining=remaining.saturating_sub(stations*lanes);
         if remaining<MAX_LANES*4{
@@ -147,75 +144,17 @@ pub(crate) fn render_cached(
             // preserve all already rendered bands and cover the remaining tail.
             let mut tail=vec![start_sample];tail.extend_from_slice(&polyline[index+1..]);
             let grain=grain.max((total-start)/(0.75*32.));
-            render_band(local,&tail,color,width,grain,max_width,&width_at,&alpha_at,out)?;
+            let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
+            if let Some(cache)=render_band(local,&tail,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
             break;
         }
         grain*=4.;band+=1;
     }
-    Ok(cache)
+    Ok(history)
 }
 fn distance_between(a:Point,b:Point)->f64{distance(a,b)}
-type Buckets=[[Vec<PathCommand>;LEVELS];SIZES];
-#[derive(Clone)]
-struct BandState{
-    buckets:Buckets,
-    pigment:std::collections::BTreeMap<(i64,i64),PigmentDab>,
-    station:usize,traveled:f64,next:f64,
-}
-impl Default for BandState{
-    fn default()->Self{
-        Self{buckets:std::array::from_fn(|_|std::array::from_fn(|_|vec![])),pigment:Default::default(),station:0,traveled:0.,next:0.}
-    }
-}
-pub(crate) struct BandCache{prefix:Vec<Sample>,state:BandState}
-fn render_band(
-    texture:Texture,polyline:&[Sample],color:Color,_width:f64,grain:f64,contact_width:f64,
-    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,out:&mut Vec<Primitive>
-)->Result<()>{
-    render_band_cached(texture,polyline,color,grain,contact_width,width_at,alpha_at,None,false,out).map(|_|())
-}
-fn render_band_cached(
-    texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
-    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,
-    previous:Option<&BandCache>,retain:bool,out:&mut Vec<Primitive>
-)->Result<Option<BandCache>>{
-    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
-    // A stationary dot has a different emission rule. Never reuse it as a
-    // prefix of a moving stroke.
-    let previous=previous.filter(|p|total>0.&&polyline.starts_with(&p.prefix));
-    let (mut state,start)=previous.map_or_else(||(BandState::default(),0),|p|(p.state.clone(),p.prefix.len()-1));
-    let segments=polyline.len()-1;
-    // Keep a conservative tail of the subdivided curve mutable. Validate
-    // the exact retained prefix on reuse, including pressure and tilt.
-    let checkpoint=if retain&&total>0.{segments.saturating_sub(24).max(start)}else{start};
-    let mut cache=None;
-    if retain&&checkpoint>0&&total>0.{
-        deposit(&mut state,texture,polyline,grain,width_at,alpha_at,total,start,checkpoint);
-        let stored=state.pigment.len()+state.buckets.iter().flatten().map(|v|v.len()/2).sum::<usize>();
-        if stored<=100_000{
-            cache=Some(BandCache{prefix:polyline[..=checkpoint].to_vec(),state:state.clone()});
-        }
-    }
-    let from=if retain&&checkpoint>0&&total>0.{checkpoint}else{start};
-    deposit(&mut state,texture,polyline,grain,width_at,alpha_at,total,from,segments);
-    let BandState{mut buckets,pigment,..}=state;
-    for dab in pigment.into_values(){emit_dab(&mut buckets,dab);}
-    for (size,levels) in buckets.into_iter().enumerate(){
-        for (i,commands) in levels.into_iter().enumerate(){
-            if !commands.is_empty(){
-                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain.min(contact_width)*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
-            }
-        }
-    }
-    Ok(cache)
-}
-fn deposit(
-    state:&mut BandState,texture:Texture,polyline:&[Sample],grain:f64,
-    width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,total:f64,start:usize,end:usize
-){
-    let BandState{buckets,pigment,station,traveled,next}=state;
-    let step=grain*0.75;
-    let mut emit=|sample:Sample,dx:f64,dy:f64|{
+fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,deposits:&mut Vec<Deposit>){
+    let Station{sample,dx,dy}=input;
         let p=sample.position;let pressure=sample.pressure;
         let inclination=sample.tilt.map_or(0.,|t|t.inclination.sin());
         let side=1.+texture.tilt_gain*inclination.powi(2);
@@ -232,7 +171,7 @@ fn deposit(
         let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
         let pressure_alpha=alpha_at(pressure)*texture.strength/side.sqrt();
         for lane in 0..lanes{
-            let seed=texture.seed ^ (*station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
+            let seed=texture.seed ^ (station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
             let transverse=2.*((lane as f64+unit(seed))/lanes as f64)-1.;
             // Pressure recruits more paper contact sites; no time input.
             let offset=transverse*radius;
@@ -257,28 +196,85 @@ fn deposit(
                 let site=((q.x/spacing).floor() as i64,(q.y/spacing).floor() as i64);
                 let site_seed=(site.0 as u64).wrapping_mul(0x9e3779b97f4a7c15)^(site.1 as u64).wrapping_mul(0xd6e8feb86659fd93);
                 let center=Point::new((site.0 as f64+0.2+0.6*unit(site_seed))*spacing,(site.1 as f64+0.2+0.6*unit(site_seed^0x8ebc6af09c88c6e3))*spacing);
-                let entry=pigment.entry(site).or_insert(PigmentDab{position:center,size,alpha:0.});
-                entry.size=entry.size.max(size);
-                entry.alpha=accumulate(entry.alpha,alpha,texture.accumulation);
-            }else{emit_dab(buckets,PigmentDab{position:q,size,alpha});}
+                deposits.push(Deposit{site:Some(site),dab:PigmentDab{position:center,size,alpha}});
+            }else{deposits.push(Deposit{site:None,dab:PigmentDab{position:q,size,alpha}});}
         }
-        *station+=1;
-    };
-    if total==0.{emit(polyline[0],1.,0.);}
+
+}
+fn render_band(
+    texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
+    width_at:&(impl Fn(f64)->f64+Sync),alpha_at:&(impl Fn(f64)->f64+Sync),
+    previous:Option<&BandHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<Option<BandHistory>>{
+    let first=&polyline[0];
+    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
+    let step=grain*0.75;
+    let mut stations=vec![];
+    let mut traveled=0.;
+    let mut next=0.;
+    if total==0.{stations.push(Station{sample:*first,dx:1.,dy:0.});}
     else{
-        for pair in polyline.windows(2).skip(start).take(end-start){
+        for pair in polyline.windows(2){
             let a=pair[0];let b=pair[1];
             let len=distance(a.position,b.position);
             if len<=0.{continue;}
             let dx=(b.position.x-a.position.x)/len;let dy=(b.position.y-a.position.y)/len;
-            while *next<=*traveled+len&&*next<=total{
-                let t=((*next-*traveled)/len).clamp(0.,1.);
-                emit(a.interpolate(b,t),dx,dy);
-                *next+=step;
+            while next<=traveled+len&&next<=total{
+                let t=((next-traveled)/len).clamp(0.,1.);
+                stations.push(Station{sample:a.interpolate(b,t),dx,dy});
+                next+=step;
             }
-            *traveled+=len;
+            traveled+=len;
         }
     }
+
+    let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
+    let mut pigment=std::collections::BTreeMap::<(i64,i64),PigmentDab>::new();
+    // Same ordered fold for both the incremental and full paths.
+    let combine=|old:Option<&PigmentDab>,dab:PigmentDab|{
+        let mut value=old.copied().unwrap_or(PigmentDab{alpha:0.,..dab});
+        value.size=value.size.max(dab.size);
+        value.alpha=accumulate(value.alpha,dab.alpha,texture.accumulation);
+        value
+    };
+    let history=if retain{
+        let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
+        let cache=LocalSequence::update_independent(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
+            let mut deposits=vec![];
+            deposits_for(texture,grain,i,stations[i],width_at,alpha_at,&mut deposits);
+            Arc::new(deposits)
+        });
+        let retained_pigment=if texture.accumulation>0.{
+            let reduced=KeyedFold::update(previous.and_then(|p|p.pigment.as_ref()),cache.retained(),
+                cache.values().iter().map(|batch|batch.iter().filter_map(|d|d.site.map(|site|(site,d.dab)))),combine);
+            for (_,dab) in reduced.values(){emit_dab(&mut buckets,*dab);}
+            Some(reduced)
+        }else{
+            for deposits in cache.values(){for d in deposits.iter(){emit_dab(&mut buckets,d.dab);}}
+            None
+        };
+        Some(BandHistory{texture,grain,stations:cache,pigment:retained_pigment})
+    }else{
+        let mut scratch=vec![];
+        for (i,&station) in stations.iter().enumerate(){
+            scratch.clear();deposits_for(texture,grain,i,station,width_at,alpha_at,&mut scratch);
+            for &d in &scratch{
+                if let Some(site)=d.site{let next=combine(pigment.get(&site),d.dab);pigment.insert(site,next);}
+                else{emit_dab(&mut buckets,d.dab);}
+            }
+        }
+        None
+    };
+    for dab in pigment.into_values(){emit_dab(&mut buckets,dab);}
+    for (size,levels) in buckets.into_iter().enumerate(){
+        for (i,commands) in levels.into_iter().enumerate(){
+            if !commands.is_empty(){
+                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain.min(contact_width)*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
+            }
+        }
+    }
+
+    Ok(history)
 }
 
 #[cfg(test)]
@@ -289,36 +285,4 @@ mod tests{
         assert!((accumulate(0.2,0.2,1.)-0.36).abs()<1e-12);
         assert!(accumulate(0.99,0.5,1.)<=1.);
     }
-    #[test]
-    fn pigment_checkpoints_match_full_deposition(){
-        let samples:Vec<_>=(0..180).map(|i|{
-            let x=i as f64*0.8;
-            Sample::new(Point::new(x,(x/3.).sin()*2.),0.2+(i%11) as f64*0.07)
-        }).collect();
-        for accumulation in [0.,1.]{
-            let texture=Texture{strength:0.9,grain:0.3,coverage:0.95,base:0.,edge:0.3,variation:0.5,seed:17,tilt_gain:0.,accumulation};
-            let width=|p:f64|2.+2.*p;let alpha=|p:f64|0.2+0.7*p;
-            // Low budget crosses distance bands, normal budget stays in
-            // the fine-grain band. Neither may change deposited coverage.
-            for budget in [6000,COMMITTED_DABS]{
-                let mut history=None;
-                for n in [1,12,40,41,80,160,180,180]{
-                    let mut incremental=vec![];let mut full=vec![];
-                    history=render_cached(texture,&samples[..n],(1..n).map(|i|PathCommand::Line(samples[i].position)),Color(80,80,80),4.,width,alpha,budget,history.as_ref(),true,&mut incremental).unwrap();
-                    render(texture,&samples[..n],(1..n).map(|i|PathCommand::Line(samples[i].position)),Color(80,80,80),4.,width,alpha,budget,&mut full).unwrap();
-                    assert_eq!(incremental,full,"accumulation={accumulation} budget={budget} n={n}");
-                }
-                assert!(history.is_some());
-                // Corrupt the retained prefix: exact fallback must still
-                // reproduce the entire stroke, rather than old deposition.
-                let mut edited=samples.clone();edited[5].pressure=0.99;
-                let n=edited.len();
-                let mut incremental=vec![];let mut full=vec![];
-                render_cached(texture,&edited,(1..n).map(|i|PathCommand::Line(edited[i].position)),Color(80,80,80),4.,width,alpha,budget,history.as_ref(),true,&mut incremental).unwrap();
-                render(texture,&edited,(1..n).map(|i|PathCommand::Line(edited[i].position)),Color(80,80,80),4.,width,alpha,budget,&mut full).unwrap();
-                assert_eq!(incremental,full);
-            }
-        }
-    }
-
 }

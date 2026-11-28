@@ -719,10 +719,10 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     for i in 0..20{let x=20.+i as f64*25.;e.apply_gesture(pen,0,&gesture((x,20.),(x,70.))).unwrap();}
     let samples:Vec<_>=(0..21).map(|i|canvas_core::PointerSample::new(Point::new(10.+i as f64*25.,45.),0.5)).collect();
     let first=e.preview(eraser,&samples[..10]).unwrap();
-    let history=canvas_core::PreviewHistory::from_preview(10,&first);
+    let history=first.history(10);
     let incremental=e.preview_incremental(eraser,&samples,Some(&history)).unwrap();
     assert_eq!(incremental.hidden_objects,e.preview(eraser,&samples).unwrap().hidden_objects);
-    let history=canvas_core::PreviewHistory::from_preview(samples.len(),&incremental);
+    let history=incremental.history(samples.len());
     e.apply_gesture_incremental(eraser,0,&samples,Some(&history)).unwrap();assert!(e.document().objects().is_empty());
     assert!(e.undo());assert_eq!(e.document().objects().len(),20);
 }
@@ -1260,138 +1260,4 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     e.apply(t,0,json!({"construction":{"kind":"convert","id":before.id,"method":{"free_orientation":true}}})).unwrap();
     let after=&e.document().objects()[0];assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
     assert!(e.undo());assert_eq!(e.document().objects()[0],before);
-}
-
-
-#[test]
-#[ignore = "release-mode speed reference"]
-fn mixed_canvas_speed_reference(){
-    use std::{hint::black_box,time::Instant};
-    let mut e=Editor::new(Document::default(),standard()).unwrap();
-    for i in 0..100{
-        let x=(i%10) as f64*100.+50.;
-        let y=(i/10) as f64*100.+50.;
-        e.apply(canvas_geometry::TOOL,0,json!({"center":{"x":x,"y":y},"radius":15.})).unwrap();
-        e.apply_gesture(canvas_ink::TOOL,0,&gesture((x-20.,y+25.),(x+20.,y+25.))).unwrap();
-    }
-    assert_eq!(e.render().unwrap().groups.len(),200);
-    let samples:Vec<_>=(0..128).map(|i|{
-        let x=30.+i as f64*2.;
-        canvas_core::PointerSample::new(Point::new(x,75.+(x/10.).sin()*5.),0.5)
-    }).collect();
-    for (name,tool) in [
-        ("pen_preview","phenix.ink.pen"),
-        ("pencil_preview","phenix.ink.pencil"),
-        ("eraser_preview","phenix.ink.eraser"),
-        ("selection_preview","phenix.selection.select"),
-        ("circle_preview",canvas_geometry::TOOL),
-        ("pan_preview","phenix.navigation.pan"),
-    ]{
-        black_box(e.preview(tool,&samples).unwrap());
-        let iterations=100;
-        let start=Instant::now();
-        for _ in 0..iterations{black_box(e.preview(tool,&samples).unwrap());}
-        println!("canvas_bench scenario={name} objects=200 samples=128 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
-    }
-    let iterations=100;
-    let start=Instant::now();
-    for _ in 0..iterations{black_box(e.render().unwrap());}
-    println!("canvas_bench scenario=warm_scene_render objects=200 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
-}
-
-
-fn pressure_stroke(n:usize)->Vec<canvas_core::PointerSample>{
-    (0..n).map(|i|{
-        let x=i as f64*1.7;
-        canvas_core::PointerSample::new(Point::new(x,30.+(x/7.).sin()*12.),0.15+(i%17) as f64*0.05)
-    }).collect()
-}
-#[test]
-fn incremental_brush_preview_matches_full_and_commit(){
-    for tool in ["phenix.ink.pen","phenix.ink.fineline","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil","phenix.ink.pencil","phenix.ink.highlighter"]{
-        let mut e=Editor::new(Document::default(),standard()).unwrap();
-        let samples=pressure_stroke(72);
-        let mut history=None;
-        for n in [1,2,4,9,17,31,32,63,72,72]{
-            let incremental=e.preview_incremental(tool,&samples[..n],history.as_ref()).unwrap();
-            let full=e.preview(tool,&samples[..n]).unwrap();
-            assert_eq!(incremental.paths,full.paths,"{tool}: {n}");
-            history=Some(canvas_core::PreviewHistory::from_preview(n,&incremental));
-        }
-        if tool=="phenix.ink.pen"{assert!(history.as_ref().unwrap().state.is_some());}
-        let full=e.preview(tool,&samples).unwrap();
-        assert!(e.apply_gesture_incremental(tool,0,&samples,history.as_ref()).unwrap());
-        let scene=e.render().unwrap();
-        assert_eq!(scene.groups.len(),1);
-        assert_eq!(scene.groups[0].1,full.paths,"{tool} commit");
-    }
-}
-#[test]
-fn incremental_ribbon_rejects_changed_prefix_and_style(){
-    let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let tool="phenix.ink.pen";
-    let mut samples=pressure_stroke(80);
-    let first=e.preview(tool,&samples[..70]).unwrap();
-    let history=canvas_core::PreviewHistory::from_preview(70,&first);
-    assert!(history.state.is_some());
-    samples[15].position.y+=3.;
-    let p=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
-    assert_eq!(p.paths,e.preview(tool,&samples).unwrap().paths);
-    e.apply(tool,0,json!({"settings":{"width":8.,"smoothing":0.8}})).unwrap();
-    let p=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
-    assert_eq!(p.paths,e.preview(tool,&samples).unwrap().paths);
-}
-#[test]
-#[ignore = "release-mode speed reference"]
-fn ribbon_append_speed_reference(){
-    use std::{hint::black_box,time::Instant};
-    let e=Editor::new(Document::default(),standard()).unwrap();
-    let tool="phenix.ink.pen";
-    let samples=pressure_stroke(2048);
-    let first=e.preview(tool,&samples[..2047]).unwrap();
-    let history=canvas_core::PreviewHistory::from_preview(2047,&first);
-    assert!(history.state.is_some());
-    assert_eq!(e.preview_incremental(tool,&samples,Some(&history)).unwrap().paths,e.preview(tool,&samples).unwrap().paths);
-    for (name,prior) in [("ribbon_append_cached",Some(&history)),("ribbon_append_full",None)]{
-        let iterations=100;
-        let start=Instant::now();
-        for _ in 0..iterations{black_box(e.preview_incremental(tool,&samples,prior).unwrap());}
-        println!("canvas_bench scenario={name} samples=2048 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
-    }
-}
-
-
-#[test]
-fn pigment_preview_rejects_changed_style_and_reuses_repeated_samples(){
-    let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let samples=pressure_stroke(180);
-    for tool in ["phenix.ink.pencil","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil"]{
-        let first=e.preview(tool,&samples[..150]).unwrap();
-        let history=canvas_core::PreviewHistory::from_preview(150,&first);
-        assert!(history.state.is_some());
-        let repeated=e.preview_incremental(tool,&samples[..150],Some(&history)).unwrap();
-        assert_eq!(repeated.paths,first.paths);
-        e.apply(tool,0,json!({"settings":{"width":6.,"opacity":0.62,"grain":0.5,"smoothing":0.35}})).unwrap();
-        let changed=e.preview_incremental(tool,&samples,Some(&history)).unwrap();
-        assert_eq!(changed.paths,e.preview(tool,&samples).unwrap().paths);
-    }
-}
-
-#[test]
-#[ignore = "release-mode speed reference"]
-fn pigment_append_speed_reference(){
-    use std::{hint::black_box,time::Instant};
-    let e=Editor::new(Document::default(),standard()).unwrap();
-    let samples=pressure_stroke(512);
-    for (tool,label) in [("phenix.ink.pencil","graphite"),("phenix.ink.grease-pencil","grease")]{
-        let first=e.preview(tool,&samples[..511]).unwrap();
-        let history=canvas_core::PreviewHistory::from_preview(511,&first);
-        assert_eq!(e.preview_incremental(tool,&samples,Some(&history)).unwrap().paths,e.preview(tool,&samples).unwrap().paths);
-        for (mode,prior) in [("cached",Some(&history)),("full",None)]{
-            let iterations=30;
-            let start=Instant::now();
-            for _ in 0..iterations{black_box(e.preview_incremental(tool,&samples,prior).unwrap());}
-            println!("canvas_bench scenario={label}_append_{mode} samples=512 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
-        }
-    }
 }

@@ -41,6 +41,7 @@ impl Construction for CircleType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,40.),Point::new(100.,70.)])}
     fn capture_hint(&self,_:usize,_settings:&Value)->Option<&'static str>{Some("Drag center to radius")}
     fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
         Ok(ObjectDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))

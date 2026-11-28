@@ -339,6 +339,52 @@ impl Tool for TableTool{
     fn label(&self)->&'static str{"Table"}
     fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        Ok(["create","select-cell","move","alignment-range","row-column-header","resize-control"].into_iter().map(ScenarioMethod::pointer).collect())
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["create","select-cell","move","alignment-range","row-column-header","resize-control"]{
+                let mut steps=vec![
+                    scenario_gesture(device,&[Point::new(40.,40.),Point::new(240.,200.)]),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),selection:Some(1),..Default::default()})
+                ];
+                match method{
+                    "create"=>{},
+                    "select-cell"=>{
+                        steps.push(scenario_gesture(device,&[Point::new(190.,160.)]));
+                        steps.push(ScenarioStep::Check(|e|{let o=&e.document().objects()[0];if o.transform!=Transform::translation(Point::new(40.,40.)){return Err("tap moved table".into());}Ok(())}));
+                        // The generated row/column IDs are deterministic.
+                        steps.push(ScenarioStep::Expect(ScenarioExpectation{focus_slot:Some("2:4".into()),..Default::default()}));
+                    },
+                    "move"=>{
+                        steps.push(scenario_gesture(device,&[Point::new(90.,80.),Point::new(115.,105.)]));
+                        steps.push(ScenarioStep::Expect(ScenarioExpectation{transform:Some(Transform::translation(Point::new(65.,65.))),..Default::default()}));
+                    },
+                    "resize-control"=>{
+                        steps.push(scenario_gesture(device,&[Point::new(140.,80.),Point::new(165.,80.)]));
+                        steps.push(ScenarioStep::Check(|e|{let o=&e.document().objects()[0];let t=decode(o.schema,&o.payload)?;if t.columns[0].size!=125.{return Err("column resize did not apply".into());}Ok(())}));
+                    },
+                    "alignment-range"|"row-column-header"=>{
+                        steps.push(scenario_gesture(device,&[Point::new(102.5,225.)]));
+                        if method=="alignment-range"{
+                            steps.push(scenario_gesture(device,&[Point::new(90.,80.),Point::new(190.,160.)]));
+                            steps.push(scenario_gesture(device,&[Point::new(277.5,70.)]));
+                            steps.push(ScenarioStep::Check(|e|{let o=&e.document().objects()[0];let t=decode(o.schema,&o.payload)?;if t.alignment.len()!=4||t.alignment.values().any(|a|a.horizontal!=Alignment::Stretch){return Err("range alignment not applied to four cells".into());}Ok(())}));
+                        }else{
+                            steps.push(scenario_gesture(device,&[Point::new(15.,80.)]));
+                            steps.push(scenario_gesture(device,&[Point::new(277.5,30.)]));
+                            steps.push(ScenarioStep::Check(|e|{let o=&e.document().objects()[0];let t=decode(o.schema,&o.payload)?;if t.alignment.len()!=2||t.alignment.values().any(|a|a.horizontal!=Alignment::Stretch){return Err("header did not select complete row".into());}Ok(())}));
+                        }
+                    },
+                    _=>unreachable!()
+                }
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+            }
+        }
+        Ok(out)
+    }
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{
         Ok(target(ctx,at).and_then(|(id,_,_)|ctx.document.objects().iter().find(|o|o.id==id))

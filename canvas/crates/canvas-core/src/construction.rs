@@ -28,6 +28,10 @@ pub trait Construction: Send + Sync {
     /// Explicit lossless representation alternatives, with plugin-owned labels and settings.
     fn representations(&self)->Vec<(&'static str,Value)>{vec![]}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
+    /// Valid capture coordinates for a representation, owned by the shape.
+    /// The adapter expands these into every supported capture gesture/device.
+    /// None leaves the cells visibly missing rather than inventing geometry.
+    fn scenario_points(&self,_settings:&Value)->Option<Vec<Point>>{None}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
@@ -65,6 +69,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
@@ -153,6 +158,37 @@ enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
+    fn scenario_variants(&self)->Result<Vec<(ScenarioMethod,Value,Vec<u8>)>>{
+        let mut methods=self.0.representations();
+        if methods.is_empty(){methods.push(("Default",json!({})));}
+        let default=resolve_parameters(&self.0.construction_parameters(),&Value::Null)?;
+        if !methods.iter().any(|(_,s)|resolve_parameters(&self.0.construction_parameters(),s).ok().as_ref()==Some(&default)){
+            methods.insert(0,("Default",default));
+        }
+        let mut out=vec![];
+        for (label,settings) in methods{
+            let settings=resolve_parameters(&self.0.construction_parameters(),&settings)?;
+            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let captures=self.0.captures(&full);
+            let mut combinations=vec![Vec::new()];
+            for capture in captures{
+                let modes:&[u8]=if *capture==Capture::Endpoints{&[0,1,2]}else{&[0]};
+                combinations=combinations.into_iter().flat_map(|prior|modes.iter().map(move|mode|{let mut p=prior.clone();p.push(*mode);p})).collect();
+            }
+            for modes in combinations{
+                let gestures=captures.iter().zip(&modes).map(|(c,m)|match(c,m){
+                    (Capture::Point,_)=>"point-tap",
+                    (Capture::Tangent,_)=>"tangent-drag",
+                    (Capture::Endpoints,0)=>"endpoint-drag",
+                    (Capture::Endpoints,1)=>"endpoint-taps",
+                    _=>"endpoint-tap-drag",
+                }).collect::<Vec<_>>().join("+");
+                let method=ScenarioMethod::pointer(format!("{label}/{gestures}{}",if self.0.confirm_required(&full){"+confirm"}else{""}));
+                out.push((method,settings.clone(),modes));
+            }
+        }
+        Ok(out)
+    }
     fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
@@ -168,7 +204,7 @@ impl<S:Construction> ConstructionTool<S>{
     fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings(ctx.settings)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Vec<CanvasControl>>{
         let mut controls=self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view);
-        for c in &mut controls{c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
+        for c in &mut controls{c.radius*=ctx.input_precision;c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
         Ok(controls)
     }
     fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
@@ -204,6 +240,84 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        let mut rows=vec![];
+        for (method,settings,modes) in self.scenario_variants()?{
+            if modes.iter().all(|m|*m==0){
+                let full=resolve_parameters(&self.parameters(),&settings)?;
+                if self.0.confirm_required(&full){
+                    for operation in ["cancel-draft","back-and-recapture"]{rows.push(ScenarioMethod::pointer(format!("{}/{}",method.id,operation)));}
+                    // Providers explicitly expose rotatable pre-commit drafts.
+                    if let Some(points)=self.0.scenario_points(&full){
+                        if self.0.draft_rotation_bounds(&points,&full).is_some(){rows.push(ScenarioMethod::pointer(format!("{}/rotate-draft",method.id)));}
+                    }
+                }
+            }
+            rows.push(method);
+        }
+        Ok(rows)
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut cases=vec![];
+        for (method,settings,modes) in self.scenario_variants()?{
+            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let Some(points)=self.0.scenario_points(&full)else{continue;};
+            let captures=self.0.captures(&full);
+            if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
+            let expected=self.0.build(&points,&full)?;
+            for device in &method.devices{
+                let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
+                let mut i=0;
+                for (capture,mode) in captures.iter().zip(&modes){
+                    let a=points[i];
+                    match capture{
+                        Capture::Point=>steps.push(scenario_gesture(device,&[a])),
+                        Capture::Endpoints if *mode!=0=>{
+                            let b=points[i+1];
+                            steps.push(scenario_gesture(device,&[a]));
+                            steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
+                            if *mode==1{steps.push(scenario_gesture(device,&[b]));}
+                            else{steps.push(scenario_gesture(device,&[a,b]));}
+                        }
+                        _=>steps.push(scenario_gesture(device,&[a,points[i+1]])),
+                    }
+                    i+=capture.arity();
+                }
+                if self.0.confirm_required(&full){
+                    if modes.iter().all(|m|*m==0){
+                        let mut canceled=steps.clone();
+                        canceled.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Cancel})});
+                        canceled.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(false),..Default::default()}));
+                        cases.push(ToolScenario{method:format!("{}/cancel-draft",method.id),device:device.clone(),steps:canceled});
+                        let mut back=steps.clone();
+                        back.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Back})});
+                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()}));
+                        let n=captures.last().ok_or("empty construction")?.arity();
+                        back.push(scenario_gesture(device,&points[points.len()-n..]));
+                        back.push(ScenarioStep::Confirm);
+                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                        cases.push(ToolScenario{method:format!("{}/back-and-recapture",method.id),device:device.clone(),steps:back});
+                        if let Some(bounds)=self.0.draft_rotation_bounds(&points,&full){
+                            let frame=SelectionFrame{bounds,transform:Transform::default()};
+                            let a=frame.rotation_handle(Viewport::default());let pivot=frame.pivot();
+                            let b=Point::new(pivot.x-(a.y-pivot.y),pivot.y+(a.x-pivot.x));
+                            let angle=Transform::angle_between(pivot,a,b).ok_or("invalid scenario rotation")?;
+                            let mut rotate=steps.clone();
+                            rotate.push(scenario_gesture(device,&[a,b]));
+                            rotate.push(ScenarioStep::Confirm);
+                            rotate.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform.then(Transform::rotation_about(pivot,angle))),pending:Some(false),..Default::default()}));
+                            cases.push(ToolScenario{method:format!("{}/rotate-draft",method.id),device:device.clone(),steps:rotate});
+                        }
+                    }
+                    steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
+                    steps.push(ScenarioStep::Confirm);
+                }
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});
+            }
+        }
+        Ok(cases)
+    }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
         ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))
@@ -238,7 +352,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
-    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=8./ctx.view.scale)||draft_control_at(&self.draft_controls(&p,ctx,t)?,at,ctx.view).is_some())}
+    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
@@ -328,13 +442,13 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
-            if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale{
+            if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.){
                 let pivot=frame.pivot();let angle=Transform::angle_between(pivot,a,b).unwrap_or(0.);
                 return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
             }}
             let controls=self.draft_controls(&prior,ctx,t)?;
             let mut snap=None;
-            let next=if let Some((control,anchor))=draft_control_at(&controls,a,ctx.view){
+            let next=if let Some((control,anchor))=draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision){
                 if let Some(mut motion)=control.command(Transform::default(),anchor,a,b,ctx.view){
                     match (control.gesture,control.target){
                         (ControlGesture::DragAlong{axis},ControlTarget::Segment{end})=>{
@@ -478,7 +592,7 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
 pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{
     if ctx.selection.len()<2{return Ok(None);}
     let Some(frame)=group_frame(ctx)?else{return Ok(None);};
-    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=8./ctx.view.scale;
+    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.);
     if !rotating&&!frame.contains(a){return Ok(None);}
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
         let pivot=frame.pivot();Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.))
@@ -501,7 +615,7 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
-        Some(e)=>e.handles(o.schema,&o.payload),None=>Ok(vec![])
+        Some(e)=>{let mut handles=e.handles(o.schema,&o.payload)?;for h in &mut handles{h.radius*=ctx.input_precision;}Ok(handles)},None=>Ok(vec![])
     }
 }
 /// Hit precedence: rotation, semantic handles, selected interior, then the
@@ -513,7 +627,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         let Some(frame)=object_frame(ctx,o)?else{continue;};
         let pivot=frame.pivot();let rotation=frame.rotation_handle(ctx.view);
-        let tolerance=6./ctx.view.scale;
+        let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{
@@ -521,7 +635,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
             return Ok(Some(edit));
         }
         let handles=handle_positions(ctx,o)?;
-        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact(o.transform,a,ctx.view).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
+        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
             if let Some(d)=h.command(o.transform,anchor,a,b,ctx.view){
                 let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
                 let target=inverse.apply(anchor);

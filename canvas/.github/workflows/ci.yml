@@ -1,127 +1,208 @@
 name: CI
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches-ignore:
+      - feat/qt-quick-migration # PR #1 already runs CI for this branch.
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: canvas-ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  runner-probe:
-    # Diagnostic: no checkout, tool installation or repository code.
-    # Remove once the missing-step/log failure has been isolated.
-    if: github.event_name == 'pull_request'
+  runner-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      - name: Verify runner shell
+      - name: Verify hosted runner starts a shell
         run: |
-          echo "Runner started"
-          uname -a
-          java -version
-          echo "Runner shell completed" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Runner available\n'
+          uname -srm
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace --locked
-  java-reference:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test and benchmark platform-independent input and rendering helpers
-        shell: bash
+      - uses: cachix/install-nix-action@v31
+      - name: Run isolated Rust renderer checks
         run: |
-          set -o pipefail
-          bash nix/test-java.sh --bench 2>&1 | tee canvas-java-bench.txt
-          echo '### Java geometry references (ns/op and submitted vertices)' >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-          cat canvas-java-bench.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          nix build .#checks.x86_64-linux.render --out-link result-render --print-build-logs
+          cat result-render/results.txt >> "$GITHUB_STEP_SUMMARY"
+      - name: Run pinned workspace checks
+        if: success() || failure()
+        run: nix build .#checks.x86_64-linux.tests --no-link --print-build-logs
+      - name: Plugin scenario matrix
+        if: success() || failure()
+        run: |
+          nix build .#checks.x86_64-linux.scenarios --out-link result-scenarios --print-build-logs
+          mkdir -p scenario-results
+          cp result-scenarios/* scenario-results/
+          cat scenario-results/matrix.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: canvas-java-reference
-          path: canvas-java-bench.txt
+          name: plugin-scenario-matrix
+          path: scenario-results/
           if-no-files-found: warn
-  speed-reference:
-    runs-on: ubuntu-latest
+  performance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run release-mode canvas benchmarks
-        shell: bash
+      - name: Build optimized scenario replay
+        run: cargo build --release --locked -p canvas-standard --bin scenario-bench
+      - name: Benchmark all plugin scenarios
         run: |
+          mkdir -p perf-results
+          CANVAS_BENCH_SUITE=plugin bash nix/performance-metadata.sh perf-results/environment.txt
+          status=0
+          target/release/scenario-bench > perf-results/plugin-performance.tsv 2> perf-results/benchmark.log || status=$?
+          cat perf-results/benchmark.log
+          python3 nix/summarize-performance.py perf-results/plugin-performance.tsv | tee perf-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$status" == 0 ]]; then touch perf-results/benchmark-complete; fi
+          exit "$status"
+      - name: Revision-independent mixed workload
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
           set -o pipefail
-          cargo test --release --locked -p canvas-core -p canvas-demo -p canvas-android speed_reference -- --ignored --nocapture --test-threads=1 2>&1 | tee canvas-bench.log
-          grep -o 'canvas_bench scenario=.*' canvas-bench.log > canvas-bench.txt
-          echo '### Canvas speed references (ns/op and wire bytes where applicable)' >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-          cat canvas-bench.txt >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+          cargo test --release --locked -p canvas-demo --test revision_reference -- --ignored --nocapture | tee perf-results/revision-reference.log
+      - name: Compare prior performance reference
         if: always()
-        with:
-          name: canvas-speed-reference
-          path: |
-            canvas-bench.log
-            canvas-bench.txt
-          if-no-files-found: warn
-  revision-reference:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Measure identical workloads on base and head
-        shell: bash
+        continue-on-error: true
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          git worktree add --detach "$RUNNER_TEMP/canvas-base" "$BASE_SHA"
-          cp apps/demo/tests/revision_reference.rs "$RUNNER_TEMP/canvas-base/apps/demo/tests/revision_reference.rs"
-          export CARGO_TARGET_DIR="$RUNNER_TEMP/canvas-reference-target"
-          run_reference() {
-            local root="$1" label="$2"
-            (cd "$root" && cargo test --release --locked -p canvas-demo --test revision_reference revision_reference -- --ignored --nocapture --test-threads=1) 2>&1 | tee "$GITHUB_WORKSPACE/canvas-$label.log" || return $?
-            grep -o 'canvas_bench scenario=.*' "$GITHUB_WORKSPACE/canvas-$label.log" > "$GITHUB_WORKSPACE/canvas-$label.txt"
-          }
-          # Run each revision even if the other cannot compile.
-          base_status=0; head_status=0
-          run_reference "$RUNNER_TEMP/canvas-base" base || base_status=$?
-          run_reference "$GITHUB_WORKSPACE" head || head_status=$?
-          if [[ "$base_status" != 0 || "$head_status" != 0 ]]; then
-            echo "Baseline status: $base_status; head status: $head_status" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-          python3 - <<'PY' | tee canvas-revision-comparison.md >> "$GITHUB_STEP_SUMMARY"
-          def read(path):
-              rows = {}
-              for line in open(path):
-                  fields = dict(part.split('=', 1) for part in line.split()[1:])
-                  rows[fields['scenario']] = int(fields['ns_per_op'])
-              return rows
-          base, head = read('canvas-base.txt'), read('canvas-head.txt')
-          assert base.keys() == head.keys() and len(base) == 10
-          print('| Scenario | Base ns/op | Head ns/op | Speedup |')
-          print('|---|---:|---:|---:|')
-          for name in base:
-              print(f'| {name} | {base[name]} | {head[name]} | {base[name]/max(1,head[name]):.2f}× |')
-          PY
+          GH_TOKEN: ${{ github.token }}
+        run: bash nix/compare-ci-performance.sh plugin-performance perf-results plugin-performance.tsv
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: canvas-revision-comparison
-          path: |
-            canvas-base.log
-            canvas-head.log
-            canvas-base.txt
-            canvas-head.txt
-            canvas-revision-comparison.md
+          name: plugin-performance
+          path: perf-results/
+          retention-days: 90
           if-no-files-found: warn
+  qt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#qt --print-build-logs
+      - name: Test installed Qt app
+        run: nix develop .#qt --command bash nix/test-qt.sh result/bin/phenix-canvas qt-results
+      - name: Compare prior Qt performance reference
+        if: always()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f qt-results/benchmark-complete ]]; then
+            bash nix/compare-ci-performance.sh qt-render-checks qt-results performance.tsv
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qt-render-checks
+          path: qt-results/
+          retention-days: 90
+          if-no-files-found: warn
+  qt-android:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rust: aarch64-linux-android
+            qt: android_arm64_v8a
+            artifact: phenix-canvas-qt-preview-apk
+          - abi: x86_64
+            rust: x86_64-linux-android
+            qt: android_x86_64
+            artifact: phenix-canvas-qt-emulator-apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install supported Qt Android NDK and SDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$sdkmanager"
+          "$sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+      - uses: jurplel/install-qt-action@v4
+        id: qt-host
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf
+          cache: true
+          set-env: false
+      - uses: jurplel/install-qt-action@v4
+        id: qt-target
+        with:
+          version: '6.8.3'
+          target: android
+          arch: ${{ matrix.qt }}
+          cache: true
+          set-env: false
+      - name: Build Qt Android preview APK
+        env:
+          QT_HOST_PATH: ${{ steps.qt-host.outputs.qt-root-dir }}
+          QT_ANDROID_PATH: ${{ steps.qt-target.outputs.qt-root-dir }}
+        run: |
+          "$QT_ANDROID_PATH/bin/qt-cmake" -S apps/qt -B build/qt-android -GNinja \
+            -DQT_HOST_PATH="$QT_HOST_PATH" \
+            -DANDROID_SDK_ROOT="$ANDROID_HOME" \
+            -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018" \
+            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-26 \
+            -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/qt-android --target apk --parallel 2
+          mapfile -t apks < <(find build/qt-android -path '*/outputs/apk/*/*.apk' -type f)
+          test "${#apks[@]}" = 1
+          mkdir -p dist
+          cp "${apks[0]}" dist/phenix-canvas-qt-preview.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/phenix-canvas-qt-preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/phenix-canvas-qt-preview.apk
+          if-no-files-found: error
+  qt-android-smoke:
+    needs: qt-android
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: phenix-canvas-qt-emulator-apk
+          path: smoke-qt
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          disable-animations: true
+          script: bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas-qt-preview.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qt-android-screenshot
+          path: qt-android-*.png
+          if-no-files-found: ignore
   android:
     runs-on: ubuntu-latest
     steps:
@@ -196,7 +277,7 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          target: default
           disable-animations: true
           script: bash nix/smoke-android.sh smoke-apk/phenix-canvas.apk
       - name: Upload smoke failure screenshot
@@ -208,7 +289,7 @@ jobs:
           if-no-files-found: ignore
 
   publish-apk:
-    needs: [test, java-reference, smoke]
+    needs: [test, smoke]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

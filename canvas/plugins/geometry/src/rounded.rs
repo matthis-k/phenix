@@ -116,6 +116,7 @@ impl Construction for EllipseType{
     fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,65.)];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
         axis_draft(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
@@ -218,6 +219,7 @@ impl Construction for OvalType{
     fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,65.)];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let [center,tip,width]=axes_input(p,s);
         axis_draft(center,tip,width,|major,minor|{

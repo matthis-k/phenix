@@ -26,9 +26,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b048fb63fd8b5923fc5aa7b340d8e156aec7ec02f0c78fa8a6ddc2613f6f71de"
 
 [[package]]
-name = "canvas-android"
+name = "canvas-app"
 version = "0.1.0"
 dependencies = [
+ "canvas-render",
+ "canvas-input",
  "canvas-standard",
  "canvas-core",
  "canvas-geometry",
@@ -77,6 +79,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "canvas-render"
+version = "0.1.0"
 
 [[package]]
 name = "cc"
@@ -304,6 +310,7 @@ dependencies = [
 name = "canvas-standard"
 version = "0.1.0"
 dependencies = [
+ "canvas-input",
  "canvas-table",
  "canvas-layers",
  "canvas-media",
@@ -355,6 +362,14 @@ version = "0.1.0"
 dependencies = [
  "canvas-core",
  "phenix-plugin",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "canvas-input"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

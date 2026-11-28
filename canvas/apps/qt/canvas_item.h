@@ -1,0 +1,2481 @@
+#pragma once
+#include "canvas_app.h"
+#include "ribbon_raster.h"
+#include "media_cache.h"
+#include "tile_cache.h"
+#include "frame_damage.h"
+#include "input_adapter.h"
+#include <QFocusEvent>
+#include <QNativeGestureEvent>
+#include <QSettings>
+#include <QtQuick/QQuickPaintedItem>
+#include <QtQuick/QQuickWindow>
+#include <QtQml/QQmlApplicationEngine>
+#include <QtQml/qqmlregistration.h>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRegion>
+#include <cstring>
+#include <QMouseEvent>
+#include <QHoverEvent>
+#include <QTabletEvent>
+#include <QWheelEvent>
+#include <QTouchEvent>
+#include <QPointer>
+#include <QPolygonF>
+#include <QLineF>
+#include <QJsonDocument>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QDir>
+#include <QDebug>
+#include <cstdio>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QTextStream>
+#include <vector>
+#include <memory>
+#include <limits>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <QHash>
+#include <QSet>
+#include <QImage>
+#include <QImageReader>
+#include <QCryptographicHash>
+#include <QMimeDatabase>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#else
+#include <QPdfDocument>
+#endif
+#include <QPdfWriter>
+#include <QUrl>
+#include <QVariant>
+#include <algorithm>
+#include <cmath>
+
+namespace canvas_detail {
+inline QJsonObject object(char *raw) {
+    if (!raw) return {};
+    const QByteArray bytes(raw);
+    canvas_free_string(raw);
+    return QJsonDocument::fromJson(bytes).object();
+}
+inline QByteArray json(const QJsonArray &value) { return QJsonDocument(value).toJson(QJsonDocument::Compact); }
+inline QByteArray json(const QJsonObject &value) { return QJsonDocument(value).toJson(QJsonDocument::Compact); }
+inline QByteArray payload(const QVariant &value) {
+    return json(QJsonArray{QJsonValue::fromVariant(value)}).mid(1).chopped(1);
+}
+inline QColor color(const QJsonArray &rgb, double alpha = 1.0) {
+    QColor c(rgb.at(0).toInt(), rgb.at(1).toInt(), rgb.at(2).toInt());
+    c.setAlphaF(std::clamp(alpha, 0.0, 1.0));
+    return c;
+}
+inline QTransform decodeTransform(const QJsonArray &a) {
+    if (a.size() != 6) return {};
+    return {a.at(0).toDouble(), a.at(1).toDouble(), a.at(2).toDouble(),
+        a.at(3).toDouble(), a.at(4).toDouble(), a.at(5).toDouble()};
+}
+inline QTransform viewTransform(const QJsonObject &v) {
+    const auto offset = v.value("offset").toObject();
+    const auto scale = v.value("scale").toDouble(1.0);
+    return {scale, 0, 0, scale, offset.value("x").toDouble(), offset.value("y").toDouble()};
+}
+inline QString key(const QJsonValue &id) { return QString::number(id.toInteger()); }
+inline QPointF point(const QJsonArray &a, qsizetype index) { return {a.at(index).toDouble(), a.at(index+1).toDouble()}; }
+inline QJsonObject sample(QPointF pos, double pressure, quint64 time) {
+    return {{"position", QJsonObject{{"x", pos.x()}, {"y", pos.y()}}},
+            {"pressure", std::clamp(pressure, 0.0, 1.0)}, {"time_ms", qint64(time)}};
+}
+inline CanvasPointerSample pointerSample(QPointF pos,double pressure,quint64 time){
+    CanvasPointerSample out{};
+    out.x=pos.x();out.y=pos.y();out.pressure=std::clamp(pressure,0.,1.);
+    out.flags=CANVAS_SAMPLE_TIME;out.time_ms=double(time);return out;
+}
+inline CanvasPointerSample typedSample(const QJsonObject &s){
+    CanvasPointerSample out{};
+    const auto position=s.value("position").toObject();
+    out.x=position.value("x").toDouble();out.y=position.value("y").toDouble();
+    out.pressure=s.value("pressure").toDouble();
+    const auto tilt=s.value("tilt");
+    if(tilt.isObject()){
+        out.flags|=CANVAS_SAMPLE_TILT;const auto t=tilt.toObject();
+        out.inclination=t.value("inclination").toDouble();
+        if(t.value("azimuth").isDouble()){out.flags|=CANVAS_SAMPLE_AZIMUTH;out.azimuth=t.value("azimuth").toDouble();}
+    }
+    if(s.value("time_ms").isDouble()){out.flags|=CANVAS_SAMPLE_TIME;out.time_ms=s.value("time_ms").toDouble();}
+    if(s.value("input_speed").isDouble()){out.flags|=CANVAS_SAMPLE_SPEED;out.input_speed=s.value("input_speed").toDouble();}
+    return out;
+}
+}
+
+using namespace canvas_detail;
+
+class CanvasItem : public QQuickPaintedItem {
+    Q_OBJECT
+    QML_NAMED_ELEMENT(CanvasSurface)
+    Q_PROPERTY(QVariantList tools READ tools NOTIFY toolsChanged)
+    Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
+    Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
+    Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
+public:
+    explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
+        setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
+        setAcceptHoverEvents(true);
+        setAcceptTouchEvents(true);
+        setAntialiasing(true);
+        setFillColor(QColor("#faf9f4"));
+        connect(this, &QQuickItem::windowChanged, this, [this](QQuickWindow *next) {
+            if (m_window) m_window->removeEventFilter(this);
+            m_window = next;
+            if (m_window) m_window->installEventFilter(this);
+        });
+        // A C++-created item may already belong to its window before the
+        // windowChanged connection is established (including test fixtures).
+        m_window=window();
+        if(m_window)m_window->installEventFilter(this);
+        m_fingerDraw=QSettings().value("input/fingerInk",false).toBool();
+        m_hold.setSingleShot(true);
+        m_hold.setInterval(550);
+        connect(&m_hold,&QTimer::timeout,this,[this]{
+            if(!m_touchContacts||m_touchBlocked||m_tablet||m_navCount>1||m_holdMoved)return;
+            // A long press is an alternate invocation of the same context
+            // menu as a mouse right click. Do not commit the held gesture.
+            const auto pos=m_holdOrigin;
+            if(showContext(pos)){cancel();m_touchBlocked=true;}
+        });
+        m_frame.setSingleShot(true);
+        m_frame.setInterval(16);
+        connect(&m_frame, &QTimer::timeout, this, &CanvasItem::preview);
+        m_save.setSingleShot(true);
+        m_save.setInterval(350);
+        connect(&m_save, &QTimer::timeout, this, [this]{ save(); });
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this]{ if (m_open) save(); });
+    }
+    QVariantList tools() const { return m_tools; }
+    QString tool() const { return m_tool; }
+    QVariantMap interaction() const { return m_interaction; }
+    QString error() const { return m_error; }
+    QVariantList bindings() const { return m_profile.toVariantList(); }
+    Q_INVOKABLE QVariantList defaultBindings() const { return InputAdapter::defaults().toVariantList(); }
+    Q_INVOKABLE bool setBindings(const QVariantList &bindings) {
+        const auto profile=QJsonArray::fromVariantList(bindings);
+        if (!installBindings(profile)) return false;
+        QSettings().setValue("input/profile",QJsonDocument(profile).toJson(QJsonDocument::Compact));
+        return true;
+    }
+    bool fingerDraw() const { return m_fingerDraw; }
+    void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; QSettings().setValue("input/fingerInk",value); emit fingerDrawChanged(); } }
+    void setTool(const QString &id) {
+        if (id == m_tool || !isGesture(id)) return;
+        cancel();
+        m_tool = id;
+        emit toolChanged();
+        reload();
+    }
+    Q_INVOKABLE bool open(const QUrl &url) {
+        if (!url.isLocalFile()) return fail("A local notebook path is required");
+        cancel();
+        if (!canvas_open(url.toLocalFile().toUtf8().constData())) return fail("Could not open notebook");
+        m_save.stop();
+        m_open = true;
+        canvas_input_precision(m_precision);
+        const auto catalog = object(canvas_tools());
+        m_tools = catalog.value("tools").toArray().toVariantList();
+        emit toolsChanged();
+        if (!m_profileLoaded) {
+            const auto saved=QSettings().value("input/profile").toByteArray();
+            if (saved.isEmpty() || !installBindings(QJsonDocument::fromJson(saved).array()))
+                installBindings(InputAdapter::defaults());
+            m_profileLoaded=true;
+        }
+        m_input.reset();
+        if (!isGesture(m_tool)) {
+            m_tool.clear();
+            for (const auto &id : catalog.value("default_shortcuts").toArray()) {
+                if (isGesture(id.toString())) { m_tool=id.toString(); break; }
+            }
+            if (m_tool.isEmpty()) for (const auto &t : m_tools) {
+                const auto map = t.toMap();
+                if (map.value("gesture").toBool()) { m_tool = map.value("id").toString(); break; }
+            }
+            emit toolChanged();
+        }
+        m_groups.clear();m_preparedGroups.clear();
+        m_cache = {};
+        m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
+        m_cachedCount = 0;
+        m_order = {};
+        m_liveIds = {};
+        m_images.clear();
+        reload(true);
+        emit toolSettingsChanged();
+        return save();
+    }
+    Q_INVOKABLE bool openDefault() {
+        const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        if (!QDir().mkpath(folder)) return fail("Could not create notebook directory");
+        return open(QUrl::fromLocalFile(folder + "/default.canvas"));
+    }
+    Q_INVOKABLE bool save() {
+        if (!m_open || !canvas_save()) return fail("Save failed");
+        m_save.stop();
+        return true;
+    }
+    Q_INVOKABLE void undo() { cancel(); if (canvas_undo()) {changed();emit toolSettingsChanged();} }
+    Q_INVOKABLE void redo() { cancel(); if (canvas_redo()) {changed();emit toolSettingsChanged();} }
+    Q_SIGNAL void contextRequested(const QVariantList &sections,QPointF position);
+    bool showContext(QPointF pos){
+        const auto menu=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),true));
+        const auto sections=menu.value("sections").toArray().toVariantList();
+        if(sections.isEmpty())return false;
+        emit contextRequested(sections,pos);return true;
+    }
+    bool fingerGesture(const QString &tool,QPointF pos) const {
+        for(const auto &entry:m_tools){
+            const auto t=entry.toMap();
+            if(t.value("id").toString()==tool)
+                return t.value("gesture").toBool() && (m_fingerDraw || !t.value("requires_finger_ink").toBool() || canvas_control_hit(tool.toUtf8().constData(),pos.x(),pos.y()));
+        }
+        return false;
+    }
+    Q_INVOKABLE bool importFile(const QString &id,const QUrl &url){
+        if(!m_open||url.isEmpty())return false;
+        QTemporaryDir scratch;
+        if(!scratch.isValid())return fail("Cannot create import workspace");
+        QFile input(url.isLocalFile()?url.toLocalFile():url.toString());
+        if(!input.open(QIODevice::ReadOnly))return fail("Cannot read selected file");
+        const auto data=input.read(128*1024*1024+1);
+        if(data.isEmpty()||data.size()>128*1024*1024)return fail("File is empty or exceeds 128 MiB");
+        const auto mime=QMimeDatabase().mimeTypeForData(data).name();
+        const auto source=scratch.filePath("source");
+        QFile copy(source);
+        if(!copy.open(QIODevice::WriteOnly)||copy.write(data)!=data.size())return fail("Cannot stage source file");
+        copy.close();
+        QJsonArray previews;
+        auto page=[&](const QImage &image,QSizeF extent,int number){
+            if(image.isNull()||extent.isEmpty())return false;
+            const auto path=scratch.filePath(QString("preview-%1.png").arg(previews.size()));
+            if(!image.save(path,"PNG"))return false;
+            previews.append(QJsonObject{{"path",path},{"width",extent.width()},{"height",extent.height()},{"page",number<0?QJsonValue(QJsonValue::Null):QJsonValue(number)}});
+            return true;
+        };
+        if(mime=="application/pdf"){
+#ifdef Q_OS_ANDROID
+            const auto result=QJniObject::callStaticObjectMethod("dev/phenix/canvas/qtpreview/PdfPreview","render",
+                "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                QJniObject::fromString(source).object<jstring>(),QJniObject::fromString(scratch.path()).object<jstring>());
+            const auto response=QJsonDocument::fromJson(result.toString().toUtf8()).object();
+            if(response.value("pages").toArray().isEmpty())return fail(response.value("error").toString("Cannot render PDF"));
+            previews=response.value("pages").toArray();
+#else
+            QPdfDocument pdf(nullptr);
+            if(pdf.load(source)!=QPdfDocument::Error::None)return fail("Cannot open PDF");
+            if(pdf.pageCount()<1||pdf.pageCount()>64)return fail("PDF must contain 1–64 pages");
+            for(int i=0;i<pdf.pageCount();++i){
+                const auto extent=pdf.pagePointSize(i);
+                if(extent.width()>10000||extent.height()>10000||extent.isEmpty())return fail("Invalid PDF page dimensions");
+                QSize pixels=(extent*2.).toSize();
+                if(pixels.width()>2048||pixels.height()>2048)pixels.scale(2048,2048,Qt::KeepAspectRatio);
+                if(!page(pdf.render(i,pixels),extent,i))return fail("Cannot render PDF page");
+            }
+#endif
+        }else if(mime.startsWith("image/")){
+            QImageReader reader(source);
+            reader.setAutoTransform(true);
+            auto size=reader.size();
+            if(!size.isValid())return fail("Unsupported image format");
+            if(size.width()>2048||size.height()>2048){size.scale(2048,2048,Qt::KeepAspectRatio);reader.setScaledSize(size);}
+            const auto image=reader.read();
+            if(!page(image,QSizeF(image.size()),-1))return fail("Cannot decode image");
+        }else return fail("Unsupported file type");
+        const auto origin=QPointF(width()/2.,height()/2.);
+        const QVariant inputValue=QJsonObject{{"source",source},{"mime",mime},{"previews",previews},{"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}}}.toVariantMap();
+        return action(id,inputValue);
+    }
+    Q_INVOKABLE QVariantMap menu(const QString &id) {
+        return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
+    }
+    Q_INVOKABLE bool action(const QString &id, const QVariant &input) {
+        cancel();
+        if (!canvas_action(id.toUtf8().constData(), payload(input).constData())) return fail("Tool action failed");
+        changed();
+        emit toolSettingsChanged();
+        return true;
+    }
+    Q_INVOKABLE void activate(const QString &id) {
+        if (isGesture(id)) setTool(id);
+        else action(id, QVariant());
+    }
+    bool smoke(const QString &path) {
+        if (!open(QUrl::fromLocalFile(path))) return smokeFailure("open", error());
+        const QString pen = "phenix.ink.pen";
+        if (!isGesture(pen)) return smokeFailure("pen not registered", QString::number(m_tools.size()));
+        setTool(pen);
+        begin(sample({30, 40}, 0.3, 1));
+        append(sample({65, 75}, 0.8, 2));
+        preview();
+        if (m_preview.value("groups").toArray().isEmpty()) return smokeFailure("preview", error());
+        finish();
+        if (m_order.size() != 1) return smokeFailure("commit", QString::number(m_order.size()) + " " + error());
+        undo();
+        if (!m_order.isEmpty()) return smokeFailure("undo", QString::number(m_order.size()));
+        redo();
+        if (m_order.size()!=1) return smokeFailure("redo",QString::number(m_order.size()));
+        if (!save()) return smokeFailure("save",error());
+        if (!open(QUrl::fromLocalFile(path))) return smokeFailure("reopen",error());
+        if (m_order.size()!=1) return smokeFailure("reopened objects",QString::number(m_order.size()));
+        return true;
+    }
+    bool inputScenario(const QString &name,const QString &path,const QString &artifactDir) {
+        auto check=[&](bool ok,const char *step){
+            std::fprintf(stderr,"input/%s: %s: %s\n",qPrintable(name),step,ok?"PASS":"FAIL");
+            return ok;
+        };
+        if(!check(open(QUrl::fromLocalFile(path)),"open")) return false;
+        if(!check(installBindings(InputAdapter::defaults()),"default profile")) return false;
+        setTool("phenix.ink.pen");
+        auto keyEvent=[&](int key,Qt::KeyboardModifiers mods,bool down){
+            QKeyEvent event(down?QEvent::KeyPress:QEvent::KeyRelease,key,mods);
+            if(down) keyPressEvent(&event);else keyReleaseEvent(&event);
+        };
+        auto mouse=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons,Qt::KeyboardModifiers mods=Qt::NoModifier){
+            QMouseEvent event(type,p,p,button,buttons,mods);
+            if(type==QEvent::MouseButtonPress)mousePressEvent(&event);
+            else if(type==QEvent::MouseButtonRelease)mouseReleaseEvent(&event);
+            else mouseMoveEvent(&event);
+        };
+        auto drag=[&](QPointF a,QPointF b,Qt::MouseButton button=Qt::LeftButton){
+            mouse(QEvent::MouseButtonPress,a,button,button);
+            mouse(QEvent::MouseMove,b,Qt::NoButton,button);
+            mouse(QEvent::MouseButtonRelease,b,button,Qt::NoButton);
+        };
+        bool ok=true;
+        if(name=="mouse"){
+            drag({30,40},{90,50});
+            ok &= check(m_order.size()==1,"left drag creates ink");
+            const auto before=m_view;
+            drag({30,40},{80,80},Qt::MiddleButton);
+            ok &= check(m_order.size()==1 && m_view!=before,"middle drag pans");
+            mouse(QEvent::MouseButtonPress,{30,40},Qt::RightButton,Qt::RightButton);
+            ok &= check(!m_drawing,"unbound right button does not draw");
+            mouse(QEvent::MouseButtonRelease,{30,40},Qt::RightButton,Qt::NoButton);
+        }else if(name=="keyboard"){
+            drag({30,40},{90,50});
+            keyEvent(Qt::Key_Z,Qt::ControlModifier,true);
+            keyEvent(Qt::Key_Z,Qt::ControlModifier,false);
+            ok &= check(m_order.isEmpty(),"Ctrl+Z undoes");
+            keyEvent(Qt::Key_Y,Qt::ControlModifier,true);
+            keyEvent(Qt::Key_Y,Qt::ControlModifier,false);
+            ok &= check(m_order.size()==1,"Ctrl+Y redoes");
+            keyEvent(Qt::Key_Space,Qt::NoModifier,true);
+            mouse(QEvent::MouseButtonPress,{30,40},Qt::LeftButton,Qt::LeftButton);
+            ok &= check(m_gestureTool=="phenix.navigation.pan","Space + drag resolves pan");
+            keyEvent(Qt::Key_Space,Qt::NoModifier,false);
+            mouse(QEvent::MouseMove,{80,80},Qt::NoButton,Qt::LeftButton);
+            ok &= check(m_gestureTool=="phenix.navigation.pan","released modifier does not change gesture");
+            mouse(QEvent::MouseButtonRelease,{80,80},Qt::LeftButton,Qt::NoButton);
+            mouse(QEvent::MouseButtonPress,{40,60},Qt::LeftButton,Qt::LeftButton);
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,true);
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonRelease,{90,80},Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && m_order.size()==1,"Escape cancels without commit");
+            // Reset the viewport for stable hit locations; verify the actual
+            // Qt keyboard adapter plus selection plugin, not only Rust routing.
+            canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");
+            reload();
+            drag({30,100},{90,100});
+            keyEvent(Qt::Key_V,Qt::NoModifier,true);
+            keyEvent(Qt::Key_V,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonPress,{55,44},Qt::LeftButton,Qt::LeftButton);
+            mouse(QEvent::MouseButtonRelease,{55,44},Qt::LeftButton,Qt::NoButton);
+            keyEvent(Qt::Key_Shift,Qt::ShiftModifier,true);
+            mouse(QEvent::MouseButtonPress,{55,100},Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
+            ok &= check(m_gestureTool=="phenix.selection.add","Shift resolves additive selection");
+            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+            keyEvent(Qt::Key_Shift,Qt::NoModifier,false);
+            keyEvent(Qt::Key_Delete,Qt::NoModifier,true);
+            keyEvent(Qt::Key_Delete,Qt::NoModifier,false);
+            ok &= check(m_order.isEmpty(),"Delete removes both selected objects");
+        }else if(name=="pen"){
+            // Construct real Qt tablet event payloads; delivery is direct to
+            // the same window filter used by platform tablet events.
+            QPointingDevice device("Scenario pen",123,QInputDevice::DeviceType::Stylus,
+                QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure|QInputDevice::Capability::XTilt|QInputDevice::Capability::YTilt,1,3);
+            auto tablet=[&](QEvent::Type type,QPointF p,double pressure,Qt::MouseButton button,Qt::MouseButtons buttons){
+                const auto scene=mapToScene(p);
+                QTabletEvent event(type,&device,scene,scene,pressure,15,20,0,0,0,Qt::NoModifier,button,buttons);
+                eventFilter(m_window.data(),&event);
+            };
+            tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
+            tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
+            tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);
+            ok &= check(m_tablet && m_samples.size()==3,"pressure samples routed");
+            ok &= check((m_samples.front().flags&CANVAS_SAMPLE_TILT)!=0,"tilt normalized");
+            const auto count=m_samples.size();
+            handleTouch(QEvent::TouchBegin,{{10,10},{20,20}},{},1,Qt::NoModifier);
+            ok &= check(m_tablet && m_samples.size()==count && !m_navigating,"palm contact cannot interrupt pen");
+            tablet(QEvent::TabletRelease,{90,50},0.9,Qt::LeftButton,Qt::NoButton);
+            ok &= check(m_order.size()==1 && !m_drawing,"tablet release commits once");
+            const auto beforePalm=m_view;
+            handleTouch(QEvent::TouchUpdate,{{10,10},{40,40}},{},2,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{5,5},{70,70}},{},3,Qt::NoModifier);
+            ok &= check(!m_navigating && m_view==beforePalm,"palm remains ignored after pen lift");
+            handleTouch(QEvent::TouchEnd,{},QPointF(70,70),4,Qt::NoModifier);
+            handleTouch(QEvent::TouchBegin,{{20,20},{50,50}},{},5,Qt::NoModifier);
+            ok &= check(m_navigating,"new touch sequence can navigate");
+            handleTouch(QEvent::TouchEnd,{},QPointF(50,50),6,Qt::NoModifier);
+            tablet(QEvent::TabletPress,{55,40},0.8,Qt::LeftButton,Qt::LeftButton|Qt::RightButton);
+            ok &= check(m_gestureTool!=m_tool && m_gestureTool.startsWith("phenix.ink."),"barrel hold selects eraser");
+            tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
+            tablet(QEvent::TabletRelease,{55,55},0.8,Qt::LeftButton,Qt::NoButton);
+            ok &= check(m_order.isEmpty(),"eraser removes stroke");
+        }else if(name=="touch"){
+            setFingerDraw(false);
+            const auto before=m_view;
+            handleTouch(QEvent::TouchBegin,{{30,40}},{},1,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{80,50}},{},2,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(80,50),3,Qt::NoModifier);
+            ok &= check(m_order.isEmpty() && !m_drawing && m_view.value("offset")!=before.value("offset"),"finger pans without drawing by default");
+            setFingerDraw(true);
+            handleTouch(QEvent::TouchBegin,{{30,40}},{},4,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{80,50}},{},5,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(80,50),6,Qt::NoModifier);
+            ok &= check(m_order.size()==1 && !m_drawing,"optional finger drawing commits once");
+            handleTouch(QEvent::TouchBegin,{{30,60}},{},7,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{30,60},{80,60}},{},8,Qt::NoModifier);
+            ok &= check(!m_drawing && m_navigating,"second contact cancels uncommitted ink");
+            handleTouch(QEvent::TouchUpdate,{{20,70},{100,70}},{},9,Qt::NoModifier);
+            ok &= check(m_view.value("scale").toDouble()>before.value("scale").toDouble() && m_order.size()==1,"pinch zooms without ink");
+            handleTouch(QEvent::TouchEnd,{},QPointF(100,70),10,Qt::NoModifier);
+            ok &= check(!m_navigating,"lift ends navigation");
+            handleTouch(QEvent::TouchBegin,{{30,60}},{},11,Qt::NoModifier);
+            handleTouch(QEvent::TouchCancel,{},{},12,Qt::NoModifier);
+            ok &= check(!m_drawing && m_order.size()==1,"touch cancellation does not commit");
+            setFingerDraw(false);
+            canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");reload();
+            setTool("phenix.geometry.rectangle-tool");
+            handleTouch(QEvent::TouchBegin,{{100,90}},{},13,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{180,150}},{},14,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(180,150),15,Qt::NoModifier);
+            ok &= check(m_order.size()==2,"touch construction works with finger ink disabled");
+            setTool("phenix.selection.select");
+            handleTouch(QEvent::TouchBegin,{{140,90}},{},16,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(140,90),17,Qt::NoModifier);
+            action("phenix.selection.delete",QVariant());
+            ok &= check(m_order.size()==1,"touch selection works without finger ink");
+        }else if(name=="trackpad"){
+            drag({30,40},{90,50});
+            auto scroll=[&](QPoint pixels,QPoint angles,Qt::KeyboardModifiers mods){
+                QWheelEvent event(QPointF(50,50),QPointF(50,50),pixels,angles,Qt::NoButton,mods,Qt::ScrollUpdate,false);
+                wheelEvent(&event);
+            };
+            const auto before=m_view;
+            scroll({14,-25},{},Qt::NoModifier);
+            ok &= check(m_view.value("scale")==before.value("scale") && m_view.value("offset")!=before.value("offset"),"precise scroll pans");
+            scroll({0,25},{},Qt::ControlModifier);
+            const double zoomed=m_view.value("scale").toDouble();
+            ok &= check(zoomed>before.value("scale").toDouble(),"Ctrl + precise scroll zooms");
+            scroll({},{0,120},Qt::NoModifier);
+            ok &= check(m_view.value("scale").toDouble()>zoomed && m_order.size()==1,"wheel zooms without ink");
+            const auto beforePinch=m_view;
+            ok &= check(handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}),"native pinch handled");
+            ok &= check(m_view.value("scale").toDouble()>beforePinch.value("scale").toDouble(),"native pinch zooms");
+            const auto beforePan=m_view;
+            ok &= check(handleNativeGesture(Qt::PanNativeGesture,{50,50},0,{12,-8}),"native pan handled");
+            ok &= check(m_view.value("offset")!=beforePan.value("offset"),"native pan translates");
+            const auto beforeRotate=m_view;
+            ok &= check(!handleNativeGesture(Qt::RotateNativeGesture,{50,50},20,{}) && m_view==beforeRotate,"unsupported rotation is not misinterpreted");
+            mouse(QEvent::MouseButtonPress,{30,80},Qt::LeftButton,Qt::LeftButton);
+            const auto during=m_view;
+            scroll({10,10},{},Qt::NoModifier);
+            ok &= check(m_view==during,"scroll cannot interrupt active ink");
+            ok &= check(!handleNativeGesture(Qt::ZoomNativeGesture,{50,50},0.2,{}) && m_view==during,"pinch cannot interrupt ink");
+            mouse(QEvent::MouseButtonRelease,{60,90},Qt::LeftButton,Qt::NoButton);
+        }else if(name=="parity"){
+            // Same construction result through each frontend adapter, using
+            // both capture gestures for the same representation.
+            QPointingDevice penDevice("Parity pen",987,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
+                QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,3);
+            QPointingDevice padDevice("Parity pad",988,QInputDevice::DeviceType::TouchPad,QPointingDevice::PointerType::Finger,
+                QInputDevice::Capability::Position,2,3);
+            QJsonObject reference;
+            auto gesture=[&](const QString &kind,QPointF a,QPointF b){
+                if(kind=="touch"){
+                    handleTouch(QEvent::TouchBegin,{a},{},1,Qt::NoModifier);
+                    if(a!=b)handleTouch(QEvent::TouchUpdate,{b},{},2,Qt::NoModifier);
+                    handleTouch(QEvent::TouchEnd,{},b,3,Qt::NoModifier);
+                }else if(kind=="pen"){
+                    auto tablet=[&](QEvent::Type type,QPointF p,Qt::MouseButton button,Qt::MouseButtons buttons){
+                        const auto scene=mapToScene(p);
+                        QTabletEvent event(type,&penDevice,scene,scene,0.6,15,20,0,0,0,Qt::NoModifier,button,buttons);
+                        eventFilter(m_window.data(),&event);
+                    };
+                    tablet(QEvent::TabletPress,a,Qt::LeftButton,Qt::LeftButton);
+                    if(a!=b)tablet(QEvent::TabletMove,b,Qt::NoButton,Qt::LeftButton);
+                    tablet(QEvent::TabletRelease,b,Qt::LeftButton,Qt::NoButton);
+                }else if(kind=="trackpad"){
+                    QMouseEvent press(QEvent::MouseButtonPress,a,a,a,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier,&padDevice);
+                    mousePressEvent(&press);
+                    if(a!=b){QMouseEvent move(QEvent::MouseMove,b,b,b,Qt::NoButton,Qt::LeftButton,Qt::NoModifier,&padDevice);mouseMoveEvent(&move);}
+                    QMouseEvent release(QEvent::MouseButtonRelease,b,b,b,Qt::LeftButton,Qt::NoButton,Qt::NoModifier,&padDevice);
+                    mouseReleaseEvent(&release);
+                }else drag(a,b);
+            };
+            for(const auto &kind:QStringList{"mouse","pen","touch","trackpad"}){
+                for(int taps=0;taps<2;++taps){
+                    if(!open(QUrl::fromLocalFile(path+"-"+kind+QString::number(taps))))return false;
+                    setFingerDraw(false);setTool("phenix.geometry.rectangle-tool");
+                    if(taps){gesture(kind,{100,80},{100,80});ok &= check(m_order.isEmpty() && m_interaction.value("pending").toBool(),"first point remains pending");gesture(kind,{220,170},{220,170});}
+                    else gesture(kind,{100,80},{220,170});
+                    ok &= check(m_order.size()==1,"rectangle commits through device adapter");
+                    if(m_order.size()!=1)continue;
+                    // Compare native geometry by rendering the single group,
+                    // independent of the chosen transport representation.
+                    QImage image(640,480,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
+                    {QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);drawCommitted(&painter,key(m_order.last()));}
+                    QByteArray pixels(reinterpret_cast<const char *>(image.constBits()),image.sizeInBytes());
+                    QJsonObject group{{"pixels",QString::fromLatin1(QCryptographicHash::hash(pixels,QCryptographicHash::Sha256).toHex())}};
+                    if(reference.isEmpty())reference=group;
+                    else ok &= check(reference==group,"same rectangle render geometry across devices and capture methods");
+                    setTool("phenix.selection.select");
+                    gesture(kind,{160,80},{160,80});
+                    action("phenix.selection.delete",QVariant());
+                    ok &= check(m_order.isEmpty(),"same selection and deletion outcome");
+                }
+            }
+        }else if(name=="media"){
+            QTemporaryDir files;
+            QImage img(64,32,QImage::Format_ARGB32);img.fill(QColor("#4477aa"));
+            const auto source=files.filePath("image.png");
+            ok &= check(img.save(source),"create image fixture");
+            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(source)) && m_order.size()==1,"native image decode and import");
+            const auto pdfPath=files.filePath("page.pdf");
+            {
+                QPdfWriter writer(pdfPath);QPainter painter(&writer);
+                painter.drawText(100,100,"Canvas PDF scenario");
+            }
+            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(pdfPath)) && m_order.size()==2,"native PDF decode and import");
+            ok &= check(save() && open(QUrl::fromLocalFile(path)) && m_order.size()==2,"import persists after reopen");
+        }else if(name=="mixed"){
+            drag({30,40},{90,50});
+            mouse(QEvent::MouseButtonPress,{40,65},Qt::LeftButton,Qt::LeftButton);
+            QFocusEvent lost(QEvent::FocusOut,Qt::OtherFocusReason);focusOutEvent(&lost);
+            mouse(QEvent::MouseButtonRelease,{90,80},Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && m_order.size()==1,"focus loss cancels gesture");
+            drag({30,80},{90,90});
+            ok &= check(m_order.size()==2,"next gesture recovers");
+            mouse(QEvent::MouseButtonPress,{30,110},Qt::LeftButton,Qt::LeftButton);
+            const auto before=m_samples.size();
+            QPointingDevice otherPen("Other pen",456,QInputDevice::DeviceType::Stylus,
+                QPointingDevice::PointerType::Pen,QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,3);
+            QTabletEvent foreign(QEvent::TabletPress,&otherPen,mapToScene({50,120}),mapToScene({50,120}),0.5,0,0,0,0,0,Qt::NoModifier,Qt::LeftButton,Qt::LeftButton);
+            eventFilter(m_window.data(),&foreign);
+            ok &= check(m_drawing && !m_tablet && m_samples.size()==before,"pen cannot steal mouse gesture");
+            handleTouch(QEvent::TouchBegin,{{20,20},{40,40}},{},1,Qt::NoModifier);
+            mouse(QEvent::MouseButtonRelease,{90,115},Qt::LeftButton,Qt::NoButton);
+            handleTouch(QEvent::TouchUpdate,{{15,15},{50,50}},{},2,Qt::NoModifier);
+            ok &= check(!m_navigating && m_order.size()==3,"foreign touch cannot resume after mouse release");
+            handleTouch(QEvent::TouchEnd,{},QPointF(50,50),3,Qt::NoModifier);
+        }else return false;
+        if(!artifactDir.isEmpty()){
+            QDir().mkpath(artifactDir);
+            QImage image(240,180,QImage::Format_ARGB32_Premultiplied);
+            image.fill(QColor("#faf9f4"));
+            {QPainter painter(&image);paint(&painter);}
+            ok &= check(image.save(artifactDir+"/input-"+name+".png"),"capture render");
+        }
+        return ok;
+    }
+    bool benchmark(const QString &path,const QString &artifactDir) {
+        if(!open(QUrl::fromLocalFile(path))||!installBindings(InputAdapter::defaults()))return false;
+        QDir().mkpath(artifactDir);
+        QFile file(artifactDir+"/performance.tsv");
+        if(!file.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream report(&file);
+        report<<"workload\tobjects\tsamples\titerations\tp50_ms\tp95_ms\tmax_ms\n";
+        auto measure=[&](const QString &name,int objects,int samples,int iterations,auto operation){
+            std::vector<double> times;times.reserve(iterations);
+            operation(-1); // untimed warmup
+            for(int i=0;i<iterations;++i){
+                QElapsedTimer timer;timer.start();operation(i);times.push_back(timer.nsecsElapsed()/1e6);
+            }
+            std::sort(times.begin(),times.end());
+            const auto at=[&](double q){return times[std::min(times.size()-1,size_t(std::ceil(q*times.size())-1))];};
+            report<<name<<'\t'<<objects<<'\t'<<samples<<'\t'<<iterations<<'\t'<<at(.50)<<'\t'<<at(.95)<<'\t'<<times.back()<<'\n';
+            report.flush();
+            std::fprintf(stderr,"bench %s objects=%d samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),objects,samples,at(.5),at(.95),times.back());
+        };
+        bool ok=true;
+        m_reuseTiles=false;
+        // Preserve the exhaustive decoder reference for the existing
+        // raster benchmarks; compare numeric transport separately below.
+        m_numericScene=false;reload(true);
+        // Compare the same live gesture across full and compact transport.
+        // Prepare the preceding samples outside the measured tail update.
+        for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
+            for(int count:{256,1024,4096}){
+                QJsonArray prefix,tail;
+                for(int i=0;i<count;++i){
+                    auto s=sample({20+i*.6,120+10*std::sin(i*.06)},.2+.65*(.5+.5*std::sin(i*.019)),i*4);
+                    if(i<count-16)prefix.append(s);else tail.append(s);
+                }
+                const auto prefixWire=json(prefix),tailWire=json(tail);
+                const auto toolWire=tool.toUtf8();
+                QJsonObject expected,actual;
+                qint64 fullBytes=0,compactBytes=0;
+                auto packet=[&](bool compact,const QByteArray &samples,size_t start,qint64 &bytes){
+                    auto *raw=compact?canvas_preview_delta(toolWire.constData(),samples.constData(),m_epoch,start):canvas_preview(toolWire.constData(),samples.constData(),m_epoch,start);
+                    bytes=raw?qint64(qstrlen(raw)):0;
+                    return object(raw);
+                };
+                for(bool compact:{false,true}){
+                    std::vector<double> times;
+                    for(int n=0;n<=15;++n){
+                        ++m_epoch;qint64 initialBytes=0;
+                        auto initial=packet(compact,prefixWire,0,initialBytes);
+                        if(!initial.contains("groups"))return false;
+                        QElapsedTimer timer;timer.start();
+                        qint64 bytes=0;
+                        auto final=packet(compact,tailWire,size_t(count-16),bytes);
+                        if(!expandPreview(final,initial))return false;
+                        const double ms=timer.nsecsElapsed()/1e6;
+                        if(n>0)times.push_back(ms);
+                        if(compact){actual=final;compactBytes=bytes;}
+                        else{expected=final;fullBytes=bytes;}
+                    }
+                    std::sort(times.begin(),times.end());
+                    const auto at=[&](double q){return times[std::min(times.size()-1,size_t(std::ceil(q*times.size())-1))];};
+                    const auto name=QString("preview_wire_%1/%2").arg(compact?"compact":"full",tool);
+                    report<<name<<'\t'<<0<<'\t'<<count<<'\t'<<times.size()<<'\t'<<at(.5)<<'\t'<<at(.95)<<'\t'<<times.back()<<'\n';
+                    report.flush();
+                    std::fprintf(stderr,"bench %s objects=0 samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),count,at(.5),at(.95),times.back());
+                }
+                if(expected!=actual)return smokeFailure("preview wire","reconstructed scene differs");
+                std::fprintf(stderr,"preview wire %s samples=%d full=%lld bytes compact=%lld bytes\n",qPrintable(tool),count,(long long)fullBytes,(long long)compactBytes);
+            }
+        }
+        // Compare both input encodings with identical sample records and
+        // the same compact output. Include serialization in the JSON path.
+        for(int count:{256,1024,4096}){
+            QJsonArray samples;
+            std::vector<CanvasPointerSample> typed;
+            typed.reserve(count);
+            for(int i=0;i<count;++i){
+                auto s=sample({20+i*.625,120+(i%17)*.125},.25+(i%9)/16.,i*4);
+                if(i%2==0)s["tilt"]=QJsonObject{{"inclination",.375},{"azimuth",-.75}};
+                samples.append(s);typed.push_back(typedSample(s));
+            }
+            const auto tool=QByteArray("phenix.ink.pen");
+            QJsonObject jsonResult,typedResult;
+            measure("pointer_json_preview",0,count,15,[&](int){
+                jsonResult=object(canvas_preview_delta(tool.constData(),json(samples).constData(),++m_epoch,0));
+            });
+            measure("pointer_typed_preview",0,count,15,[&](int){
+                typedResult=object(canvas_preview_samples(tool.constData(),typed.data(),typed.size(),++m_epoch,0));
+            });
+            ok &= jsonResult.contains("groups")&&jsonResult==typedResult;
+        }
+        // Identical typed input on both paths: only output transport and
+        // decoding differ. Verify the incremental result by rendering it.
+        for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter"}){
+            const auto toolWire=tool.toUtf8();
+            for(int count:{256,1024}){
+                std::vector<CanvasPointerSample> samples;
+                for(int i=0;i<count;++i)samples.push_back(pointerSample({20+i*.625,120+(i%17)*.125},.25+(i%9)/16.,i*4));
+                const size_t prefix=samples.size()-16;
+                std::vector<PreparedGroup> reference;
+                measure("preview_geometry_json/"+tool,0,count,11,[&](int){
+                    const auto initial=object(canvas_preview_samples(toolWire.constData(),samples.data(),prefix,++m_epoch,0));
+                    auto next=object(canvas_preview_samples(toolWire.constData(),samples.data()+prefix,16,m_epoch,prefix));
+                    const auto wire=next;
+                    if(!expandPreview(next,initial)){ok=false;return;}
+                    const auto old=initial.value("groups").toArray(),groups=next.value("groups").toArray(),patches=wire.value("groups").toArray();
+                    std::vector<PreparedGroup> prior;
+                    for(const auto &group:old)prior.push_back(prepareGroup(group.toObject(),nullptr,{},true));
+                    reference.clear();
+                    for(qsizetype i=0;i<groups.size();++i)reference.push_back(prepareGroup(groups.at(i).toObject(),size_t(i)<prior.size()?&prior[size_t(i)]:nullptr,patches.at(i).toObject(),true));
+                });
+                measure("preview_geometry_numeric/"+tool,0,count,11,[&](int){
+                    using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
+                    ++m_epoch;
+                    for(size_t start:{size_t(0),prefix}){
+                        Packet packet(canvas_preview_geometry(toolWire.constData(),samples.data()+start,start?16:prefix,m_epoch,start),canvas_geometry_free);
+                        if(!packet){ok=false;return;}
+                        const auto *meta=canvas_geometry_metadata(packet.get());
+                        const auto next=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
+                        if(!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),start!=0)){ok=false;return;}
+                    }
+                });
+                auto renderPrepared=[&](const std::vector<PreparedGroup> &groups){
+                    QImage result(640,480,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::white);
+                    QPainter painter(&result);painter.setRenderHint(QPainter::Antialiasing);
+                    for(const auto &group:groups)drawPreparedGroup(&painter,group);
+                    painter.end();return result;
+                };
+                ok &= !reference.empty()&&reference.size()==m_preparedPreview.size()&&renderPrepared(reference)==renderPrepared(m_preparedPreview);
+                m_preparedPreview.clear();
+            }
+        }
+        // Media LOD is a rendering-adapter capability, not an import-tool
+        // feature. Exercise it with an ordinary image primitive's footprint.
+        QImage media(2048,2048,QImage::Format_ARGB32_Premultiplied);
+        for(int y=0;y<media.height();++y){
+            auto *line=reinterpret_cast<QRgb *>(media.scanLine(y));
+            for(int x=0;x<media.width();++x)line[x]=qRgb(x/8,y/8,(x+y)/16);
+        }
+        canvas_media::Cache mediaCache;
+        const QRectF mediaRect(0,0,128,128);
+        const auto loader=[&](){return media;};
+        QImage mediaFull(192,192,QImage::Format_ARGB32_Premultiplied),mediaLod(mediaFull.size(),mediaFull.format());
+        auto mediaFrame=[&](QImage &target,bool adaptive){
+            target.fill(Qt::white);QPainter p(&target);
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.translate(20,20);
+            p.drawImage(mediaRect,mediaCache.get(1,mediaRect,p.deviceTransform(),loader,adaptive));
+        };
+        measure("media_minify_full",1,0,31,[&](int){mediaFrame(mediaFull,false);});
+        measure("media_minify_lod",1,0,31,[&](int){mediaFrame(mediaLod,true);});
+        int maxError=0;
+        for(int y=0;y<mediaFull.height();++y)for(int x=0;x<mediaFull.width();++x){
+            const auto a=mediaFull.pixelColor(x,y),b=mediaLod.pixelColor(x,y);
+            maxError=std::max({maxError,std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue())});
+        }
+        // Unlike geometry-preserving optimizations, minification is a
+        // filtered approximation. Enforce a color-error bound on a smooth
+        // fixture and explicitly test the chosen level and memory ceiling.
+        const auto selected=mediaCache.get(1,mediaRect,QTransform(),loader);
+        ok &= maxError<=3&&selected.size()==QSize(256,256);
+        ok &= canvas_media::levelFor(media.size(),mediaRect,QTransform::fromScale(16.,1.))==0;
+        QTransform rotated;rotated.rotate(35.);
+        ok &= canvas_media::levelFor(media.size(),mediaRect,rotated)==3;
+        ok &= mediaCache.retainedBytes()<=48ll*1024*1024;
+        canvas_media::Cache tiny(128*1024);
+        for(int n=0;n<4;++n)ok &= !tiny.get(n,mediaRect,QTransform(),loader).isNull();
+        ok &= tiny.retainedBytes()<=128*1024;
+        std::fprintf(stderr,"media LOD source=2048x2048 selected=%dx%d max_channel_error=%d retained_bytes=%lld\n",selected.width(),selected.height(),maxError,(long long)mediaCache.retainedBytes());
+        // Exercise encoded-media LOD independently of the import tools.
+        // Compare a cold reduced decode with full-size decode and verify
+        // repeated frames do not fetch compressed asset bytes again.
+        QByteArray encoded;
+        QBuffer encoder(&encoded);encoder.open(QIODevice::WriteOnly);
+        if(!media.save(&encoder,"JPEG",95))return false;
+        encoder.close();
+        canvas_media::Cache decoded;
+        int loads=0;
+        auto loadBytes=[&](){++loads;return encoded;};
+        QImage coldFull,coldLod;
+        measure("media_decode_full",1,0,15,[&](int){
+            decoded.clear();coldFull=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,false);
+        });
+        measure("media_decode_lod",1,0,15,[&](int){
+            decoded.clear();coldLod=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,true);
+        });
+        const int priorLoads=loads;
+        measure("media_decode_lod_cached",1,0,31,[&](int){
+            coldLod=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,true);
+        });
+        ok &= loads==priorLoads&&coldFull.size()==QSize(2048,2048)&&coldLod.size()==QSize(256,256);
+        ok &= decoded.retainedBytes()<=48ll*1024*1024;
+        const auto scaled=coldFull.scaled(coldLod.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+        int decodeError=0;
+        for(int y=0;y<scaled.height();++y)for(int x=0;x<scaled.width();++x){
+            const auto a=scaled.pixelColor(x,y),b=coldLod.pixelColor(x,y);
+            decodeError=std::max({decodeError,std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue())});
+        }
+        ok &= decodeError<=12;
+        std::fprintf(stderr,"encoded media LOD max_channel_error=%d retained_bytes=%lld\n",decodeError,(long long)decoded.retainedBytes());
+        InputAdapter reference,optimized;
+        if(!reference.configure(InputAdapter::defaults())||!optimized.configure(InputAdapter::defaults()))return false;
+        // Repeat unchanged physical input states at pen sampling rates; compare
+        // to the original full serialization/router path on identical frames.
+        QJsonObject baseline,fast;
+        measure("route_uncached_batch_1000",0,1000,21,[&](int){for(int i=0;i<1000;++i)baseline=reference.route("phenix.ink.pen",true,false);});
+        measure("route_cached_batch_1000",0,1000,21,[&](int){for(int i=0;i<1000;++i)fast=optimized.route("phenix.ink.pen",true);});
+        ok &= baseline==fast;
+        // A thin varying-alpha path crossing tiles. Full-tile reference and
+        // tight-tile raster must be bit-identical, not merely look similar.
+        QJsonArray ribbon;
+        for(int i=0;i<1024;++i){
+            const double x=20+i*1.8,y=280+35*std::sin(i*.025);
+            ribbon.append(x);ribbon.append(y-2.5);ribbon.append(x);ribbon.append(y+2.5);
+            ribbon.append(.1+.85*(.5+.5*std::sin(i*.019)));
+        }
+        QImage oldRibbon(1920,1080,QImage::Format_ARGB32_Premultiplied),newRibbon(oldRibbon.size(),oldRibbon.format());
+        auto raster=[&](QImage &image,bool tight){image.fill(Qt::white);QPainter p(&image);canvas_ribbon::paint(p,ribbon,Qt::black,tight);};
+        raster(oldRibbon,false);raster(newRibbon,true);
+        ok &= oldRibbon==newRibbon;
+        measure("ribbon_full_tiles",0,1024,21,[&](int){raster(oldRibbon,false);});
+        measure("ribbon_tight_tiles",0,1024,21,[&](int){raster(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        newRibbon.save(artifactDir+"/benchmark-ribbon.png");
+        // Identical painter clip in both paths; the optimized renderer also
+        // knows that clip while constructing and evaluating its triangles.
+        const QRegion damage=QRegion(QRect(350,220,64,160)).united(QRect(1400,220,32,160));
+        auto rasterDamage=[&](QImage &image,bool localized){
+            image.fill(Qt::white);QPainter p(&image);p.setClipRegion(damage);
+            canvas_ribbon::paint(p,ribbon,Qt::black,true,localized?&damage:nullptr);
+        };
+        measure("ribbon_dirty_full",0,1024,21,[&](int){rasterDamage(oldRibbon,false);});
+        measure("ribbon_dirty_culled",0,1024,21,[&](int){rasterDamage(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // Dirty repaint must work for a transformed, fractional-position ribbon.
+        QImage dirtyReference(400,240,QImage::Format_ARGB32_Premultiplied),dirtyActual(dirtyReference.size(),dirtyReference.format());
+        const QRegion patch(QRect(21,30,100,70));
+        for(bool optimized:{false,true}){
+            auto &target=optimized?dirtyActual:dirtyReference;
+            target.fill(Qt::white);
+            QPainter p(&target);p.setClipRegion(patch);p.translate(-14.25,-35.5);p.scale(.65,.65);
+            canvas_ribbon::paint(p,ribbon,Qt::black,true,optimized?&patch:nullptr);
+        }
+        ok &= dirtyReference==dirtyActual;
+        const auto preparedRibbon=canvas_ribbon::prepare(ribbon);
+        auto retainedDamage=[&](QImage &image,bool chunks){
+            image.fill(Qt::white);QPainter p(&image);p.setClipRegion(damage);
+            canvas_ribbon::paint(p,preparedRibbon,Qt::black,true,&damage,chunks);
+        };
+        measure("ribbon_dirty_prepared_exhaustive",0,1024,21,[&](int){retainedDamage(oldRibbon,false);});
+        measure("ribbon_dirty_prepared_chunks",0,1024,21,[&](int){retainedDamage(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // The bounding hierarchy must not skip reflected or rotated
+        // geometry, including the fractional clip used above.
+        for(bool chunks:{false,true}){
+            auto &target=chunks?dirtyActual:dirtyReference;
+            target.fill(Qt::white);QPainter p(&target);p.setClipRegion(patch);
+            p.translate(200.25,120.5);p.rotate(23);p.scale(-.65,.65);
+            canvas_ribbon::paint(p,preparedRibbon,Qt::black,true,&patch,chunks);
+        }
+        ok &= dirtyReference==dirtyActual;
+        // A wide ribbon activates the independent tile scheduler. The
+        // optimized and serial paths must produce exactly the same pixels.
+        QJsonArray wide;
+        for(int i=0;i<1024;++i){
+            const double x=20+i*1.8,y=350+50*std::sin(i*.025);
+            wide.append(x);wide.append(y-42);wide.append(x);wide.append(y+42);
+            wide.append(.1+.8*(.5+.5*std::sin(i*.019)));
+        }
+        const auto wideGeometry=canvas_ribbon::prepare(wide);
+        auto wideFrame=[&](QImage &target,bool parallel){
+            target.fill(Qt::white);QPainter painter(&target);
+            canvas_ribbon::paint(painter,wideGeometry,Qt::black,true,nullptr,true,parallel);
+        };
+        measure("ribbon_wide_serial",0,1024,21,[&](int){wideFrame(oldRibbon,false);});
+        measure("ribbon_wide_parallel",0,1024,21,[&](int){wideFrame(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // Retained live ribbon tiles must be pixel-identical to a fresh
+        // raster even when the tail folds back over the retained prefix.
+        auto liveRibbon=[&](int n,int changed){
+            std::vector<double> values;values.reserve(size_t(n)*5);
+            for(int i=0;i<n;++i){
+                const double x=i<changed?20+i*1.5:20+changed*1.5-(i-changed)*2.5;
+                const double y=280+30*std::sin(i*.025);
+                values.insert(values.end(),{x,y-12.,x,y+12.,.25+.6*(.5+.5*std::sin(i*.019))});
+            }
+            return values;
+        };
+        const auto oldValues=liveRibbon(1008,1008);
+        const auto nextValues=liveRibbon(1024,1008);
+        auto prepareLive=[](const std::vector<double> &values,const canvas_ribbon::Geometry *prior,size_t keep,bool retain){
+            return canvas_ribbon::prepareSequence(values.size(),[&](size_t i){return values[i];},prior,keep,retain);
+        };
+        auto drawLive=[](QImage &image,const canvas_ribbon::Geometry &g,const QColor &color=Qt::black){
+            image.fill(Qt::white);QPainter p(&image);canvas_ribbon::paint(p,g,color);
+        };
+        auto livePrior=prepareLive(oldValues,nullptr,0,true);
+        drawLive(oldRibbon,livePrior);
+        size_t reused=0;
+        measure("live_ribbon_full_raster",0,1024,21,[&](int){
+            const auto full=prepareLive(nextValues,nullptr,0,false);drawLive(oldRibbon,full);
+        });
+        measure("live_ribbon_retained_tiles",0,1024,21,[&](int){
+            const auto updated=prepareLive(nextValues,&livePrior,1008,true);
+            const auto before=updated.raster->hits;
+            drawLive(newRibbon,updated);
+            reused=updated.raster->hits-before;
+        });
+        ok &= oldRibbon==newRibbon&&reused>0;
+        // Replacement, truncation, and color changes cannot retain stale
+        // coverage. The repeated color frame may reuse its own tiles.
+        auto liveNext=prepareLive(nextValues,&livePrior,1008,true);
+        drawLive(newRibbon,liveNext);
+        for(const auto &values:{liveRibbon(1024,600),liveRibbon(900,600),liveRibbon(1100,600)}){
+            auto updated=prepareLive(values,&liveNext,600,true);
+            const auto full=prepareLive(values,nullptr,0,false);
+            drawLive(oldRibbon,full);drawLive(newRibbon,updated);ok &= oldRibbon==newRibbon;
+            drawLive(oldRibbon,full,Qt::red);drawLive(newRibbon,updated,Qt::red);ok &= oldRibbon==newRibbon;
+            liveNext=std::move(updated);
+        }
+        ok &= liveNext.raster->bytes<=canvas_ribbon::RasterCache::budget;
+        // Compare conservative point spans with an exhaustive draw under
+        // translation, reflection, rotation and pressure-independent opacity.
+        QJsonArray pointWire;
+        for(int i=0;i<32768;++i){pointWire.append(i*.25);pointWire.append(120.+20.*std::sin(i*.025));}
+        auto pointPrimitive=preparePrimitive(QJsonObject{
+            {"points",pointWire},{"stroke",QJsonObject{{"color",QJsonArray{30,50,80}},{"width",2.5},{"opacity",.5}}}});
+        auto pointFrame=[&](QImage &image,bool cull){
+            image.fill(Qt::white);QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
+            p.translate(1000.25,150.5);p.rotate(13);p.scale(-1.2,.8);
+            const auto before=m_cull;m_cull=cull;
+            paintPrepared(&p,pointPrimitive);m_cull=before;
+        };
+        measure("point_batch_exhaustive",0,32768,21,[&](int){pointFrame(oldRibbon,false);});
+        measure("point_batch_visible_span",0,32768,21,[&](int){pointFrame(newRibbon,true);});
+        ok &= oldRibbon==newRibbon;
+        // Real plugin strokes distributed over a large notebook; a viewport
+        // contains both visible and off-screen objects. Commit, preview and
+        // paint are timed independently, with cold and retained raster.
+        QImage image(1920,1080,QImage::Format_ARGB32_Premultiplied);
+        auto frame=[&](){image.fill(QColor("#faf9f4"));QPainter painter(&image);paint(&painter);};
+        setTool("phenix.ink.pen");
+        int seeded=0;
+        for(int count:{100,1000,4000}){
+            for(;seeded<count;++seeded){
+                const double x=20+(seeded%24)*75,y=20+(seeded/24)*22;
+                QJsonArray samples;
+                for(int i=0;i<16;++i)samples.append(sample({x+i*3.,y+3*std::sin(i*.5)},.3+.6*i/15.,i*4));
+                if(!canvas_commit(m_tool.toUtf8().constData(),json(samples).constData()))return false;
+            }
+            reload();
+            if(m_order.size()!=count)return false;
+            m_cull=false;
+            measure("cold_paint_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            const QImage reference=image.copy();
+            m_cull=true;m_prepare=false;
+            measure("cold_paint_decode_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= reference==image;
+            m_prepare=true;
+            measure("cold_paint_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= reference==image;
+            frame();
+            measure("warm_paint_1080p",count,0,31,[&](int){frame();});
+            // Fresh previews of a pressure-sensitive pen, measuring exact
+            // end-to-end JSON/brush tessellation and then raster separately.
+            for(int length:{32,256,1024}){
+                measure("ink_preview",count,length,11,[&](int){
+                    begin(sample({30,120},.2,0));
+                    for(int i=1;i<length;++i)append(sample({30+i*.8,120+10*std::sin(i*.05)},.2+.7*i/length,i*4));
+                    preview();
+                });
+                if(!m_preview.contains("groups"))return false;
+                measure("ink_preview_paint_1080p",count,length,21,[&](int){frame();});
+                cancel();
+            }
+            // Full resynchronization exercises committed geometry transport,
+            // preparation and ownership for identical retained documents.
+            m_numericScene=false;
+            measure("scene_reload_json_geometry",count,0,11,[&](int){reload(true);});
+            frame();const QImage jsonFrame=image.copy();
+            m_numericScene=true;
+            measure("scene_reload_numeric_geometry",count,0,11,[&](int){reload(true);});
+            frame();ok &= jsonFrame==image;
+            // Remaining legacy comparison rows require the JSON reference.
+            m_numericScene=false;reload(true);
+            m_compactScene=false;
+            measure("scene_reload_full_metadata",count,0,31,[&](int){reload();});
+            m_compactScene=true;
+            measure("scene_reload_unchanged",count,0,31,[&](int){reload();});
+            // Navigation through the actual plugin transaction, not only
+            // the lightweight native viewport adapter.
+            const auto startView=m_view;
+            const QJsonArray panSamples{sample({30,40},1,0),sample({46,64},1,8)};
+            const auto panWire=json(panSamples);
+            measure("pan_tool_commit",count,2,31,[&](int){
+                ok &= canvas_commit("phenix.navigation.pan",panWire.constData());
+            });
+            ok &= canvas_view(json(startView).constData());reload();
+            // Append a real stroke and undo it outside the timed segment.
+            // Keep document size stable between measured transactions.
+            QJsonArray commitSamples;
+            for(int i=0;i<64;++i)commitSamples.append(sample({60+i*.8,160+4*std::sin(i*.1)},.3+.6*i/63.,i*4));
+            const auto wire=json(commitSamples);
+            measure("commit_and_undo_64",count,64,31,[&](int){
+                ok &= canvas_commit(m_tool.toUtf8().constData(),wire.constData());
+                ok &= canvas_undo();
+            });
+            reload();
+            if(m_order.size()!=count)return false;
+            // Paired append + undo + scene synchronization + paint. The
+            // reference invalidates the whole raster at undo; the optimized
+            // path restores only dirty tiles from the committed change.
+            const auto repairs=m_committedRepairs;
+            for(bool localized:{false,true}){
+                m_repairCommitted=localized;frame();
+                measure(localized?"local_edit_dirty_tiles":"local_edit_full_redraw",count,64,21,[&](int){
+                    ok &= canvas_commit(m_tool.toUtf8().constData(),wire.constData());
+                    reload();frame();
+                    ok &= canvas_undo();reload();frame();
+                });
+                if(!localized)m_referenceEdit=image.copy();
+                else ok &= m_referenceEdit==image;
+            }
+            ok &= m_committedRepairs>repairs;
+            m_referenceEdit={};
+        }
+        // Final image is a concrete visual fixture, not a screenshot of a
+        // simulated FPS counter. These timings exclude the GPU/compositor.
+        frame();ok &= image.save(artifactDir+"/benchmark-notebook.png");
+        // A mixed page, using actual contributed tools rather than synthetic
+        // render primitives. Include brush types, geometry, guides and tables.
+        if(!open(QUrl::fromLocalFile(path+"-mixed")))return false;
+        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line","phenix.table.create"};
+        int mixed=0;
+        for(int count:{120,600}){
+            for(;mixed<count;++mixed){
+                const auto tool=mix.at(mixed%mix.size());
+                const double x=30+(mixed%12)*150,y=30+(mixed/12)*105;
+                QJsonArray samples;
+                const int length=tool.startsWith("phenix.ink.")?32:2;
+                for(int j=0;j<length;++j){
+                    const double t=double(j)/(length-1);
+                    samples.append(sample({x+80*t,y+55*t+std::sin(t*6)*3},.25+.65*t,j*4));
+                }
+                if(!canvas_commit(tool.toUtf8().constData(),json(samples).constData()))return false;
+            }
+            setTool("phenix.ink.pen");reload();
+            if(m_order.size()!=count)return false;
+            m_cull=false;
+            measure("mixed_cold_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            const QImage full=image.copy();
+            m_cull=true;m_prepare=false;
+            measure("mixed_cold_decode_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= full==image;
+            m_prepare=true;
+            measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
+            ok &= full==image;
+            measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
+            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser","phenix.table.create"}){
+                setTool(tool);
+                measure("mixed_preview/"+tool,count,64,21,[&](int){
+                    begin(sample({35,35},.2,0));
+                    for(int j=1;j<64;++j)append(sample({35+j*1.5,35+j*.9},.2+.7*j/63.,j*4));
+                    preview();
+                    ok &= m_preview.contains("groups");
+                });
+                const bool editing=!m_preview.value("hidden_objects").toArray().isEmpty()||!m_preview.value("object_transforms").toObject().isEmpty();
+                if(editing){
+                    m_damagePreview=false;
+                    measure("mixed_edit_full_paint/"+tool,count,64,21,[&](int){frame();});
+                    const auto fullEdit=image.copy();
+                    m_damagePreview=true;
+                    const auto reuses=m_damageReuses;
+                    measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
+                    if(m_damageReuses>reuses)ok &= fullEdit==image;
+                }else measure("mixed_preview_paint/"+tool,count,64,21,[&](int){frame();});
+                cancel();
+            }
+            setTool("phenix.ink.pen");
+            const auto base=m_view;
+            auto panFrame=[&](int i){
+                ok &= navigate(base,{0,0},{double(i*16),-double(i*24)},1.);
+                frame();
+            };
+            m_reuseViews=false;m_viewCache.clear();
+            m_reusePan=false;
+            measure("mixed_pan_full_redraw_1080p",count,0,31,panFrame);
+            const auto referencePan=image.copy();
+            m_reusePan=true;
+            ok &= navigate(base,{0,0},{0,0},1.);frame();
+            const auto panReuses=m_panReuses;
+            measure("mixed_pan_and_paint_1080p",count,0,31,panFrame);
+            ok &= m_panReuses>panReuses && referencePan==image;
+            ok &= navigate(base,{0,0},{0,0},1.);
+            // Alternating exact zoom views: use identical anchor/scale and
+            // compare the retained view with a fresh raster at every scale.
+            auto zoomFrame=[&](int i){
+                ok &= navigate(base,{640,360},{640,360},i%2==0?1.25:0.8);
+                frame();
+            };
+            m_reuseViews=false;m_viewCache.clear();
+            measure("mixed_zoom_revisit_full",count,0,21,zoomFrame);
+            const auto zoomReference=image.copy();
+            m_reuseViews=true;
+            const auto reuse=m_viewReuses;
+            measure("mixed_zoom_revisit_cached",count,0,21,zoomFrame);
+            ok &= m_viewReuses>reuse&&zoomReference==image;
+            ok &= navigate(base,{0,0},{0,0},1.);frame();
+            // Return to nearby, but not identical, views after leaving the
+            // viewport entirely. Exact-view caching cannot explain reuse.
+            m_reuseViews=false;m_viewCache.clear();
+            auto revisit=[&](int i){
+                const int phase=(i+4)%4;
+                const QPointF offsets[]={{0,0},{-2050,0},{24,0},{-2082,0}};
+                ok &= navigate(base,{0,0},offsets[phase],1.);frame();
+            };
+            std::vector<QImage> expected;
+            m_reuseTiles=false;
+            for(int i=0;i<4;++i){revisit(i);expected.push_back(image.copy());}
+            measure("mixed_region_revisit_full",count,0,21,revisit);
+            m_worldTiles.clear();m_tileAnchorValid=false;m_reuseTiles=true;
+            const auto tileReuses=m_worldTileReuses;
+            measure("mixed_region_revisit_tiles",count,0,21,revisit);
+            for(int i=0;i<4;++i){revisit(i);ok &= expected[size_t(i)]==image;}
+            ok &= m_worldTileReuses>tileReuses;
+            ok &= m_worldTiles.bytes()<=8u*1024u*1024u;
+            // Cache a view, leave it, edit its offscreen contents and return.
+            // Both old and new pixels must agree with a full redraw, while
+            // the unaffected tiles are still retained.
+            revisit(0);revisit(1);
+            const auto invalidations=m_worldTileInvalidations;
+            const auto beforeBytes=m_worldTiles.bytes();
+            // Input is in viewport coordinates; map the old visible
+            // interior into the current, deliberately distant viewport.
+            const QJsonArray offscreenStroke{sample({300-2050.,300},.6,0),sample({330-2050.,307},.8,8)};
+            const auto offscreenWire=json(offscreenStroke);
+            ok &= canvas_commit("phenix.ink.pen",offscreenWire.constData());
+            reload();
+            ok &= m_worldTileInvalidations>invalidations&&m_worldTiles.bytes()>0&&m_worldTiles.bytes()<beforeBytes;
+            revisit(2);const auto edited=image.copy();
+            m_reuseTiles=false;m_cache={};m_cachedCount=0;frame();
+            ok &= edited==image;
+            m_reuseTiles=true;revisit(1);
+            const auto undoInvalidations=m_worldTileInvalidations;
+            ok &= canvas_undo();reload();revisit(2);
+            ok &= expected[2]==image;
+            ok &= m_worldTileInvalidations>undoInvalidations;
+            m_reuseTiles=false;m_worldTiles.clear();m_tileAnchorValid=false;
+            m_reuseViews=true;ok &= navigate(base,{0,0},{0,0},1.);frame();
+        }
+        m_reuseTiles=true;
+        frame();ok &= image.save(artifactDir+"/benchmark-mixed.png");
+        return ok;
+    }
+    bool renderChecks(const QString &artifactDir) {
+        const QColor paper("#faf9f4");
+        QImage ink(160, 120, QImage::Format_ARGB32_Premultiplied);
+        ink.fill(paper);
+        {
+            QPainter p(&ink);
+            paint(&p);
+        }
+        int changedPixels = 0;
+        for (int y=0; y<ink.height(); ++y)
+            for (int x=0; x<ink.width(); ++x)
+                if (ink.pixelColor(x,y) != paper) ++changedPixels;
+        QImage repeat(ink.size(),ink.format());
+        repeat.fill(paper);
+        {
+            QPainter p(&repeat);
+            paint(&p);
+        }
+        m_numericScene=false;reload(true);
+        m_prepare=false;m_cache={};m_cachedCount=0;
+        QImage decoded(ink.size(),ink.format());decoded.fill(paper);
+        {QPainter p(&decoded);paint(&p);}
+        m_numericScene=true;reload(true);
+        m_prepare=true;m_cache={};m_cachedCount=0;
+        repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
+        if (repeat!=ink || decoded!=ink || m_cachedCount!=m_order.size()) {
+            qWarning("Committed raster cache differs on repeat paint");
+            return false;
+        }
+        if (changedPixels < 10 || ink.pixelColor(159,119) != paper) {
+            qWarning("Committed ink is missing or outside expected bounds");
+            return false;
+        }
+        // Render a synthetic wire scene independently of plugin state. The
+        // transform and fill-rule tests protect the Android/Qt adapter contract.
+        const auto fixture = QJsonDocument::fromJson(R"json({
+          "transform":[1,0,0,1,10,10],
+          "paths":[
+            {"fill":[30,100,180],"commands":[["M",10,10],["L",70,10],["L",70,55],["L",10,55],["Z"],["M",25,20],["L",55,20],["L",55,45],["L",25,45],["Z"]]},
+            {"fill":null,"stroke":{"color":[180,30,70],"width":8,"opacity":0.5},"commands":[["M",90,20],["L",150,20],["C",165,20,165,50,180,50]]},
+            {"fill":null,"stroke":{"color":[10,100,60],"width":8,"opacity":1},"points":[105,55,125,55]},
+            {"color":[30,30,30],"ribbon":[10,80,10,100,0.2,60,80,60,100,0.6,110,80,110,100,1]},
+            {"color":[20,120,160],"ribbon":[10,125,10,140,0.5,60,120,60,145,0.5,110,125,110,140,0.5]},
+            {"label":"Guide","position":[165,95],"size":14,"color":[20,20,20]}
+          ]
+        })json").object();
+        QImage image(220,175,QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        {
+            QPainter p(&image);
+            p.setRenderHint(QPainter::Antialiasing);
+            drawGroup(&p,fixture);
+        }
+        auto check = [&](bool ok, const char *reason) {
+            if (!ok) qWarning("Render contract: %s", reason);
+            return ok;
+        };
+        bool ok = true;
+        ok &= check(image.pixelColor(50,40) == QColor(30,100,180),"nonzero fill or object transform");
+        ok &= check(image.pixelColor(5,5) == QColor(Qt::white),"unexpected outside drawing");
+        const auto half = image.pixelColor(130,30);
+        ok &= check(half.red()>200 && half.green()>120 && half.green()<170 && half.blue()>140 && half.blue()<190,"stroke opacity");
+        ok &= check(image.pixelColor(115,65) == QColor(10,100,60),"compact point batch");
+        const int low=image.pixelColor(30,100).red(), mid=image.pixelColor(70,100).red(), high=image.pixelColor(110,100).red();
+        ok &= check(low>mid && mid>high && high<90,"ribbon opacity progression");
+        const auto uniform=image.pixelColor(60,143);
+        ok &= check(uniform.red()>125 && uniform.red()<150 && uniform.blue()>195 && uniform.blue()<220,"uniform ribbon alpha");
+        // A folded ribbon must not darken at shared or repeated triangles.
+        // The slope crosses tile boundaries and has fractional outer edges.
+        QImage seams(300,100,QImage::Format_ARGB32_Premultiplied);
+        seams.fill(Qt::white);
+        {
+            QPainter p(&seams);
+            const QJsonArray folded{10,20.5,10,40.5,0.5,
+                145,20.5,145,40.5,0.5, 280,20.5,280,40.5,0.75,
+                145,20.5,145,40.5,0.5, 10,20.5,10,40.5,0.5};
+            canvas_ribbon::paint(p,folded,Qt::black);
+        }
+        for (int x=15;x<140;++x)
+            ok &= check(std::abs(seams.pixelColor(x,30).red()-127)<=1,"triangle/tile seam or double blend");
+        ok &= check(seams.pixelColor(75,20).red()>180 && seams.pixelColor(75,20).red()<205,"fractional edge coverage");
+        ok &= check(seams.pixelColor(75,19)==QColor(Qt::white),"outside ribbon coverage");
+        ok &= check(seams.pixelColor(260,30).red()<90,"variable opacity after tile boundary");
+        // The physical-pixel path must respect device pixel ratio and world transform.
+        QImage hidpi(200,100,QImage::Format_ARGB32_Premultiplied);
+        hidpi.setDevicePixelRatio(2);
+        hidpi.fill(Qt::white);
+        {
+            QPainter p(&hidpi);
+            p.translate(5,5);
+            canvas_ribbon::paint(p,QJsonArray{10,10,10,20,0.5,40,10,40,20,0.8},Qt::black);
+        }
+        ok &= check(hidpi.pixelColor(60,40).red()<110,"HiDPI transform");
+        ok &= check(hidpi.pixelColor(10,10)==QColor(Qt::white),"HiDPI outside");
+        // Exact pixel equivalence of incremental preparation, including
+        // replacement tails, truncation, style changes and opacity transitions.
+        auto preparedImage=[&](const PreparedGroup &group){
+            QImage result(320,180,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::white);
+            QPainter p(&result);p.setRenderHint(QPainter::Antialiasing);
+            drawPreparedGroup(&p,group);p.end();return result;
+        };
+        auto sequences=[](int count,bool variable){
+            QJsonArray commands,points,ribbon;
+            commands.append(QJsonArray{"M",10,20});
+            for(int i=0;i<count;++i){
+                const double x=10.+i*1.5,y=60.+std::sin(i*.12)*8.;
+                if(i%3==0)commands.append(QJsonArray{"C",x-1,y-1,x-.5,y+.5,x,y});
+                else commands.append(QJsonArray{"L",x,y});
+                points.append(x);points.append(y+35.);
+                ribbon.append(x);ribbon.append(y+65.);ribbon.append(x);ribbon.append(y+75.);
+                ribbon.append(variable?0.2+0.6*(i%7)/6.:0.5);
+            }
+            return QJsonObject{{"transform",QJsonArray{1,0,0,1,0,0}},{"paths",QJsonArray{
+                QJsonObject{{"commands",commands},{"stroke",QJsonObject{{"color",QJsonArray{60,30,90}},{"width",2},{"opacity",.7}}}},
+                QJsonObject{{"points",points},{"stroke",QJsonObject{{"color",QJsonArray{10,80,70}},{"width",2},{"opacity",.6}}}},
+                QJsonObject{{"ribbon",ribbon},{"color",QJsonArray{30,30,30}}}
+            }}};
+        };
+        auto previous=sequences(128,false);
+        auto prepared=prepareGroup(previous,nullptr,{},true);
+        for(const int count:{160,96,192,192}){
+            auto next=sequences(count,true);
+            auto wire=next;
+            const auto oldPaths=previous.value("paths").toArray();
+            auto paths=wire.value("paths").toArray();
+            for(qsizetype i=0;i<paths.size();++i){
+                auto path=paths.at(i).toObject();
+                const QString field=i==0?"commands":i==1?"points":"ribbon";
+                const auto old=oldPaths.at(i).toObject().value(field).toArray(),now=path.value(field).toArray();
+                const qsizetype stride=i==0?1:i==1?2:5;
+                qsizetype keep=0;
+                while(keep+stride<=std::min(old.size(),now.size())){
+                    bool same=true;for(qsizetype j=0;j<stride;++j)same&=old.at(keep+j)==now.at(keep+j);
+                    if(!same)break;keep+=stride;
+                }
+                QJsonArray tail;for(auto j=keep;j<now.size();++j)tail.append(now.at(j));
+                path.remove(field);
+                path.insert("sequence_patch",QJsonObject{{"field",field},{"base_len",qint64(old.size())},{"keep",qint64(keep)},{"tail",tail}});
+                paths.replace(i,path);
+            }
+            wire.insert("paths",paths);
+            auto retained=prepareGroup(next,&prepared,wire,true);
+            if(next==previous){
+                const auto oldView=canvas_render_geometry_view(prepared.primitives[0].geometry.get());
+                const auto newView=canvas_render_geometry_view(retained.primitives[0].geometry.get());
+                ok &= check(oldView.values==newView.values&&retained.primitives[0].pathReady,
+                    "unchanged path shares Rust geometry and native path");
+                size_t oldCount=0,newCount=0;
+                const auto *oldSections=prepared.primitives[2].ribbon.sections(oldCount);
+                const auto *newSections=retained.primitives[2].ribbon.sections(newCount);
+                ok &= check(oldCount==newCount&&oldSections==newSections,"unchanged ribbon shares Rust sections");
+            }
+            ok &= check(preparedImage(retained)==preparedImage(prepareGroup(next)),"incremental prepared geometry pixel equivalence");
+            prepared=std::move(retained);previous=next;
+        }
+        // Recolor an unchanged uniform ribbon without rebuilding its
+        // contour or changing its winding/overlap semantics.
+        auto uniformGroup=prepareGroup(sequences(128,false),nullptr,{},true);
+        preparedImage(uniformGroup);
+        const auto &uniform=uniformGroup.primitives[2].ribbon;
+        auto uniformReuse=canvas_ribbon::prepareTail(nullptr,0,&uniform,uniform.count(),true);
+        ok &= check(uniform.nativeContour&&uniformReuse.nativeContour==uniform.nativeContour,
+            "unchanged uniform ribbon retains native contour");
+        uniformGroup.primitives[2].ribbon=std::move(uniformReuse);
+        uniformGroup.primitives[2].ribbonColor=Qt::red;
+        auto uniformReference=prepareGroup(sequences(128,false));
+        uniformReference.primitives[2].ribbonColor=Qt::red;
+        ok &= check(preparedImage(uniformGroup)==preparedImage(uniformReference),"recolored retained contour pixel equivalence");
+        // Exercise cache invalidation, append-only reuse and undo using
+        // actual plugin gestures, not just synthetic wire primitives.
+        begin(sample({90,30},0.7,3));
+        append(sample({120,35},0.7,4));
+        finish();
+        QImage appended(ink.size(),ink.format()); appended.fill(paper);
+        { QPainter p(&appended); paint(&p); }
+        ok &= check(m_cachedCount==2 && appended!=ink,"append cache update");
+        // Small viewport means the 128px tile may cover most of the frame;
+        // the reference remains exact even when the full fallback is chosen.
+        undo();
+        QImage undone(ink.size(),ink.format()); undone.fill(paper);
+        { QPainter p(&undone); paint(&p); }
+        ok &= check(m_cachedCount==1 && undone==ink,"undo invalidates cache");
+        const auto originalView=m_view;
+        m_reuseViews=false;m_viewCache.clear();m_reuseTiles=false;m_worldTiles.clear();m_tileAnchorValid=false;
+        const auto panCount=m_panReuses;
+        for(const QPointF delta:QList<QPointF>{{23,-11},{-17,19},{-8,-5},{0,0}}){
+            ok &= navigate(originalView,{0,0},delta,1.);
+            QImage shifted(ink.size(),ink.format());shifted.fill(paper);
+            {QPainter p(&shifted);paint(&p);}
+            m_reusePan=false;m_cache={};m_cachedCount=0;
+            QImage full(ink.size(),ink.format());full.fill(paper);
+            {QPainter p(&full);paint(&p);}
+            m_reusePan=true;
+            ok &= check(shifted==full,"integer pan strip repaint equals full redraw");
+        }
+        ok &= check(m_panReuses>panCount,"integer pan reused raster");
+        const auto fractionalCount=m_panReuses;
+        ok &= navigate(originalView,{0,0},{0.25,0.5},1.);
+        repeat.fill(paper);{QPainter p(&repeat);paint(&p);}
+        ok &= check(m_panReuses==fractionalCount,"fractional pan redraws");
+        ok &= navigate(originalView,{0,0},{0,0},1.);
+        m_reuseViews=true;m_viewCache.clear();m_reuseTiles=true;
+        auto renderView=[&](double factor){
+            ok &= navigate(originalView,{80,60},{80,60},factor);
+            QImage result(ink.size(),ink.format());result.fill(paper);
+            {QPainter p(&result);paint(&p);}return result;
+        };
+        const auto zoomA=renderView(1.25),zoomB=renderView(.8);
+        const auto savedViews=m_viewReuses;
+        ok &= check(renderView(1.25)==zoomA&&renderView(.8)==zoomB&&m_viewReuses>savedViews,"exact zoom view reuse");
+        ok &= navigate(originalView,{0,0},{0,0},1.);
+        if (!artifactDir.isEmpty()) {
+            ok &= QDir().mkpath(artifactDir);
+            ok &= seams.save(artifactDir+"/ribbon-seams.png");
+            ok &= hidpi.save(artifactDir+"/ribbon-hidpi.png");
+            ok &= ink.save(artifactDir+"/committed-ink.png");
+            ok &= image.save(artifactDir+"/render-primitives.png");
+        }
+        return ok;
+    }
+    void paint(QPainter *p) override {
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing);
+        p->setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto previewView = m_preview.value("view").toObject();
+        p->setWorldTransform(viewTransform(previewView.isEmpty() ? m_view : previewView), true);
+        QSet<QString> hidden;
+        for (const auto &id : m_preview.value("hidden_objects").toArray()) hidden.insert(key(id));
+        const auto transforms = m_preview.value("object_transforms").toObject();
+        // The preview protocol already identifies hidden and transformed
+        // objects. Combine their bounds with the retained raster automatically.
+        const bool stable = hidden.isEmpty() && transforms.isEmpty();
+        if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
+            for (const auto &id : m_order) {
+                const auto k = key(id);
+                if (!hidden.contains(k)) drawCommitted(p,k,transforms.value(k).toArray());
+            }
+        }
+        if(!m_preview.value("replace_overlay").toBool()){
+            if(m_numericScene||m_prepare){for(const auto &g:m_preparedOverlay)drawPreparedGroup(p,g);}
+            else{for(const auto &g:m_overlay)drawGroup(p,g.toObject());}
+        }
+        for(const auto &g:m_preparedPreview)drawPreparedGroup(p,g);
+        if (!m_drawing) for (const auto &g : m_hover.value("groups").toArray()) drawGroup(p, g.toObject());
+        p->restore();
+    }
+signals:
+    void toolsChanged();
+    void toolChanged();
+    void interactionChanged();
+    void toolSettingsChanged();
+    void errorChanged();
+    void fingerDrawChanged();
+    void bindingsChanged();
+protected:
+    void inputPrecision(double factor){
+        if(m_precision==factor||!m_open)return;
+        if(canvas_input_precision(factor)){m_precision=factor;reload();}
+    }
+    void mousePressEvent(QMouseEvent *e) override {
+        if (!m_open || m_drawing || m_navigating || e->source()!=Qt::MouseEventNotSynthesized) { e->ignore(); return; }
+        inputPrecision(1.);
+        forceActiveFocus();
+        m_input.mouse(e);
+        const auto route=routeInput();
+        const auto hold=route.value("hold").toArray();
+        const QString button=mouseSignal(e->button());
+        if (e->button()!=Qt::LeftButton && !hold.contains(button)) { if(e->button()==Qt::RightButton && showContext(e->position()))e->accept();else e->ignore(); return; }
+        m_mouseButton=e->button();
+        m_pointerDeviceId=e->pointingDevice()->systemId();
+        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
+        e->accept();
+    }
+    void mouseMoveEvent(QMouseEvent *e) override {
+        if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
+        m_input.mouse(e); routeInput();
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton) { append(pointerSample(e->position(), 1, e->timestamp())); e->accept(); }
+        else e->ignore();
+    }
+    void mouseReleaseEvent(QMouseEvent *e) override {
+        if (e->source()!=Qt::MouseEventNotSynthesized || m_navigating || (m_drawing && (m_tablet || m_touchDrawing || e->pointingDevice()->systemId()!=m_pointerDeviceId))) { e->ignore(); return; }
+        m_input.mouse(e); routeInput();
+        if (m_drawing && !m_tablet && !m_touchDrawing && m_mouseButton!=Qt::NoButton && e->button()==m_mouseButton) { append(pointerSample(e->position(),1,e->timestamp())); finish(); e->accept(); }
+        else e->ignore();
+    }
+    void mouseUngrabEvent() override { if (m_mouseButton!=Qt::NoButton) cancel(); }
+    void hoverMoveEvent(QHoverEvent *e) override {
+        if(m_drawing || m_navigating) return;
+        inputPrecision(1.);
+        m_input.mouseHover(e->modifiers());
+        hover(e->position(),routeInput().value("tool").toString(m_tool));
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (!m_open) { e->ignore(); return; }
+        const auto signal=e->isAutoRepeat()?InputAdapter::signalForKey(e->key()):m_input.keyboard(e,true);
+        const auto route=routeInput();
+        e->setAccepted(route.value("consumed_signals").toArray().contains(QJsonValue(signal)));
+    }
+    void keyReleaseEvent(QKeyEvent *e) override {
+        if (!e->isAutoRepeat()) m_input.keyboard(e,false);
+        routeInput(); e->ignore();
+    }
+    void focusOutEvent(QFocusEvent *e) override {
+        cancel(); m_input.reset(); QQuickPaintedItem::focusOutEvent(e);
+    }
+    void hoverLeaveEvent(QHoverEvent *) override {
+        canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+        m_hover={};presentDamage(damage);
+    }
+    void touchEvent(QTouchEvent *e) override {
+        e->accept();
+        QList<QPointF> points;
+        QPointF release;
+        for(const auto &point:e->points()){
+            if(point.state()!=QEventPoint::State::Released) points.append(point.position());
+            else release=point.position();
+        }
+        handleTouch(e->type(),points,release,e->timestamp(),e->modifiers());
+    }
+    // The Qt event adapter owns contact extraction; the same normalized
+    // frame can be replayed without requiring a physical touchscreen.
+    void handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPointF release,
+                     quint64 timestamp,Qt::KeyboardModifiers modifiers) {
+        const bool terminal=phase==QEvent::TouchEnd || phase==QEvent::TouchCancel;
+        m_touchContacts=!terminal;
+        if(phase==QEvent::TouchBegin)m_touchBlocked=false;
+        // A contact sequence ignored while another device owns the canvas
+        // must stay ignored until every finger has lifted.
+        if(m_tablet || (m_drawing && !m_touchDrawing))m_touchBlocked=true;
+        if(m_touchBlocked || !m_open){
+            if(terminal)m_touchBlocked=false;
+            return;
+        }
+        if(terminal || points.size()>1)m_hold.stop();
+        if(points.size()==1 && QLineF(points.first(),m_holdOrigin).length()>8){m_holdMoved=true;m_hold.stop();}
+        if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;m_navCount=0;return; }
+        if (m_drawing && !m_touchDrawing) return;
+        if (m_touchDrawing) {
+            if (phase==QEvent::TouchEnd && points.isEmpty()) {append(pointerSample(release,1,timestamp));finish();return;}
+            if (points.size()!=1) cancel();
+            else {append(pointerSample(points.first(),1,timestamp));return;}
+        }
+        if (phase==QEvent::TouchBegin && points.size()==1) {
+            inputPrecision(1.5);
+            forceActiveFocus();m_input.touch(modifiers);
+            const auto route=routeInput();
+            const auto tool=route.value("tool").toString(m_tool);
+            m_holdOrigin=points.first();m_holdMoved=false;
+            m_hold.start();
+            if(fingerGesture(tool,points.first())){
+                m_touchDrawing=true;
+                begin(pointerSample(points.first(),1,timestamp),tool);
+                return;
+            }
+        }
+        if(points.isEmpty()||points.size()>2){m_navigating=false;m_navCount=0;return;}
+        const int count=int(points.size());
+        const QPointF center=count==1?points.first():(points[0]+points[1])/2;
+        const double span=count==1?1.:QLineF(points[0],points[1]).length();
+        if(span<1)return;
+        if(!m_navigating||m_navCount!=count){
+            m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
+            return;
+        }
+        navigate(m_navBase,m_navCenter,center,span/m_navSpan);
+    }
+    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
+    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor){
+        if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
+        reload();return true;
+    }
+    void wheelEvent(QWheelEvent *e) override {
+        if (m_drawing || m_navigating || !m_open) { e->ignore(); return; }
+        const auto pixels=e->pixelDelta();
+        const auto pivot=e->position();
+        if(!pixels.isNull() && !(e->modifiers()&Qt::ControlModifier))
+            navigate(m_view,pivot,pivot+QPointF(pixels),1.);
+        else {
+            const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.;
+            navigate(m_view,pivot,pivot,std::pow(1.0015,delta));
+        }
+        e->accept();
+    }
+    bool handleNativeGesture(Qt::NativeGestureType kind,QPointF pivot,double value,QPointF delta) {
+        if(!m_open||m_drawing||m_navigating)return false;
+        if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
+        if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value);
+        if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.);
+        return false;
+    }
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (watched != m_window.data()) return false;
+        if (!isEnabled()) { if (m_drawing) cancel(); return false; }
+        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); return false; }
+        if(event->type()==QEvent::NativeGesture) {
+            auto *e=static_cast<QNativeGestureEvent *>(event);
+            const auto pos=mapFromScene(e->position());
+            if(!m_open||m_drawing||!contains(pos))return false;
+            if(handleNativeGesture(e->gestureType(),pos,e->value(),e->delta())){
+                e->accept();return true;
+            }
+            return false;
+        }
+        if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
+        auto *e = static_cast<QTabletEvent *>(event);
+        const QPointF pos = mapFromScene(e->position());
+        if (!m_open || (!m_tablet && !contains(pos))) return false;
+        if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
+            e->accept();return true;
+        }
+        auto s=pointerSample(pos,e->pressure(),e->timestamp());
+        const double tx = std::tan(e->xTilt()*3.141592653589793/180);
+        const double ty = std::tan(e->yTilt()*3.141592653589793/180);
+        if(std::isfinite(tx)&&std::isfinite(ty)){
+            s.flags|=CANVAS_SAMPLE_TILT|CANVAS_SAMPLE_AZIMUTH;
+            s.inclination=std::atan(std::hypot(tx,ty));s.azimuth=std::atan2(tx,-ty);
+        }
+        if (event->type() == QEvent::TabletPress) {
+            if (m_touchContacts)m_touchBlocked=true;
+            if (m_touchDrawing) cancel();
+            if (m_drawing) {e->accept();return true;}
+            inputPrecision(1.);
+            forceActiveFocus(); m_input.pen(e);
+            const auto route=routeInput();
+            m_navigating = false;
+            m_tablet = true;
+            m_pointerDeviceId=e->pointingDevice()->systemId();
+            begin(s,route.value("tool").toString(m_tool));
+        } else if (m_tablet && m_drawing) {
+            m_input.pen(e); routeInput();
+            if(m_drawing) { append(s); if (event->type() == QEvent::TabletRelease) finish(); }
+        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { inputPrecision(1.); m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
+        else return false;
+        e->accept();
+        return true;
+    }
+private:
+    bool smokeFailure(const char *stage,const QString &detail) { std::fprintf(stderr,"Canvas smoke failed: %s %s\n",stage,qPrintable(detail)); return false; }
+    static QString mouseSignal(Qt::MouseButton button) {
+        switch(button) {
+            case Qt::LeftButton:return "mouse.left"; case Qt::MiddleButton:return "mouse.middle";
+            case Qt::RightButton:return "mouse.right"; case Qt::BackButton:return "mouse.back";
+            case Qt::ForwardButton:return "mouse.forward"; default:return {};
+        }
+    }
+    bool installBindings(const QJsonArray &profile) {
+        for(const auto &value:profile){
+            const auto b=value.toObject();
+            if(b.value("mode").toString()!="action"&&!isGesture(b.value("target").toString()))
+                return fail("Input binding refers to an unavailable gesture");
+        }
+        if(!m_input.configure(profile)) return fail("Invalid or duplicate input binding");
+        m_profile=profile; emit bindingsChanged(); return true;
+    }
+    QJsonObject routeInput() {
+        const auto result=m_input.route(m_tool,m_drawing||m_navigating);
+        for(const auto &value:result.value("effects").toArray()){
+            const auto effect=value.toObject(); const auto target=effect.value("target").toString();
+            if(effect.value("kind").toString()=="select") { if(isGesture(target)) setTool(target); continue; }
+            if(target=="app.undo") undo();
+            else if(target=="app.redo") redo();
+            else if(target=="app.save") save();
+            else if(target=="app.confirm"||target=="app.cancel") {
+                const bool canceling=target=="app.cancel";
+                if(m_drawing||m_navigating) { if(canceling) cancel(); }
+                else {
+                    const auto input=m_interaction.value(canceling?"cancel":"confirm");
+                    if(input.isValid()&&!input.isNull()) action(m_tool,input);
+                    else if(canceling && effect.value("input").isObject()) {
+                        const auto fallback=effect.value("input").toObject();
+                        if(fallback.contains("target")) action(fallback.value("target").toString(),fallback.value("input").toVariant());
+                    }
+                }
+            } else action(target,effect.value("input").toVariant());
+        }
+        return result;
+    }
+    bool isGesture(const QString &id) const {
+        for (const auto &t : m_tools) {
+            const auto map = t.toMap();
+            if (map.value("id").toString() == id) return map.value("gesture").toBool();
+        }
+        return false;
+    }
+    bool fail(const QString &message) { m_error = message; emit errorChanged(); return false; }
+    void changed() { reload(); m_save.start(); }
+    void reload(bool reset = false) {
+        if (!m_open || m_tool.isEmpty()) return;
+        using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
+        // Reference mode is reserved for the comparison fixtures. Normal
+        // operation retains native geometry, not a second JSON vertex copy.
+        const bool typed=m_numericScene;
+        Packet packet(typed?canvas_scene_geometry(m_tool.toUtf8().constData(),reset,m_compactScene):nullptr,canvas_geometry_free);
+        QJsonObject scene;
+        if(typed){
+            if(packet){
+                const auto *meta=canvas_geometry_metadata(packet.get());
+                if(meta)scene=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
+            }
+        }else scene=object(m_compactScene?canvas_scene_delta(m_tool.toUtf8().constData(),reset):canvas_scene_update(m_tool.toUtf8().constData(),reset));
+        // Validate every group before mutating frontend state. A failed
+        // delta must be recovered from the authoritative Rust snapshot.
+        const auto groups=scene.value("groups").toArray();
+        std::vector<PreparedGroup> incoming;
+        incoming.reserve(size_t(groups.size()));
+        bool valid=scene.value("groups").isArray();
+        if(valid)for(const auto &value:groups){
+            PreparedGroup prepared;
+            if(typed){
+                if(!prepareTypedGroup(value.toObject(),nullptr,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),prepared,false)){valid=false;break;}
+            }else prepared=prepareGroup(value.toObject());
+            incoming.push_back(std::move(prepared));
+        }
+        if(!valid){
+            if(!reset){reload(true);return;}
+            fail("Scene update failed");return;
+        }
+        const auto nextOrder = scene.contains("order")?scene.value("order").toArray():m_order;
+        // Saved raster views are only valid for the same committed scene.
+        // Overlay/settings/viewport updates never invalidate them.
+        bool sceneChanged=reset||nextOrder!=m_order;
+        for(const auto &value:scene.value("groups").toArray()){
+            if(!value.toObject().value("object").isNull()){sceneChanged=true;break;}
+        }
+        if(sceneChanged)m_viewCache.clear();
+        // Append-only scene deltas can extend the existing raster. Any
+        // reordering, deletion or change to an existing object invalidates it.
+        bool appendOnly = !reset && nextOrder.size() >= m_order.size();
+        // On unchanged order there is no prefix scan. Existing-group
+        // membership is already represented by the retained group map.
+        if(appendOnly && nextOrder!=m_order) {
+            for(qsizetype i=0;i<m_order.size();++i) {
+                if(m_order.at(i)!=nextOrder.at(i)){appendOnly=false;break;}
+            }
+        }
+        if(appendOnly) for(const auto &value:scene.value("groups").toArray()) {
+            const auto id=value.toObject().value("object");
+            if(!id.isNull() && m_preparedGroups.contains(key(id))) {appendOnly=false;break;}
+        }
+        // Derive damage from the old and new retained scene. A relative
+        // stacking change of surviving objects is deliberately conservative.
+        // An append-only update still uses the cheaper append painter.
+        bool repair=!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
+        QRegion damage;
+        QSet<QString> changedIds;
+        // Classify once for both the active viewport and offscreen tiles.
+        // Relative stacking changes conservatively invalidate all retained
+        // pixels; insertion, deletion and replacement share local bounds.
+        bool preserveTiles=sceneChanged&&!reset&&m_tileAnchorValid&&m_worldTiles.bytes()>0;
+        std::vector<canvas_tiles::Damage> tileDamage;
+        QSet<QString> newIds;
+        if(repair||preserveTiles){
+            QSet<QString> oldIds;
+            for(const auto &v:m_order)oldIds.insert(key(v));
+            for(const auto &v:nextOrder)newIds.insert(key(v));
+            QJsonArray oldCommon,newCommon;
+            for(const auto &v:m_order)if(newIds.contains(key(v)))oldCommon.append(v);else changedIds.insert(key(v));
+            for(const auto &v:nextOrder)if(oldIds.contains(key(v)))newCommon.append(v);else changedIds.insert(key(v));
+            const bool orderStable=oldCommon==newCommon;
+            repair=repair&&orderStable;preserveTiles=preserveTiles&&orderStable;
+            for(const auto &value:scene.value("groups").toArray()){
+                const auto id=value.toObject().value("object");
+                if(!id.isNull())changedIds.insert(key(id));
+            }
+            for(const auto &id:changedIds){
+                if(!oldIds.contains(id))continue;
+                if(repair&&!addCommittedDamage(id,damage))repair=false;
+                if(preserveTiles&&!addTileDamage(id,tileDamage))preserveTiles=false;
+            }
+        }
+        if (!appendOnly&&!repair) {
+            m_cache={}; m_cachedCount=0;
+        }
+        if (reset) {m_groups.clear();m_preparedGroups.clear();}
+        m_order = nextOrder;
+        const auto liveIds=scene.contains("live_ids")?scene.value("live_ids").toArray():m_liveIds;
+        if(reset || liveIds!=m_liveIds){
+            QSet<QString> live;
+            for(const auto &id:liveIds)live.insert(key(id));
+            for(auto it=m_preparedGroups.begin();it!=m_preparedGroups.end();){
+                if(!live.contains(it.key())){m_groups.remove(it.key());it=m_preparedGroups.erase(it);}else ++it;
+            }
+            m_liveIds=liveIds;
+        }
+        m_overlay={};m_preparedOverlay.clear();
+        for(qsizetype i=0;i<groups.size();++i){
+            const auto group=groups.at(i).toObject();
+            if(group.value("object").isNull()){
+                if(!typed)m_overlay.append(group);
+                m_preparedOverlay.push_back(std::move(incoming[size_t(i)]));
+            }else{
+                const auto id=key(group.value("object"));
+                if(!typed)m_groups.insert(id,group);
+                else m_groups.remove(id);
+                m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
+            }
+        }
+        if(repair||preserveTiles){
+            for(const auto &id:changedIds){
+                if(!newIds.contains(id))continue;
+                if(repair&&!addCommittedDamage(id,damage))repair=false;
+                if(preserveTiles&&!addTileDamage(id,tileDamage))preserveTiles=false;
+            }
+        }
+        if(sceneChanged){
+            if(preserveTiles)m_worldTileInvalidations+=m_worldTiles.invalidate(tileDamage);
+            else{m_worldTiles.clear();m_tileAnchorValid=false;}
+        }
+        if(repair){
+            const auto area=damage.boundingRect();
+            if(qint64(area.width())*area.height()>qint64(m_cache.width())*m_cache.height()/2)repair=false;
+            if(repair){
+                repaintCommittedDamage(damage);
+                m_cachedCount=m_order.size();
+                ++m_committedRepairs;
+            }else{m_cache={};m_cachedCount=0;}
+        }
+        m_view = scene.value("view").toObject();
+        const auto interaction=scene.value("interaction").toObject().toVariantMap();
+        if(interaction!=m_interaction){m_interaction=interaction;emit interactionChanged();}
+        const auto requested = scene.value("requested_tool").toString();
+        if (!requested.isEmpty() && isGesture(requested) && requested != m_tool) { m_tool = requested; emit toolChanged(); }
+        m_hover = {};
+        update();
+    }
+    void begin(const QJsonObject &s,const QString &resolved={}){begin(typedSample(s),resolved);}
+    void begin(const CanvasPointerSample &s,const QString &resolved={}){
+        const auto tool=isGesture(resolved)?resolved:m_tool;
+        if (tool.isEmpty()) return;
+        m_gestureTool = tool;
+        m_drawing = true;
+        m_samples.clear();
+        m_preview = {};m_preparedPreview.clear();
+        // The hover disappears when a gesture starts, even before the
+        // first preview arrives. Include its old pixels in the update.
+        canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+        m_hover = {};presentDamage(damage);
+        ++m_epoch;
+        m_sent = 0;
+        append(s);
+    }
+    void append(const QJsonObject &s){append(typedSample(s));}
+    void append(const CanvasPointerSample &s){
+        if(m_samples.size()>=20000)return;
+        m_samples.push_back(s);
+        if (!m_frame.isActive()) m_frame.start();
+    }
+    // Reconstruct the ordinary scene before rendering. Sequence patches
+    // are an opaque transport detail, not a second graphics representation.
+    static bool expandPreview(QJsonObject &packet,const QJsonObject &prior){
+        if(!packet.contains("groups"))return false;
+        auto groups=packet.value("groups").toArray();
+        const auto oldGroups=prior.value("groups").toArray();
+        for(qsizetype gi=0;gi<groups.size();++gi){
+            auto group=groups.at(gi).toObject();
+            auto paths=group.value("paths").toArray();
+            const auto oldPaths=gi<oldGroups.size()?oldGroups.at(gi).toObject().value("paths").toArray():QJsonArray{};
+            for(qsizetype pi=0;pi<paths.size();++pi){
+                auto path=paths.at(pi).toObject();
+                if(!path.contains("sequence_patch"))continue;
+                if(pi>=oldPaths.size())return false;
+                const auto patch=path.take("sequence_patch").toObject();
+                const auto field=patch.value("field").toString();
+                if(field!="commands"&&field!="ribbon"&&field!="points")return false;
+                auto values=oldPaths.at(pi).toObject().value(field).toArray();
+                const auto base=patch.value("base_len").toInteger(-1),keep=patch.value("keep").toInteger(-1);
+                if(base!=values.size()||keep<0||keep>base||!patch.value("tail").isArray())return false;
+                while(values.size()>keep)values.removeLast();
+                for(const auto &v:patch.value("tail").toArray())values.append(v);
+                path.insert(field,values);paths.replace(pi,path);
+            }
+            group.insert("paths",paths);groups.replace(gi,group);
+        }
+        packet.insert("groups",groups);return true;
+    }
+    // QQuickPaintedItem accepts logical dirty rectangles on every Qt
+    // backend. The existing renderer remains the coverage authority.
+    void transientDamage(canvas_damage::FrameDamage &damage,const QJsonObject &packet)const{
+        const auto view=packet.value("view").toObject();
+        if((!view.isEmpty()&&view!=m_view)||packet.value("replace_overlay").toBool()
+            ||!packet.value("hidden_objects").toArray().isEmpty()||!packet.value("object_transforms").toObject().isEmpty()){
+            damage.invalidate();return;
+        }
+        for(const auto &value:packet.value("groups").toArray()){
+            const auto group=value.toObject();
+            if(group.value("paths").toArray().isEmpty())continue;
+            const auto bounds=group.value("bounds").toArray();
+            if(bounds.size()!=4){damage.invalidate();return;}
+            const auto transform=canvas_detail::decodeTransform(group.value("transform").toArray())*viewTransform(m_view);
+            if(!transform.isAffine()){damage.invalidate();return;}
+            const auto mapped=transform.mapRect(QRectF(QPointF(bounds.at(0).toDouble(),bounds.at(1).toDouble()),QPointF(bounds.at(2).toDouble(),bounds.at(3).toDouble())));
+            damage.add({mapped.left(),mapped.top(),mapped.right(),mapped.bottom()});
+        }
+    }
+    void presentDamage(const canvas_damage::FrameDamage &damage){
+        if(!m_partialFrames){update();return;}
+        const auto rect=damage.pixels(width(),height());
+        if(rect.full){update();return;}
+        if(rect.width>0&&rect.height>0){
+            ++m_partialFrameUpdates;
+            m_partialFramePixels+=quint64(rect.width)*quint64(rect.height);
+            update(QRect(rect.x,rect.y,rect.width,rect.height));
+        }
+    }
+    void preview() {
+        if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
+        canvas_damage::FrameDamage damage;
+        transientDamage(damage,m_preview);
+        const size_t start=size_t(m_sent),count=m_samples.size()-start;
+        const auto *tail=count?m_samples.data()+start:nullptr;
+        using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
+        Packet packet(canvas_preview_geometry(m_gestureTool.toUtf8().constData(),tail,count,m_epoch,start),canvas_geometry_free);
+        QJsonObject next;
+        if(packet){
+            const auto *meta=canvas_geometry_metadata(packet.get());
+            if(meta)next=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
+        }
+        if(!packet||!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),m_sent!=0)){
+            m_sent=0;m_preview={};m_preparedPreview.clear();fail("Preview failed");
+        }else{m_preview=next;m_sent=m_samples.size();}
+        transientDamage(damage,m_preview);
+        presentDamage(damage);
+    }
+    void finish() {
+        m_frame.stop();
+        const bool ok=canvas_commit_samples(m_gestureTool.toUtf8().constData(),m_samples.data(),m_samples.size());
+        cancel();
+        if (ok) changed(); else fail("Gesture failed");
+    }
+    void cancel() {
+        m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
+        m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
+    }
+    void hover(QPointF pos,const QString &resolved={}) {
+        if (m_open && !m_drawing && !m_tool.isEmpty()) {
+            const auto tool=isGesture(resolved)?resolved:m_tool;
+            canvas_damage::FrameDamage damage;
+            transientDamage(damage,m_hover);
+            m_hover = object(canvas_hover(tool.toUtf8().constData(), pos.x(), pos.y()));
+            transientDamage(damage,m_hover);
+            presentDamage(damage);
+        }
+    }
+    // A pure integer device-pixel translation can preserve the committed
+    // coverage field exactly. Scroll in-place, then paint only exposed strips
+    // in original object order. Fractional translation/zoom falls back to a
+    // full redraw; no resampling or stale scaled pixels.
+    // Keep fixed-size physical-pixel tiles in the retained viewport raster.
+    // Both old and new extents enter the same dirty region; unknown bounds
+    // force a full redraw rather than risking missing pixels.
+    bool committedBounds(const QString &id,const QTransform &device,QRectF &b)const{
+        const auto it=m_preparedGroups.constFind(id);
+        if(it==m_preparedGroups.cend()||!it->hasBounds||!device.isAffine()||!it->transform.isAffine())return false;
+        b=(it->transform*device).mapRect(it->bounds).adjusted(-2,-2,2,2);
+        return std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom());
+    }
+    bool addTileDamage(const QString &id,std::vector<canvas_tiles::Damage> &damage)const{
+        QRectF b;
+        if(!committedBounds(id,m_tileAnchor,b))return false;
+        damage.push_back({b.left(),b.top(),b.right(),b.bottom()});
+        return true;
+    }
+    bool addCommittedDamage(const QString &id,QRegion &damage)const{
+        QRectF b;
+        if(!committedBounds(id,m_cacheTransform,b))return false;
+        const QRect viewport(QPoint(0,0),m_cache.size());
+        const auto clipped=b.intersected(QRectF(viewport)).toAlignedRect().intersected(viewport);
+        if(clipped.isEmpty())return true;
+        constexpr int tile=128;
+        const int left=clipped.left()/tile*tile,top=clipped.top()/tile*tile;
+        const int right=(clipped.right()/tile+1)*tile,bottom=(clipped.bottom()/tile+1)*tile;
+        damage+=QRect(left,top,right-left,bottom-top).intersected(viewport);
+        return true;
+    }
+    void repaintCommittedDamage(const QRegion &damage){
+        if(damage.isEmpty())return;
+        QPainter backing(&m_cache);
+        backing.setClipRegion(damage);
+        backing.setCompositionMode(QPainter::CompositionMode_Source);
+        backing.fillRect(damage.boundingRect(),Qt::transparent);
+        backing.setCompositionMode(QPainter::CompositionMode_SourceOver);
+        backing.setRenderHint(QPainter::Antialiasing);
+        backing.setRenderHint(QPainter::SmoothPixmapTransform);
+        backing.setWorldTransform(m_cacheTransform);
+        for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&damage);
+    }
+    bool shiftRaster(const QTransform &next,QRegion &dirty) {
+        if(!m_reusePan||m_cache.isNull()||m_cachedCount!=m_order.size()||
+            m_cacheTransform.m11()!=next.m11()||m_cacheTransform.m12()!=next.m12()||
+            m_cacheTransform.m21()!=next.m21()||m_cacheTransform.m22()!=next.m22()||
+            !m_cacheTransform.isAffine()||!next.isAffine())return false;
+        const double x=next.dx()-m_cacheTransform.dx(),y=next.dy()-m_cacheTransform.dy();
+        const int w=m_cache.width(),h=m_cache.height();
+        if(!std::isfinite(x)||!std::isfinite(y)||std::abs(x)>=w||std::abs(y)>=h||
+            x!=std::round(x)||y!=std::round(y))return false;
+        const int dx=int(x),dy=int(y);
+        if(!dx&&!dy)return false;
+        const int left=std::max(0,dx),right=std::min(w,w+dx);
+        auto *bits=m_cache.bits();
+        const qsizetype stride=m_cache.bytesPerLine();
+        for(int n=0;n<h;++n){
+            const int row=dy>0?h-1-n:n,source=row-dy;
+            auto *dest=bits+qsizetype(row)*stride;
+            if(source<0||source>=h){std::memset(dest,0,size_t(w)*4);continue;}
+            std::memmove(dest+size_t(left)*4,bits+qsizetype(source)*stride+size_t(left-dx)*4,size_t(right-left)*4);
+            if(left)std::memset(dest,0,size_t(left)*4);
+            if(right<w)std::memset(dest+size_t(right)*4,0,size_t(w-right)*4);
+        }
+        const QRect viewport(0,0,w,h);
+        dirty=QRegion(viewport).subtracted(QRegion(viewport.translated(dx,dy)));
+        m_cacheTransform=next;
+        ++m_panReuses;
+        return true;
+    }
+    // A single physical-pixel compositing convention for retained and
+    // damaged regions, independent of the caller's viewport transform.
+    bool blitDevice(QPainter *p,const QImage &image,QPoint at,const QRegion *clip=nullptr){
+        p->save();p->resetTransform();
+        bool invertible=false;
+        const auto inverse=p->deviceTransform().inverted(&invertible);
+        if(!invertible){p->restore();return false;}
+        p->setWorldTransform(inverse);
+        if(clip)p->setClipRegion(*clip,Qt::IntersectClip);
+        p->setRenderHint(QPainter::SmoothPixmapTransform,false);
+        p->drawImage(at,image);p->restore();return true;
+    }
+    bool drawEdited(QPainter *p,const QSet<QString> &hidden,const QJsonObject &transforms){
+        const QRect viewport(0,0,p->device()->width(),p->device()->height());
+        if(viewport.isEmpty()||qint64(viewport.width())*viewport.height()>16000000)return false;
+        const auto device=p->deviceTransform();
+        QRegion damage;
+        bool localized=m_damagePreview;
+        auto add=[&](const QString &id,const QJsonArray &replacement={}){
+            const auto it=m_preparedGroups.constFind(id);
+            if(it==m_preparedGroups.cend()||!it->hasBounds){localized=false;return;}
+            const auto transform=replacement.isEmpty()?it->transform:canvas_detail::decodeTransform(replacement);
+            const auto bounds=(transform*device).mapRect(it->bounds).adjusted(-2,-2,2,2);
+            if(!std::isfinite(bounds.left())||!std::isfinite(bounds.top())||!std::isfinite(bounds.right())||!std::isfinite(bounds.bottom())){localized=false;return;}
+            const auto clipped=bounds.intersected(QRectF(viewport));
+            if(!clipped.isEmpty())damage+=clipped.toAlignedRect().intersected(viewport);
+        };
+        if(localized){
+            for(const auto &id:hidden)add(id);
+            for(auto it=transforms.begin();it!=transforms.end();++it){
+                add(it.key());if(!hidden.contains(it.key()))add(it.key(),it.value().toArray());
+            }
+        }
+        if(localized && damage.isEmpty())return drawCached(p);
+        auto box=damage.boundingRect();
+        if(!localized||qint64(box.width())*box.height()>qint64(viewport.width())*viewport.height()/2){
+            localized=false;damage=QRegion(viewport);box=viewport;
+        }
+        QImage patch(box.size(),QImage::Format_ARGB32_Premultiplied);
+        if(patch.isNull())return false;
+        patch.fill(Qt::transparent);
+        const auto localDamage=damage.translated(-box.topLeft());
+        {
+            QPainter backing(&patch);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setClipRegion(localDamage);
+            backing.setWorldTransform(device*QTransform::fromTranslate(-box.x(),-box.y()));
+            for(const auto &id:m_order){
+                const auto k=key(id);
+                if(!hidden.contains(k))drawCommitted(&backing,k,transforms.value(k).toArray(),&localDamage);
+            }
+        }
+        if(localized){
+            const auto outside=QRegion(viewport).subtracted(damage);
+            if(!drawCached(p,&outside))return false;
+            ++m_damageReuses;
+        }
+        return blitDevice(p,patch,box.topLeft(),&damage);
+    }
+    // Complete device-pixel tiles are retained on an affine lattice.
+    // Fractional translation and linear-transform changes cannot reuse
+    // these exact pixels. The ordinary viewport cache remains independent.
+    bool tileOffset(const QTransform &t,canvas_tiles::Coord &x,canvas_tiles::Coord &y)const{
+        if(!m_tileAnchorValid||!t.isAffine()||!m_tileAnchor.isAffine()||
+            t.m11()!=m_tileAnchor.m11()||t.m12()!=m_tileAnchor.m12()||
+            t.m21()!=m_tileAnchor.m21()||t.m22()!=m_tileAnchor.m22())return false;
+        const double dx=t.dx()-m_tileAnchor.dx(),dy=t.dy()-m_tileAnchor.dy();
+        if(!std::isfinite(dx)||!std::isfinite(dy)||std::abs(dx)>1e9||std::abs(dy)>1e9||
+            dx!=std::round(dx)||dy!=std::round(dy))return false;
+        x=canvas_tiles::Coord(dx);y=canvas_tiles::Coord(dy);return true;
+    }
+    void retainDepartingTiles(const QSize &nextSize,const QTransform &next){
+        if(!m_reuseTiles||m_cache.isNull()||m_cachedCount!=m_order.size())return;
+        if(!m_tileAnchorValid){m_tileAnchor=m_cacheTransform;m_tileAnchorValid=true;}
+        canvas_tiles::Coord ox,oy,nx,ny;
+        if(!tileOffset(m_cacheTransform,ox,oy)||!tileOffset(next,nx,ny)){
+            m_worldTiles.clear();m_tileAnchor=next;m_tileAnchorValid=true;return;
+        }
+        constexpr int side=int(canvas_tiles::side);
+        for(const auto &tile:canvas_tiles::completeTiles(ox,oy,m_cache.width(),m_cache.height())){
+            if(canvas_tiles::contained(tile.key,nx,ny,nextSize.width(),nextSize.height())||m_worldTiles.contains(tile.key))continue;
+            auto pixels=m_cache.copy(tile.x,tile.y,side,side);
+            if(!pixels.isNull()){const auto bytes=size_t(pixels.sizeInBytes());m_worldTiles.put(tile.key,std::move(pixels),bytes);}
+        }
+    }
+    void restoreWorldTiles(QRegion &dirty){
+        if(!m_reuseTiles||dirty.isEmpty()||!m_worldTiles.bytes())return;
+        canvas_tiles::Coord tx,ty;
+        if(!tileOffset(m_cacheTransform,tx,ty))return;
+        constexpr int side=int(canvas_tiles::side);
+        QPainter backing(&m_cache);
+        backing.setCompositionMode(QPainter::CompositionMode_Source);
+        for(const auto &tile:canvas_tiles::completeTiles(tx,ty,m_cache.width(),m_cache.height())){
+            const QRect rect(tile.x,tile.y,side,side);
+            if(!dirty.intersects(rect))continue;
+            const auto *pixels=m_worldTiles.get(tile.key);
+            if(!pixels)continue;
+            backing.setClipRegion(dirty.intersected(rect));
+            backing.drawImage(rect.topLeft(),*pixels);
+            dirty=dirty.subtracted(rect);++m_worldTileReuses;
+        }
+    }
+    struct CachedView{QTransform transform;QImage raster;};
+    // Exact-transform LRU. Keep the current image plus at most 24 MiB
+    // of other completed views. No approximate scaling of committed pixels.
+    void retainView(){
+        if(!m_reuseViews||m_cache.isNull()||m_cachedCount!=m_order.size())return;
+        constexpr qint64 budget=24*1024*1024;
+        if(m_cache.sizeInBytes()>budget)return;
+        m_viewCache.erase(std::remove_if(m_viewCache.begin(),m_viewCache.end(),[&](const auto &v){
+            return v.transform==m_cacheTransform&&v.raster.size()==m_cache.size();
+        }),m_viewCache.end());
+        qint64 used=m_cache.sizeInBytes();
+        for(const auto &v:m_viewCache)used+=v.raster.sizeInBytes();
+        while(!m_viewCache.empty()&&(used>budget||m_viewCache.size()>=8)){
+            used-=m_viewCache.front().raster.sizeInBytes();
+            m_viewCache.erase(m_viewCache.begin());
+        }
+        m_viewCache.push_back({m_cacheTransform,m_cache});
+    }
+    bool restoreView(const QSize &size,const QTransform &transform){
+        if(!m_reuseViews||m_cache.isNull())return false;
+        for(auto it=m_viewCache.begin();it!=m_viewCache.end();++it){
+            if(it->transform!=transform||it->raster.size()!=size)continue;
+            auto restored=std::move(it->raster);
+            m_viewCache.erase(it);
+            retainView();
+            m_cache=std::move(restored);m_cacheTransform=transform;m_cachedCount=m_order.size();
+            ++m_viewReuses;
+            return true;
+        }
+        return false;
+    }
+    bool drawCached(QPainter *p,const QRegion *clip=nullptr) {
+        const QSize size(p->device()->width(),p->device()->height());
+        if (size.isEmpty() || qint64(size.width())*size.height()>16000000) return false;
+        const auto transform=p->deviceTransform();
+        QRegion dirty;
+        if(!m_cache.isNull()&&(m_cache.size()!=size||m_cacheTransform!=transform)){
+            if(!restoreView(size,transform))retainDepartingTiles(size,transform);
+        }
+        if(m_cache.size()==size && m_cacheTransform!=transform && shiftRaster(transform,dirty)){
+            restoreWorldTiles(dirty);
+            QPainter backing(&m_cache);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setClipRegion(dirty);
+            backing.setWorldTransform(transform);
+            for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
+        }
+        if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
+            retainView();
+            m_cache=QImage(size,QImage::Format_ARGB32_Premultiplied);
+            if (m_cache.isNull()) return false;
+            m_cache.fill(Qt::transparent);
+            m_cacheTransform=transform;
+            m_cachedCount=0;
+            QRegion missing(QRect(QPoint(0,0),size));
+            const auto before=missing;
+            restoreWorldTiles(missing);
+            if(missing!=before){
+                QPainter backing(&m_cache);
+                backing.setRenderHint(QPainter::Antialiasing);
+                backing.setRenderHint(QPainter::SmoothPixmapTransform);
+                backing.setClipRegion(missing);backing.setWorldTransform(transform);
+                for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&missing);
+                m_cachedCount=m_order.size();
+            }
+        }
+        if (m_cachedCount<m_order.size()) {
+            QPainter backing(&m_cache);
+            backing.setRenderHint(QPainter::Antialiasing);
+            backing.setRenderHint(QPainter::SmoothPixmapTransform);
+            backing.setWorldTransform(transform);
+            for (qsizetype i=m_cachedCount;i<m_order.size();++i)
+                drawCommitted(&backing,key(m_order.at(i)));
+            m_cachedCount=m_order.size();
+        }
+        return blitDevice(p,m_cache,QPoint(0,0),clip);
+    }
+    struct PreparedPrimitive {
+        enum class Kind { Dynamic, Path, Points, Ribbon } kind=Kind::Dynamic;
+        std::shared_ptr<CanvasRenderGeometry> geometry;
+        QString sequenceField;
+        bool live=false;
+        // These native caches are lazy presentation artifacts, not scene data.
+        mutable QPainterPath path,checkpoint;
+        mutable size_t checkpointCount=0;
+        mutable bool pathReady=false;
+        mutable QPolygonF points;
+        mutable size_t pointStart=0;
+        mutable bool pointsReady=false;
+        QPen pen{Qt::NoPen};
+        QBrush brush{Qt::NoBrush};
+        QJsonObject dynamic;
+        canvas_ribbon::Geometry ribbon;
+        QColor ribbonColor;
+    };
+    struct PreparedGroup {
+        QTransform transform;
+        QRectF bounds;
+        bool hasBounds=false;
+        std::vector<PreparedPrimitive> primitives;
+    };
+    static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
+        const auto stroke=d.value("stroke").toObject();
+        if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
+        if(d.value("fill").isArray())out.brush=QBrush(color(d.value("fill").toArray()));
+    }
+    static PreparedPrimitive retainGeometry(const QJsonObject &d,const QString &field,const PreparedPrimitive *prior,size_t keep,const double *tail,size_t count,bool live){
+        PreparedPrimitive out;
+        out.live=live;
+        out.sequenceField=field;
+        out.kind=field=="points"?PreparedPrimitive::Kind::Points:PreparedPrimitive::Kind::Path;
+        prepareStyle(out,d);
+        const auto kind=field=="points"?CANVAS_GEOMETRY_POINTS:CANVAS_GEOMETRY_COMMANDS;
+        out.geometry=std::shared_ptr<CanvasRenderGeometry>(
+            canvas_render_geometry_prepare(kind,prior?prior->geometry.get():nullptr,keep,tail,count),canvas_render_geometry_free);
+        if(!out.geometry)return out;
+        if(prior&&prior->kind==out.kind){
+            if(out.kind==PreparedPrimitive::Kind::Path&&prior->checkpointCount<=keep){
+                out.checkpoint=prior->checkpoint;out.checkpointCount=prior->checkpointCount;
+                // Exact empty-tail patches can retain the complete native
+                // path. Style is prepared separately, so recoloring is safe.
+                if(count==0&&keep==canvas_render_geometry_view(prior->geometry.get()).count/7){
+                    out.path=prior->path;out.pathReady=prior->pathReady;
+                }
+            }else if(out.kind==PreparedPrimitive::Kind::Points&&prior->pointsReady&&prior->pointStart<=keep&&size_t(prior->points.size())<=keep-prior->pointStart){
+                out.points=prior->points;out.pointStart=prior->pointStart;out.pointsReady=true;
+            }
+        }
+        return out;
+    }
+    static PreparedPrimitive preparePrimitive(const QJsonObject &d,const PreparedPrimitive *prior=nullptr,const QJsonObject &patch={},bool live=false) {
+        PreparedPrimitive out;
+        if(d.contains("label")||d.contains("image")){out.dynamic=d;return out;}
+        if(d.contains("ribbon")){
+            const auto a=d.value("ribbon").toArray();
+            const auto keep=patch.value("field").toString()=="ribbon"?patch.value("keep").toInteger(0):0;
+            out.ribbon=canvas_ribbon::prepareSequence(size_t(a.size()),[&](size_t i){return a.at(qsizetype(i)).toDouble();},prior?&prior->ribbon:nullptr,keep>=0&&keep%5==0?size_t(keep/5):0,live);
+            out.kind=PreparedPrimitive::Kind::Ribbon;
+            out.ribbonColor=color(d.value("color").toArray());
+            return out;
+        }
+        // The JSON reference and typed transport share one retained model.
+        const bool points=d.contains("points");
+        const QString field=points?"points":"commands";
+        const auto a=d.value(field).toArray();
+        const size_t stride=points?2:7;
+        const size_t length=points?size_t(a.size())/2:size_t(a.size());
+        const auto prefix=patch.value("field").toString()==field?patch.value("keep").toInteger(0):0;
+        size_t keep=prefix>=0?(points?size_t(prefix)/2:size_t(prefix)):0;
+        if(!prior||prior->sequenceField!=field||keep>length||keep>canvas_render_geometry_view(prior->geometry.get()).count/stride)keep=0;
+        std::vector<double> tail;tail.reserve((length-keep)*stride);
+        if(points){
+            for(size_t i=keep*2;i<length*2;++i)tail.push_back(a.at(qsizetype(i)).toDouble());
+        }else{
+            for(size_t i=keep;i<length;++i){
+                const auto c=a.at(qsizetype(i)).toArray();
+                const auto op=c.at(0).toString();
+                const double code=op=="M"?0.:op=="L"?1.:op=="C"?2.:op=="Z"?3.:-1.;
+                tail.push_back(code);
+                for(qsizetype j=1;j<7;++j)tail.push_back(j<c.size()?c.at(j).toDouble():0.);
+            }
+        }
+        return retainGeometry(d,field,prior,keep,tail.data(),tail.size(),live);
+    }
+    static PreparedGroup prepareGroup(const QJsonObject &g,const PreparedGroup *prior=nullptr,const QJsonObject &wire={},bool live=false){
+        PreparedGroup group;
+        group.transform=canvas_detail::decodeTransform(g.value("transform").toArray());
+        const auto b=g.value("bounds").toArray();
+        if(b.size()==4){
+            group.hasBounds=true;
+            group.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));
+        }
+        const auto paths=g.value("paths").toArray();
+        group.primitives.reserve(paths.size());
+        const auto patches=wire.value("paths").toArray();
+        for(qsizetype i=0;i<paths.size();++i){
+            const auto *old=prior&&size_t(i)<prior->primitives.size()?&prior->primitives[size_t(i)]:nullptr;
+            const auto patch=i<patches.size()?patches.at(i).toObject().value("sequence_patch").toObject():QJsonObject{};
+            group.primitives.push_back(preparePrimitive(paths.at(i).toObject(),old,patch,live));
+        }
+        return group;
+    }
+    // Resolve a borrowed numeric span and its retained prefix before the
+    // Rust packet is released. Native rendering never parses per-vertex JSON.
+    static bool prepareTypedGroup(const QJsonObject &wire,const PreparedGroup *prior,const double *data,size_t size,PreparedGroup &out,bool live=true){
+        out.transform=canvas_detail::decodeTransform(wire.value("transform").toArray());
+        const auto b=wire.value("bounds").toArray();
+        if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
+        const auto paths=wire.value("paths").toArray();
+        out.primitives.reserve(paths.size());
+        for(qsizetype i=0;i<paths.size();++i){
+            auto path=paths.at(i).toObject();
+            const auto *old=prior&&size_t(i)<prior->primitives.size()?&prior->primitives[size_t(i)]:nullptr;
+            if(path.contains("label")||path.contains("image")){out.primitives.push_back(preparePrimitive(path));continue;}
+            const auto patch=path.value("sequence_patch").toObject();
+            QString field;
+            QJsonObject span;
+            size_t keep=0;
+            if(!patch.isEmpty()){
+                field=patch.value("field").toString();
+                span=patch.value("tail").toObject();
+            }else{
+                for(const auto &name:QStringList{"commands","points","ribbon"})if(path.contains(name)){field=name;span=path.value(name).toObject();break;}
+            }
+            if(field!="commands"&&field!="points"&&field!="ribbon")return false;
+            const size_t unit=field=="commands"?7:1;
+            const size_t stride=field=="commands"?7:field=="points"?2:5;
+            if(!patch.isEmpty()){
+                const auto base=patch.value("base_len").toInteger(-1),prefix=patch.value("keep").toInteger(-1);
+                if(!live||!old||old->sequenceField!=field||base<0||prefix<0||prefix>base||uint64_t(base)>std::numeric_limits<size_t>::max()/unit)return false;
+                const size_t previousLength=field=="ribbon"?old->ribbon.count()*5:canvas_render_geometry_view(old->geometry.get()).count;
+                if(size_t(base)*unit!=previousLength)return false;
+                keep=size_t(prefix)*unit;
+                if(keep%stride)return false;
+            }
+            const auto offset=span.value("offset").toInteger(-1),count=span.value("count").toInteger(-1);
+            if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||size_t(count)>std::numeric_limits<size_t>::max()-keep)return false;
+            if(count&&!data)return false;
+            // A committed group has no retained sequence patch. Prepare
+            // Qt geometry directly from the Rust-owned span; only a live
+            // preview keeps coordinates for reconstructing later patches.
+            const auto *tail=count?data+size_t(offset):nullptr;
+            if(field=="ribbon"){
+                // Rust already retains the canonical sections. Do not
+                // reconstruct and keep another complete wire sequence.
+                PreparedPrimitive prepared;
+                prepared.kind=PreparedPrimitive::Kind::Ribbon;
+                prepared.ribbonColor=color(path.value("color").toArray());
+                prepared.ribbon=canvas_ribbon::prepareTail(tail,size_t(count),old?&old->ribbon:nullptr,keep/5,live);
+                if(!prepared.ribbon.retained)return false;
+                if(live)prepared.sequenceField=field;
+                out.primitives.push_back(std::move(prepared));
+                continue;
+            }
+            auto prepared=retainGeometry(path,field,old,keep/stride,tail,size_t(count),live);
+            if(!prepared.geometry)return false;
+            out.primitives.push_back(std::move(prepared));
+        }
+        return true;
+    }
+    bool prepareTypedPreview(const QJsonObject &next,const double *data,size_t size,bool reuse){
+        if(!next.value("groups").isArray())return false;
+        std::vector<PreparedGroup> prepared;
+        const auto groups=next.value("groups").toArray();
+        prepared.reserve(groups.size());
+        for(qsizetype i=0;i<groups.size();++i){
+            const auto *prior=reuse&&size_t(i)<m_preparedPreview.size()?&m_preparedPreview[size_t(i)]:nullptr;
+            PreparedGroup group;
+            if(!prepareTypedGroup(groups.at(i).toObject(),prior,data,size,group))return false;
+            prepared.push_back(std::move(group));
+        }
+        m_preparedPreview=std::move(prepared);
+        return true;
+    }
+    bool groupVisible(QPainter *p,const QTransform &transform,bool hasBounds,const QRectF &bounds,const QRegion *dirty=nullptr)const{
+        if(!m_cull||!hasBounds)return true;
+        const auto device=(transform*p->deviceTransform()).mapRect(bounds).adjusted(-2,-2,2,2);
+        const auto clipped=device.intersected(QRectF(0,0,p->device()->width(),p->device()->height()));
+        return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
+    }
+    void paintPoints(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty){
+        const auto view=canvas_render_geometry_view(d.geometry.get());
+        CanvasPointSpan span{0,view.count/2};
+        if(m_cull&&p->deviceTransform().isAffine()){
+            bool invertible=false;
+            const auto inverse=p->deviceTransform().inverted(&invertible);
+            if(invertible){
+                auto extent=QRect(0,0,p->device()->width(),p->device()->height());
+                if(dirty)extent=extent.intersected(dirty->boundingRect());
+                if(extent.isEmpty())return;
+                const double pad=d.pen.isCosmetic()?0.:std::max(0.,d.pen.widthF()/2.);
+                const auto query=inverse.mapRect(QRectF(extent).adjusted(-2,-2,2,2)).adjusted(-pad,-pad,pad,pad);
+                span=canvas_render_visible_points(d.geometry.get(),{query.left(),query.top(),query.right(),query.bottom()});
+            }
+        }
+        if(!span.count)return;
+        // Materialize only the visible span and reuse it on repeated paints.
+        if(!d.pointsReady||d.pointStart!=span.start||size_t(d.points.size())!=span.count){
+            d.points.clear();d.points.reserve(qsizetype(span.count));
+            for(size_t i=span.start;i<span.start+span.count;++i)
+                d.points.append(QPointF(view.values[i*2],view.values[i*2+1]));
+            d.pointStart=span.start;d.pointsReady=true;
+        }
+        p->drawPoints(d.points);
+    }
+    static void paintPath(QPainter *p,const PreparedPrimitive &d){
+        if(!d.pathReady){
+            const auto view=canvas_render_geometry_view(d.geometry.get());
+            const size_t length=view.count/7;
+            const size_t stable=d.live&&length>32?length-32:0;
+            size_t start=0;
+            d.path=QPainterPath();d.path.setFillRule(Qt::WindingFill);
+            if(d.checkpointCount&&d.checkpointCount<=stable){d.path=d.checkpoint;start=d.checkpointCount;}
+            auto append=[&](size_t i){
+                const auto *v=view.values+i*7;
+                if(v[0]==0.)d.path.moveTo(v[1],v[2]);
+                else if(v[0]==1.)d.path.lineTo(v[1],v[2]);
+                else if(v[0]==2.)d.path.cubicTo(v[1],v[2],v[3],v[4],v[5],v[6]);
+                else if(v[0]==3.)d.path.closeSubpath();
+            };
+            for(size_t i=start;i<stable;++i)append(i);
+            if(stable){d.checkpoint=d.path;d.checkpointCount=stable;}
+            for(size_t i=stable;i<length;++i)append(i);
+            d.pathReady=true;
+        }
+        p->drawPath(d.path);
+    }
+    void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
+        p->save();
+        p->setPen(d.pen);p->setBrush(d.brush);
+        switch(d.kind){
+        case PreparedPrimitive::Kind::Path:paintPath(p,d);break;
+        case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
+        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
+        case PreparedPrimitive::Kind::Ribbon:
+            if(d.ribbon.uniformAlpha())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
+            else canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);
+            break;
+        }
+        p->restore();
+    }
+    void drawPreparedGroup(QPainter *p,const PreparedGroup &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
+        const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
+        if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
+        p->save();p->setWorldTransform(transform,true);
+        for(const auto &d:g.primitives)paintPrepared(p,d,dirty);
+        p->restore();
+    }
+    void drawGroup(QPainter *p,const QJsonObject &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
+        // Transient groups and the uncached benchmark reference share the
+        // same decoder. Cull before parsing expensive offscreen geometry.
+        const auto transform=canvas_detail::decodeTransform(replacement.isEmpty()?g.value("transform").toArray():replacement);
+        const auto b=g.value("bounds").toArray();
+        if(b.size()==4&&!groupVisible(p,transform,true,QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble())),dirty))return;
+        drawPreparedGroup(p,prepareGroup(g),replacement,dirty);
+    }
+    void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
+        if(m_prepare||m_numericScene){
+            auto it=m_preparedGroups.constFind(id);
+            if(it!=m_preparedGroups.cend()){drawPreparedGroup(p,it.value(),replacement,dirty);return;}
+        }
+        drawGroup(p,m_groups.value(id),replacement,dirty);
+    }
+    void paintDynamic(QPainter *p,const QJsonObject &d,const QRegion *dirty=nullptr){
+        if (d.contains("label")) {
+            const auto pos = point(d.value("position").toArray(), 0);
+            QFont font = p->font(); font.setPixelSize(std::max(1, int(d.value("size").toDouble(12))));
+            p->setFont(font);
+            const QString label = d.value("label").toString();
+            const auto metrics = p->fontMetrics();
+            QRectF r = metrics.boundingRect(label);
+            r.moveCenter(pos);
+            const QRectF box = r.adjusted(-3,-3,3,3);
+            p->setBrush(QColor(255,255,255,238)); p->drawRoundedRect(box,3,3);
+            p->setPen(color(d.value("color").toArray())); p->drawText(box, Qt::AlignCenter, label);
+        } else if (d.contains("image")) {
+            const auto id = d.value("image").toInteger();
+            const auto r=d.value("rect").toArray();
+            const QRectF rect(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble());
+            const auto image=m_images.getEncoded(id,rect,p->deviceTransform(),[&]()->QByteArray{
+                const auto size=canvas_asset_len(uint64_t(id));
+                if(!size||size>128*1024*1024)return {};
+                QByteArray bytes(qsizetype(size),Qt::Uninitialized);
+                if(!canvas_asset_copy(uint64_t(id),reinterpret_cast<uint8_t *>(bytes.data()),size))return {};
+                return bytes;
+            });
+            p->drawImage(rect,image);
+        } else if(d.contains("ribbon")) {
+            canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()),true,dirty);
+        }
+    }
+    InputAdapter m_input;
+    QJsonArray m_profile;
+    bool m_profileLoaded=false;
+    Qt::MouseButton m_mouseButton=Qt::NoButton;
+    qint64 m_pointerDeviceId=0;
+    bool m_touchContacts=false,m_touchBlocked=false;
+    QPointer<QQuickWindow> m_window;
+    QVariantList m_tools;
+    QString m_tool, m_gestureTool, m_error;
+    QVariantMap m_interaction;
+    QHash<QString,QJsonObject> m_groups;
+    QHash<QString,PreparedGroup> m_preparedGroups;
+    std::vector<PreparedGroup> m_preparedPreview,m_preparedOverlay;
+    bool m_numericScene=true,m_partialFrames=true;
+    quint64 m_partialFrameUpdates=0,m_partialFramePixels=0;
+    bool m_prepare=true,m_reusePan=true,m_compactScene=true,m_damagePreview=true;
+    quint64 m_damageReuses=0,m_committedRepairs=0;
+    bool m_repairCommitted=true;
+    quint64 m_panReuses=0;
+    canvas_media::Cache m_images;
+    QImage m_cache,m_referenceEdit;
+    std::vector<CachedView> m_viewCache;
+    canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
+    QTransform m_tileAnchor;
+    bool m_tileAnchorValid=false,m_reuseTiles=true;
+    quint64 m_worldTileReuses=0,m_worldTileInvalidations=0;
+    bool m_reuseViews=true;
+    quint64 m_viewReuses=0;
+    QTransform m_cacheTransform;
+    qsizetype m_cachedCount=0;
+    QJsonArray m_order, m_liveIds, m_overlay;
+    std::vector<CanvasPointerSample> m_samples;
+    QJsonObject m_view, m_preview, m_hover;
+    QTimer m_frame, m_save, m_hold;
+    QPointF m_holdOrigin;
+    bool m_holdMoved=false;
+    int m_navCount=0;
+    double m_precision=1.;
+    bool m_cull=true;
+    qint64 m_epoch=0;
+    qsizetype m_sent=0;
+    QJsonObject m_navBase;
+    QPointF m_navCenter;
+    double m_navSpan=1;
+    bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false, m_fingerDraw=false, m_touchDrawing=false;
+};

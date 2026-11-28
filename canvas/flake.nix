@@ -61,6 +61,26 @@
           cp apk-output/phenix-canvas-unsigned.apk "$out/"
         '';
       });
+      qtApp = pkgs.stdenv.mkDerivation {
+        pname = "phenix-canvas-qt";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config
+          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook ];
+        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtwebengine ];
+        cmakeDir = "../apps/qt";
+        CARGO_NET_OFFLINE = "true";
+        # Exercise the installed wrapper in a separate flake check. Do not
+        # prevent installation of a diagnostic build when a scenario fails.
+        doCheck = false;
+        meta.mainProgram = "phenix-canvas";
+      };
+      qtChecks = pkgs.runCommand "phenix-canvas-qt-checks" {
+        nativeBuildInputs = [ pkgs.bash pkgs.coreutils ];
+      } ''
+        export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
+        bash ${./nix/test-qt.sh} "${qtApp}/bin/phenix-canvas" "$out"
+      '';
       # Production signing must happen outside the Nix store with a private key.
       apk = pkgs.runCommand "phenix-canvas-android-debug-0.1.0" {
         nativeBuildInputs = [ pkgs.jdk17 ];
@@ -86,24 +106,71 @@
           export UNSIGNED_APK="${apkUnsigned}/phenix-canvas-unsigned.apk"
         '' + builtins.readFile ./nix/sign-local.sh;
       };
+      # A single pinned toolchain and vendored dependency closure for local
+      # and CI checks. Test output is available in the derivation build log.
+      # Renderer mechanisms can be checked without Qt, Android or Cargo dependencies.
+      renderChecks = pkgs.runCommand "phenix-canvas-render-checks" {
+        nativeBuildInputs = [ rust ];
+      } ''
+        mkdir -p "$out"
+        rustc --edition=2021 --test ${./crates/canvas-render/src}/lib.rs -o renderer-tests
+        set -o pipefail
+        ./renderer-tests | tee "$out/results.txt"
+      '';
       tests = pkgs.stdenv.mkDerivation {
         pname = "phenix-canvas-tests";
         version = "0.1.0";
         inherit src cargoDeps;
-        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook ];
+        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook pkgs.jdk17 ];
         dontConfigure = true;
-        buildPhase = "cargo test --workspace --locked --offline";
+        buildPhase = ''
+          runHook preBuild
+          cargo test --workspace --locked --offline
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o "$TMPDIR/ordered-workers-test"
+          timeout 30 "$TMPDIR/ordered-workers-test"
+          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapps/qt apps/qt/tests/tile_cache_test.cpp -o "$TMPDIR/tile-cache-test"
+          timeout 30 "$TMPDIR/tile-cache-test"
+          mkdir -p "$TMPDIR/input-tests"
+          javac -d "$TMPDIR/input-tests" apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
+          java -cp "$TMPDIR/input-tests" dev.phenix.canvas.InputBindingsTest
+          runHook postBuild
+        '';
         installPhase = "touch $out";
       };
+      scenarios = pkgs.stdenv.mkDerivation {
+        pname = "phenix-canvas-scenarios";
+        version = "0.1.0";
+        inherit src cargoDeps;
+        nativeBuildInputs = [ rust pkgs.rustPlatform.cargoSetupHook pkgs.python3 ];
+        dontConfigure = true;
+        buildPhase = ''
+          runHook preBuild
+          mkdir -p scenario-results
+          cargo run --locked --offline -p canvas-standard --bin scenario-matrix > scenario-results/matrix.tsv
+          python3 nix/summarize-scenarios.py scenario-results/matrix.tsv | tee scenario-results/matrix.md
+          runHook postBuild
+        '';
+        installPhase = ''
+          mkdir -p "$out"
+          cp scenario-results/* "$out/"
+        '';
+      };
     in {
-      packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; default = apk; };
+      packages.${system} = { inherit apk; apk-unsigned = apkUnsigned; qt = qtApp; default = apk; };
       apps.${system}.sign = {
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests apk; };
-      devShells.${system}.default = pkgs.mkShell (env // {
-        packages = tools;
-      });
+      checks.${system} = { inherit tests scenarios apk; qt = qtChecks; render = renderChecks; };
+      devShells.${system} = {
+        default = pkgs.mkShell (env // {
+          packages = tools;
+        });
+        qt = pkgs.mkShell {
+          inputsFrom = [ qtApp ];
+          packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
+          FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
+        };
+      };
     };
 }

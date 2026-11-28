@@ -1,0 +1,91 @@
+cmake_minimum_required(VERSION 3.21)
+project(PhenixCanvas LANGUAGES C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+if(NOT ANDROID)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
+endif()
+qt_standard_project_setup(REQUIRES 6.8)
+find_program(CARGO cargo REQUIRED)
+get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+set(RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+set(RUST_ENV "CARGO_TARGET_DIR=${RUST_TARGET_DIR}")
+set(RUST_ARGS)
+set(RUST_OUTPUT "${RUST_TARGET_DIR}/release")
+if(ANDROID)
+    if(ANDROID_ABI STREQUAL "arm64-v8a")
+        set(RUST_TRIPLE aarch64-linux-android)
+    elseif(ANDROID_ABI STREQUAL "x86_64")
+        set(RUST_TRIPLE x86_64-linux-android)
+    else()
+        message(FATAL_ERROR "Unsupported Android ABI: ${ANDROID_ABI}")
+    endif()
+    string(TOUPPER "${RUST_TRIPLE}" RUST_UPPER)
+    string(REPLACE "-" "_" RUST_UPPER "${RUST_UPPER}")
+    string(REPLACE "-" "_" RUST_LOWER "${RUST_TRIPLE}")
+    get_filename_component(NDK_BIN "${CMAKE_C_COMPILER}" DIRECTORY)
+    # Qt's Android toolchain can report CMAKE_SYSTEM_VERSION=1, not the
+    # actual Android API. Use the shared app minimum explicitly.
+    set(CANVAS_ANDROID_MIN_SDK 26 CACHE STRING "Minimum Android API")
+    set(NDK_CLANG "${NDK_BIN}/${RUST_TRIPLE}${CANVAS_ANDROID_MIN_SDK}-clang")
+    if(NOT EXISTS "${NDK_CLANG}")
+        message(FATAL_ERROR "NDK compiler not found: ${NDK_CLANG}")
+    endif()
+    list(APPEND RUST_ENV "CARGO_TARGET_${RUST_UPPER}_LINKER=${NDK_CLANG}"
+        "CC_${RUST_LOWER}=${NDK_CLANG}" "AR_${RUST_LOWER}=${NDK_BIN}/llvm-ar")
+    list(APPEND RUST_ARGS --target "${RUST_TRIPLE}")
+    set(RUST_OUTPUT "${RUST_TARGET_DIR}/${RUST_TRIPLE}/release")
+endif()
+set(RUST_ARCHIVE "${RUST_OUTPUT}/${CMAKE_STATIC_LIBRARY_PREFIX}canvas_app${CMAKE_STATIC_LIBRARY_SUFFIX}")
+add_custom_target(canvas_rust
+    COMMAND "${CMAKE_COMMAND}" -E env ${RUST_ENV} "${CARGO}" build --release --locked -p canvas-app ${RUST_ARGS}
+    WORKING_DIRECTORY "${REPO}"
+    BYPRODUCTS "${RUST_ARCHIVE}"
+    VERBATIM)
+add_library(canvas_app STATIC IMPORTED GLOBAL)
+set_target_properties(canvas_app PROPERTIES IMPORTED_LOCATION "${RUST_ARCHIVE}")
+add_dependencies(canvas_app canvas_rust)
+qt_add_executable(phenix-canvas main.cpp canvas_item.h)
+add_dependencies(phenix-canvas canvas_rust)
+target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2)
+if(NOT ANDROID)
+    target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
+endif()
+if(ANDROID)
+    target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
+    set_target_properties(phenix-canvas PROPERTIES
+        QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+        QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
+        QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
+        QT_ANDROID_TARGET_SDK_VERSION 35
+        QT_ANDROID_VERSION_NAME "0.1.0"
+        QT_ANDROID_VERSION_CODE 1
+    )
+    target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
+elseif(UNIX AND NOT APPLE)
+    target_link_libraries(phenix-canvas PRIVATE dl pthread m rt util)
+elseif(APPLE)
+    target_link_libraries(phenix-canvas PRIVATE "-framework Security" "-framework CoreFoundation" "-framework SystemConfiguration")
+elseif(WIN32)
+    target_link_libraries(phenix-canvas PRIVATE ws2_32 userenv bcrypt ntdll advapi32)
+endif()
+qt_add_qml_module(phenix-canvas
+    URI Phenix.Canvas
+    VERSION 1.0
+    QML_FILES Main.qml
+    RESOURCE_PREFIX /qt/qml
+)
+install(TARGETS phenix-canvas RUNTIME DESTINATION bin BUNDLE DESTINATION . LIBRARY DESTINATION lib)
+if(NOT ANDROID)
+    enable_testing()
+    add_test(NAME canvas-qt-smoke COMMAND phenix-canvas --smoke-test)
+    set_tests_properties(canvas-qt-smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    add_test(NAME canvas-qt-shell COMMAND phenix-canvas --shell-test)
+    set_tests_properties(canvas-qt-shell PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    foreach(kind mouse keyboard pen touch trackpad mixed media parity)
+        add_test(NAME canvas-input-${kind} COMMAND phenix-canvas --input-scenario ${kind})
+        set_tests_properties(canvas-input-${kind} PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software")
+    endforeach()
+endif()

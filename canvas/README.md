@@ -47,7 +47,9 @@ The Android shell forwards gestures to Rust tools and renders their paths. Full-
 - plugins/navigation and plugins/selection: viewport and generic selection tools using the same plugin registration.
 - crates/canvas-standard: default plugin composition using the same catalog as external extensions.
 - apps/demo: headless composition root and cross-plugin tests.
-- apps/android: Android composition root and native platform adapter.
+- crates/canvas-app: shared application composition root and C ABI.
+- apps/android: native Android shell and JNI platform adapter.
+- apps/qt: Qt Quick cross-platform frontend (migration in progress). See [Qt migration](apps/qt/README.md).
 - flake.nix and nix/build-apk.sh: build and packaging.
 
 Core contains no standard tool or semantic object implementations. Built-in and external contributions use the same contracts. Workspaces are configuration data. The standard composition uses the standalone phenix-plugin crate pinned to a Phenix AI source revision. Canvas Contributions is a resolved typed view retaining exact plugin revision leases, not a competing plugin manager. No FBP or agent dependencies. Semantic payloads must remain intact even when a provider is absent.

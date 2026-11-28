@@ -51,6 +51,12 @@ impl Default for Document {
 }
 impl Document {
     pub fn objects(&self) -> &[Object] { &self.objects }
+    fn same_snapshot(&self,other:&Self)->bool{
+        self.next_id==other.next_id&&self.measurement==other.measurement
+            &&(Arc::ptr_eq(&self.layers,&other.layers)||self.layers==other.layers)
+            &&(Arc::ptr_eq(&self.objects,&other.objects)||(self.objects.len()==other.objects.len()&&self.objects.iter().zip(other.objects.iter()).all(|(a,b)|a.same_content(b))))
+            &&(Arc::ptr_eq(&self.assets,&other.assets)||(self.assets.len()==other.assets.len()&&self.assets.iter().zip(other.assets.iter()).all(|((id,a),(other,b))|id==other&&a.mime==b.mime&&(Arc::ptr_eq(&a.bytes,&b.bytes)||a.bytes==b.bytes))))
+    }
     // Allocation order is normally monotonic. Loaded documents may retain
     // arbitrary paint order, so a failed binary search has an exact fallback.
     fn object_position(&self,id:u64)->Option<usize>{
@@ -134,11 +140,17 @@ impl Document {
         self.insert_with_resources(layer,type_id,schema,payload,vec![])
     }
     pub fn insert_with_resources(&mut self,layer:u64,type_id:&str,schema:u32,payload:Value,resources:Vec<u64>)->Result<u64> {
+        self.insert_placed(layer,type_id,schema,payload,resources,Transform::default())
+    }
+    /// Insert a complete placement in one validated operation. Useful for
+    /// imports and bulk construction without a second object lookup.
+    pub fn insert_placed(&mut self,layer:u64,type_id:&str,schema:u32,payload:Value,resources:Vec<u64>,transform:Transform)->Result<u64>{
+        if !transform.0.iter().all(|v|v.is_finite()){return Err("invalid transform".into());}
         if resources.iter().any(|id|!self.assets.contains_key(id)) {return Err("missing asset".into());}
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform: Transform::default(), payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -289,8 +301,13 @@ pub trait ObjectType: Send + Sync {
     /// Optional local region with an independent physical calibration.
     fn measurement_region(&self,_schema:u32,_payload:&Value)->Result<Option<MeasurementRegion>>{Ok(None)}
 }
+mod changes;
+pub use changes::*;
+mod spatial;
 mod interaction;
 pub use interaction::*;
+mod scenario;
+pub use scenario::*;
 mod geometry;
 pub use geometry::*;
 mod construction;
@@ -301,6 +318,8 @@ mod parameters;
 pub use parameters::*;
 mod brush;
 pub use brush::*;
+mod sequence;
+pub use sequence::*;
 mod layout;
 pub use layout::*;
 mod clipboard;
@@ -428,11 +447,6 @@ impl Contributions {
         Ok(Some(paths))
     }
     fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
-        // Scene assembly may revisit unchanged geometry on full redraws.
-        // Keep the previously derived bounds, including cached empty bounds.
-        if self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).is_some_and(|(p,_)|p.same_render(o)){
-            return Ok(());
-        }
         let bounds=interaction::conservative_bounds(paths,o.transform);
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(())
@@ -446,36 +460,34 @@ impl Contributions {
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(bounds)
     }
-    fn prune_hit_bounds(&self,doc:&Document){
-        let ids:BTreeSet<_>=doc.objects().iter().map(|o|o.id).collect();
-        if let Ok(mut cache)=self.hit_bounds.lock(){cache.retain(|id,_|ids.contains(id));}
+    fn invalidate_changes(&self,changes:&DocumentChanges){
+        if let Ok(mut cache)=self.hit_bounds.lock(){
+            for (id,change) in &changes.objects{if change.render_changed(){cache.remove(id);}}
+        }
         if let Ok(mut cache)=self.geometry_cache.lock(){
-            let removed:Vec<_>=cache.entries.keys().filter(|id|!ids.contains(id)).copied().collect();
-            for id in removed{cache.remove(id);}
+            for (id,change) in &changes.objects{
+                if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b),_=>true}{cache.remove(*id);}
+            }
         }
     }
     fn validate_known(&self, doc: &Document) -> Result<()> {self.validate_changes(doc,None)}
     fn validate_changes(&self,doc:&Document,previous:Option<&Document>)->Result<()>{
         if previous.is_some_and(|p|doc.next_id>=p.next_id&&Arc::ptr_eq(&p.objects,&doc.objects)&&Arc::ptr_eq(&p.layers,&doc.layers)&&Arc::ptr_eq(&p.assets,&doc.assets)){
-            // All envelope, resource and ownership invariants were already
-            // established by the prior successful transaction.
             return doc.measurement.validate();
         }
         doc.validate()?;
         if previous.is_some_and(|p|Arc::ptr_eq(&p.objects,&doc.objects)){return Ok(());}
-        // Existing objects normally retain allocation order. Merge once
-        // rather than allocating a lookup map for every drawing gesture.
+        // Most edits retain object order, including appending a stroke or
+        // editing an existing payload. Compare by position until the first
+        // displaced ID; build a lookup only for actual structural edits.
         let prior=previous.map_or(&[][..],Document::objects);
-        let ordered=|v:&[Object]|v.windows(2).all(|p|p[0].id<p[1].id);
-        let merge=ordered(prior)&&ordered(doc.objects());
-        let fallback:std::collections::HashMap<_,_>=if merge{Default::default()}else{prior.iter().map(|o|(o.id,o)).collect()};
-        let mut cursor=0;
-        for o in doc.objects(){
-            let before=if merge{
-                while cursor<prior.len()&&prior[cursor].id<o.id{cursor+=1;}
-                prior.get(cursor).filter(|p|p.id==o.id)
-            }else{fallback.get(&o.id).copied()};
-            if before.is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&Arc::ptr_eq(&p.payload,&o.payload)){continue;}
+        let prefix=prior.iter().zip(doc.objects()).take_while(|(a,b)|a.id==b.id).count();
+        let displaced=if prefix<prior.len()&&prefix<doc.objects().len(){
+            prior[prefix..].iter().map(|o|(o.id,o)).collect::<std::collections::HashMap<_,_>>()
+        }else{std::collections::HashMap::new()};
+        for (index,o) in doc.objects().iter().enumerate(){
+            let before=if index<prefix{Some(&prior[index])}else{displaced.get(&o.id).copied()};
+            if before.is_some_and(|p|p.type_id==o.type_id&&p.schema==o.schema&&std::sync::Arc::ptr_eq(&p.payload,&o.payload)){continue;}
             if let Some(provider)=self.objects.get(o.type_id.as_str()){provider.0.validate(o.schema,&o.payload)?;}
         }
         validate_attachments(self,doc)?;
@@ -483,24 +495,38 @@ impl Contributions {
     }
 }
 
-mod history;
-use history::{HistoryEntry,same_document};
-/// Bound reversible document history independently of live edit drafts.
+/// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: std::collections::VecDeque<HistoryEntry>, redo: Vec<HistoryEntry>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment>,spatial:interaction::SpatialCache,semantic_spatial:interaction::SpatialCache }
+pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: Default::default(), redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None,spatial:Default::default(),semantic_spatial:interaction::SpatialCache::semantic() })
+        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
+    /// Runtime-only revision; changes on every successful document mutation,
+    /// including undo/redo, but not on view, selection or tool settings.
+    pub fn document_revision(&self)->u64{self.document_revision}
+    pub fn last_changes(&self)->Option<&DocumentChanges>{self.last_changes.as_deref()}
+    fn record_changes(&mut self,changes:std::sync::Arc<DocumentChanges>){
+        self.document_revision=changes.to_revision;
+        self.contributions.invalidate_changes(&changes);
+        self.spatial.update(&self.document,&self.contributions,&changes);
+        self.last_changes=Some(changes);
+    }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
+    /// Screen-space control hit precision, not a change to geometry or ink.
+    pub fn set_input_precision(&mut self,factor:f64)->Result<()>{
+        if !factor.is_finite()||!(1. ..=2.).contains(&factor){return Err("invalid input precision factor".into());}
+        self.input_precision=factor;Ok(())
+    }
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
-    fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref(),spatial:Some(&self.spatial),semantic_spatial:Some(&self.semantic_spatial) } }
+    /// Read-only tool context, also available for host queries and diagnostics.
+    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { spatial:Some(&self.spatial),input_precision:self.input_precision, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
@@ -562,8 +588,10 @@ impl Editor {
         }
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
+        let edit_selection=self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action());
+        let before_selection=edit_selection.then(||self.selection.clone());
         let changed=self.apply_transaction(id,layer,None,|tool,ctx|tool.apply(ctx,input))?;
-        if changed&&!self.selection.is_empty()&&self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action()){
+        if edit_selection&&!self.selection.is_empty()&&(changed||before_selection.as_ref().is_some_and(|before|before!=&self.selection)){
             self.requested_tool=self.contributions.tools().find(|t|t.selection_editor()&&t.gesture().is_some()).map(|t|t.id().to_owned());
         }
         Ok(changed)
@@ -578,23 +606,25 @@ impl Editor {
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
-        // View, selection and settings-only operations never need to validate
-        // an unchanged, already-valid document or reconcile its layout.
-        if !same_document(&next,&self.document){
+        edit(tool.0.as_ref(),&mut ToolContext { input_precision:self.input_precision, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
+        // Pure viewport/selection/settings operations do not change the
+        // already-validated document. Avoid attachment scans, envelope
+        // validation and provider lookups in these frequent transactions.
+        let document_changed=!next.same_snapshot(&self.document);
+        if document_changed{
             reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
             self.contributions.validate_changes(&next,Some(&self.document))?;
         }
         view.validate()?;
         selection.retain(|id| next.editable_object(*id).is_some());
-        let changed = !same_document(&next,&self.document);
+        let changed = document_changed && !next.same_snapshot(&self.document);
         if changed {
-            self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
-            self.undo.push_back(HistoryEntry::between(&next,&self.document));
+            let changes=std::sync::Arc::new(DocumentChanges::between(&self.document,&next,self.document_revision,self.document_revision.wrapping_add(1)));
             self.document=next;
-            if self.undo.len()>HISTORY_LIMIT {self.undo.pop_front();}
+            self.record_changes(changes.clone());
+            self.undo.push(changes);
+            if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
-            self.contributions.prune_hit_bounds(&self.document);
         }
         self.view = view;
         self.selection = selection;
@@ -631,18 +661,17 @@ impl Editor {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
-                if apply_control(&mut ToolContext{document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
+                if apply_control(&mut ToolContext{input_precision:self.input_precision,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
                     // the host's retained scene throughout the control drag.
-                    let before:BTreeMap<_,_>=self.document.objects().iter().map(|o|(o.id,o)).collect();
-                    let after:BTreeMap<_,_>=next.objects().iter().map(|o|(o.id,o)).collect();
-                    let changed:BTreeSet<_>=next.objects().iter().filter(|o|before.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect();
-                    result.hidden_objects.extend(self.document.objects().iter().filter(|o|changed.contains(&o.id)||!after.contains_key(&o.id)).map(|o|o.id));
+                    let changes=DocumentChanges::between(&self.document,&next,0,0);
+                    let changed=changes.render_ids();
+                    result.hidden_objects.extend(changes.objects.iter().filter(|(_,c)|c.before.is_some()&&c.render_changed()).map(|(id,_)|*id));
                     let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref(),spatial:None,semantic_spatial:None};
+                    let read=ToolRead{spatial:None,input_precision:self.input_precision,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
                 }
@@ -703,29 +732,33 @@ impl Editor {
         if self.controls_enabled(id){draw_hover(&self.read(id),self.view.to_document(screen),&mut out)?;}
         Ok(out)
     }
-    pub fn undo(&mut self) -> bool {
-        if let Some(entry) = self.undo.pop_back() {
-            let (prior,inverse)=entry.apply(&self.document);
-            self.redo.push(inverse);
-            self.spatial.advance(&self.document,&prior); self.semantic_spatial.advance(&self.document,&prior);
-            self.document=prior; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
-        } else { false }
+    pub fn undo(&mut self)->bool{
+        let Some(change)=self.undo.pop()else{return false;};
+        let reverse=std::sync::Arc::new(change.rebased(self.document_revision,true));
+        reverse.apply(&mut self.document);
+        self.record_changes(reverse);self.redo.push(change);
+        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
-    pub fn redo(&mut self) -> bool {
-        if let Some(entry) = self.redo.pop() {
-            let (next,inverse)=entry.apply(&self.document);
-            self.undo.push_back(inverse);
-            self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
-            self.document=next; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
-        } else { false }
+    pub fn redo(&mut self)->bool{
+        let Some(change)=self.redo.pop()else{return false;};
+        let forward=std::sync::Arc::new(change.rebased(self.document_revision,false));
+        forward.apply(&mut self.document);
+        self.record_changes(forward);self.undo.push(change);
+        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
-    pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{render_filtered(&self.document,&self.contributions,Some(ids))}
+    pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{
+        if ids.is_empty(){return Ok(Scene::default());}
+        render_filtered(&self.document,&self.contributions,Some(ids))
+    }
     pub fn visible_objects(&self)->impl Iterator<Item=&Object>{
         self.document.layers().iter().filter(|l|l.visible).flat_map(|l|self.document.objects().iter().filter(move|o|o.layer==l.id))
     }
 }
 impl Object{
+    fn same_content(&self,other:&Self)->bool{
+        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.layout_base==other.layout_base)||self==other
+    }
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.
     pub fn same_render(&self,other:&Self)->bool{
@@ -755,6 +788,12 @@ fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&B
         Ok(scene)
 }
 
+/// Conservative local bounds for finite raster geometry. A scene group
+/// containing text or unknown extents is intentionally not culled.
+pub fn render_bounds(paths:&[Primitive])->Option<[f64;4]>{
+    if paths.iter().any(|p|matches!(p,Primitive::OverlayLabel{..})){return None;}
+    interaction::conservative_bounds(paths,Transform::default()).filter(|b|b.iter().all(|x|x.is_finite()))
+}
 #[derive(Default)]
 pub struct Scene { pub groups: Vec<(Transform, Vec<Primitive>, Option<u64>)>, pub unavailable: Vec<u64> }
 /// SVG is an experimental rendering adapter, not the authoritative document format.

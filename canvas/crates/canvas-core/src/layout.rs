@@ -62,7 +62,7 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
 }
 static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None,spatial:None,semantic_spatial:None}
+    ToolRead{spatial:None,input_precision:1.,document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
@@ -234,19 +234,21 @@ impl CanvasControl{
         }
     }
     /// Resolve a point or segment to the nearest world-space contact.
-    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{
+    pub fn contact(&self,t:Transform,at:Point,view:Viewport)->Option<(f64,Point)>{self.contact_with_precision(t,at,view,1.)}
+    pub fn contact_with_precision(&self,t:Transform,at:Point,view:Viewport,factor:f64)->Option<(f64,Point)>{
         if !self.radius.is_finite()||self.radius<=0.{return None;}
         let a=t.apply(self.position);
         let segment=matches!(self.target,ControlTarget::Segment{..});
         let anchor=match self.target{ControlTarget::Point=>a,ControlTarget::Segment{end}=>nearest_on_segment(at,a,t.apply(end))};
         let dx=(anchor.x-at.x).abs()*view.scale;let dy=(anchor.y-at.y).abs()*view.scale;
         let distance=if segment{dx.hypot(dy)}else{dx.max(dy)};
-        let tolerance=if segment{7.}else{self.radius+1.};
+        let tolerance=if segment{7.*factor}else{self.radius+factor};
         (distance<=tolerance).then_some((distance/tolerance+if segment{2.}else{0.},anchor))
     }
 }
-pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{
-    controls.iter().filter_map(|c|c.contact(Transform::default(),at,view).map(|(s,a)|(s,c,a)))
+pub fn draft_control_at<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport)->Option<(&'a CanvasControl,Point)>{draft_control_at_with_precision(controls,at,view,1.)}
+pub fn draft_control_at_with_precision<'a>(controls:&'a [CanvasControl],at:Point,view:Viewport,factor:f64)->Option<(&'a CanvasControl,Point)>{
+    controls.iter().filter_map(|c|c.contact_with_precision(Transform::default(),at,view,factor).map(|(s,a)|(s,c,a)))
         .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,c,a)|(c,a))
 }
 pub fn draw_draft_controls(controls:&[CanvasControl],view:Viewport,out:&mut Vec<Primitive>){
@@ -281,7 +283,7 @@ fn all_controls(ctx:&ToolRead<'_>)->Result<Vec<ControlHit>>{
     for &id in ctx.selection{
         let Some(o)=ctx.document.editable_object(id)else{continue;};
         let Some(provider)=ctx.contributions.objects.get(&o.type_id).and_then(|p|p.0.controls())else{continue;};
-        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|control|ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}));
+        controls.extend(provider.controls(ctx,o)?.into_iter().filter(|c|c.radius.is_finite()&&c.radius>0.).map(|mut control|{control.radius*=ctx.input_precision;ControlHit{object:o.clone(),anchor:o.transform.apply(control.position),control}}));
     }
     Ok(controls)
 }
@@ -293,7 +295,7 @@ fn nearest_on_segment(p:Point,a:Point,b:Point)->Point{
 pub(crate) fn control_at(ctx:&ToolRead<'_>,at:Point)->Result<Option<ControlHit>>{
     let mut best:Option<(f64,ControlHit)>=None;
     for mut h in all_controls(ctx)?{
-        let Some((score,anchor))=h.control.contact(h.object.transform,at,ctx.view)else{continue;};h.anchor=anchor;
+        let Some((score,anchor))=h.control.contact_with_precision(h.object.transform,at,ctx.view,ctx.input_precision)else{continue;};h.anchor=anchor;
         if best.as_ref().is_none_or(|(d,_)|score<*d){best=Some((score,h));}
     }
     Ok(best.map(|(_,h)|h))
@@ -334,4 +336,25 @@ pub(crate) fn draw_controls(ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<(
         if matches!(h.control.target,ControlTarget::Point){draw_control(&h,ctx.view,out);}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod input_precision_tests{
+    use super::*;
+    #[test]
+    fn coarse_contact_expands_screen_tolerance_at_every_zoom(){
+        let mut c=CanvasControl::handle("test",Point::new(20.,20.));
+        for scale in [0.5,1.,4.]{
+            let view=Viewport{scale,..Default::default()};
+            let at=Point::new(20.+9./scale,20.);
+            assert!(c.contact(Transform::default(),at,view).is_none());
+            c.radius=9.;
+            assert!(c.contact_with_precision(Transform::default(),at,view,1.5).is_some());
+            c.radius=6.;
+        }
+        c.target=ControlTarget::Segment{end:Point::new(100.,20.)};
+        let at=Point::new(60.,29.);
+        assert!(c.contact(Transform::default(),at,Viewport::default()).is_none());
+        assert!(c.contact_with_precision(Transform::default(),at,Viewport::default(),1.5).is_some());
+    }
 }

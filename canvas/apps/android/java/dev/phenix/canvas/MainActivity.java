@@ -64,9 +64,7 @@ public final class MainActivity extends Activity {
     private static native byte[] nativeAsset(long id);
     private static native String nativeMenu(String id);
     private static native String nativeContextMenu(String id,double x,double y,boolean global);
-    private static final LruCache<String,Bitmap> images=new LruCache<String,Bitmap>(64*1024*1024){@Override protected int sizeOf(String key,Bitmap b){return b.getByteCount();}};
-    private static final LruCache<Long,int[]> imageDimensions=new LruCache<>(2048);
-    private static void clearImages(){images.evictAll();imageDimensions.evictAll();}
+    private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
     private String pendingImport;
 
     private CanvasView drawing;
@@ -115,7 +113,7 @@ public final class MainActivity extends Activity {
             android.util.Log.e("PhenixCanvas","Unable to open notebook "+notebook);
             message("Unable to open notebook; original file retained"); finish(); return;
         }
-        clearImages();
+        images.evictAll();
         try {
             JSONObject config = new JSONObject(nativeTools());
             tools = config.getJSONArray("tools");
@@ -1162,7 +1160,7 @@ public final class MainActivity extends Activity {
     private boolean switchNotebook(File file) {
         drawing.cancelGesture();
         if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return false; }
-        clearImages();drawing.resetScene();
+        images.evictAll();drawing.resetScene();
         getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
         restoreToolParameters();rebuildQuickbar();drawing.reload();refreshRowsPanel();return true;
     }
@@ -1215,7 +1213,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e){target.delete();message("Import failed");return;}
             drawing.cancelGesture();
             if(nativeSave() && nativeOpen(target.getAbsolutePath())){
-                clearImages();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();saveTitle(target.getName(),importedTitle(uri));drawing.reload();refreshRowsPanel();
+                images.evictAll();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();saveTitle(target.getName(),importedTitle(uri));drawing.reload();refreshRowsPanel();
             }else{target.delete();message("Invalid notebook; current notebook retained");}
         } else if(request==EXPORT_NOTE) {
             File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
@@ -1693,73 +1691,13 @@ public final class MainActivity extends Activity {
     }
     private static final class DrawPath {
         String label; float labelX,labelY; Path path; float[] points,mesh; int[] meshColors; Paint fill, stroke; Matrix transform; Long object, image; RectF rect,bounds;
-        // Disposable typed data for gesture-local patches. Never used as
-        // document identity or mutable geometry shared with committed scenes.
-        float[] ribbonVertices; int[] ribbonColors; PreviewGeometry.Summary vertexSummary;
-        List<JSONArray> commands; Path checkpoint; int checkpointCount;
     }
     private static int color(JSONArray a) throws JSONException { return Color.rgb(a.getInt(0), a.getInt(1), a.getInt(2)); }
     private static List<DrawPath> decodeScene(String text) throws JSONException {
         return text==null?new ArrayList<>():decodeScene(new JSONObject(text));
     }
     private static List<DrawPath> decodeScene(JSONObject scene) throws JSONException {
-        return decodeScene(scene,null);
-    }
-    // Retain decoded primitives, not reconstructed JSON arrays.
-    private static final class PreviewFrame {
-        List<List<DrawPath>> decoded=new ArrayList<>();
-        void clear(){decoded.clear();}
-    }
-    private static RectF vertexBounds(float[] vertices){
-        RectF b=new RectF(vertices[0],vertices[1],vertices[0],vertices[1]);
-        for(int i=2;i<vertices.length;i+=2){
-            b.left=Math.min(b.left,vertices[i]);b.right=Math.max(b.right,vertices[i]);
-            b.top=Math.min(b.top,vertices[i+1]);b.bottom=Math.max(b.bottom,vertices[i+1]);
-        }
-        return b;
-    }
-    private static int prefix(JSONObject data,int oldLength,int stride) throws JSONException{
-        int keep=data.optInt("keep",0);
-        if(keep<0||keep>oldLength||keep%stride!=0)throw new JSONException("Invalid geometry prefix");
-        return keep;
-    }
-    private static void appendCommand(Path path,JSONArray c) throws JSONException{
-        switch(c.getString(0)){
-            case "M":path.moveTo((float)c.getDouble(1),(float)c.getDouble(2));break;
-            case "L":path.lineTo((float)c.getDouble(1),(float)c.getDouble(2));break;
-            case "C":path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6));break;
-            case "Z":path.close();break;
-            default:throw new JSONException("Unknown graphics command");
-        }
-    }
-    private static void decodeCommands(DrawPath d,JSONObject data,DrawPath before,boolean retain) throws JSONException{
-        JSONArray tail=data.getJSONArray("commands");
-        List<JSONArray> old=before==null?null:before.commands;
-        int keep=prefix(data,old==null?0:old.size(),1);
-        if(!retain&&keep==0){
-            d.path=new Path();
-            for(int j=0;j<tail.length();j++)appendCommand(d.path,tail.getJSONArray(j));
-            return;
-        }
-        List<JSONArray> commands=new ArrayList<>(keep+tail.length());
-        if(keep>0)commands.addAll(old.subList(0,keep));
-        for(int j=0;j<tail.length();j++)commands.add(tail.getJSONArray(j));
-        // A Path cannot remove its tail. Keep one independent prefix checkpoint
-        // and copy it on the next frame; never mutate the displayed Path.
-        int stable=Math.max(0,commands.size()-32);
-        int start=0;
-        Path path=new Path();
-        if(before!=null&&before.checkpoint!=null&&before.checkpointCount<=keep&&before.checkpointCount<=stable){
-            path=new Path(before.checkpoint);start=before.checkpointCount;
-        }
-        for(int j=start;j<stable;j++)appendCommand(path,commands.get(j));
-        if(stable>0){d.checkpoint=new Path(path);d.checkpointCount=stable;}
-        for(int j=stable;j<commands.size();j++)appendCommand(path,commands.get(j));
-        d.path=path;d.commands=commands;
-    }
-    private static List<DrawPath> decodeScene(JSONObject scene,PreviewFrame previous) throws JSONException {
         List<DrawPath> result = new ArrayList<>();
-        List<List<DrawPath>> retainedDecoded=new ArrayList<>();
         JSONArray groups = scene.getJSONArray("groups");
         for (int g = 0; g < groups.length(); g++) {
             JSONObject group = groups.getJSONObject(g);
@@ -1767,95 +1705,58 @@ public final class MainActivity extends Activity {
             Matrix matrix = new Matrix();
             matrix.setValues(new float[]{(float)m.getDouble(0), (float)m.getDouble(2), (float)m.getDouble(4), (float)m.getDouble(1), (float)m.getDouble(3), (float)m.getDouble(5), 0, 0, 1});
             JSONArray paths = group.getJSONArray("paths");
-            List<DrawPath> groupDecoded=new ArrayList<>();
-            List<DrawPath> oldDecoded=previous==null||g>=previous.decoded.size()?null:previous.decoded.get(g);
             for (int p = 0; p < paths.length(); p++) {
-                JSONObject data=paths.getJSONObject(p);
-                DrawPath before=oldDecoded==null||p>=oldDecoded.size()?null:oldDecoded.get(p);
-                if(data.optBoolean("reuse")){
-                    if(before==null)throw new JSONException("Missing decoded primitive");
-                    groupDecoded.add(before);result.add(before);continue;
-                }
-                if(data.has("keep")&&before==null)throw new JSONException("Missing geometry prefix");
+                JSONObject data = paths.getJSONObject(p);
                 DrawPath d = new DrawPath(); d.transform = matrix;
-                groupDecoded.add(d);
                 if(!group.isNull("object"))d.object=group.getLong("object");
                 if(data.has("label")){JSONArray xy=data.getJSONArray("position");d.label=data.getString("label");d.labelX=(float)xy.getDouble(0);d.labelY=(float)xy.getDouble(1);d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor(color(data.getJSONArray("color")));d.fill.setTextAlign(Paint.Align.CENTER);d.fill.setTextSize((float)data.getDouble("size"));result.add(d);continue;}
                 if(data.has("image")){JSONArray r=data.getJSONArray("rect");float x=(float)r.getDouble(0),y=(float)r.getDouble(1);d.image=data.getLong("image");d.rect=new RectF(x,y,x+(float)r.getDouble(2),y+(float)r.getDouble(3));d.bounds=d.rect;result.add(d);continue;}
                 JSONArray ribbon=data.optJSONArray("ribbon");
                 if(ribbon!=null){
-                    float[] oldVerts=before==null?null:before.ribbonVertices;
-                    int[] oldColors=before==null?null:before.ribbonColors;
-                    int keep=prefix(data,oldVerts==null?0:oldVerts.length/4*5,5)/5;
-                    if(ribbon.length()%5!=0)throw new JSONException("Invalid ribbon");
-                    int n=keep+ribbon.length()/5;
-                    if(n<2)throw new JSONException("Invalid ribbon");
-                    float[] verts=new float[n*4];int[] colors=new int[n*2];int rgb=color(data.getJSONArray("color"))&0xffffff;
-                    if(keep>0){
-                        System.arraycopy(oldVerts,0,verts,0,keep*4);
-                        System.arraycopy(oldColors,0,colors,0,keep*2);
-                        // The same geometry prefix may have a different RGB.
-                        if((colors[0]&0xffffff)!=rgb)for(int i=0;i<keep*2;i++)colors[i]=(colors[i]&0xff000000)|rgb;
-                    }
-                    for(int i=keep;i<n;i++){
-                        int j=(i-keep)*5;
-                        for(int k=0;k<4;k++)verts[i*4+k]=(float)ribbon.getDouble(j+k);
-                        int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(j+4))));
+                    if(ribbon.length()<10||ribbon.length()%5!=0)throw new JSONException("Invalid ribbon");
+                    int n=ribbon.length()/5;float[] verts=new float[n*4];int[] colors=new int[n*2];int rgb=color(data.getJSONArray("color"))&0xffffff;
+                    boolean uniform=true;int firstAlpha=-1;Path contour=new Path();
+                    for(int i=0;i<n;i++){
+                        for(int k=0;k<4;k++)verts[i*4+k]=(float)ribbon.getDouble(i*5+k);
+                        int a=(int)Math.round(255*Math.max(0,Math.min(1,ribbon.getDouble(i*5+4))));
+                        if(i==0){firstAlpha=a;contour.moveTo(verts[0],verts[1]);}else{uniform&=firstAlpha==a;contour.lineTo(verts[i*4],verts[i*4+1]);}
                         colors[2*i]=colors[2*i+1]=(a<<24)|rgb;
                     }
-                    int firstAlpha=colors[0]>>>24;boolean uniform;
-                    if(previous!=null){
-                        d.vertexSummary=PreviewGeometry.summarize(verts,colors,keep==0?null:before.vertexSummary,keep*4);
-                        PreviewGeometry.Summary b=d.vertexSummary;
-                        uniform=b.uniformAlpha;d.bounds=new RectF(b.left,b.top,b.right,b.bottom);
-                    }else{
-                        uniform=true;
-                        for(int i=2;i<colors.length;i+=2){if((colors[i]>>>24)!=firstAlpha){uniform=false;break;}}
-                        d.bounds=vertexBounds(verts);
-                    }
-                    d.bounds.inset(-1,-1);
+                    for(int i=n-1;i>=0;i--)contour.lineTo(verts[i*4+2],verts[i*4+3]);contour.close();
+                    d.path=contour;d.bounds=new RectF();contour.computeBounds(d.bounds,true);d.bounds.inset(-1,-1);
                     d.fill=new Paint(Paint.ANTI_ALIAS_FLAG);d.fill.setColor((firstAlpha<<24)|rgb);
-                    if(!uniform){
-                        d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);
-                    }else{
-                        // One closed contour preserves uniform translucent ink
-                        // semantics, including crossings and shared joins.
-                        Path contour=new Path();contour.moveTo(verts[0],verts[1]);
-                        for(int i=1;i<n;i++)contour.lineTo(verts[i*4],verts[i*4+1]);
-                        for(int i=n-1;i>=0;i--)contour.lineTo(verts[i*4+2],verts[i*4+3]);contour.close();
-                        d.path=contour;
-                    }
-                    if(previous!=null){d.ribbonVertices=verts;d.ribbonColors=colors;}
+                    if(!uniform){d.mesh=verts;d.meshColors=colors;d.fill.setColor(Color.WHITE);}
                     result.add(d);continue;
                 }
                 JSONArray points=data.optJSONArray("points");
                 if(points!=null){
-                    float[] old=before==null?null:before.points;
-                    int keep=prefix(data,old==null?0:old.length,2);
-                    if(points.length()%2!=0||keep+points.length()==0)throw new JSONException("Invalid point batch");
-                    d.points=new float[keep+points.length()];
-                    if(keep>0)System.arraycopy(old,0,d.points,0,keep);
-                    for(int j=0;j<points.length();j++)d.points[keep+j]=(float)points.getDouble(j);
-                    if(previous!=null||d.points.length>=2048)d.vertexSummary=PreviewGeometry.summarize(d.points,null,keep==0?null:before.vertexSummary,keep);
+                    if(points.length()==0||points.length()%2!=0)throw new JSONException("Invalid point batch");
+                    d.points=new float[points.length()];
+                    for(int j=0;j<points.length();j++)d.points[j]=(float)points.getDouble(j);
                 }else{
-                    decodeCommands(d,data,before,previous!=null);
+                    d.path=new Path();
+                    JSONArray commands=data.getJSONArray("commands");
+                    for(int j=0;j<commands.length();j++){
+                        JSONArray c=commands.getJSONArray(j);
+                        switch(c.getString(0)){
+                            case "M":d.path.moveTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+                            case "L":d.path.lineTo((float)c.getDouble(1),(float)c.getDouble(2));break;
+                            case "C":d.path.cubicTo((float)c.getDouble(1),(float)c.getDouble(2),(float)c.getDouble(3),(float)c.getDouble(4),(float)c.getDouble(5),(float)c.getDouble(6));break;
+                            case "Z":d.path.close();break;
+                            default:throw new JSONException("Unknown graphics command");
+                        }
+                    }
                 }
                 if (!data.isNull("fill")) { d.fill = new Paint(Paint.ANTI_ALIAS_FLAG); d.fill.setColor(color(data.getJSONArray("fill"))); d.fill.setStyle(Paint.Style.FILL); }
                 JSONObject stroke = data.optJSONObject("stroke");
                 if (stroke != null) { d.stroke = new Paint(Paint.ANTI_ALIAS_FLAG); d.stroke.setColor(color(stroke.getJSONArray("color"))); d.stroke.setStyle(Paint.Style.STROKE); d.stroke.setStrokeWidth((float)stroke.getDouble("width")); d.stroke.setAlpha((int)Math.round(255*stroke.optDouble("opacity",1))); d.stroke.setStrokeCap(Paint.Cap.ROUND); d.stroke.setStrokeJoin(Paint.Join.ROUND); }
-                if(d.vertexSummary!=null){
-                    PreviewGeometry.Summary b=d.vertexSummary;
-                    d.bounds=new RectF(b.left,b.top,b.right,b.bottom);
-                }else{
-                    d.bounds=d.points==null?new RectF():vertexBounds(d.points);
-                    if(d.points==null)d.path.computeBounds(d.bounds,true);
-                }
+                d.bounds=new RectF();
+                if(d.points!=null){d.bounds.set(d.points[0],d.points[1],d.points[0],d.points[1]);for(int j=2;j<d.points.length;j+=2){d.bounds.left=Math.min(d.bounds.left,d.points[j]);d.bounds.right=Math.max(d.bounds.right,d.points[j]);d.bounds.top=Math.min(d.bounds.top,d.points[j+1]);d.bounds.bottom=Math.max(d.bounds.bottom,d.points[j+1]);}}
+                else d.path.computeBounds(d.bounds,true);
                 float pad=d.stroke==null?1f:d.stroke.getStrokeWidth()/2f+1f;d.bounds.inset(-pad,-pad);
                 result.add(d);
             }
-            if(previous!=null)retainedDecoded.add(groupDecoded);
         }
-        if(previous!=null)previous.decoded=retainedDecoded;
         return result;
     }
     private final class CanvasView extends View {
@@ -1890,7 +1791,7 @@ public final class MainActivity extends Activity {
                 if(!first&&dirty.intersect(0,0,w,h)){
                     Canvas c=new Canvas(editedBitmap);c.save();c.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
                     c.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);c.scale(density,density);c.concat(view);
-                    drawGroups(c,0,true,view);
+                    drawGroups(c,0,true);
                     c.restore();
                 }
                 rasterHidden.clear();rasterHidden.addAll(hiddenObjects);
@@ -1951,7 +1852,7 @@ public final class MainActivity extends Activity {
                 view.mapRect(dirty);dirty.left*=density;dirty.top*=density;dirty.right*=density;dirty.bottom*=density;dirty.inset(-3,-3);
                 if(dirty.intersect(0,0,retainedBitmap.getWidth(),retainedBitmap.getHeight())){
                     Canvas cache=new Canvas(retainedBitmap);cache.save();cache.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
-                    cache.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);cache.scale(density,density);cache.concat(view);drawGroups(cache,0,false,view);cache.restore();
+                    cache.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);cache.scale(density,density);cache.concat(view);drawGroups(cache,0,false);cache.restore();
                 }
                 rasterCount=paintOrder.size();dropEdited();
             }
@@ -1960,11 +1861,11 @@ public final class MainActivity extends Activity {
             for(Long id:paintOrder){List<DrawPath> group=retained.get(id);if(group!=null)committed.addAll(group);}
             committed.addAll(overlay);
         }
-        private void drawGroups(Canvas canvas,int start,boolean omitHidden,Matrix screenView){
+        private void drawGroups(Canvas canvas,int start,boolean omitHidden){
             for(int i=start;i<paintOrder.size();i++){
                 Long id=paintOrder.get(i);if(omitHidden&&hiddenObjects.contains(id))continue;
                 RectF b=groupBounds.get(id);if(b!=null&&canvas.quickReject(b,Canvas.EdgeType.AA))continue;
-                List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(canvas,paths,false,screenView);
+                List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(canvas,paths,false);
             }
         }
         private boolean drawNavigationPreview(Canvas canvas){
@@ -1977,7 +1878,7 @@ public final class MainActivity extends Activity {
             // Render newly exposed canvas, retaining the old viewport for
             // the overlapping area. Full-resolution vector redraw on release.
             canvas.save();canvas.clipOutRect(covered);canvas.scale(density,density);canvas.concat(previewView);
-            drawGroups(canvas,0,false,previewView);canvas.restore();return true;
+            drawGroups(canvas,0,false);canvas.restore();return true;
         }
         private boolean drawRetained(Canvas screen){
             int w=getWidth(),h=getHeight();
@@ -1992,7 +1893,7 @@ public final class MainActivity extends Activity {
             }
             if(rasterCount<paintOrder.size()){
                 Canvas cache=new Canvas(retainedBitmap);cache.scale(density,density);cache.concat(view);
-                drawGroups(cache,rasterCount,false,view);
+                drawGroups(cache,rasterCount,false);
                 rasterCount=paintOrder.size();
             }
             screen.drawBitmap(retainedBitmap,0f,0f,null);
@@ -2015,8 +1916,6 @@ public final class MainActivity extends Activity {
         private JSONArray samples = new JSONArray();
         private long gestureEpoch=0;
         private int previewSent=0;
-        private final PreviewFrame previewFrameState=new PreviewFrame();
-        private void resetPreviewStream(){previewSent=0;previewFrameState.clear();}
         private final Set<Long> hiddenObjects=new HashSet<>();
         private final java.util.Map<Long,Matrix> objectTransforms=new java.util.HashMap<>();
         private boolean replaceOverlay=false;
@@ -2106,54 +2005,9 @@ public final class MainActivity extends Activity {
                 MainActivity.this.showContextMenu(routed,media,x,y);
             }catch(JSONException e){message("Unable to open context menu");}
         }
-        void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); resetPreviewStream(); clearPreviewEdits(); previewView=null; invalidate(); }
-        private void drawPaths(Canvas canvas,List<DrawPath> paths){drawPaths(canvas,paths,false,null);}
-        private Bitmap imageBitmap(DrawPath d,Matrix objectMatrix,Matrix screenView){
-            int[] size=imageDimensions.get(d.image);
-            byte[] bytes=null;
-            if(size==null){
-                bytes=nativeAsset(d.image);
-                if(bytes==null)return null;
-                BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-                BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
-                if(bounds.outWidth<=0||bounds.outHeight<=0)return null;
-                size=new int[]{bounds.outWidth,bounds.outHeight};imageDimensions.put(d.image,size);
-            }
-            int sample=ImageSampling.exportTier(size[0],size[1],2048);
-            if(screenView!=null){
-                // The renderer knows the viewport explicitly. Canvas.getMatrix
-                // is not reliable on hardware-accelerated Android canvases.
-                float[] edges={d.rect.width(),0,0,d.rect.height()};
-                objectMatrix.mapVectors(edges);screenView.mapVectors(edges);
-                sample=ImageSampling.viewportTier(size[0],size[1],Math.hypot(edges[0],edges[1])*density,Math.hypot(edges[2],edges[3])*density,2048);
-            }
-            String key=d.image+":"+sample;
-            Bitmap bitmap=images.get(key);
-            if(bitmap!=null)return bitmap;
-            if(bytes==null)bytes=nativeAsset(d.image);
-            if(bytes==null)return null;
-            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=sample;
-            bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-            if(bitmap!=null)images.put(key,bitmap);
-            return bitmap;
-        }
-        private void drawPointBatch(Canvas canvas,DrawPath d,Matrix objectMatrix,Matrix screenView){
-            if(screenView==null||d.vertexSummary==null||d.points.length<2048){
-                canvas.drawPoints(d.points,d.stroke);return;
-            }
-            // Bounds are in primitive-local coordinates. Include two device
-            // pixels of conservative antialiasing margin under affine scale.
-            Matrix combined=new Matrix();combined.setConcat(screenView,objectMatrix);
-            Matrix inverse=new Matrix();
-            if(!combined.invert(inverse)){canvas.drawPoints(d.points,d.stroke);return;}
-            float[] axes={1,0,0,1};inverse.mapVectors(axes);
-            float pad=d.stroke.getStrokeWidth()/2f+2f*Math.max(Math.abs(axes[0])+Math.abs(axes[2]),Math.abs(axes[1])+Math.abs(axes[3]))/density;
-            android.graphics.Rect clip=new android.graphics.Rect();
-            if(!canvas.getClipBounds(clip))return;
-            int[] span=PreviewGeometry.visibleSpan(d.vertexSummary,d.points.length,clip.left,clip.top,clip.right,clip.bottom,pad);
-            if(span[1]>0)canvas.drawPoints(d.points,span[0],span[1],d.stroke);
-        }
-        private void drawPaths(Canvas canvas,List<DrawPath> paths,boolean applyPreview,Matrix screenView){
+        void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); clearPreviewEdits(); previewView=null; invalidate(); }
+        private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
+        private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
             for (DrawPath d : paths) {
                 if(applyPreview && (d.object==null?replaceOverlay:hiddenObjects.contains(d.object)))continue;
                 Matrix matrix=applyPreview&&d.object!=null?objectTransforms.get(d.object):null;
@@ -2168,12 +2022,26 @@ public final class MainActivity extends Activity {
                 }else if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
-                        Bitmap bitmap=imageBitmap(d,matrix==null?d.transform:matrix,screenView);
+                        Bitmap bitmap=images.get(d.image);
+                        if(bitmap==null){
+                            byte[] bytes=nativeAsset(d.image);
+                            if(bytes!=null){
+                                BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
+                                BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+                                int sample=1;
+                                if(opts.outWidth>0&&opts.outHeight>0){
+                                    while(Math.max(opts.outWidth,opts.outHeight)/sample>2048)sample*=2;
+                                    opts.inJustDecodeBounds=false;opts.inSampleSize=sample;
+                                    bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+                                    if(bitmap!=null)images.put(d.image,bitmap);
+                                }
+                            }
+                        }
                         if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,bitmapFilter);
                     }
                 }else if(d.mesh!=null){
                     canvas.drawVertices(Canvas.VertexMode.TRIANGLE_STRIP,d.mesh.length,d.mesh,0,null,0,d.meshColors,0,null,0,0,d.fill);
-                }else if(d.points!=null&&d.stroke!=null){drawPointBatch(canvas,d,matrix==null?d.transform:matrix,screenView);}
+                }else if(d.points!=null&&d.stroke!=null){canvas.drawPoints(d.points,d.stroke);}
                 else{if(d.fill!=null)canvas.drawPath(d.path,d.fill);if(d.stroke!=null)canvas.drawPath(d.path,d.stroke);}
                 canvas.restore();
             }
@@ -2186,11 +2054,10 @@ public final class MainActivity extends Activity {
             boolean cached=stable?drawRetained(canvas):(!hiddenObjects.isEmpty()&&drawHiddenPreview(canvas));
             if(!cached&&hiddenObjects.isEmpty()&&objectTransforms.isEmpty())cached=drawNavigationPreview(canvas);
             if(stable&&editedBitmap!=null)dropEdited();
-            Matrix screenView=previewView==null?view:previewView;
-            canvas.save();canvas.scale(density,density);canvas.concat(screenView);
-            if(cached){if(!replaceOverlay)drawPaths(canvas,overlay,false,screenView);}
-            else drawPaths(canvas,committed,true,screenView);
-            drawPaths(canvas,preview,false,screenView);if(pointer<0&&!navigating)drawPaths(canvas,hover,false,screenView);canvas.restore();
+            canvas.save();canvas.scale(density,density);canvas.concat(previewView==null?view:previewView);
+            if(cached){if(!replaceOverlay)drawPaths(canvas,overlay);}
+            else drawPaths(canvas,committed,true);
+            drawPaths(canvas,preview);if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
         }
         private void sample(MotionEvent event,int pointer,int history) {
             if(samples.length()>=20000)return;
@@ -2202,10 +2069,10 @@ public final class MainActivity extends Activity {
         private void schedulePreview(){if(!previewScheduled){previewScheduled=true;postOnAnimation(previewFrame);}}
         private void updatePreview() {
             try { JSONArray delta=new JSONArray();for(int i=previewSent;i<samples.length();i++)delta.put(samples.get(i));
-                String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){resetPreviewStream();preview.clear();previewView=null;}else{
+                String text=nativePreview(gestureTool,delta.toString(),gestureEpoch,previewSent);clearPreviewEdits();if(text==null){previewSent=0;preview.clear();previewView=null;}else{
                 previewSent=samples.length();
                 JSONObject changes=new JSONObject(text);
-                preview=decodeScene(changes,previewFrameState);if(!changes.optBoolean("retain_preview"))previewFrameState.clear();previewView=decodeView(changes);
+                preview=decodeScene(changes);previewView=decodeView(changes);
                 JSONArray hidden=changes.optJSONArray("hidden_objects");
                 if(hidden!=null)for(int i=0;i<hidden.length();i++)hiddenObjects.add(hidden.getLong(i));
                 replaceOverlay=changes.optBoolean("replace_overlay");
@@ -2220,7 +2087,7 @@ public final class MainActivity extends Activity {
                     }
                 }
             } }
-            catch (JSONException e) { resetPreviewStream();preview.clear(); clearPreviewEdits(); previewView=null; }
+            catch (JSONException e) { preview.clear(); clearPreviewEdits(); previewView=null; }
             invalidate();
         }
         private boolean stylus(MotionEvent e,int index) { int type=e.getToolType(index);return type==MotionEvent.TOOL_TYPE_STYLUS || type==MotionEvent.TOOL_TYPE_ERASER; }
@@ -2254,7 +2121,7 @@ public final class MainActivity extends Activity {
         private void startDrawing(MotionEvent event,int i){
             clearHover();pointer=event.getPointerId(i);
             gestureTool=stylus(event,i)?inputBindings.resolve(activeTool,MainActivity.this::gestureTarget):activeTool;
-            samples=new JSONArray();preview.clear();gestureEpoch++;resetPreviewStream();
+            samples=new JSONArray();preview.clear();gestureEpoch++;previewSent=0;
             penSequence=stylus(event,i);
             sample(event,i,-1);schedulePreview();armHold(gestureTool,event,i);
         }

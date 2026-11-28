@@ -112,9 +112,8 @@ pub fn sampled_projection<C: Curve + ?Sized>(curve:&C,query:Point,transform:Tran
 /// Optional capability of a semantic object provider. Curves and anchors use
 /// object-local coordinates; callers can apply the generic object transform.
 pub trait GeometryProvider: Send + Sync {
-    /// Optional conservative local AABB of every semantic anchor and curve.
-    /// None keeps the provider eligible for every query; render bounds alone
-    /// cannot establish this contract (e.g. invisible construction guides).
+    /// Conservative local bounds of all semantic anchors and curves. Unknown
+    /// bounds remain eligible for every query, including invisible guides.
     fn snap_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn anchors(&self, schema:u32,payload:&Value)->Result<Vec<Point>>;
     fn curves(&self, schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>>;

@@ -19,14 +19,20 @@ impl Tool for Pan {
     fn icon(&self)->Option<&'static str>{Some("M 12 2 L 12 22 M 8 6 L 12 2 L 16 6 M 8 18 L 12 22 L 16 18 M 2 12 L 22 12 M 6 8 L 2 12 L 6 16 M 18 8 L 22 12 L 18 16")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.navigation.tools",label:"Navigation"})}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::pointer("drag")])}
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
+        Ok(POINTER_DEVICES.iter().map(|device|ToolScenario{method:"drag".into(),device:(*device).into(),steps:vec![
+            scenario_gesture(device,&[Point::new(40.,100.),Point::new(90.,40.)]),
+            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()})
+        ]}).collect())
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }
 impl GestureTool for Pan {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {
-        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
-        view.offset.x+=b.x-a.x; view.offset.y+=b.y-a.y;
-        view.validate()?; Ok(Some(serde_json::to_value(view)?))
+        Ok(Some(serde_json::to_value(ctx.view.reanchor(a,b,1.)?)?))
     }
     fn preview(&self,_:&ToolRead<'_>,input:&Value)->Result<GesturePreview> { Ok(GesturePreview::new(decode(input)?)) }
 }
@@ -36,16 +42,21 @@ impl Tool for Zoom {
     fn icon(&self)->Option<&'static str>{Some("M 10 3 C 19 3 19 17 10 17 C 1 17 1 3 10 3 Z M 15 15 L 22 22 M 6 10 L 14 10 M 10 6 L 10 14")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.navigation.tools",label:"Navigation"})}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::pointer("drag")])}
+    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
+        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
+        Ok(POINTER_DEVICES.iter().map(|device|ToolScenario{method:"drag".into(),device:(*device).into(),steps:vec![
+            scenario_gesture(device,&[Point::new(40.,100.),Point::new(90.,40.)]),
+            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()})
+        ]}).collect())
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
 }
 impl GestureTool for Zoom {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {
-        let mut view=ctx.view;
         let (a,b)=endpoints(samples)?;
-        let anchor=view.to_document(a);
-        view.scale=(view.scale*((a.y-b.y)/180.).exp()).clamp(0.01,100.);
-        view.offset=Point::new(a.x-anchor.x*view.scale,a.y-anchor.y*view.scale);
-        view.validate()?; Ok(Some(serde_json::to_value(view)?))
+        let factor=((a.y-b.y)/180.).clamp(-30.,30.).exp();
+        Ok(Some(serde_json::to_value(ctx.view.reanchor(a,a,factor)?)?))
     }
     fn preview(&self,_:&ToolRead<'_>,input:&Value)->Result<GesturePreview> { Ok(GesturePreview::new(decode(input)?)) }
 }

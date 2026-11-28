@@ -1,0 +1,806 @@
+//! Shared application composition root and C ABI. The platform frontend consumes only
+//! gesture descriptors and render primitives; object behavior stays in plugins.
+use canvas_core::{Document, Editor, Object, PathCommand, PointerSample, Primitive, Result, Scene, Transform};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::{ffi::{c_char, CStr, CString}, path::PathBuf, panic::{catch_unwind, AssertUnwindSafe}, sync::Mutex};
+
+struct Session {
+    editor: Editor,
+    file: PathBuf,
+    dirty: bool,
+    published:BTreeMap<u64,Object>,
+    published_revision:Option<u64>,
+    published_order:Vec<u64>,
+    published_live:Vec<u64>,
+    live:Option<LivePreview>,
+}
+
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>}
+impl Session {
+    fn open(file: PathBuf) -> Result<Self> {
+        let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
+        let contributions = canvas_standard::contributions()?;
+        Ok(Self {
+            editor: Editor::new(document, contributions)?,
+            dirty: !file.exists(),
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,
+            file,
+        })
+    }
+    fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
+        let live=self.live.take();
+        let history=live.as_ref().filter(|l|l.tool==id&&samples.starts_with(&l.samples)).and_then(|l|l.history.as_ref());
+        self.dirty |= self.editor.apply_gesture_incremental(id,self.editor.active_layer(),samples,history)?;
+        Ok(())
+    }
+    fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
+        self.scene_delta(id,reset,false)
+    }
+    /// Compact consumers omit the order/live arrays when the committed
+    /// document revision has not changed. Legacy full-array consumers can
+    /// still avoid walking the objects by reading the cached metadata.
+    fn scene_delta(&mut self,id:&str,reset:bool,compact:bool)->Result<Value>{
+        self.scene_delta_with(id,reset,compact,&mut None)
+    }
+    fn scene_delta_with(&mut self,id:&str,reset:bool,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
+        let requested=self.editor.take_requested_tool();
+        let id=requested.as_deref().unwrap_or(id);
+        let revision=self.editor.document_revision();
+        let unchanged=!reset&&self.published_revision==Some(revision);
+        if reset{self.published.clear();self.published_revision=None;}
+        let mut scene=Scene::default();
+        if !unchanged{
+            let visible:Vec<_>=self.editor.visible_objects().collect();
+            let order:Vec<_>=visible.iter().map(|o|o.id).collect();
+            // A contiguous revision can consume the authoritative changes.
+            // A skipped revision/reset still compares the retained snapshot.
+            let changes=self.editor.last_changes().filter(|c|!reset&&!c.layers_changed&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
+            let changed:BTreeSet<_>=if let Some(c)=changes{
+                let ids=c.render_ids();
+                visible.iter().filter(|o|ids.contains(&o.id)||!self.published.contains_key(&o.id)).map(|o|o.id).collect()
+            }else{
+                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect()
+            };
+            scene=self.editor.render_subset(&changed)?;
+            let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
+            // A hidden object is not synchronized. Drop its published identity
+            // so a later visibility change always sends its current geometry.
+            let visible_ids:BTreeSet<_>=order.iter().copied().collect();
+            self.published.retain(|id,_|visible_ids.contains(id));
+            self.published.extend(visible.into_iter().filter(|o|changed.contains(&o.id)).map(|o|(o.id,o.clone())));
+            self.published_order=order;
+            self.published_live=live.into_iter().collect();
+        }
+        // Overlay and interaction state may change even on an unchanged
+        // document. Always regenerate those; never reuse a stale overlay.
+        let overlay=self.editor.overlay(id);
+        let interaction=self.editor.interaction_status(id);
+        if overlay.is_err()||interaction.is_err(){
+            // No delta reached the consumer; force a complete retry.
+            self.published.clear();self.published_revision=None;
+        }
+        scene.groups.push((Transform::default(),overlay?,None));
+        let mut value=scene_wire_with(&scene,None,buffer);
+        if !compact||!unchanged{
+            value["order"]=json!(self.published_order);
+            value["live_ids"]=json!(self.published_live);
+        }
+        value["requested_tool"]=json!(requested);
+        value["view"]=serde_json::to_value(self.editor.view())?;
+        value["interaction"]=serde_json::to_value(interaction?)?;
+        self.published_revision=Some(revision);
+        Ok(value)
+    }
+    fn save(&mut self) -> Result<()> {
+        if self.dirty { canvas_core::save(&self.file, self.editor.document())?; self.dirty=false; }
+        Ok(())
+    }
+}
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+// Serialize disk writers and notebook changes, but never hold the editor
+// lock during routine SQLite serialization or writes.
+static SAVE_LOCK:Mutex<()>=Mutex::new(());
+fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+    let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
+    f(guard.as_mut().ok_or("no open document")?)
+}
+fn log_error(message:&str){
+    #[cfg(target_os="android")]
+    {
+        extern "C" {fn __android_log_write(priority:i32,tag:*const c_char,text:*const c_char)->i32;}
+        if let Ok(message)=CString::new(message){unsafe{__android_log_write(6,b"PhenixCanvas\0".as_ptr().cast(),message.as_ptr());}}
+    }
+    #[cfg(not(target_os="android"))]
+    eprintln!("PhenixCanvas: {message}");
+}
+fn guard<T>(fallback: T, f: impl FnOnce() -> Result<T>) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(v))=>v,
+        Ok(Err(e))=>{log_error(&e.to_string());fallback}
+        Err(_)=>{log_error("panic across native boundary");fallback}
+    }
+}
+/// SAFETY: the caller supplies a valid NUL-terminated string for this call.
+unsafe fn string(ptr: *const c_char) -> Result<String> {
+    if ptr.is_null() { return Err("null input".into()); }
+    Ok(unsafe { CStr::from_ptr(ptr) }.to_str()?.to_owned())
+}
+fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
+    guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
+}
+fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
+/// Compare typed geometry before allocating its JSON representation. The
+/// full and delta encoders use the same vocabulary, styles and bounds.
+fn scene_wire(scene:&Scene,previous:Option<&Scene>)->Value{
+    scene_wire_with(scene,previous,&mut None)
+}
+fn scene_wire_with(scene:&Scene,previous:Option<&Scene>,buffer:&mut Option<Vec<f64>>)->Value{
+    let groups:Vec<_>=scene.groups.iter().enumerate().map(|(gi,(transform,primitives,object))|{
+        let bounds=canvas_core::render_bounds(primitives);
+        let prior=previous.and_then(|p|p.groups.get(gi)).map(|(_,p,_)|p.as_slice()).unwrap_or(&[]);
+        let paths:Vec<_>=primitives.iter().enumerate().map(|(pi,p)|primitive_wire(p,prior.get(pi),buffer)).collect();
+        json!({"transform":transform.0,"paths":paths,"object":object,"bounds":bounds})
+    }).collect();
+    json!({"groups":groups,"unavailable":scene.unavailable})
+}
+fn point_batch(commands:&[PathCommand],fill:bool,stroke:bool)->bool{
+    !fill&&stroke&&!commands.is_empty()&&commands.len()%2==0&&commands.chunks_exact(2).all(|c|{
+        matches!(c,[PathCommand::Move(a),PathCommand::Line(b)] if (a.x-b.x).hypot(a.y-b.y)<=0.00101)
+    })
+}
+/// All lengths are in the wire field's array elements. Each typed item
+/// contributes stride elements (one command, two point coordinates or
+/// five ribbon coordinates). Only the replacement tail is serialized.
+fn sequence_wire<T:PartialEq>(
+    path:&mut Value,field:&str,values:&[T],previous:Option<&[T]>,stride:usize,
+    mut encode:impl FnMut(&[T])->Value
+){
+    if let Some(old)=previous{
+        let prefix=old.iter().zip(values).take_while(|(a,b)|a==b).count();
+        let keep=prefix*stride;
+        if keep>=16&&keep>=values.len()*stride/2{
+            path["sequence_patch"]=json!({"field":field,"base_len":old.len()*stride,"keep":keep,"tail":encode(&values[prefix..])});
+            return;
+        }
+    }
+    path[field]=encode(values);
+}
+fn command_json(c:&PathCommand)->Value{
+    match c{
+        PathCommand::Move(p)=>json!(["M",p.x,p.y]),
+        PathCommand::Line(p)=>json!(["L",p.x,p.y]),
+        PathCommand::Cubic(a,b,c)=>json!(["C",a.x,a.y,b.x,b.y,c.x,c.y]),
+        PathCommand::Close=>json!(["Z"]),
+    }
+}
+fn numeric_sequence(buffer:&mut Option<Vec<f64>>,values:impl Iterator<Item=f64>)->Value{
+    if let Some(buffer)=buffer.as_mut(){
+        let offset=buffer.len();buffer.extend(values);
+        json!({"offset":offset,"count":buffer.len()-offset})
+    }else{json!(values.collect::<Vec<_>>())}
+}
+fn command_sequence(buffer:&mut Option<Vec<f64>>,commands:&[PathCommand])->Value{
+    if buffer.is_none(){return Value::Array(commands.iter().map(command_json).collect());}
+    // Seven doubles per command: opcode and up to three points.
+    numeric_sequence(buffer,commands.iter().flat_map(|c|match c{
+        PathCommand::Move(p)=>[0.,p.x,p.y,0.,0.,0.,0.],
+        PathCommand::Line(p)=>[1.,p.x,p.y,0.,0.,0.,0.],
+        PathCommand::Cubic(a,b,c)=>[2.,a.x,a.y,b.x,b.y,c.x,c.y],
+        PathCommand::Close=>[3.,0.,0.,0.,0.,0.,0.],
+    }))
+}
+fn primitive_wire(p:&Primitive,prior:Option<&Primitive>,buffer:&mut Option<Vec<f64>>)->Value{
+    match p{
+        Primitive::OverlayLabel{position,text,size,color}=>json!({"label":text,"position":[position.x,position.y],"size":size,"color":[color.0,color.1,color.2]}),
+        Primitive::Image{asset,rect}=>json!({"image":asset,"rect":rect}),
+        Primitive::Ribbon{sections,color}=>{
+            let previous=match prior{Some(Primitive::Ribbon{sections,..})=>Some(sections.as_slice()),_=>None};
+            let mut path=json!({"color":[color.0,color.1,color.2]});
+            sequence_wire(&mut path,"ribbon",sections,previous,5,|s|numeric_sequence(buffer,s.iter().flat_map(|s|[s.left.x,s.left.y,s.right.x,s.right.y,s.opacity])));
+            path
+        }
+        Primitive::Path{commands,fill,stroke}=>{
+            let points=point_batch(commands,fill.is_some(),stroke.is_some());
+            let previous=match prior{
+                Some(Primitive::Path{commands,fill,stroke}) if point_batch(commands,fill.is_some(),stroke.is_some())==points=>Some(commands.as_slice()),
+                _=>None,
+            };
+            let mut path=json!({"fill":fill.map(|c|[c.0,c.1,c.2]),"stroke":stroke.as_ref().map(|s|json!({"color":[s.color.0,s.color.1,s.color.2],"width":s.width,"opacity":s.opacity}))});
+            if points{
+                // Canonical points are Move/Line pairs. Comparing both
+                // commands is conservative even if the encoded point alone
+                // would have matched.
+                let prefix=previous.map_or(0,|old|old.chunks_exact(2).zip(commands.chunks_exact(2)).take_while(|(a,b)|a==b).count()*2);
+                let mut encode=|c:&[PathCommand]|numeric_sequence(buffer,c.chunks_exact(2).flat_map(|pair|match pair[0]{PathCommand::Move(p)=>[p.x,p.y],_=>unreachable!()}));
+                if let Some(old)=previous.filter(|_|prefix>=16&&prefix>=commands.len()/2){
+                    path["sequence_patch"]=json!({"field":"points","base_len":old.len(),"keep":prefix,"tail":encode(&commands[prefix..])});
+                }else{path["points"]=encode(commands);}
+            }else{
+                sequence_wire(&mut path,"commands",commands,previous,1,|s|command_sequence(buffer,s));
+            }
+            path
+        }
+    }
+}
+/// # Safety
+/// path must be a valid NUL-terminated UTF-8 string for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
+    guard(false, || {
+        let path=PathBuf::from(unsafe { string(path) }?);
+        let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
+        let mut session=SESSION.lock().map_err(|_| "session poisoned")?;
+        if let Some(old)=session.as_mut() { old.save()?; }
+        let mut opened=Session::open(path)?;
+        if let Some(old)=session.as_ref(){opened.editor.set_clipboard(old.editor.clipboard().cloned());}
+        *session = Some(opened);
+        Ok(true)
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_tools() -> *mut c_char {
+    result_string(|| session(|s| {
+        let contributions = s.editor.contributions();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
+        let workspaces: Vec<_> = contributions.workspaces().collect();
+        let bindings:Vec<_>=canvas_standard::DEFAULT_INPUT_BINDINGS.iter().map(|(source,mode,target)|
+            json!({"source":source,"mode":mode,"target":target})).collect();
+        Ok(json!({"tools":tools, "workspaces":workspaces, "default_workspaces":canvas_standard::DEFAULT_WORKSPACES,"default_shortcuts":canvas_standard::DEFAULT_SHORTCUTS,"previous_default_workspaces":canvas_standard::PREVIOUS_DEFAULT_WORKSPACES,"default_input_bindings":bindings}))
+    }))
+}
+/// # Safety
+/// id must be a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
+    result_string(|| {
+        let id=unsafe { string(id) }?;
+        session(|s| {
+            let mut scene=s.editor.render()?;
+            scene.groups.push((Transform::default(),s.editor.overlay(&id)?,None));
+            let mut value=scene_json(scene);
+            value["view"]=serde_json::to_value(s.editor.view())?;
+            value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
+            value["interaction"]=serde_json::to_value(s.editor.interaction_status(&id)?)?;
+            Ok(value)
+        })
+    })
+}
+/// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_update(id:*const c_char,reset:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_update(&id,reset))})
+}
+/// Compact scene packet: absent order/live_ids means unchanged, not empty.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_delta(id:*const c_char,reset:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|s.scene_delta(&id,reset,true))})
+}
+/// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        session(|s|{
+            let at=canvas_core::Point::new(x,y);
+            let paths=s.editor.hover_overlay(&id,at)?;
+            Ok(scene_json(Scene{groups:vec![(Transform::default(),paths,None)],unavailable:vec![]}))
+        })
+    })
+}
+/// # Safety
+/// id must point to a valid NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
+    guard(false,||{let id=unsafe{string(id)}?;session(|s|s.editor.touch_target(&id,canvas_core::Point::new(x,y)))})
+}
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
+    preview_packet(id,samples,epoch,start,false)
+}
+/// Same scene semantics as canvas_preview, with retained sequence prefixes.
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_delta(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
+    preview_packet(id,samples,epoch,start,true)
+}
+// Fixed-layout input records cross the same application boundary as JSON
+// commands. Optional sensor channels are explicit, never invented.
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct CanvasPointerSample{
+    pub x:f64,pub y:f64,pub pressure:f64,pub inclination:f64,pub azimuth:f64,
+    pub time_ms:f64,pub input_speed:f64,pub flags:u32,
+}
+const SAMPLE_TILT:u32=1;
+const SAMPLE_AZIMUTH:u32=2;
+const SAMPLE_TIME:u32=4;
+const SAMPLE_SPEED:u32=8;
+impl TryFrom<CanvasPointerSample> for PointerSample{
+    type Error=Box<dyn std::error::Error+Send+Sync>;
+    fn try_from(s:CanvasPointerSample)->Result<Self>{
+        if s.flags&!15!=0||s.flags&SAMPLE_AZIMUTH!=0&&s.flags&SAMPLE_TILT==0{return Err("invalid pointer flags".into());}
+        let sample=Self{
+            position:canvas_core::Point::new(s.x,s.y),pressure:s.pressure,
+            tilt:(s.flags&SAMPLE_TILT!=0).then(||canvas_core::PenTilt{
+                inclination:s.inclination,azimuth:(s.flags&SAMPLE_AZIMUTH!=0).then_some(s.azimuth)
+            }),
+            time_ms:(s.flags&SAMPLE_TIME!=0).then_some(s.time_ms),
+            input_speed:(s.flags&SAMPLE_SPEED!=0).then_some(s.input_speed),
+        };
+        sample.validate()?;Ok(sample)
+    }
+}
+unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
+    if count>20000{return Err("too many pointer samples".into());}
+    if count==0{return Ok(vec![]);}
+    if ptr.is_null()||!ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
+    unsafe{std::slice::from_raw_parts(ptr,count)}.iter().copied().map(PointerSample::try_from).collect()
+}
+/// # Safety
+/// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
+/// records, readable for the duration of this call (or null when count is zero).
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        preview_samples_packet(&id,samples,epoch,start,true)
+    })
+}
+/// Owned, immutable geometry packet. The consumer borrows both views
+/// until freeing the packet. No Qt or platform-specific types enter Rust.
+pub struct CanvasGeometryPacket{metadata:CString,geometry:Vec<f64>}
+fn geometry_packet(value:Value,geometry:Option<Vec<f64>>)->Result<*mut CanvasGeometryPacket>{
+    let metadata=CString::new(serde_json::to_string(&value)?)?;
+    Ok(Box::into_raw(Box::new(CanvasGeometryPacket{metadata,geometry:geometry.unwrap_or_default()})))
+}
+/// # Safety
+/// id is a valid NUL-terminated UTF-8 string. Returned packet owns its views.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compact:bool)->*mut CanvasGeometryPacket{
+    guard(std::ptr::null_mut(),||{
+        let id=unsafe{string(id)}?;
+        let mut geometry=Some(Vec::new());
+        session(|s|{
+            let result=s.scene_delta_with(&id,reset,compact,&mut geometry).and_then(|value|geometry_packet(value,geometry));
+            if result.is_err(){s.published.clear();s.published_revision=None;}
+            result
+        })
+    })
+}
+/// # Safety
+/// Same buffer and string requirements as canvas_preview_samples.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut CanvasGeometryPacket{
+    guard(std::ptr::null_mut(),||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        let mut geometry=Some(Vec::new());
+        let value=preview_samples_packet_with(&id,samples,epoch,start,true,&mut geometry)?;
+        geometry_packet(value,geometry)
+    })
+}
+/// # Safety
+/// packet is null or a live geometry packet handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_metadata(packet:*const CanvasGeometryPacket)->*const c_char{
+    unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.metadata.as_ptr())
+}
+/// # Safety
+/// packet is null or a live geometry packet handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_data(packet:*const CanvasGeometryPacket)->*const f64{
+    unsafe{packet.as_ref()}.map_or(std::ptr::null(),|p|p.geometry.as_ptr())
+}
+/// # Safety
+/// packet is null or a live geometry packet handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_count(packet:*const CanvasGeometryPacket)->usize{
+    unsafe{packet.as_ref()}.map_or(0,|p|p.geometry.len())
+}
+/// # Safety
+/// packet is null or an unfreed geometry packet handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
+    if !packet.is_null(){drop(unsafe{Box::from_raw(packet)});}
+}
+/// # Safety
+/// Same buffer and string requirements as canvas_preview_samples.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_commit_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize)->bool{
+    guard(false,||{
+        let id=unsafe{string(id)}?;
+        let samples=unsafe{typed_samples(samples,count)}?;
+        session(|s|{s.commit(&id,&samples)?;Ok(true)})
+    })
+}
+fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,compact:bool)->*mut c_char{
+    result_string(|| {
+        let id = unsafe { string(id) }?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        preview_samples_packet(&id,samples,epoch,start,compact)
+    })
+}
+fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
+    preview_samples_packet_with(id,samples,epoch,start,compact,&mut None)
+}
+fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
+        session(|s| {
+            if start==0{
+                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None});
+            }
+            let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
+            if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
+            if start!=live.samples.len(){live.history=None;live.wire=None;}
+            live.samples.truncate(start);live.samples.extend(samples);
+            let preview=s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?;
+            live.history=Some(preview.history(live.samples.len()));
+            let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
+            groups.push((Transform::default(),preview.paths,None));
+            let scene=Scene{groups,unavailable:vec![]};
+            let mut value=scene_wire_with(&scene,if compact{live.wire.as_ref()}else{None},buffer);
+            value["view"]=serde_json::to_value(preview.view)?;
+            value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
+            value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
+            value["replace_overlay"]=json!(preview.replace_overlay);
+            live.wire=compact.then_some(scene);
+            Ok(value)
+        })
+}
+#[cfg(test)]
+mod preview_wire_tests{
+    use super::*;
+    use canvas_core::{Point,Color,RibbonSection,Stroke};
+    #[test]
+    fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{
+        let base=CanvasPointerSample{x:3.,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:12.,input_speed:42.,flags:0};
+        for flags in [0,SAMPLE_TIME,SAMPLE_TILT,SAMPLE_TILT|SAMPLE_AZIMUTH,15]{
+            let record=CanvasPointerSample{flags,..base};
+            let sample=PointerSample::try_from(record)?;
+            assert_eq!(sample.position,Point::new(3.,5.));
+            assert_eq!(sample.tilt.is_some(),flags&SAMPLE_TILT!=0);
+            assert_eq!(sample.tilt.and_then(|t|t.azimuth).is_some(),flags&SAMPLE_AZIMUTH!=0);
+            assert_eq!(sample.time_ms.is_some(),flags&SAMPLE_TIME!=0);
+            assert_eq!(sample.input_speed.is_some(),flags&SAMPLE_SPEED!=0);
+            let json:PointerSample=serde_json::from_value(serde_json::to_value(sample)?)?;
+            assert_eq!(unsafe{typed_samples(&record,1)}?,vec![json]);
+        }
+        assert!(PointerSample::try_from(CanvasPointerSample{flags:SAMPLE_AZIMUTH,..base}).is_err());
+        assert!(PointerSample::try_from(CanvasPointerSample{pressure:2.,..base}).is_err());
+        assert!(unsafe{typed_samples(std::ptr::null(),0)}?.is_empty());
+        assert!(unsafe{typed_samples(std::ptr::null(),1)}.is_err());
+        Ok(())
+    }
+
+    fn expand(packet:&mut Value,previous:&Value){
+        for (gi,g) in packet["groups"].as_array_mut().unwrap().iter_mut().enumerate(){
+            for (pi,p) in g["paths"].as_array_mut().unwrap().iter_mut().enumerate(){
+                let Some(patch)=p.as_object_mut().unwrap().remove("sequence_patch")else{continue;};
+                let field=patch["field"].as_str().unwrap();
+                let prior=previous["groups"][gi]["paths"][pi][field].as_array().unwrap();
+                assert_eq!(prior.len(),patch["base_len"].as_u64().unwrap() as usize);
+                let keep=patch["keep"].as_u64().unwrap() as usize;
+                let mut result=prior[..keep].to_vec();
+                result.extend(patch["tail"].as_array().unwrap().iter().cloned());
+                p[field]=json!(result);
+            }
+        }
+    }
+    fn fixture(count:usize,style:u8,edit:Option<usize>)->Scene{
+        let point=|i:usize|Point::new(i as f64,if Some(i)==edit{3.}else{1.});
+        let color=Color(style,2,3);
+        let sections=(0..count).map(|i|RibbonSection{left:point(i),right:Point::new(i as f64,4.),opacity:0.5}).collect();
+        let commands=(0..count).map(|i|if i==0{PathCommand::Move(point(i))}else{PathCommand::Line(point(i))}).collect();
+        let points=(0..count).flat_map(|i|{let p=point(i);[PathCommand::Move(p),PathCommand::Line(Point::new(p.x+0.001,p.y))]}).collect();
+        let stroke=Some(Stroke{color,width:1.,opacity:1.});
+        Scene{groups:vec![(Transform::default(),vec![
+            Primitive::Ribbon{sections,color},
+            Primitive::Path{commands,fill:None,stroke:stroke.clone()},
+            Primitive::Path{commands:points,fill:None,stroke},
+        ],None)],unavailable:vec![]}
+    }
+    // Reconstruct the reference wire using the numeric packet alone. This
+    // tests the platform-neutral ABI without needing a Qt or Android SDK.
+    fn expand_numeric(packet:&mut Value,buffer:&[f64]){
+        fn decode(field:&str,span:&Value,buffer:&[f64])->Value{
+            let offset=span["offset"].as_u64().unwrap() as usize;
+            let count=span["count"].as_u64().unwrap() as usize;
+            let values=&buffer[offset..offset+count];
+            if field!="commands"{return json!(values);}
+            assert_eq!(values.len()%7,0);
+            Value::Array(values.chunks_exact(7).map(|v|match v[0]{
+                0.=>json!(["M",v[1],v[2]]),
+                1.=>json!(["L",v[1],v[2]]),
+                2.=>json!(["C",v[1],v[2],v[3],v[4],v[5],v[6]]),
+                3.=>json!(["Z"]),
+                _=>panic!("invalid command opcode"),
+            }).collect())
+        }
+        for group in packet["groups"].as_array_mut().unwrap(){
+            for path in group["paths"].as_array_mut().unwrap(){
+                if let Some(patch)=path.get_mut("sequence_patch"){
+                    let field=patch["field"].as_str().unwrap().to_owned();
+                    let tail=decode(&field,&patch["tail"],buffer);
+                    patch["tail"]=tail;
+                }else{
+                    for field in ["ribbon","points","commands"]{
+                        if let Some(span)=path.get(field){let sequence=decode(field,span,buffer);path[field]=sequence;break;}
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn committed_numeric_scene_matches_json_and_omits_unchanged_metadata()->Result<()>{
+        let path=std::env::temp_dir().join(format!("canvas-numeric-scene-{}.canvas",std::process::id()));
+        let mut session=Session::open(path)?;
+        let samples=[PointerSample::new(Point::new(10.,20.),0.4),PointerSample::new(Point::new(30.,40.),0.8)];
+        session.commit(canvas_ink::TOOL,&samples)?;
+        let reference=session.scene_delta(canvas_ink::TOOL,true,true)?;
+        let mut geometry=Some(Vec::new());
+        let mut packet=session.scene_delta_with(canvas_ink::TOOL,true,true,&mut geometry)?;
+        expand_numeric(&mut packet,geometry.as_ref().unwrap());
+        assert_eq!(packet,reference);
+        let mut geometry=Some(Vec::new());
+        let unchanged=session.scene_delta_with(canvas_ink::TOOL,false,true,&mut geometry)?;
+        assert!(unchanged.get("order").is_none()&&unchanged.get("live_ids").is_none());
+        assert_eq!(unchanged["groups"].as_array().unwrap().len(),1);
+        session.commit(canvas_ink::TOOL,&samples)?;
+        let mut geometry=Some(Vec::new());
+        let mut changed=session.scene_delta_with(canvas_ink::TOOL,false,true,&mut geometry)?;
+        expand_numeric(&mut changed,geometry.as_ref().unwrap());
+        assert_eq!(changed["order"].as_array().unwrap().len(),2);
+        assert_eq!(changed["groups"].as_array().unwrap().len(),2);
+        Ok(())
+    }
+    #[test]
+    fn numeric_geometry_packets_match_full_and_incremental_json(){
+        let mut previous=fixture(100,1,None);
+        for next in [fixture(120,2,None),fixture(120,3,Some(90)),fixture(40,4,None),fixture(150,5,Some(2))]{
+            for prior in [None,Some(&previous)]{
+                let mut buffer=Some(Vec::new());
+                let mut actual=scene_wire_with(&next,prior,&mut buffer);
+                expand_numeric(&mut actual,buffer.as_ref().unwrap());
+                assert_eq!(actual,scene_wire(&next,prior));
+                if let Some(prior)=prior{expand(&mut actual,&scene_wire(prior,None));}
+                assert_eq!(actual,scene_wire(&next,None));
+            }
+            previous=next;
+        }
+        let commands=[PathCommand::Move(Point::new(1.,2.)),PathCommand::Cubic(Point::new(3.,4.),Point::new(5.,6.),Point::new(7.,8.)),PathCommand::Close];
+        let mut buffer=Some(Vec::new());
+        let descriptor=command_sequence(&mut buffer,&commands);
+        let mut packet=json!({"groups":[{"paths":[{"commands":descriptor}]}]});
+        expand_numeric(&mut packet,buffer.as_ref().unwrap());
+        assert_eq!(packet["groups"][0]["paths"][0]["commands"],command_sequence(&mut None,&commands));
+    }
+    #[test]
+    fn typed_packets_reconstruct_append_replace_truncate_and_style(){
+        let mut previous=fixture(100,1,None);
+        for (index,next) in [fixture(120,2,None),fixture(120,3,Some(90)),fixture(40,4,None),fixture(150,5,Some(2))].into_iter().enumerate(){
+            let mut packet=scene_wire(&next,Some(&previous));
+            let full=scene_wire(&next,None);
+            let old=scene_wire(&previous,None);
+            if index<3{
+                assert!(packet["groups"][0]["paths"].as_array().unwrap().iter().all(|p|p.get("sequence_patch").is_some()));
+            }
+            expand(&mut packet,&old);assert_eq!(packet,full);
+            previous=next;
+        }
+    }
+}
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_commit(id: *const c_char, samples: *const c_char) -> bool {
+    guard(false, || {
+        let id = unsafe { string(id) }?;
+        let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
+        session(|s| { s.commit(&id, &samples)?; Ok(true) })
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_undo() -> bool { guard(false, || session(|s| { s.live=None;let changed=s.editor.undo(); s.dirty|=changed; Ok(changed) })) }
+#[no_mangle]
+pub extern "C" fn canvas_redo() -> bool { guard(false, || session(|s| { s.live=None;let changed=s.editor.redo(); s.dirty|=changed; Ok(changed) })) }
+#[no_mangle]
+pub extern "C" fn canvas_save() -> bool {
+    guard(false,||{
+        let _save=SAVE_LOCK.lock().map_err(|_|"save lock poisoned")?;
+        let snapshot=session(|s|{
+            if !s.dirty{return Ok(None);}
+            s.dirty=false;
+            Ok(Some((s.file.clone(),s.editor.document().clone())))
+        })?;
+        if let Some((path,document))=snapshot{
+            if let Err(e)=canvas_core::save(&path,&document){
+                session(|s|{s.dirty=true;Ok(())})?;
+                return Err(e);
+            }
+        }
+        Ok(true)
+    })
+}
+/// # Safety
+/// ptr must have been returned by one of the string functions above and not freed yet.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_free_string(ptr: *mut c_char) {
+    if !ptr.is_null() { drop(unsafe { CString::from_raw(ptr) }); }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canvas_core::Point;
+    #[test]
+    fn scene_updates_only_render_changed_objects() -> Result<()>{
+        let mut s=Session::open(std::env::temp_dir().join(format!("canvas-delta-test-{}.canvas",std::process::id())))?;
+        let samples=[PointerSample::new(Point::new(10.,20.),0.4),PointerSample::new(Point::new(30.,40.),0.8)];
+        for i in 1..=256{
+            s.commit(canvas_ink::TOOL,&samples)?;
+            let update=s.scene_update(canvas_ink::TOOL,false)?;
+            assert_eq!(update["order"].as_array().unwrap().len(),i);
+            assert_eq!(update["groups"].as_array().unwrap().len(),2);
+        }
+        assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),1);
+        let revision=s.editor.document_revision();
+        s.editor.set_view(canvas_core::Viewport::default().reanchor(Point::new(0.,0.),Point::new(20.,30.),1.)?)?;
+        let compact=s.scene_delta(canvas_ink::TOOL,false,true)?;
+        assert!(compact.get("order").is_none()&&compact.get("live_ids").is_none());
+        assert_eq!(compact["groups"].as_array().unwrap().len(),1);
+        assert_eq!(s.editor.document_revision(),revision);
+        assert!(s.editor.undo());
+        let update=s.scene_delta(canvas_ink::TOOL,false,true)?;
+        assert_eq!(update["order"].as_array().unwrap().len(),255);
+        assert_ne!(s.editor.document_revision(),revision);
+        assert_eq!(update["groups"].as_array().unwrap().len(),1);
+        assert!(s.editor.redo());
+        assert_eq!(s.scene_update(canvas_ink::TOOL,false)?["groups"].as_array().unwrap().len(),2);
+        assert_eq!(s.scene_update(canvas_ink::TOOL,true)?["groups"].as_array().unwrap().len(),257);
+        Ok(())
+    }
+    #[test]
+    fn round_cap_microsegments_use_compact_wire_points(){
+        let stroke=canvas_core::Stroke{color:canvas_core::Color(1,2,3),width:0.5,opacity:0.4};
+        let commands=vec![PathCommand::Move(Point::new(1.,2.)),PathCommand::Line(Point::new(1.001,2.)),PathCommand::Move(Point::new(3.,4.)),PathCommand::Line(Point::new(3.,4.001))];
+        let scene=Scene{groups:vec![(Transform::default(),vec![Primitive::Path{commands,fill:None,stroke:Some(stroke)}],None)],unavailable:vec![]};
+        let wire=scene_json(scene);let p=&wire["groups"][0]["paths"][0];
+        assert_eq!(p["points"],json!([1.,2.,3.,4.]));assert!(p.get("commands").is_none());
+    }
+    #[test]
+    fn composed_gestures_use_same_scene() -> Result<()> {
+        let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;
+        let samples = [PointerSample::new(Point::new(10., 20.),0.4), PointerSample::new(Point::new(30., 40.),0.8)];
+        for id in [canvas_ink::TOOL, canvas_geometry::TOOL] {
+            assert!(!s.editor.preview(id,&samples)?.paths.is_empty());
+            s.commit(id, &samples)?;
+        }
+        assert_eq!(s.editor.document().objects().len(), 2);
+        assert_eq!(scene_json(s.editor.render()?) ["groups"].as_array().unwrap().len(), 2);
+        assert!(s.editor.undo());
+        assert!(s.editor.redo());
+        Ok(())
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bool {
+    guard(false,||{
+        let id=unsafe{string(id)}?;
+        let input=serde_json::from_str(&unsafe{string(input)}?)?;
+        session(|s|{s.live=None;s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
+    guard(false,||{
+        let view=serde_json::from_str(&unsafe{string(input)}?)?;
+        session(|s|{s.live=None;s.editor.set_view(view)?; Ok(true)})
+    })
+}
+/// Apply a normalized navigation gesture against an explicit starting view.
+/// The host owns contact tracking, not viewport math or scale limits.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f64,to_x:f64,to_y:f64,factor:f64)->bool{
+    guard(false,||{
+        let view:canvas_core::Viewport=serde_json::from_str(&unsafe{string(base)}?)?;
+        let next=view.reanchor(canvas_core::Point::new(from_x,from_y),canvas_core::Point::new(to_x,to_y),factor)?;
+        session(|s|{s.live=None;s.editor.set_view(next)?;Ok(true)})
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_input_precision(factor:f64)->bool{
+    guard(false,||session(|s|{s.editor.set_input_precision(factor)?;Ok(true)}))
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_export(path:*const c_char)->bool {
+    guard(false,||{
+        let path=unsafe{string(path)}?;
+        session(|s|{canvas_core::save(path,s.editor.document())?; Ok(true)})
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn canvas_asset_len(id:u64)->usize{
+    guard(0,||session(|s|Ok(s.editor.document().asset(id).ok_or("missing asset")?.bytes.len())))
+}
+/// Caller provides a writable buffer of exactly len bytes.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_asset_copy(id:u64,dst:*mut u8,len:usize)->bool{
+    guard(false,||session(|s|{
+        let bytes=&s.editor.document().asset(id).ok_or("missing asset")?.bytes;
+        if dst.is_null()||bytes.len()!=len{return Ok(false);}
+        unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
+        Ok(true)
+    }))
+}
+
+/// # Safety
+/// id must be valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64,global:bool)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.routed_context_menu(&id,canvas_core::Point::new(x,y),global)?)?))})
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
+    result_string(||{let id=unsafe{string(id)}?;session(|s|{
+        let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
+        if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
+        if let Some(panel)=s.editor.parameter_panel(&id)?{
+            menu["panel"]=serde_json::to_value(panel)?;
+        }
+        Ok(menu)
+    })})
+}
+
+mod input_ffi {
+    use super::*;
+    use canvas_input::{Binding,Frame,Router};
+    #[no_mangle]
+    pub extern "C" fn canvas_input_defaults()->*mut c_char {
+        result_string(||Ok(serde_json::to_value(canvas_standard::desktop_input_profile())?))
+    }
+    /// # Safety
+    /// Valid NUL-terminated profile JSON; returned handle is owned by caller.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_new(profile:*const c_char)->*mut Router {
+        guard(std::ptr::null_mut(),||{
+            let bindings:Vec<Binding>=serde_json::from_str(&unsafe{string(profile)}?)?;
+            let router=Router::new(bindings)?;
+            Ok(Box::into_raw(Box::new(router)))
+        })
+    }
+    /// # Safety
+    /// Live, exclusive handle and valid frame JSON; no concurrent calls.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_update(router:*mut Router,frame:*const c_char)->*mut c_char {
+        result_string(||{
+            let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
+            let frame:Frame=serde_json::from_str(&unsafe{string(frame)}?)?;
+            Ok(serde_json::to_value(router.update(&frame))?)
+        })
+    }
+    /// # Safety
+    /// Live, exclusive handle.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_reset(router:*mut Router) {
+        if let Some(router)=unsafe{router.as_mut()} { router.reset(); }
+    }
+    /// # Safety
+    /// Non-null handle returned by canvas_input_new, freed exactly once.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_free(router:*mut Router) {
+        if !router.is_null(){drop(unsafe{Box::from_raw(router)});}
+    }
+}
+
+#[cfg(test)]
+mod input_scenarios;
+
+mod render_ffi;
