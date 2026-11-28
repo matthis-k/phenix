@@ -9,11 +9,27 @@ impl Tool for Layers {
         Ok(["add","rename","visibility","lock","reorder","delete","activate"].into_iter().map(canvas_core::ScenarioMethod::action).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
-        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,ACTION_DEVICES};
-        Ok(ACTION_DEVICES.iter().map(|device|ToolScenario{method:"add".into(),device:(*device).into(),steps:vec![
-            ScenarioStep::Action{tool:None,input:json!({"op":"add","name":"Scenario layer"})},
-            ScenarioStep::Expect(ScenarioExpectation{layers:Some(2),..Default::default()})
-        ]}).collect())
+        use canvas_core::{ScenarioStep,ToolScenario,ACTION_DEVICES};
+        let command=|input|ScenarioStep::Action{tool:None,input};
+        let mut out=vec![];
+        for device in ACTION_DEVICES{
+            for method in ["add","rename","visibility","lock","reorder","delete","activate"]{
+                let mut steps=vec![command(json!({"op":"add","name":"Scenario layer"}))];
+                let check:fn(&canvas_core::Editor)->Result<()>=match method{
+                    "add"=>|e|{if e.document().layers().len()!=2||e.active_layer()!=1{return Err("layer not created and activated".into());}Ok(())},
+                    "rename"=>{steps.push(command(json!({"op":"rename","id":1,"name":"Renamed"})));|e|{if e.document().layers()[1].name!="Renamed"{return Err("rename not applied".into());}Ok(())}},
+                    "visibility"=>{steps.push(command(json!({"op":"visible","id":1,"value":false})));|e|{if e.document().layers()[1].visible||e.active_layer()==1{return Err("hidden layer stays active".into());}Ok(())}},
+                    "lock"=>{steps.push(command(json!({"op":"locked","id":1,"value":true})));|e|{if !e.document().layers()[1].locked||e.active_layer()==1{return Err("locked layer stays active".into());}Ok(())}},
+                    "reorder"=>{steps.push(command(json!({"op":"reorder","id":1,"target":0})));|e|{if e.document().layers()[0].id!=1{return Err("layer order unchanged".into());}Ok(())}},
+                    "delete"=>{steps.push(command(json!({"op":"delete","id":1})));|e|{if e.document().layers().len()!=1||e.active_layer()!=0{return Err("layer not removed".into());}Ok(())}},
+                    "activate"=>{steps.push(command(json!({"op":"active","id":0})));|e|{if e.active_layer()!=0{return Err("active layer unchanged".into());}Ok(())}},
+                    _=>unreachable!()
+                };
+                steps.push(ScenarioStep::Check(check));
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+            }
+        }
+        Ok(out)
     }
     fn icon(&self)->Option<&'static str>{Some("M 2 8 L 12 2 L 22 8 L 12 14 Z M 2 12 L 12 18 L 22 12 M 2 16 L 12 22 L 22 16")}
     fn has_menu(&self)->bool {true}

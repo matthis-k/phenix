@@ -283,6 +283,26 @@ fn pivot_marker(p:Point,view:Viewport)->Primitive{
 }
 impl Tool for Rotate {
     fn id(&self)->&'static str{ROTATE}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("rotate-object"),ScenarioMethod::pointer("rotate-group")])}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut out=vec![];
+        for device in POINTER_DEVICES{
+            for method in ["rotate-object","rotate-group"]{
+                let group=method=="rotate-group";
+                let mut steps=vec![seed_stroke(device,40.)];
+                if group{
+                    steps.push(seed_stroke(device,100.));
+                    steps.push(ScenarioStep::Action{tool:Some(SELECT.into()),input:json!({"context":"all"})});
+                }else{steps.push(select_first(device));}
+                let y=if group{70.}else{40.};
+                steps.push(scenario_gesture(device,&[Point::new(125.,y),Point::new(65.,y+60.)]));
+                steps.push(expectation(if group{2}else{1},if group{2}else{1}));
+                steps.push(ScenarioStep::Check(|e|{if e.document().objects().iter().any(|o|o.transform.0[1].abs()<0.9){return Err("object did not rotate by about 90 degrees".into());}Ok(())}));
+                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
+            }
+        }
+        Ok(out)
+    }
     fn label(&self)->&'static str{"Rotate"}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 20 9 C 18 1 6 1 3 9 C 0 18 12 24 18 17 M 20 3 L 20 9 L 14 9 M 9 10 L 15 10 L 15 16 L 9 16 Z")}

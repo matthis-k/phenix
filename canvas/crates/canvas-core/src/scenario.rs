@@ -27,6 +27,8 @@ pub enum ScenarioStep {
     Gesture {tool:Option<String>,samples:Vec<PointerSample>},
     Action {tool:Option<String>,input:Value},
     Confirm,
+    /// Plugin-specific semantic assertions without expanding the core vocabulary.
+    Check(fn(&Editor)->Result<()>),
     Expect(ScenarioExpectation),
 }
 #[derive(Clone,Debug,Default)]
@@ -37,6 +39,7 @@ pub struct ScenarioExpectation {
     pub transform:Option<Transform>,
     pub layers:Option<usize>,
     pub clipboard:Option<bool>,
+    pub focus_slot:Option<String>,
     pub construction:Option<Value>,
     pub selection:Option<usize>,
     pub view_changed:Option<bool>,
@@ -82,6 +85,7 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
                 let input=editor.interaction_status(tool)?.and_then(|s|s.confirm).ok_or("scenario expected a confirmable draft")?;
                 editor.apply(tool,editor.active_layer(),input)?;
             }
+            ScenarioStep::Check(check)=>{assertions+=1;check(editor)?;}
             ScenarioStep::Expect(e)=>{
                 assertions+=1;
                 let objects=editor.document().objects();
@@ -96,6 +100,7 @@ pub fn run_tool_scenario(editor:&mut Editor,tool:&str,case:&ToolScenario)->Resul
                     if !objects.last().is_some_and(|o|o.transform==transform){return Err("unexpected object transform".into());}
                 }
                 if e.layers.is_some_and(|n|editor.document().layers().len()!=n){return Err("unexpected layer count".into());}
+                if let Some(slot)=&e.focus_slot{if !editor.focus.as_ref().is_some_and(|f|&f.slot==slot){return Err("unexpected focused slot".into());}}
                 if e.clipboard.is_some_and(|has|editor.clipboard().is_some()!=has){return Err("unexpected clipboard state".into());}
                 if let Some(method)=&e.construction{
                     if !objects.last().is_some_and(|o|o.construction.as_ref()==Some(method)){return Err("unexpected stored construction method".into());}
