@@ -48,7 +48,7 @@ inline QColor color(const QJsonArray &rgb, double alpha = 1.0) {
     c.setAlphaF(std::clamp(alpha, 0.0, 1.0));
     return c;
 }
-inline QTransform transform(const QJsonArray &a) {
+inline QTransform decodeTransform(const QJsonArray &a) {
     if (a.size() != 6) return {};
     return {a.at(0).toDouble(), a.at(1).toDouble(), a.at(2).toDouble(),
         a.at(3).toDouble(), a.at(4).toDouble(), a.at(5).toDouble()};
@@ -169,7 +169,65 @@ public:
         redo();
         return m_order.size() == 1 && save() && open(QUrl::fromLocalFile(path)) && m_order.size() == 1;
     }
+    bool renderChecks(const QString &artifactDir) {
+        const QColor paper("#faf9f4");
+        QImage ink(160, 120, QImage::Format_ARGB32_Premultiplied);
+        ink.fill(paper);
+        {
+            QPainter p(&ink);
+            paint(&p);
+        }
+        int changedPixels = 0;
+        for (int y=0; y<ink.height(); ++y)
+            for (int x=0; x<ink.width(); ++x)
+                if (ink.pixelColor(x,y) != paper) ++changedPixels;
+        if (changedPixels < 10 || ink.pixelColor(159,119) != paper) {
+            qWarning("Committed ink is missing or outside expected bounds");
+            return false;
+        }
+        // Render a synthetic wire scene independently of plugin state. The
+        // transform and fill-rule tests protect the Android/Qt adapter contract.
+        const auto fixture = QJsonDocument::fromJson(R"json({
+          "transform":[1,0,0,1,10,10],
+          "paths":[
+            {"fill":[30,100,180],"commands":[["M",10,10],["L",70,10],["L",70,55],["L",10,55],["Z"],["M",25,20],["L",55,20],["L",55,45],["L",25,45],["Z"]]},
+            {"fill":null,"stroke":{"color":[180,30,70],"width":8,"opacity":0.5},"commands":[["M",90,20],["L",150,20],["C",165,20,165,50,180,50]]},
+            {"fill":null,"stroke":{"color":[10,100,60],"width":8,"opacity":1},"points":[105,55,125,55]},
+            {"color":[30,30,30],"ribbon":[10,80,10,100,0.2,60,80,60,100,0.6,110,80,110,100,1]},
+            {"color":[20,120,160],"ribbon":[10,125,10,140,0.5,60,120,60,145,0.5,110,125,110,140,0.5]},
+            {"label":"Guide","position":[165,95],"size":14,"color":[20,20,20]}
+          ]
+        })json").object();
+        QImage image(220,175,QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        {
+            QPainter p(&image);
+            p.setRenderHint(QPainter::Antialiasing);
+            drawGroup(&p,fixture);
+        }
+        auto check = [&](bool ok, const char *reason) {
+            if (!ok) qWarning("Render contract: %s", reason);
+            return ok;
+        };
+        bool ok = true;
+        ok &= check(image.pixelColor(50,40) == QColor(30,100,180),"nonzero fill or object transform");
+        ok &= check(image.pixelColor(5,5) == QColor(Qt::white),"unexpected outside drawing");
+        const auto half = image.pixelColor(130,30);
+        ok &= check(half.red()>200 && half.green()>120 && half.green()<170 && half.blue()>140 && half.blue()<190,"stroke opacity");
+        ok &= check(image.pixelColor(115,65) == QColor(10,100,60),"compact point batch");
+        const int low=image.pixelColor(30,100).red(), mid=image.pixelColor(70,100).red(), high=image.pixelColor(110,100).red();
+        ok &= check(low>mid && mid>high && high<90,"ribbon opacity progression");
+        const auto uniform=image.pixelColor(60,143);
+        ok &= check(uniform.red()>125 && uniform.red()<150 && uniform.blue()>195 && uniform.blue()<220,"uniform ribbon alpha");
+        if (!artifactDir.isEmpty()) {
+            ok &= QDir().mkpath(artifactDir);
+            ok &= ink.save(artifactDir+"/committed-ink.png");
+            ok &= image.save(artifactDir+"/render-primitives.png");
+        }
+        return ok;
+    }
     void paint(QPainter *p) override {
+        p->save();
         p->setRenderHint(QPainter::Antialiasing);
         p->setRenderHint(QPainter::SmoothPixmapTransform);
         const auto previewView = m_preview.value("view").toObject();
@@ -185,6 +243,7 @@ public:
             for (const auto &g : m_overlay) drawGroup(p, g.toObject());
         for (const auto &g : m_preview.value("groups").toArray()) drawGroup(p, g.toObject());
         if (!m_drawing) for (const auto &g : m_hover.value("groups").toArray()) drawGroup(p, g.toObject());
+        p->restore();
     }
 signals:
     void toolsChanged();
@@ -355,7 +414,7 @@ private:
     }
     void drawGroup(QPainter *p, const QJsonObject &g, const QJsonArray &replacement = {}) {
         p->save();
-        p->setWorldTransform(transform(replacement.isEmpty() ? g.value("transform").toArray() : replacement), true);
+        p->setWorldTransform(canvas_detail::decodeTransform(replacement.isEmpty() ? g.value("transform").toArray() : replacement), true);
         for (const auto &v : g.value("paths").toArray()) drawPrimitive(p, v.toObject());
         p->restore();
     }
@@ -398,7 +457,7 @@ private:
                 bool uniform = true;
                 for (qsizetype i = 9; i < a.size(); i+=5) uniform &= a.at(i).toDouble() == a.at(4).toDouble();
                 if (uniform) {
-                    QPainterPath contour; contour.moveTo(point(a,0));
+                    QPainterPath contour; contour.setFillRule(Qt::WindingFill); contour.moveTo(point(a,0));
                     for (qsizetype i=5;i<a.size();i+=5) contour.lineTo(point(a,i));
                     for (qsizetype i=a.size()-5;i>=0;i-=5) contour.lineTo(point(a,i+2));
                     contour.closeSubpath(); p->fillPath(contour,color(rgb,a.at(4).toDouble()));
@@ -428,6 +487,7 @@ private:
                 p->drawPoints(points);
             } else {
                 QPainterPath path;
+                path.setFillRule(Qt::WindingFill);
                 for (const auto &command : d.value("commands").toArray()) {
                     const auto c=command.toArray(); const auto op=c.at(0).toString();
                     if (op=="M") path.moveTo(point(c,1));

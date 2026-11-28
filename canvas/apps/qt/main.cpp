@@ -15,7 +15,19 @@ int main(int argc, char **argv) {
     if (smoke) {
         if (QQuickStyle::name() != QStringLiteral("Material")) return 4;
         QTemporaryDir dir;
-        return dir.isValid() && canvas->smoke(dir.filePath("smoke.canvas")) ? 0 : 3;
+        if (!dir.isValid() || !canvas->smoke(dir.filePath("smoke.canvas"))) return 3;
+        const auto artifacts = qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
+        if (!canvas->renderChecks(artifacts)) return 5;
+        if (!artifacts.isEmpty()) {
+            // Optional actual QML shell capture; pixel assertions use deterministic
+            // offscreen raster rendering and do not depend on a window manager.
+            QCoreApplication::processEvents();
+            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) {
+                const auto screenshot = window->grabWindow();
+                if (!screenshot.isNull()) screenshot.save(artifacts+"/qt-material-shell.png");
+            }
+        }
+        return 0;
     }
     if (!canvas->openDefault()) qWarning("Could not open default notebook");
     return app.exec();

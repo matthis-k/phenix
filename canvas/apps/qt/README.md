@@ -18,6 +18,11 @@ With Qt 6.8+, CMake, a Rust toolchain, and the repository dependencies available
 On the existing x86_64 Linux Nix setup, use `nix build .#qt` or
 `nix run .#qt`. The Qt smoke test loads the QML shell, creates a temporary
 document, previews and commits a pressure stroke, undoes/redoes, and reopens it.
+The test also paints the committed ink and a synthetic primitive scene into
+images, checking fill winding, transforms, opacity, point batches and ribbons.
+The `qt-render-checks` CI artifact includes the PNGs (and a Material shell
+capture when available). These are renderer contract tests, not proof of
+pixel-identical Android output or device performance.
 
 ## Android
 

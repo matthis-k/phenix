@@ -73,9 +73,15 @@
         doCheck = true;
         checkPhase = ''
           runHook preCheck
+          export CANVAS_RENDER_ARTIFACT_DIR="$PWD/render-checks"
           ctest --output-on-failure
           runHook postCheck
         '';
+        postInstall = ''
+          mkdir -p "$out/share/phenix-canvas/render-checks"
+          cp render-checks/*.png "$out/share/phenix-canvas/render-checks/"
+        ''
+        ;
         meta.mainProgram = "phenix-canvas";
       };
       # Production signing must happen outside the Nix store with a private key.
