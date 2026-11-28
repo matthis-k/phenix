@@ -199,19 +199,20 @@ fn intersects(a:Bounds,b:Bounds)->bool{
 fn union_bounds(a:Bounds,b:Bounds)->Bounds{
     [a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]
 }
+#[derive(Clone,Copy)]
 struct SpatialEntry{object:usize,layer:usize,bounds:Bounds}
 struct SpatialNode{bounds:Bounds,children:SpatialChildren}
 enum SpatialChildren{Leaf(Vec<SpatialEntry>),Branch(Box<SpatialNode>,Box<SpatialNode>)}
 impl SpatialNode{
-    fn build(mut entries:Vec<SpatialEntry>)->Self{
+    fn build(entries:&mut [SpatialEntry])->Self{
         let bounds=entries.iter().skip(1).fold(entries[0].bounds,|a,e|union_bounds(a,e.bounds));
-        let children=if entries.len()<=8{SpatialChildren::Leaf(entries)}else{
-            let axis=usize::from(bounds[3]-bounds[1]>bounds[2]-bounds[0]);
+        let children=if entries.len()<=8{SpatialChildren::Leaf(entries.to_vec())}else{
+            let axis=if bounds[3]-bounds[1]>bounds[2]-bounds[0]{1}else{0};
             let center=|e:&SpatialEntry|e.bounds[axis]*0.5+e.bounds[axis+2]*0.5;
             let mid=entries.len()/2;
             entries.select_nth_unstable_by(mid,|a,b|center(a).total_cmp(&center(b)));
-            let right=entries.split_off(mid);
-            SpatialChildren::Branch(Box::new(Self::build(entries)),Box::new(Self::build(right)))
+            let (left,right)=entries.split_at_mut(mid);
+            SpatialChildren::Branch(Box::new(Self::build(left)),Box::new(Self::build(right)))
         };
         Self{bounds,children}
     }
@@ -236,7 +237,7 @@ impl SpatialIndex{
             }
             entries.push(SpatialEntry{object:i,layer,bounds});
         }
-        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(entries))}})
+        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(&mut entries))}})
     }
     fn candidates(&self,bounds:Bounds)->Vec<usize>{
         let mut found=Vec::new();
@@ -586,10 +587,19 @@ mod query_tests {
             Ok(())
         }
     }
+    struct EditTool;
+    impl Tool for EditTool{
+        fn id(&self)->&'static str{"test.query.edit"}
+        fn label(&self)->&'static str{"Edit query fixture"}
+        fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+            ctx.document.translate(input["id"].as_u64().unwrap(),Point::new(input["dx"].as_f64().unwrap(),0.))
+        }
+    }
     struct QueryPlugin;
     impl phenix_plugin::PluginInstance for QueryPlugin {
         fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
-            r.add(ObjectContribution(Box::new(LineObject)))
+            r.add(ObjectContribution(Box::new(LineObject)))?;
+            r.add(ToolContribution(Box::new(EditTool)))
         }
     }
     fn fixture(mut d:Document,n:usize)->Editor{
@@ -647,4 +657,76 @@ mod query_tests {
             println!("canvas_bench scenario={name} objects=1000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
         }
     }
+    fn sparse_fixture(n:usize)->Editor{
+        let mut d=Document::default();
+        for i in 0..n{d.insert(0,"test.query.line",1,serde_json::json!(i as f64*20.)).unwrap();}
+        let top=d.add_layer("top").unwrap();
+        d.insert(top,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        let hidden=d.add_layer("hidden").unwrap();
+        d.insert(hidden,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        d.set_layer_visibility(hidden,false).unwrap();
+        let locked=d.add_layer("locked").unwrap();
+        d.insert(locked,"test.query.line",1,serde_json::json!(20.)).unwrap();
+        d.set_layer_locked(locked,true).unwrap();
+        fixture(d,0)
+    }
+    fn warm_index(e:&Editor){
+        let read=e.read("");
+        for _ in 0..4{read.hits(Point::new(-100.,50.),0.).unwrap();}
+        assert!(e.spatial.index.get().and_then(Option::as_ref).is_some());
+    }
+    #[test]
+    fn indexed_queries_match_linear_and_invalidate_on_history_changes(){
+        let mut e=sparse_fixture(512);
+        warm_index(&e);
+        let at=Point::new(20.,50.);
+        let moved=e.document().objects()[1].id;
+        let expected=e.document().objects()[512].id;
+        {
+            let read=e.read("");
+            let mut linear=e.read("");linear.spatial=None;
+            let exclude=BTreeSet::from([expected]);
+            for x in [-100.,0.,19.,20.,20.5,40.,1000.,10220.,50000.]{
+                let p=Point::new(x,50.);
+                assert_eq!(read.hit_test(p,0.).unwrap(),linear.hit_test(p,0.).unwrap());
+                assert_eq!(read.hits(p,2.).unwrap(),linear.hits(p,2.).unwrap());
+            }
+            let points=[Point::new(-10.,50.),Point::new(60.,50.)];
+            assert_eq!(read.hits_along_excluding(&points,1.,&exclude).unwrap(),linear.hits_along_excluding(&points,1.,&exclude).unwrap());
+            let polygon=[Point::new(5.,-5.),Point::new(65.,-5.),Point::new(65.,105.),Point::new(5.,105.)];
+            for contained in [false,true]{
+                assert_eq!(read.region_hits_mode(&polygon,contained).unwrap(),linear.region_hits_mode(&polygon,contained).unwrap());
+            }
+            assert_eq!(read.hits(at,0.).unwrap(),vec![expected,moved]);
+        }
+        e.apply("test.query.edit",0,serde_json::json!({"id":moved,"dx":10.})).unwrap();
+        assert!(e.spatial.index.get().is_none());
+        warm_index(&e);
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected]);
+        assert!(e.undo());assert!(e.spatial.index.get().is_none());
+        warm_index(&e);
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected,moved]);
+        assert!(e.redo());assert!(e.spatial.index.get().is_none());
+        warm_index(&e);
+        assert_eq!(e.read("").hits(at,0.).unwrap(),vec![expected]);
+    }
+    #[test]
+    #[ignore = "release-mode speed reference"]
+    fn sparse_query_speed_reference(){
+        use std::{hint::black_box,time::Instant};
+        let e=sparse_fixture(10000);
+        let start=Instant::now();warm_index(&e);
+        println!("canvas_bench scenario=spatial_index_cold objects=10003 iterations=1 ns_per_op={}",start.elapsed().as_nanos());
+        let read=e.read("");
+        let mut linear=e.read("");linear.spatial=None;
+        let at=Point::new(200.,50.);
+        assert_eq!(read.hits(at,2.).unwrap(),linear.hits(at,2.).unwrap());
+        for (name,query) in [("spatial_index_warm",&read),("spatial_linear_reference",&linear)]{
+            let iterations=100;
+            let start=Instant::now();
+            for _ in 0..iterations{black_box(query.hits(at,2.).unwrap());}
+            println!("canvas_bench scenario={name} objects=10003 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+        }
+    }
+
 }
