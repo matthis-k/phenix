@@ -11,6 +11,7 @@
 #include <array>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace canvas_ribbon {
@@ -23,16 +24,56 @@ struct Triangle { std::array<Vertex,3> v; QRect bounds; double area; };
 inline double cross(QPointF a,QPointF b) { return a.x()*b.y()-a.y()*b.x(); }
 struct Section{QPointF left,right;double alpha;};
 struct Chunk{size_t first,last;QRectF bounds;double minimumAlpha,maximumAlpha;};
+// A live ribbon owns a bounded cache of complete device-pixel tiles.
+// QImage copies share immutable pixels. No renderer-global state or
+// platform-specific graphics API is required.
+struct RasterCache{
+    struct Tile{QPoint origin;QImage image;};
+    QTransform transform;
+    QRect extent;
+    QColor color;
+    std::map<std::pair<int,int>,Tile> tiles;
+    size_t bytes=0,hits=0;
+    bool valid=false;
+    static constexpr size_t budget=4u*1024u*1024u;
+    void clear(){tiles.clear();bytes=0;valid=false;}
+    void begin(const QTransform &t,const QRect &e,const QColor &c){
+        if(!valid||transform!=t||extent!=e||color!=c){
+            clear();transform=t;extent=e;color=c;valid=true;
+        }
+    }
+    void invalidate(const QRectF &damage){
+        if(!valid)return;
+        for(auto it=tiles.begin();it!=tiles.end();){
+            const auto &key=it->first;
+            // Invalidate against the entire tile, not its old tight image:
+            // new geometry may extend into previously transparent pixels.
+            const QRectF tile(key.first*128,key.second*128,128,128);
+            if(tile.intersects(damage)){
+                bytes-=size_t(it->second.image.sizeInBytes());it=tiles.erase(it);
+            }else ++it;
+        }
+    }
+    void put(std::pair<int,int> key,QPoint origin,const QImage &image){
+        const auto cost=size_t(image.sizeInBytes());
+        if(!cost||cost>budget||tiles.count(key))return;
+        while(bytes>budget-cost&&!tiles.empty()){
+            bytes-=size_t(tiles.begin()->second.image.sizeInBytes());tiles.erase(tiles.begin());
+        }
+        tiles.emplace(key,Tile{origin,image});bytes+=cost;
+    }
+};
 struct Geometry{
     std::vector<Section> sections;
     std::vector<Chunk> chunks;
+    std::shared_ptr<RasterCache> raster;
     bool uniformAlpha() const {
         if(sections.empty())return true;
         const double a=sections.front().alpha;
         return std::all_of(chunks.begin(),chunks.end(),[a](const Chunk &c){return c.minimumAlpha==a&&c.maximumAlpha==a;});
     }
 };
-template<class Read> inline Geometry prepareSequence(size_t length,Read read,const Geometry *prior=nullptr,size_t keep=0){
+template<class Read> inline Geometry prepareSequence(size_t length,Read read,const Geometry *prior=nullptr,size_t keep=0,bool retainRaster=false){
     Geometry out;
     if(length<10||length%5)return out;
     const size_t count=length/5;
@@ -67,6 +108,34 @@ template<class Read> inline Geometry prepareSequence(size_t length,Read read,con
         }
         out.chunks.push_back({first,last,QRectF(QPointF(l,t),QPointF(r,b)),low,high});
     }
+    if(retainRaster){
+        out.raster=std::make_shared<RasterCache>();
+        if(keep&&prior->raster&&prior->raster->valid){
+            *out.raster=*prior->raster;
+            // Unchanged segments end at keep-1. Repaint all tiles touched
+            // by old OR new mutable tail; folded strokes are safe because
+            // affected tiles are recomputed from every intersecting segment.
+            if(keep!=prior->sections.size()||keep!=out.sections.size()){
+                bool finite=true,any=false;
+                double l=0,r=0,t=0,b=0;
+                const auto scan=[&](const std::vector<Section> &sections){
+                    for(size_t i=keep-1;i<sections.size();++i){
+                        for(const auto &p:{sections[i].left,sections[i].right}){
+                            const auto q=out.raster->transform.map(p);
+                            if(!std::isfinite(q.x())||!std::isfinite(q.y())){finite=false;continue;}
+                            if(!any){l=r=q.x();t=b=q.y();any=true;}
+                            else{l=std::min(l,q.x());r=std::max(r,q.x());t=std::min(t,q.y());b=std::max(b,q.y());}
+                        }
+                    }
+                };
+                if(out.raster->transform.isAffine()){
+                    scan(prior->sections);scan(out.sections);
+                    if(finite&&any)out.raster->invalidate(QRectF(QPointF(l,t),QPointF(r,b)).adjusted(-2,-2,2,2));
+                    else out.raster->clear();
+                }else out.raster->clear();
+            }
+        }
+    }
     return out;
 }
 inline Geometry prepare(const QJsonArray &wire,const Geometry *prior=nullptr,size_t keep=0){
@@ -81,6 +150,8 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     // retained raster. Never evaluate coverage outside their bounding box.
     const QRect work=dirty?extent.intersected(dirty->boundingRect()):extent;
     if(work.isEmpty())return;
+    auto *cache=(!dirty&&tightTiles&&cullChunks&&device.isAffine())?geometry.raster.get():nullptr;
+    if(cache)cache->begin(device,extent,rgb);
     std::vector<Triangle> triangles;
     constexpr int tileSize=128;
     std::map<std::pair<int,int>,std::vector<size_t>> tiles;
@@ -131,7 +202,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     p.setRenderHint(QPainter::SmoothPixmapTransform,false);
     constexpr int samples=4;
     constexpr std::array<double,2> offsets={0.25,0.75};
-    struct Work{QRect box;const std::vector<size_t> *indices;};
+    struct Work{std::pair<int,int> key;QRect box;const std::vector<size_t> *indices;};
     std::vector<Work> workItems;
     for (const auto &[tile,indices]:tiles) {
         const QRect tileBox=QRect(tile.first*tileSize,tile.second*tileSize,tileSize,tileSize).intersected(extent);
@@ -141,7 +212,15 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
             for(const auto index:indices) covered=covered.united(tileBox.intersected(triangles[index].bounds));
             box=covered.intersected(work);
         }
-        if(!box.isEmpty())workItems.push_back({box,&indices});
+        if(!box.isEmpty()){
+            if(cache){
+                const auto found=cache->tiles.find(tile);
+                if(found!=cache->tiles.end()){
+                    p.drawImage(found->second.origin,found->second.image);++cache->hits;continue;
+                }
+            }
+            workItems.push_back({tile,box,&indices});
+        }
     }
     auto renderTile=[&](const Work &item)->QImage{
         const auto &box=item.box;
@@ -195,11 +274,17 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
         if(parallel&&count>=4&&pixels>=32768){
             std::vector<QImage> results(count);
             canvas_work::rendererWorkers().run(count,[&](size_t i){results[i]=renderTile(workItems[first+i]);});
-            for(size_t i=0;i<count;++i)p.drawImage(workItems[first+i].box.topLeft(),results[i]);
+            for(size_t i=0;i<count;++i){
+                const auto &item=workItems[first+i];
+                p.drawImage(item.box.topLeft(),results[i]);
+                if(cache)cache->put(item.key,item.box.topLeft(),results[i]);
+            }
         }else{
             for(size_t i=0;i<count;++i){
                 const auto &item=workItems[first+i];
-                p.drawImage(item.box.topLeft(),renderTile(item));
+                const auto image=renderTile(item);
+                p.drawImage(item.box.topLeft(),image);
+                if(cache)cache->put(item.key,item.box.topLeft(),image);
             }
         }
     }
