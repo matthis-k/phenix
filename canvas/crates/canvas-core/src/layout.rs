@@ -94,7 +94,7 @@ fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
-            for o in next.objects.iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
                 if c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
                 o.attachment=Some(a.clone());
             }
@@ -146,7 +146,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
                     if let Some(inverse)=o.transform.inverse(){display_to_base=inverse.then(intrinsic_world(o,p,s)?).then(inv);}
                 }
             }
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
                 let before=old.objects().iter().find(|p|p.id==o.id);
                 // A copied container carries intrinsic child coordinates.
                 if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
@@ -169,7 +169,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let (sx,dx)=axis(slot.horizontal,0.,w,bounds[0],bounds[2])?;
             let (sy,dy)=axis(slot.vertical,0.,h,bounds[1],bounds[3])?;
             let adjustment=Transform([sx,0.,0.,sy,dx,dy]).then(slot_origin(slot)).then(parent.transform);
-            for o in next.objects.iter_mut().filter(|o|group.contains(&o.id)){
+            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
                 o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(adjustment);
             }
         }
