@@ -265,7 +265,9 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
             let mut value=preview_scene_json(&scene,live.scene.as_ref());
             // A bounded, disposable transport cache; exceptionally large
             // previews remain independent full frames.
-            live.scene=if preview_cost(&scene)<=500_000{Some(scene)}else{None};
+            let retain=preview_cost(&scene)<=500_000;
+            live.scene=if retain{Some(scene)}else{None};
+            value["retain_preview"]=json!(retain);
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
@@ -344,6 +346,89 @@ mod tests {
         let scene=Scene{groups:vec![(Transform::default(),vec![Primitive::Path{commands,fill:None,stroke:Some(stroke)}],None)],unavailable:vec![]};
         let wire=scene_json(scene);let p=&wire["groups"][0]["paths"][0];
         assert_eq!(p["points"],json!([1.,2.,3.,4.]));assert!(p.get("commands").is_none());
+    }
+    fn restore_frame(mut patch:Value,old:&Value)->Value{
+        for (g,group) in patch["groups"].as_array_mut().unwrap().iter_mut().enumerate(){
+            for (p,path) in group["paths"].as_array_mut().unwrap().iter_mut().enumerate(){
+                let before=&old["groups"][g]["paths"][p];
+                if path["reuse"]==json!(true){*path=before.clone();continue;}
+                if let Some(keep)=path.get("keep").and_then(Value::as_u64){
+                    let key=["ribbon","points","commands"].into_iter().find(|k|path.get(*k).is_some()).unwrap();
+                    let mut data=before[key].as_array().unwrap()[..keep as usize].to_vec();
+                    data.append(path[key].as_array_mut().unwrap());
+                    path[key]=json!(data);
+                    path.as_object_mut().unwrap().remove("keep");
+                }
+            }
+        }
+        patch
+    }
+    fn preview_scene(editor:&Editor,tool:&str,samples:&[PointerSample])->Result<Scene>{
+        let p=editor.preview(tool,samples)?;
+        let mut groups:Vec<_>=p.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
+        groups.push((Transform::default(),p.paths,None));
+        Ok(Scene{groups,unavailable:vec![]})
+    }
+    #[test]
+    fn preview_wire_deltas_reconstruct_full_frames()->Result<()>{
+        let editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+        let samples:Vec<_>=(0..160).map(|i|{
+            let x=i as f64*2.;
+            PointerSample::new(Point::new(x,20.+(x/9.).sin()*8.),0.2+(i%11) as f64*0.06)
+        }).collect();
+        for tool in [canvas_ink::TOOL,canvas_ink::FINELINER,canvas_ink::PENCIL,canvas_ink::GREASE_PENCIL,canvas_geometry::TOOL]{
+            let mut previous=None;
+            let mut wire=json!({});
+            for n in [1,2,20,50,100,160,160,90,150]{
+                let scene=preview_scene(&editor,tool,&samples[..n])?;
+                let patch=preview_scene_json(&scene,previous.as_ref());
+                let full=preview_scene_json(&scene,None);
+                wire=restore_frame(patch,&wire);
+                assert_eq!(wire,full,"{tool} {n}");
+                previous=Some(scene);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn preview_patch_requires_matching_group_and_encoding(){
+        let stroke=canvas_core::Stroke{color:canvas_core::Color(1,2,3),width:1.,opacity:1.};
+        let commands:Vec<_>=(0..64).flat_map(|i|[PathCommand::Move(Point::new(i as f64,0.)),PathCommand::Line(Point::new(i as f64+0.001,0.))]).collect();
+        let path=|commands|Primitive::Path{commands,fill:None,stroke:Some(stroke.clone())};
+        let old=Scene{groups:vec![(Transform::default(),vec![path(commands.clone())],None)],unavailable:vec![]};
+        let mut next=commands.clone();
+        next.push(PathCommand::Move(Point::new(100.,0.)));
+        next.push(PathCommand::Line(Point::new(101.,0.)));
+        let new=Scene{groups:vec![(Transform::default(),vec![path(next)],None)],unavailable:vec![]};
+        let patch=preview_scene_json(&new,Some(&old));
+        assert!(patch["groups"][0]["paths"][0].get("keep").is_none());
+        let moved=Scene{groups:vec![(Transform::translation(Point::new(5.,0.)),vec![path(commands)],None)],unavailable:vec![]};
+        assert!(preview_scene_json(&moved,Some(&old))["groups"][0]["paths"][0].get("reuse").is_none());
+    }
+    #[test]
+    #[ignore="release-mode speed reference"]
+    fn preview_wire_speed_reference()->Result<()>{
+        use std::{hint::black_box,time::Instant};
+        let editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+        let samples:Vec<_>=(0..1024).map(|i|{
+            let x=i as f64*1.2;
+            PointerSample::new(Point::new(x,20.+(x/9.).sin()*8.),0.2+(i%11) as f64*0.06)
+        }).collect();
+        for (tool,label) in [(canvas_ink::TOOL,"ribbon"),(canvas_ink::FINELINER,"path"),(canvas_ink::PENCIL,"pigment")]{
+            let old=preview_scene(&editor,tool,&samples[..1023])?;
+            let scene=preview_scene(&editor,tool,&samples)?;
+            let baseline=preview_scene_json(&scene,None);
+            let delta=preview_scene_json(&scene,Some(&old));
+            assert_eq!(restore_frame(delta.clone(),&preview_scene_json(&old,None)),baseline);
+            for (mode,previous) in [("delta",Some(&old)),("full",None)]{
+                let iterations=30;
+                let bytes=preview_scene_json(&scene,previous).to_string().len();
+                let start=Instant::now();
+                for _ in 0..iterations{black_box(preview_scene_json(&scene,previous).to_string());}
+                println!("canvas_bench scenario=preview_wire_{label}_{mode} samples=1024 iterations={iterations} bytes={bytes} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
+            }
+        }
+        Ok(())
     }
     #[test]
     fn composed_gestures_use_same_scene() -> Result<()> {
