@@ -115,6 +115,21 @@ impl SpatialIndex{
 mod tests{
     use super::*;
     #[test]
+    fn semantic_unbounded_entries_preserve_order_and_delta_shadowing(){
+        let near=Entry{bounds:[0.,0.,10.,10.],index:0,rank:0};
+        let far=Entry{bounds:[100.,100.,110.,110.],index:1,rank:1};
+        let unknown=Entry{bounds:[f64::NEG_INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::INFINITY],index:2,rank:1};
+        let mut index=SpatialIndex{domain:Domain::Semantic,root:Node::build(vec![near,far]),unbounded:vec![unknown],base_len:3,..Default::default()};
+        assert_eq!(index.query([1.,1.,2.,2.]),vec![2,0]);
+        index.delta.insert(2,None);
+        assert_eq!(index.query([1.,1.,2.,2.]),vec![0]);
+        index.delta.insert(2,Some(unknown));
+        assert_eq!(index.query([101.,101.,102.,102.]),vec![2,1]);
+        let locked=Layer{id:0,name:"reference".into(),visible:true,locked:true};
+        assert!(Domain::Semantic.editable(&locked));
+        assert!(!Domain::Hit.editable(&locked));
+    }
+    #[test]
     fn hierarchy_matches_exhaustive_queries_and_stacking_order(){
         let entries:Vec<_>=(0..10000).map(|i|{let x=(i%100) as f64*10.;let y=(i/100) as f64*10.;Entry{bounds:[x,y,x+8.,y+8.],index:i,rank:i%3}}).collect();
         let tree=SpatialIndex{root:Node::build(entries.clone()),..Default::default()};
