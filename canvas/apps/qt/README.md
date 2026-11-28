@@ -266,3 +266,11 @@ The compositor retains pixels outside old/new extents and renders a clipped
 patch in original stacking order. Unknown or large damage falls back to a
 full transparent layer. Mixed selection/erase benchmarks compare both paths
 and require equal pixels when localized rendering is exercised.
+
+History now retains reversible document changes rather than complete snapshots.
+Objects retain their original positions, resources are Arc-backed, and layer
+and measurement states are retained only when changed. Undo/redo publish the
+same change contract as a forward edit and preserve monotonically allocated
+IDs. Tests round-trip insert/delete/reorder, media assets and layer changes.
+The transaction's temporary validation copy still exists; future work can
+replace that with a mutation journal after measuring the new baseline.

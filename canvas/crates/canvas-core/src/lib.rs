@@ -433,10 +433,9 @@ impl Contributions {
     }
 }
 
-/// Snapshot transactions are intentionally a small experimental implementation.
-/// Bound retained history until incremental document changes replace snapshots.
+/// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { last_changes:Option<DocumentChanges>, spatial:std::sync::OnceLock<spatial::SpatialIndex>, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:std::sync::OnceLock<spatial::SpatialIndex>, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
@@ -447,8 +446,8 @@ impl Editor {
     /// Runtime-only revision; changes on every successful document mutation,
     /// including undo/redo, but not on view, selection or tool settings.
     pub fn document_revision(&self)->u64{self.document_revision}
-    pub fn last_changes(&self)->Option<&DocumentChanges>{self.last_changes.as_ref()}
-    fn record_changes(&mut self,changes:DocumentChanges){
+    pub fn last_changes(&self)->Option<&DocumentChanges>{self.last_changes.as_deref()}
+    fn record_changes(&mut self,changes:std::sync::Arc<DocumentChanges>){
         self.document_revision=changes.to_revision;
         self.spatial.take();
         self.contributions.invalidate_changes(&changes);
@@ -557,9 +556,10 @@ impl Editor {
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
         let changed = document_changed && next != self.document;
         if changed {
-            let changes=DocumentChanges::between(&self.document,&next,self.document_revision,self.document_revision.wrapping_add(1));
-            self.record_changes(changes);
-            self.undo.push(std::mem::replace(&mut self.document, next));
+            let changes=std::sync::Arc::new(DocumentChanges::between(&self.document,&next,self.document_revision,self.document_revision.wrapping_add(1)));
+            self.record_changes(changes.clone());
+            self.undo.push(changes);
+            self.document=next;
             if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
             self.redo.clear();
         }
@@ -669,21 +669,19 @@ impl Editor {
         if self.controls_enabled(id){draw_hover(&self.read(id),self.view.to_document(screen),&mut out)?;}
         Ok(out)
     }
-    pub fn undo(&mut self) -> bool {
-        if let Some(mut prior) = self.undo.pop() {
-            prior.next_id = prior.next_id.max(self.document.next_id);
-            let changes=DocumentChanges::between(&self.document,&prior,self.document_revision,self.document_revision.wrapping_add(1));
-            self.record_changes(changes);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
-        } else { false }
+    pub fn undo(&mut self)->bool{
+        let Some(change)=self.undo.pop()else{return false;};
+        let reverse=std::sync::Arc::new(change.rebased(self.document_revision,true));
+        reverse.apply(&mut self.document);
+        self.record_changes(reverse);self.redo.push(change);
+        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
-    pub fn redo(&mut self) -> bool {
-        if let Some(mut next) = self.redo.pop() {
-            next.next_id = next.next_id.max(self.document.next_id);
-            let changes=DocumentChanges::between(&self.document,&next,self.document_revision,self.document_revision.wrapping_add(1));
-            self.record_changes(changes);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.reconcile_layer(); true
-        } else { false }
+    pub fn redo(&mut self)->bool{
+        let Some(change)=self.redo.pop()else{return false;};
+        let forward=std::sync::Arc::new(change.rebased(self.document_revision,false));
+        forward.apply(&mut self.document);
+        self.record_changes(forward);self.undo.push(change);
+        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
     pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{
