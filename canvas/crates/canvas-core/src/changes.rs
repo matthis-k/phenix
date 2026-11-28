@@ -12,7 +12,7 @@ pub struct DocumentChanges {
     pub(crate) positions_preserved:bool,
     pub resources_changed:BTreeSet<u64>,
     pub measurement_changed:bool,
-    layers:Option<(Vec<Layer>,Vec<Layer>)>,
+    layers:Option<(Arc<Vec<Layer>>,Arc<Vec<Layer>>)>,
     measurement:Option<(MeasurementSettings,MeasurementSettings)>,
     resources:BTreeMap<u64,(Option<Asset>,Option<Asset>)>,
     /// Only needed when surviving, unchanged objects actually reorder.
@@ -40,16 +40,17 @@ impl DocumentChanges {
             measurement_changed:before.measurement!=after.measurement,next_id:after.next_id,..Default::default()};
         if out.layers_changed{out.layers=Some((before.layers.clone(),after.layers.clone()));}
         if out.measurement_changed{out.measurement=Some((before.measurement,after.measurement));}
-        let prefix=before.objects.iter().zip(&after.objects).take_while(|(a,b)|a.id==b.id).count();
+        let prefix=if Arc::ptr_eq(&before.objects,&after.objects){before.objects.len()}else{before.objects.iter().zip(after.objects.iter()).take_while(|(a,b)|a.id==b.id).count()};
         out.object_order_changed=prefix!=before.objects.len()||prefix!=after.objects.len();
         out.positions_preserved=prefix==before.objects.len().min(after.objects.len());
+        if !Arc::ptr_eq(&before.objects,&after.objects){
         for (index,(a,b)) in before.objects[..prefix].iter().zip(&after.objects[..prefix]).enumerate(){
-            if a!=b{out.objects.insert(a.id,ObjectChange{before:Some(a.clone()),after:Some(b.clone()),before_pos:Some(index),after_pos:Some(index)});}
+            if !a.same_content(b){out.objects.insert(a.id,ObjectChange{before:Some(a.clone()),after:Some(b.clone()),before_pos:Some(index),after_pos:Some(index)});}
         }
         let mut remaining:std::collections::HashMap<_,_>=before.objects.iter().enumerate().skip(prefix).map(|(i,o)|(o.id,(i,o))).collect();
         for (index,b) in after.objects.iter().enumerate().skip(prefix){
             match remaining.remove(&b.id){
-                Some((_,a)) if a==b=>{},
+                Some((_,a)) if a.same_content(b)=>{},
                 Some((i,a))=>{out.objects.insert(b.id,ObjectChange{before:Some(a.clone()),after:Some(b.clone()),before_pos:Some(i),after_pos:Some(index)});},
                 None=>{out.objects.insert(b.id,ObjectChange{before:None,after:Some(b.clone()),before_pos:None,after_pos:Some(index)});}
             }
@@ -62,13 +63,16 @@ impl DocumentChanges {
                 out.order=Some((before.objects.iter().map(|o|o.id).collect(),after.objects.iter().map(|o|o.id).collect()));
             }
         }
+        }
         let same=|a:&Asset,b:&Asset|a.mime==b.mime&&(std::sync::Arc::ptr_eq(&a.bytes,&b.bytes)||a.bytes==b.bytes);
-        for (id,a) in &before.assets{
+        if !Arc::ptr_eq(&before.assets,&after.assets){
+        for (id,a) in before.assets.iter(){
             let b=after.assets.get(id);
             if !b.is_some_and(|b|same(a,b)){out.resources.insert(*id,(Some(a.clone()),b.cloned()));}
         }
-        for (id,b) in &after.assets{
+        for (id,b) in after.assets.iter(){
             if !before.assets.contains_key(id){out.resources.insert(*id,(None,Some(b.clone())));}
+        }
         }
         out.resources_changed.extend(out.resources.keys().copied());
         out
@@ -97,12 +101,12 @@ impl DocumentChanges {
     pub(crate) fn apply(&self,doc:&mut Document){
         if !self.objects.is_empty()||self.order.is_some(){
             if let Some((_,order))=&self.order{
-                let mut objects:std::collections::HashMap<_,_>=std::mem::take(&mut doc.objects).into_iter().map(|o|(o.id,o)).collect();
+                let mut objects:std::collections::HashMap<_,_>=Arc::unwrap_or_clone(std::mem::take(&mut doc.objects)).into_iter().map(|o|(o.id,o)).collect();
                 for (id,change) in &self.objects{
                     objects.remove(id);
                     if let Some(o)=&change.after{objects.insert(*id,o.clone());}
                 }
-                doc.objects=order.iter().map(|id|objects.remove(id).expect("valid history order")).collect();
+                doc.objects=Arc::new(order.iter().map(|id|objects.remove(id).expect("valid history order")).collect());
                 debug_assert!(objects.is_empty());
             }else{
                 let mut placed:Vec<_>=self.objects.values().filter_map(|c|Some((c.after_pos?,c.after.as_ref()?))).collect();
@@ -118,26 +122,27 @@ impl DocumentChanges {
                     _=>false
                 });
                 if replacements{
-                    doc.objects.truncate(old_len-removed);
+                    let objects=Arc::make_mut(&mut doc.objects);
+                    objects.truncate(old_len-removed);
                     for (index,o) in placed{
-                        if index<doc.objects.len(){doc.objects[index]=o.clone();}
-                        else{debug_assert_eq!(index,doc.objects.len());doc.objects.push(o.clone());}
+                        if index<objects.len(){objects[index]=o.clone();}
+                        else{debug_assert_eq!(index,objects.len());objects.push(o.clone());}
                     }
                 }else{
-                    let mut unchanged=std::mem::take(&mut doc.objects).into_iter().filter(|o|!self.objects.contains_key(&o.id));
+                    let mut unchanged=Arc::unwrap_or_clone(std::mem::take(&mut doc.objects)).into_iter().filter(|o|!self.objects.contains_key(&o.id));
                     let mut out=Vec::with_capacity(old_len+self.objects.len());
                     for (index,o) in placed{
                         while out.len()<index{out.push(unchanged.next().expect("valid history position"));}
                         out.push(o.clone());
                     }
-                    out.extend(unchanged);doc.objects=out;
+                    out.extend(unchanged);doc.objects=Arc::new(out);
                 }
             }
         }
         if let Some((_,layers))=&self.layers{doc.layers=layers.clone();}
         if let Some((_,measurement))=&self.measurement{doc.measurement=*measurement;}
         for (id,(_,asset)) in &self.resources{
-            match asset{Some(a)=>{doc.assets.insert(*id,a.clone());},None=>{doc.assets.remove(id);}}
+            match asset{Some(a)=>{Arc::make_mut(&mut doc.assets).insert(*id,a.clone());},None=>{Arc::make_mut(&mut doc.assets).remove(id);}}
         }
         // Never recycle identities, even when reversing a creation.
         doc.next_id=doc.next_id.max(self.next_id);
@@ -160,7 +165,7 @@ mod tests{
         let asset=b.add_asset("image/test",vec![1,2,3])?;
         let layer=b.add_layer("new")?;
         let fourth=b.insert_with_resources(layer,"test",1,Value::Null,vec![asset])?;
-        b.objects.swap(0,1);
+        Arc::make_mut(&mut b.objects).swap(0,1);
         let changes=DocumentChanges::between(&a,&b,0,1);
         assert_eq!(changes.render_ids(),BTreeSet::from([first,second,fourth]));
         assert!(changes.object_order_changed&&changes.layers_changed);
@@ -170,7 +175,7 @@ mod tests{
         assert_eq!(replay.next_id,b.next_id);
         changes.rebased(2,false).apply(&mut replay);equivalent(&replay,&b);
         // Pure reordering of unchanged objects also round trips.
-        let mut c=b.clone();c.objects.reverse();
+        let mut c=b.clone();Arc::make_mut(&mut c.objects).reverse();
         let reorder=DocumentChanges::between(&b,&c,3,4);
         assert!(reorder.objects.is_empty());
         reorder.apply(&mut replay);equivalent(&replay,&c);
