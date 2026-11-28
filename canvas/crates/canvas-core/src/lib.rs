@@ -190,7 +190,7 @@ impl Document {
         let mut ids = std::collections::HashSet::with_capacity(self.layers.len()+self.assets.len()+self.objects.len());
         if self.layers.is_empty() { return Err("missing layers".into()); }
         for l in self.layers.iter() { if !ids.insert(l.id) || l.id >= self.next_id { return Err("invalid layer ID".into()); } }
-        let layer_ids=ids.clone();
+        let layer_ids:std::collections::HashSet<_>=self.layers.iter().map(|l|l.id).collect();
         for (id,a) in self.assets.iter() {if !ids.insert(*id) || *id>=self.next_id || a.bytes.is_empty() || a.bytes.len()>128*1024*1024 || a.mime.is_empty(){return Err("invalid asset".into());}}
         for o in self.objects.iter() {
             if let Some(style)=&o.outline{style.validate()?;}
