@@ -9,14 +9,15 @@ impl Section{
 }
 #[derive(Clone,Copy,Debug)]
 pub struct Chunk{pub first:usize,pub last:usize,pub bounds:Rect,pub min_alpha:f64,pub max_alpha:f64}
-#[derive(Default,Debug)]
-pub struct Ribbon{sections:Vec<Section>,chunks:Vec<Chunk>}
+#[derive(Debug)]
+pub struct Ribbon{sections:Vec<Section>,chunks:Vec<Chunk>,uniform_alpha:bool}
+impl Default for Ribbon{
+    fn default()->Self{Self{sections:Vec::new(),chunks:Vec::new(),uniform_alpha:true}}
+}
 impl Ribbon{
     pub fn sections(&self)->&[Section]{&self.sections}
     pub fn chunks(&self)->&[Chunk]{&self.chunks}
-    pub fn uniform_alpha(&self)->bool{
-        self.sections.first().is_none_or(|s|self.chunks.iter().all(|c|c.min_alpha==s.alpha&&c.max_alpha==s.alpha))
-    }
+    pub fn uniform_alpha(&self)->bool{self.uniform_alpha}
     /// Caller guarantees the first keep sections of the new sequence are
     /// unchanged. Full blocks are retained; the boundary block is rebuilt.
     pub fn prepare(values:&[f64],prior:Option<&Self>,keep:usize)->Option<Self>{
@@ -57,7 +58,9 @@ impl Ribbon{
             }
             chunks.push(Chunk{first,last,bounds,min_alpha,max_alpha});first=last;
         }
-        Some(Self{sections,chunks})
+        let alpha=sections[0].alpha;
+        let uniform_alpha=chunks.iter().all(|c|c.min_alpha==alpha&&c.max_alpha==alpha);
+        Some(Self{sections,chunks,uniform_alpha})
     }
     /// Old and new mutable tail, including the first segment that joins
     /// the retained prefix. Bounds are local and can serve any backend.
