@@ -749,6 +749,37 @@ public:
         for(int n=0;n<4;++n)ok &= !tiny.get(n,mediaRect,QTransform(),loader).isNull();
         ok &= tiny.retainedBytes()<=128*1024;
         std::fprintf(stderr,"media LOD source=2048x2048 selected=%dx%d max_channel_error=%d retained_bytes=%lld\n",selected.width(),selected.height(),maxError,(long long)mediaCache.retainedBytes());
+        // Exercise encoded-media LOD independently of the import tools.
+        // Compare a cold reduced decode with full-size decode and verify
+        // repeated frames do not fetch compressed asset bytes again.
+        QByteArray encoded;
+        QBuffer encoder(&encoded);encoder.open(QIODevice::WriteOnly);
+        if(!media.save(&encoder,"JPEG",95))return false;
+        encoder.close();
+        canvas_media::Cache decoded;
+        int loads=0;
+        auto loadBytes=[&](){++loads;return encoded;};
+        QImage coldFull,coldLod;
+        measure("media_decode_full",1,0,15,[&](int){
+            decoded.clear();coldFull=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,false);
+        });
+        measure("media_decode_lod",1,0,15,[&](int){
+            decoded.clear();coldLod=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,true);
+        });
+        const int priorLoads=loads;
+        measure("media_decode_lod_cached",1,0,31,[&](int){
+            coldLod=decoded.getEncoded(42,mediaRect,QTransform(),loadBytes,true);
+        });
+        ok &= loads==priorLoads&&coldFull.size()==QSize(2048,2048)&&coldLod.size()==QSize(256,256);
+        ok &= decoded.retainedBytes()<=48ll*1024*1024;
+        const auto scaled=coldFull.scaled(coldLod.size(),Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+        int decodeError=0;
+        for(int y=0;y<scaled.height();++y)for(int x=0;x<scaled.width();++x){
+            const auto a=scaled.pixelColor(x,y),b=coldLod.pixelColor(x,y);
+            decodeError=std::max({decodeError,std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue())});
+        }
+        ok &= decodeError<=12;
+        std::fprintf(stderr,"encoded media LOD max_channel_error=%d retained_bytes=%lld\n",decodeError,(long long)decoded.retainedBytes());
         InputAdapter reference,optimized;
         if(!reference.configure(InputAdapter::defaults())||!optimized.configure(InputAdapter::defaults()))return false;
         // Repeat unchanged physical input states at pen sampling rates; compare
@@ -2254,12 +2285,12 @@ private:
             const auto id = d.value("image").toInteger();
             const auto r=d.value("rect").toArray();
             const QRectF rect(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble());
-            const auto image=m_images.get(id,rect,p->deviceTransform(),[&]()->QImage{
+            const auto image=m_images.getEncoded(id,rect,p->deviceTransform(),[&]()->QByteArray{
                 const auto size=canvas_asset_len(uint64_t(id));
                 if(!size||size>128*1024*1024)return {};
                 QByteArray bytes(qsizetype(size),Qt::Uninitialized);
                 if(!canvas_asset_copy(uint64_t(id),reinterpret_cast<uint8_t *>(bytes.data()),size))return {};
-                return QImage::fromData(bytes);
+                return bytes;
             });
             p->drawImage(rect,image);
         } else if(d.contains("ribbon")) {
