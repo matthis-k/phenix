@@ -497,12 +497,12 @@ impl Contributions {
 
 /// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:std::sync::OnceLock<spatial::SpatialIndex>, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { last_changes:None,spatial:std::sync::OnceLock::new(),document_revision:0, input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
+        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     /// Runtime-only revision; changes on every successful document mutation,
@@ -512,11 +512,7 @@ impl Editor {
     fn record_changes(&mut self,changes:std::sync::Arc<DocumentChanges>){
         self.document_revision=changes.to_revision;
         self.contributions.invalidate_changes(&changes);
-        if let Some(index)=self.spatial.get_mut(){
-            // Derived work cannot fail a valid edit. Discard the index if
-            // it cannot be maintained safely or its delta becomes too large.
-            if !index.update(&self.document,&self.contributions,&changes).unwrap_or(false){self.spatial.take();}
-        }
+        self.spatial.update(&self.document,&self.contributions,&changes);
         self.last_changes=Some(changes);
     }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
