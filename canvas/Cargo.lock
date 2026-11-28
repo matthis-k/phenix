@@ -29,6 +29,7 @@ checksum = "b048fb63fd8b5923fc5aa7b340d8e156aec7ec02f0c78fa8a6ddc2613f6f71de"
 name = "canvas-app"
 version = "0.1.0"
 dependencies = [
+ "canvas-render",
  "canvas-input",
  "canvas-standard",
  "canvas-core",
@@ -78,6 +79,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "canvas-render"
+version = "0.1.0"
 
 [[package]]
 name = "cc"
