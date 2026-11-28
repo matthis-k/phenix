@@ -33,6 +33,7 @@ bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,s
 // stride 7 (opcode 0 move, 1 line, 2 cubic, 3 close), points stride 2,
 // ribbons stride 5. Patch base_len/keep retain the JSON sequence units.
 typedef struct CanvasGeometryPacket CanvasGeometryPacket;
+CanvasGeometryPacket *canvas_scene_geometry(const char *tool,bool reset,bool compact);
 CanvasGeometryPacket *canvas_preview_geometry(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
 const char *canvas_geometry_metadata(const CanvasGeometryPacket *packet);
 const double *canvas_geometry_data(const CanvasGeometryPacket *packet);
