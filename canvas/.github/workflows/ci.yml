@@ -6,6 +6,18 @@ concurrency:
   group: canvas-ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  runner-probe:
+    # Diagnostic: no checkout, tool installation or repository code.
+    # Remove once the missing-step/log failure has been isolated.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify runner shell
+        run: |
+          echo "Runner started"
+          uname -a
+          java -version
+          echo "Runner shell completed" >> "$GITHUB_STEP_SUMMARY"
   test:
     runs-on: ubuntu-latest
     steps:
@@ -16,19 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Test platform-independent input and rendering helpers
-        shell: bash
-        run: |
-          mkdir -p /tmp/canvas-input-tests
-          javac --release 8 -d /tmp/canvas-input-tests apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java apps/android/java/dev/phenix/canvas/PreviewGeometry.java apps/android/tests/PreviewGeometryTest.java apps/android/java/dev/phenix/canvas/ImageSampling.java apps/android/tests/ImageSamplingTest.java apps/android/tests/PreviewGeometryBench.java
-          java -cp /tmp/canvas-input-tests dev.phenix.canvas.InputBindingsTest
-          java -cp /tmp/canvas-input-tests dev.phenix.canvas.PreviewGeometryTest
-          java -cp /tmp/canvas-input-tests dev.phenix.canvas.ImageSamplingTest
-      - name: Benchmark Java geometry helpers
+      - name: Test and benchmark platform-independent input and rendering helpers
         shell: bash
         run: |
           set -o pipefail
-          java -cp /tmp/canvas-input-tests dev.phenix.canvas.PreviewGeometryBench | tee canvas-java-bench.txt
+          bash nix/test-java.sh --bench 2>&1 | tee canvas-java-bench.txt
           echo '### Java geometry references (ns/op and submitted vertices)' >> "$GITHUB_STEP_SUMMARY"
           echo '~~~' >> "$GITHUB_STEP_SUMMARY"
           cat canvas-java-bench.txt >> "$GITHUB_STEP_SUMMARY"
