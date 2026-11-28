@@ -31,11 +31,21 @@ fn slots(c:&Contributions,o:&Object)->Result<Vec<LayoutSlot>>{
     Ok(slots)
 }
 pub(crate) fn validate_attachments(c:&Contributions,d:&Document)->Result<()>{
+    let mut parents:std::collections::HashMap<u64,Option<BTreeSet<String>>>=Default::default();
     for o in d.objects(){
         if let Some(a)=&o.attachment{
-            let parent=d.objects().iter().find(|p|p.id==a.parent).ok_or("missing parent")?;
-            // Unknown providers preserve ownership and payloads.
-            if c.objects.contains_key(&parent.type_id)&&!slots(c,parent)?.iter().any(|s|s.key==a.slot){return Err("unknown layout slot".into());}
+            let keys=match parents.entry(a.parent){
+                std::collections::hash_map::Entry::Occupied(e)=>e.into_mut(),
+                std::collections::hash_map::Entry::Vacant(e)=>{
+                    let parent=d.object(a.parent).ok_or("missing parent")?;
+                    // Unknown providers preserve ownership and payloads.
+                    let keys=if c.objects.contains_key(&parent.type_id){
+                        Some(slots(c,parent)?.into_iter().map(|s|s.key).collect())
+                    }else{None};
+                    e.insert(keys)
+                }
+            };
+            if keys.as_ref().is_some_and(|keys|!keys.contains(&a.slot)){return Err("unknown layout slot".into());}
         }
     }
     Ok(())
