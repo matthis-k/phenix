@@ -10,8 +10,8 @@ struct ObjectEdit{
 }
 pub(crate) struct HistoryEntry{
     objects:Vec<ObjectEdit>,
-    layers:Option<Vec<Layer>>,
-    assets:Option<BTreeMap<u64,Asset>>,
+    layers:Option<Arc<Vec<Layer>>>,
+    assets:Option<Arc<BTreeMap<u64,Asset>>>,
     measurement:Option<MeasurementSettings>,
 }
 impl HistoryEntry{
@@ -22,7 +22,9 @@ impl HistoryEntry{
         let a=source.objects();let b=target.objects();
         let mut objects=Vec::new();
         let ordered=|v:&[Object]|v.windows(2).all(|p|p[0].id<p[1].id);
-        if ordered(a)&&ordered(b){
+        if Arc::ptr_eq(&source.objects,&target.objects){
+            // Metadata-only edit: the object collection is shared.
+        }else if ordered(a)&&ordered(b){
             let mut i=0;let mut j=0;
             let mut pending:Option<ObjectEdit>=None;
             while i<a.len()||j<b.len(){
@@ -49,7 +51,7 @@ impl HistoryEntry{
             }
         }
         Self{objects,layers:(source.layers!=target.layers).then(||target.layers.clone()),
-            assets:(!same_assets(&source.assets,&target.assets)).then(||target.assets.clone()),
+            assets:(!Arc::ptr_eq(&source.assets,&target.assets)&&!same_assets(&source.assets,&target.assets)).then(||target.assets.clone()),
             measurement:(source.measurement!=target.measurement).then_some(target.measurement)}
     }
     /// Apply in one ordered pass and derive the reverse patch. The
@@ -60,7 +62,7 @@ impl HistoryEntry{
         if !self.objects.is_empty(){
             // One ordered pass: multiple separated edits must not repeatedly
             // shift the unchanged suffix. Construct the inverse as we go.
-            let mut remaining=std::mem::take(&mut target.objects).into_iter();
+            let mut remaining=source.objects.iter().cloned();
             let mut objects=Vec::with_capacity(source.objects.len());
             let mut consumed=0;
             for edit in self.objects{
@@ -73,7 +75,7 @@ impl HistoryEntry{
                 inverse.push(ObjectEdit{start,remove:inserted,insert:removed});
             }
             objects.extend(remaining);
-            target.objects=objects;
+            target.objects=Arc::new(objects);
         }
         let layers=self.layers.map(|layers|std::mem::replace(&mut target.layers,layers));
         let assets=self.assets.map(|assets|std::mem::replace(&mut target.assets,assets));
@@ -90,8 +92,9 @@ fn same_assets(a:&BTreeMap<u64,Asset>,b:&BTreeMap<u64,Asset>)->bool{
     a.len()==b.len()&&a.iter().zip(b).all(|((id,x),(other,y))|id==other&&x.mime==y.mime&&(std::sync::Arc::ptr_eq(&x.bytes,&y.bytes)||x.bytes==y.bytes))
 }
 pub(crate) fn same_document(a:&Document,b:&Document)->bool{
-    a.next_id==b.next_id&&a.measurement==b.measurement&&a.layers==b.layers&&a.objects.len()==b.objects.len()
-        &&a.objects.iter().zip(&b.objects).all(|(x,y)|same_object(x,y))&&same_assets(&a.assets,&b.assets)
+    a.next_id==b.next_id&&a.measurement==b.measurement&&(Arc::ptr_eq(&a.layers,&b.layers)||a.layers==b.layers)
+        &&(Arc::ptr_eq(&a.objects,&b.objects)||(a.objects.len()==b.objects.len()&&a.objects.iter().zip(b.objects.iter()).all(|(x,y)|same_object(x,y))))
+        &&(Arc::ptr_eq(&a.assets,&b.assets)||same_assets(&a.assets,&b.assets))
 }
 
 #[cfg(test)]
@@ -119,8 +122,8 @@ mod tests{
     }
     #[test]
     fn noncanonical_paint_order_and_document_metadata_roundtrip(){
-        let mut a=fixture(8);a.objects.swap(0,5);
-        let mut b=a.clone();b.objects.swap(1,6);
+        let mut a=fixture(8);Arc::make_mut(&mut a.objects).swap(0,5);
+        let mut b=a.clone();Arc::make_mut(&mut b.objects).swap(1,6);
         b.add_asset("image/test",vec![1,2,3]).unwrap();
         b.add_layer("extra").unwrap();
         let (restored,forward)=HistoryEntry::between(&b,&a).apply(&b);
@@ -142,7 +145,7 @@ mod tests{
         for _ in 0..iterations{black_box(HistoryEntry::between(&b,&a));}
         println!("canvas_bench scenario=history_delta_create objects=10000 retained_objects={retained} iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
         let start=Instant::now();
-        for _ in 0..iterations{black_box(a.clone());}
+        for _ in 0..iterations{black_box(a.objects.as_ref().clone());}
         println!("canvas_bench scenario=history_snapshot_clone objects=10000 retained_objects=10000 iterations={iterations} ns_per_op={}",start.elapsed().as_nanos()/iterations as u128);
     }
 }
