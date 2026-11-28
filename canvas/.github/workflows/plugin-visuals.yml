@@ -1,0 +1,34 @@
+name: Plugin visual review
+on:
+  pull_request:
+    paths:
+      - 'crates/canvas-app/**'
+      - 'apps/qt/**'
+      - 'plugins/**'
+      - 'crates/canvas-core/**'
+      - 'crates/canvas-render/**'
+      - 'crates/canvas-standard/**'
+      - '.github/workflows/plugin-visuals.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  gallery:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix build .#qt --print-build-logs
+      - name: Capture every plugin scenario with the Qt renderer
+        run: |
+          mkdir -p gallery
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export CANVAS_RENDER_ARTIFACT_DIR="$PWD/gallery"
+          nix develop .#qt --command result/bin/phenix-canvas --plugin-gallery
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plugin-gallery
+          path: gallery/
+          if-no-files-found: error

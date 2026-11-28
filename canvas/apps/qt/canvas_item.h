@@ -332,6 +332,47 @@ public:
         if (m_order.size()!=1) return smokeFailure("reopened objects",QString::number(m_order.size()));
         return true;
     }
+    bool pluginGallery(const QString &path,const QString &artifactDir){
+        const auto cases=object(canvas_scenario_catalog()).value("cases").toArray();
+        if(cases.isEmpty()||!QDir().mkpath(artifactDir))return false;
+        QFile manifest(artifactDir+"/manifest.tsv");
+        if(!manifest.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream out(&manifest);
+        out<<"tool\tmethod\tdevice\tindex\tfile\tpixel_sha256\tblank\tvisible_objects\n";
+        bool ok=true;size_t rendered=0;
+        for(const auto &entry:cases){
+            const auto row=entry.toObject();
+            const auto tool=row.value("tool").toString();
+            const auto index=row.value("index").toInteger(-1);
+            if(tool.isEmpty()||index<0||!canvas_scenario_replay(tool.toUtf8().constData(),size_t(index),path.toUtf8().constData())){
+                std::fprintf(stderr,"scenario replay failed: %s/%lld\n",qPrintable(tool),static_cast<long long>(index));ok=false;continue;
+            }
+            // Fresh editor and independent presentation cache for every case.
+            cancel();m_save.stop();m_open=true;m_tool=tool;m_error.clear();
+            m_groups.clear();m_preparedGroups.clear();m_preparedOverlay.clear();m_overlay={};
+            m_images.clear();m_cache={};m_cachedCount=0;m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
+            m_order={};m_liveIds={};m_view={};
+            reload(true);
+            if(!m_error.isEmpty()){ok=false;continue;}
+            QImage image(640,480,QImage::Format_ARGB32_Premultiplied);
+            const QColor paper("#faf9f4");image.fill(paper);
+            {QPainter painter(&image);paint(&painter);}
+            const auto file=QString("%1-%2.png").arg(tool).arg(index);
+            if(!image.save(artifactDir+"/"+file)){ok=false;continue;}
+            const auto bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
+            const auto digest=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex();
+            bool blank=true;
+            for(int y=0;y<image.height()&&blank;++y){
+                const auto *pixels=reinterpret_cast<const QRgb*>(image.constScanLine(y));
+                for(int x=0;x<image.width();++x)if(pixels[x]!=paper.rgba()){blank=false;break;}
+            }
+            out<<tool<<'\t'<<row.value("method").toString()<<'\t'<<row.value("device").toString()<<'\t'<<index<<'\t'<<file<<'\t'<<digest<<'\t'<<(blank?1:0)<<'\t'<<m_order.size()<<'\n';
+            ++rendered;
+        }
+        out.flush();
+        std::fprintf(stderr,"plugin gallery: %zu/%lld rendered\n",rendered,static_cast<long long>(cases.size()));
+        return ok&&rendered==size_t(cases.size())&&out.status()==QTextStream::Ok;
+    }
     bool inputScenario(const QString &name,const QString &path,const QString &artifactDir) {
         auto check=[&](bool ok,const char *step){
             std::fprintf(stderr,"input/%s: %s: %s\n",qPrintable(name),step,ok?"PASS":"FAIL");
