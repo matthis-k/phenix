@@ -225,11 +225,19 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
         }
         if(!box.isEmpty())workItems.push_back({tile,box,&indices});
     }
+    // Quantized coverage has only 256 possible output values. Build the
+    // exact premultiplied palette once per ribbon, not once per pixel.
+    std::array<QRgb,256> palette;
+    for(int a=0;a<256;++a)palette[size_t(a)]=qPremultiply(qRgba(rgb.red(),rgb.green(),rgb.blue(),a));
     auto renderTile=[&](const Work &item)->QImage{
         const auto &box=item.box;
         const auto &indices=*item.indices;
         const int w=box.width(),h=box.height();
-        std::vector<unsigned char> coverage(size_t(w)*h*samples,0);
+        // The largest tile is 128x128 with four samples (64 KiB).
+        // Each worker reuses its own bounded scratch; independent calls
+        // on different threads do not share mutable coverage.
+        thread_local std::vector<unsigned char> coverage;
+        coverage.assign(size_t(w)*h*samples,0);
         for (const auto index:indices) {
             const auto &tri=triangles[index];
             const auto &a=tri.v[0], &b=tri.v[1], &c=tri.v[2];
@@ -259,7 +267,7 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
             for (int x=0;x<w;++x) {
                 const size_t k=(size_t(y)*w+x)*samples;
                 const int alpha=(coverage[k]+coverage[k+1]+coverage[k+2]+coverage[k+3]+2)/samples;
-                line[x]=qPremultiply(qRgba(rgb.red(),rgb.green(),rgb.blue(),alpha));
+                line[x]=palette[size_t(alpha)];
             }
         }
         return image;
