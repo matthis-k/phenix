@@ -36,6 +36,7 @@ fn main()->Result<()>{
     }
     spatial_bench(&mut out,repeats)?;
     live_geometry_bench(&mut out,repeats)?;
+    document_draft_bench(&mut out,repeats)?;
     eprintln!("benchmarked {cases} scenario fixtures, {repeats} measured repeats + one warmup");
     if cases==0{return Err("no scenarios available".into());}
     Ok(())
@@ -127,6 +128,31 @@ fn live_geometry_bench(out:&mut impl Write,repeats:usize)->Result<()>{
                 times.sort_by(f64::total_cmp);
                 writeln!(out,"{id}\t{count}-samples-last-16\tpen\t{stage}\t{id}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
             }
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
+fn document_draft_bench(out:&mut impl Write,repeats:usize)->Result<()>{
+    use std::hint::black_box;
+    let mut doc=Document::default();
+    for i in 0..100000usize{
+        doc.insert(0,"benchmark.object",1,serde_json::json!({"value":i}))?;
+        let count=i+1;
+        if ![1000,10000,100000].contains(&count){continue;}
+        let iterations=repeats.max(15);
+        let mut shared=Vec::new();let mut eager=Vec::new();let mut metadata=Vec::new();
+        for n in 0..=iterations{
+            let t=Instant::now();black_box(doc.clone());let share_ms=t.elapsed().as_secs_f64()*1000.;
+            let t=Instant::now();black_box(doc.objects().to_vec());let eager_ms=t.elapsed().as_secs_f64()*1000.;
+            let t=Instant::now();let mut draft=doc.clone();draft.rename_layer(0,"Changed".into())?;
+            black_box(draft);let metadata_ms=t.elapsed().as_secs_f64()*1000.;
+            if n>0{shared.push(share_ms);eager.push(eager_ms);metadata.push(metadata_ms);}
+        }
+        for (stage,mut times) in [("shared_draft",shared),("eager_object_copy_reference",eager),("metadata_only_draft",metadata)]{
+            times.sort_by(f64::total_cmp);
+            writeln!(out,"canvas.document\t{count}-objects\tcore\t{stage}\tcanvas.document\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
         }
     }
     out.flush()?;
