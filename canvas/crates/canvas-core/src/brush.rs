@@ -41,6 +41,11 @@ pub trait Brush:Send+Sync{
         self.object_type().validate(1,&payload)?;
         self.render_preview(ctx,&payload,out)
     }
+    /// Optional typed transient computation. The adapter manages the
+    /// lifetime of its state; the default is exact stateless rendering.
+    fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,_previous:Option<&PreviewState>,out:&mut Vec<Primitive>)->Result<Option<PreviewState>>{
+        self.render_samples(samples,settings,ctx,out)?;Ok(None)
+    }
 }
 pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> BrushTool<B>{
@@ -147,10 +152,10 @@ impl<B:Brush> GestureTool for BrushTool<B>{
         self.0.object_type().validate(1,&payload)?;
         Ok(Some(payload))
     }
-    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
+    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (input,details,format)=self.prepare(samples,ctx)?;
         let mut p=GesturePreview::new(ctx.view);
-        if let Some((samples,settings))=input{self.0.render_samples(&samples,&settings,ctx,&mut p.paths)?;}
+        if let Some((samples,settings))=input{p.state=self.0.render_samples_incremental(&samples,&settings,ctx,previous.and_then(|h|h.state.as_ref()),&mut p.paths)?;}
         details.emit(ctx.view,format,&mut p.paths);Ok(p)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{

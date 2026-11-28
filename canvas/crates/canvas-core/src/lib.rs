@@ -268,6 +268,8 @@ mod parameters;
 pub use parameters::*;
 mod brush;
 pub use brush::*;
+mod sequence;
+pub use sequence::*;
 mod layout;
 pub use layout::*;
 mod clipboard;
