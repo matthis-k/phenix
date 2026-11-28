@@ -16,6 +16,7 @@ char *canvas_scene_delta(const char *tool, bool reset);
 char *canvas_hover(const char *tool, double x, double y);
 bool canvas_control_hit(const char *tool, double x, double y);
 char *canvas_preview(const char *tool, const char *samples, int64_t epoch, size_t start);
+char *canvas_preview_delta(const char *tool, const char *samples, int64_t epoch, size_t start);
 bool canvas_commit(const char *tool, const char *samples);
 bool canvas_action(const char *tool, const char *input);
 bool canvas_view(const char *input);

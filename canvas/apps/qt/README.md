@@ -295,3 +295,12 @@ semantics are weakened. Long-stroke benchmarks discover freehand tools and
 compare full versus incremental preview at 128, 1024 and 4096 samples with
 16 newly appended samples and exact equality of the resulting primitives.
 The spatial and live geometry scaling results are included in CI summaries.
+
+Adaptive ribbon subdivision now caches independent curve pieces using the same
+local sequence mechanism as smoothing and curve generation. The compact
+preview wire protocol automatically derives shared prefixes of path commands,
+ribbon sections and point batches, reconstructing the ordinary scene at the
+host. The Android Java full-packet adapter remains unchanged. Exact packet
+round-trip tests cover append, replacement, truncation and style changes.
+The current protocol still builds full Rust primitives and compares arrays;
+this saves transfer bytes rather than eliminating all serialization work.

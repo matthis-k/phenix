@@ -1193,12 +1193,40 @@ private:
         m_samples.append(s);
         if (!m_frame.isActive()) m_frame.start();
     }
+    // Reconstruct the ordinary scene before rendering. Sequence patches
+    // are an opaque transport detail, not a second graphics representation.
+    static bool expandPreview(QJsonObject &packet,const QJsonObject &prior){
+        if(!packet.contains("groups"))return false;
+        auto groups=packet.value("groups").toArray();
+        const auto oldGroups=prior.value("groups").toArray();
+        for(qsizetype gi=0;gi<groups.size();++gi){
+            auto group=groups.at(gi).toObject();
+            auto paths=group.value("paths").toArray();
+            const auto oldPaths=gi<oldGroups.size()?oldGroups.at(gi).toObject().value("paths").toArray():QJsonArray{};
+            for(qsizetype pi=0;pi<paths.size();++pi){
+                auto path=paths.at(pi).toObject();
+                if(!path.contains("sequence_patch"))continue;
+                if(pi>=oldPaths.size())return false;
+                const auto patch=path.take("sequence_patch").toObject();
+                const auto field=patch.value("field").toString();
+                if(field!="commands"&&field!="ribbon"&&field!="points")return false;
+                auto values=oldPaths.at(pi).toObject().value(field).toArray();
+                const auto base=patch.value("base_len").toInteger(-1),keep=patch.value("keep").toInteger(-1);
+                if(base!=values.size()||keep<0||keep>base||!patch.value("tail").isArray())return false;
+                while(values.size()>keep)values.removeLast();
+                for(const auto &v:patch.value("tail").toArray())values.append(v);
+                path.insert(field,values);paths.replace(pi,path);
+            }
+            group.insert("paths",paths);groups.replace(gi,group);
+        }
+        packet.insert("groups",groups);return true;
+    }
     void preview() {
         if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
         QJsonArray delta;
         for (qsizetype i = m_sent; i < m_samples.size(); ++i) delta.append(m_samples.at(i));
-        const auto next = object(canvas_preview(m_gestureTool.toUtf8().constData(), json(delta).constData(), m_epoch, size_t(m_sent)));
-        if (!next.contains("groups")) { m_sent = 0; m_preview = {}; fail("Preview failed"); }
+        auto next = object(canvas_preview_delta(m_gestureTool.toUtf8().constData(), json(delta).constData(), m_epoch, size_t(m_sent)));
+        if (!expandPreview(next,m_sent==0?QJsonObject{}:m_preview)) { m_sent = 0; m_preview = {}; fail("Preview failed"); }
         else { m_preview = next; m_sent = m_samples.size(); }
         update();
     }

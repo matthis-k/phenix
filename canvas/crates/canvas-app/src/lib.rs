@@ -16,7 +16,7 @@ struct Session {
     live:Option<LivePreview>,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Value>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -234,16 +234,26 @@ pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_char,epoch:i64,start:usize) -> *mut c_char {
+pub unsafe extern "C" fn canvas_preview(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
+    preview_packet(id,samples,epoch,start,false)
+}
+/// Same scene semantics as canvas_preview, with retained sequence prefixes.
+/// # Safety
+/// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_preview_delta(id:*const c_char,samples:*const c_char,epoch:i64,start:usize)->*mut c_char{
+    preview_packet(id,samples,epoch,start,true)
+}
+fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,compact:bool)->*mut c_char{
     result_string(|| {
         let id = unsafe { string(id) }?;
         let samples: Vec<PointerSample> = serde_json::from_str(&unsafe { string(samples) }?)?;
         session(|s| {
             if start==0{
-                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None});
+                s.live=Some(LivePreview{epoch,tool:id.clone(),samples:vec![],history:None,wire:None});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
-            if start!=live.samples.len(){live.history=None;}
+            if start!=live.samples.len(){live.history=None;live.wire=None;}
             live.samples.truncate(start);live.samples.extend(samples);
             let preview=s.editor.preview_incremental(&id,&live.samples,live.history.as_ref())?;
             live.history=Some(preview.history(live.samples.len()));
@@ -254,9 +264,58 @@ pub unsafe extern "C" fn canvas_preview(id: *const c_char, samples: *const c_cha
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
             value["replace_overlay"]=json!(preview.replace_overlay);
-            Ok(value)
+            if compact{
+                let packet=preview_wire_delta(live.wire.as_ref(),&value);
+                live.wire=Some(value);
+                Ok(packet)
+            }else{live.wire=None;Ok(value)}
         })
     })
+}
+/// Transport optimization for every primitive with sequence-valued
+/// geometry. The plugin supplies ordinary primitives; no opt-in flags.
+/// Preserve complete metadata and order, replacing only array prefixes
+/// that the consumer already holds from the same uninterrupted stream.
+fn preview_wire_delta(previous:Option<&Value>,next:&Value)->Value{
+    let mut packet=next.clone();
+    let Some(previous)=previous else{return packet;};
+    let Some(groups)=packet["groups"].as_array_mut()else{return packet;};
+    for (gi,group) in groups.iter_mut().enumerate(){
+        let Some(paths)=group["paths"].as_array_mut()else{continue;};
+        for (pi,path) in paths.iter_mut().enumerate(){
+            let prior=&previous["groups"][gi]["paths"][pi];
+            for field in ["commands","ribbon","points"]{
+                let (Some(before),Some(after))=(prior[field].as_array(),path[field].as_array())else{continue;};
+                let prefix=before.iter().zip(after).take_while(|(a,b)|a==b).count();
+                if prefix<16||prefix<after.len()/2{continue;}
+                let patch=json!({"field":field,"base_len":before.len(),"keep":prefix,"tail":&after[prefix..]});
+                path.as_object_mut().expect("primitive wire object").remove(field);
+                path["sequence_patch"]=patch;
+                break;
+            }
+        }
+    }
+    packet
+}
+#[cfg(test)]
+mod preview_wire_tests{
+    use super::*;
+    #[test]
+    fn sequence_packets_reconstruct_append_replace_truncate_and_style(){
+        let mut previous=json!({"groups":[{"paths":[{"ribbon":(0..100).collect::<Vec<_>>(),"color":[1,2,3]}]}]});
+        for values in [(0..120).collect::<Vec<_>>(),(0..80).chain(200..240).collect(),(0..40).collect()]{
+            let next=json!({"groups":[{"paths":[{"ribbon":values,"color":[4,5,6]}]}]});
+            let mut packet=preview_wire_delta(Some(&previous),&next);
+            let path=&mut packet["groups"][0]["paths"][0];
+            let patch=path.as_object_mut().unwrap().remove("sequence_patch").unwrap();
+            let keep=patch["keep"].as_u64().unwrap() as usize;
+            let mut reconstructed=previous["groups"][0]["paths"][0]["ribbon"].as_array().unwrap()[..keep].to_vec();
+            reconstructed.extend(patch["tail"].as_array().unwrap().iter().cloned());
+            path["ribbon"]=json!(reconstructed);
+            assert_eq!(packet,next);
+            previous=next;
+        }
+    }
 }
 /// # Safety
 /// Both pointers must be valid NUL-terminated UTF-8 strings for the call.
