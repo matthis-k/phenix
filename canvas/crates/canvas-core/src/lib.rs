@@ -422,15 +422,16 @@ impl Contributions {
     }
 }
 
-/// Snapshot transactions are intentionally a small experimental implementation.
-/// Bound retained history until incremental document changes replace snapshots.
+mod history;
+use history::{HistoryEntry,same_document};
+/// Bound reversible document history independently of live edit drafts.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { document: Document, contributions: Contributions, undo: Vec<Document>, redo: Vec<Document>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment>,spatial:interaction::SpatialCache,semantic_spatial:interaction::SpatialCache }
+pub struct Editor { document: Document, contributions: Contributions, undo: std::collections::VecDeque<HistoryEntry>, redo: Vec<HistoryEntry>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment>,spatial:interaction::SpatialCache,semantic_spatial:interaction::SpatialCache }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None,spatial:Default::default(),semantic_spatial:interaction::SpatialCache::semantic() })
+        Ok(Self { document, contributions, undo: Default::default(), redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None,spatial:Default::default(),semantic_spatial:interaction::SpatialCache::semantic() })
     }
     pub fn document(&self) -> &Document { &self.document }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
@@ -521,11 +522,12 @@ impl Editor {
         self.contributions.validate_changes(&next,Some(&self.document))?;
         view.validate()?;
         selection.retain(|id| next.objects().iter().any(|o|o.id==*id&&next.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)));
-        let changed = next != self.document;
+        let changed = !same_document(&next,&self.document);
         if changed {
             self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
-            self.undo.push(std::mem::replace(&mut self.document, next));
-            if self.undo.len()>HISTORY_LIMIT {self.undo.remove(0);}
+            self.undo.push_back(HistoryEntry::between(&next,&self.document));
+            self.document=next;
+            if self.undo.len()>HISTORY_LIMIT {self.undo.pop_front();}
             self.redo.clear();
             self.contributions.prune_hit_bounds(&self.document);
         }
@@ -637,17 +639,19 @@ impl Editor {
         Ok(out)
     }
     pub fn undo(&mut self) -> bool {
-        if let Some(mut prior) = self.undo.pop() {
-            prior.next_id = prior.next_id.max(self.document.next_id);
+        if let Some(entry) = self.undo.pop_back() {
+            let prior=entry.apply(&self.document);
+            self.redo.push(HistoryEntry::between(&prior,&self.document));
             self.spatial.advance(&self.document,&prior); self.semantic_spatial.advance(&self.document,&prior);
-            self.redo.push(std::mem::replace(&mut self.document, prior)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
+            self.document=prior; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
-        if let Some(mut next) = self.redo.pop() {
-            next.next_id = next.next_id.max(self.document.next_id);
+        if let Some(entry) = self.redo.pop() {
+            let next=entry.apply(&self.document);
+            self.undo.push_back(HistoryEntry::between(&next,&self.document));
             self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
-            self.undo.push(std::mem::replace(&mut self.document, next)); self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
+            self.document=next; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
