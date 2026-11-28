@@ -271,6 +271,9 @@ public:
             tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);
             ok &= check(m_tablet && m_samples.size()==3,"pressure samples routed");
             ok &= check(m_samples.first().toObject().value("tilt").isObject(),"tilt normalized");
+            const auto count=m_samples.size();
+            handleTouch(QEvent::TouchBegin,{{10,10},{20,20}},{},1,Qt::NoModifier);
+            ok &= check(m_tablet && m_samples.size()==count && !m_navigating,"palm contact cannot interrupt pen");
             tablet(QEvent::TabletRelease,{90,50},0.9,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.size()==1 && !m_drawing,"tablet release commits once");
             tablet(QEvent::TabletPress,{55,40},0.8,Qt::LeftButton,Qt::LeftButton|Qt::RightButton);
@@ -278,6 +281,47 @@ public:
             tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
             tablet(QEvent::TabletRelease,{55,55},0.8,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.isEmpty(),"eraser removes stroke");
+        }else if(name=="touch"){
+            setFingerDraw(false);
+            const auto before=m_view;
+            handleTouch(QEvent::TouchBegin,{{30,40}},{},1,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{80,50}},{},2,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(80,50),3,Qt::NoModifier);
+            ok &= check(m_order.isEmpty() && !m_drawing,"finger contact does not draw by default");
+            setFingerDraw(true);
+            handleTouch(QEvent::TouchBegin,{{30,40}},{},4,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{80,50}},{},5,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(80,50),6,Qt::NoModifier);
+            ok &= check(m_order.size()==1 && !m_drawing,"optional finger drawing commits once");
+            handleTouch(QEvent::TouchBegin,{{30,60}},{},7,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{30,60},{80,60}},{},8,Qt::NoModifier);
+            ok &= check(!m_drawing && m_navigating,"second contact cancels uncommitted ink");
+            handleTouch(QEvent::TouchUpdate,{{20,70},{100,70}},{},9,Qt::NoModifier);
+            ok &= check(m_view.value("scale").toDouble()>before.value("scale").toDouble() && m_order.size()==1,"pinch zooms without ink");
+            handleTouch(QEvent::TouchEnd,{},QPointF(100,70),10,Qt::NoModifier);
+            ok &= check(!m_navigating,"lift ends navigation");
+            handleTouch(QEvent::TouchBegin,{{30,60}},{},11,Qt::NoModifier);
+            handleTouch(QEvent::TouchCancel,{},{},12,Qt::NoModifier);
+            ok &= check(!m_drawing && m_order.size()==1,"touch cancellation does not commit");
+        }else if(name=="trackpad"){
+            drag({30,40},{90,50});
+            auto scroll=[&](QPoint pixels,QPoint angles,Qt::KeyboardModifiers mods){
+                QWheelEvent event(QPointF(50,50),QPointF(50,50),pixels,angles,Qt::NoButton,mods,Qt::ScrollUpdate,false);
+                wheelEvent(&event);
+            };
+            const auto before=m_view;
+            scroll({14,-25},{},Qt::NoModifier);
+            ok &= check(m_view.value("scale")==before.value("scale") && m_view.value("offset")!=before.value("offset"),"precise scroll pans");
+            scroll({0,25},{},Qt::ControlModifier);
+            const double zoomed=m_view.value("scale").toDouble();
+            ok &= check(zoomed>before.value("scale").toDouble(),"Ctrl + precise scroll zooms");
+            scroll({},{0,120},Qt::NoModifier);
+            ok &= check(m_view.value("scale").toDouble()>zoomed && m_order.size()==1,"wheel zooms without ink");
+            mouse(QEvent::MouseButtonPress,{30,80},Qt::LeftButton,Qt::LeftButton);
+            const auto during=m_view;
+            scroll({10,10},{},Qt::NoModifier);
+            ok &= check(m_view==during,"scroll cannot interrupt active ink");
+            mouse(QEvent::MouseButtonRelease,{60,90},Qt::LeftButton,Qt::NoButton);
         }else if(name=="mixed"){
             drag({30,40},{90,50});
             mouse(QEvent::MouseButtonPress,{40,65},Qt::LeftButton,Qt::LeftButton);
@@ -484,53 +528,66 @@ protected:
     void hoverLeaveEvent(QHoverEvent *) override { m_hover = {}; update(); }
     void touchEvent(QTouchEvent *e) override {
         e->accept();
-        if (m_tablet || !m_open) { m_navigating = false; return; }
-        if (e->type() == QEvent::TouchCancel) { if (m_touchDrawing) cancel(); m_navigating = false; return; }
+        QList<QPointF> points;
+        QPointF release;
+        for(const auto &point:e->points()){
+            if(point.state()!=QEventPoint::State::Released) points.append(point.position());
+            else release=point.position();
+        }
+        handleTouch(e->type(),points,release,e->timestamp(),e->modifiers());
+    }
+    // The Qt event adapter owns contact extraction; the same normalized
+    // frame can be replayed without requiring a physical touchscreen.
+    void handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPointF release,
+                     quint64 timestamp,Qt::KeyboardModifiers modifiers) {
+        if (m_tablet || !m_open) { m_navigating=false; return; }
+        if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;return; }
         if (m_drawing && !m_touchDrawing) return;
         if (m_touchDrawing) {
-            if (e->points().size() != 1) cancel();
-            else {
-                const auto &pt=e->points().first();
-                append(sample(pt.position(),1,e->timestamp()));
-                if (e->type()==QEvent::TouchEnd) finish();
-                return;
-            }
+            if (phase==QEvent::TouchEnd && points.isEmpty()) {append(sample(release,1,timestamp));finish();return;}
+            if (points.size()!=1) cancel();
+            else {append(sample(points.first(),1,timestamp));return;}
         }
-        if (m_fingerDraw && e->type()==QEvent::TouchBegin && e->points().size()==1) {
-            forceActiveFocus(); m_input.touch(e->modifiers());
-            const auto route=routeInput(); m_touchDrawing=true;
-            begin(sample(e->points().first().position(),1,e->timestamp()),route.value("tool").toString(m_tool));
+        if (m_fingerDraw && phase==QEvent::TouchBegin && points.size()==1) {
+            forceActiveFocus();m_input.touch(modifiers);
+            const auto route=routeInput();m_touchDrawing=true;
+            begin(sample(points.first(),1,timestamp),route.value("tool").toString(m_tool));
             return;
         }
-        QList<QPointF> points;
-        for (const auto &point : e->points())
-            if (point.state() != QEventPoint::State::Released) points.append(point.position());
-        if (points.size() != 2) { m_navigating = false; return; }
-        const QPointF center = (points[0]+points[1])/2;
-        const double span = QLineF(points[0],points[1]).length();
-        if (span < 1) return;
-        if (!m_navigating) {
-            m_navigating = true;
-            m_navCenter = center;
-            m_navSpan = span;
-            m_navBase = m_view;
+        if(points.size()!=2){m_navigating=false;return;}
+        const QPointF center=(points[0]+points[1])/2;
+        const double span=QLineF(points[0],points[1]).length();
+        if(span<1)return;
+        if(!m_navigating){
+            m_navigating=true;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
             return;
         }
-        const double old = m_navBase.value("scale").toDouble(1);
-        const double next = std::clamp(old*span/m_navSpan,0.05,64.0);
-        const auto offset = m_navBase.value("offset").toObject();
-        const QPointF origin(offset.value("x").toDouble(), offset.value("y").toDouble());
-        const QPointF shifted = center + (origin-m_navCenter)*(next/old);
-        auto view = m_navBase;
-        view["scale"] = next;
-        view["offset"] = QJsonObject{{"x", shifted.x()}, {"y", shifted.y()}};
-        if (canvas_view(json(view).constData())) reload();
+        const double old=m_navBase.value("scale").toDouble(1);
+        const double next=std::clamp(old*span/m_navSpan,0.05,64.0);
+        const auto offset=m_navBase.value("offset").toObject();
+        const QPointF origin(offset.value("x").toDouble(),offset.value("y").toDouble());
+        const QPointF shifted=center+(origin-m_navCenter)*(next/old);
+        auto view=m_navBase;
+        view["scale"]=next;
+        view["offset"]=QJsonObject{{"x",shifted.x()},{"y",shifted.y()}};
+        if(canvas_view(json(view).constData()))reload();
     }
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; }
     void wheelEvent(QWheelEvent *e) override {
         if (m_drawing || !m_open) { e->ignore(); return; }
+        // Pixel deltas carry precise trackpad scrolling; a regular wheel
+        // retains the existing zoom behavior. Ctrl + precise scroll zooms.
+        const auto pixels=e->pixelDelta();
+        if(!pixels.isNull() && !(e->modifiers()&Qt::ControlModifier)){
+            auto view=m_view;
+            const auto offset=view.value("offset").toObject();
+            view["offset"]=QJsonObject{{"x",offset.value("x").toDouble()+pixels.x()},{"y",offset.value("y").toDouble()+pixels.y()}};
+            if(canvas_view(json(view).constData()))reload();
+            e->accept();return;
+        }
         const double old = m_view.value("scale").toDouble(1);
-        const double next = std::clamp(old * std::pow(1.0015, e->angleDelta().y()), 0.05, 64.0);
+        const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.0;
+        const double next = std::clamp(old * std::pow(1.0015, delta), 0.05, 64.0);
         const QPointF pivot = e->position();
         const auto offset = m_view.value("offset").toObject();
         const QPointF origin(offset.value("x").toDouble(), offset.value("y").toDouble());

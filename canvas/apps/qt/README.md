@@ -94,8 +94,11 @@ existing router until removal; the Qt app uses the new common Rust router.
 The Rust application scenarios exercise normalized mouse, pressure/tilt pen,
 keyboard selection/clipboard/history and mixed touch/device input through the
 real default profile and plugin editor. Qt CTest scenarios additionally drive
-mouse, keyboard and tablet event handlers, verify gesture latching/cancellation,
+mouse, keyboard, tablet and wheel event handlers and normalized touch frames,
+verify gesture latching/cancellation,
 and save one PNG per scenario in the render-checks artifact. These are synthetic
 native-event tests, not physical-device certification. Android emulator startup
-and notebook persistence remain separate; touch/pinch and trackpad native-event
-coverage is not yet complete.
+and notebook persistence remain separate. Touch scenarios cover optional finger
+ink, second-contact cancellation, pinch and pen precedence. Precise trackpad
+scroll pans and Ctrl + precise scroll zooms; regular wheel zoom remains.
+Native trackpad pinch/rotation and platform touch delivery still need coverage.
