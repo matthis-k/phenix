@@ -9,16 +9,19 @@ impl Section{
     fn bounds(self)->Rect{Rect{left:self.left_x.min(self.right_x),top:self.left_y.min(self.right_y),right:self.left_x.max(self.right_x),bottom:self.left_y.max(self.right_y)}}
 }
 #[derive(Clone,Copy,Debug)]
-pub struct Chunk{pub first:usize,pub last:usize,pub bounds:Rect,pub min_alpha:f64,pub max_alpha:f64}
+pub struct Chunk{pub first:usize,pub last:usize,pub bounds:Rect,pub min_alpha:f64,pub max_alpha:f64,orientation:u8}
 #[derive(Clone,Debug)]
-pub struct Ribbon{sections:Arc<Vec<Section>>,chunks:Arc<Vec<Chunk>>,uniform_alpha:bool}
+pub struct Ribbon{sections:Arc<Vec<Section>>,chunks:Arc<Vec<Chunk>>,uniform_alpha:bool,contour_safe:bool}
 impl Default for Ribbon{
-    fn default()->Self{Self{sections:Arc::new(Vec::new()),chunks:Arc::new(Vec::new()),uniform_alpha:true}}
+    fn default()->Self{Self{sections:Arc::new(Vec::new()),chunks:Arc::new(Vec::new()),uniform_alpha:true,contour_safe:true}}
 }
 impl Ribbon{
     pub fn sections(&self)->&[Section]{&self.sections}
     pub fn chunks(&self)->&[Chunk]{&self.chunks}
     pub fn uniform_alpha(&self)->bool{self.uniform_alpha}
+    /// Winding fill is equivalent to the union of strip triangles only
+    /// when all nondegenerate oriented triangles agree in orientation.
+    pub fn contour_safe(&self)->bool{self.contour_safe}
     /// Caller guarantees the first keep sections of the new sequence are
     /// unchanged. Full blocks are retained; the boundary block is rebuilt.
     pub fn prepare(values:&[f64],prior:Option<&Self>,keep:usize)->Option<Self>{
@@ -58,11 +61,22 @@ impl Ribbon{
             for s in &sections[first..=last]{
                 bounds=bounds.union(s.bounds());min_alpha=min_alpha.min(s.alpha);max_alpha=max_alpha.max(s.alpha);
             }
-            chunks.push(Chunk{first,last,bounds,min_alpha,max_alpha});first=last;
+            let mut orientation=0u8;
+            let sign=|a:(f64,f64),b:(f64,f64),c:(f64,f64)|{
+                let area=(b.0-a.0)*(c.1-a.1)-(b.1-a.1)*(c.0-a.0);
+                if !area.is_finite(){3}else if area>0.{1}else if area<0.{2}else{0}
+            };
+            for pair in sections[first..=last].windows(2){
+                let a=(pair[0].left_x,pair[0].left_y);let b=(pair[0].right_x,pair[0].right_y);
+                let c=(pair[1].left_x,pair[1].left_y);let d=(pair[1].right_x,pair[1].right_y);
+                orientation|=sign(a,b,c)|sign(b,d,c);
+            }
+            chunks.push(Chunk{first,last,bounds,min_alpha,max_alpha,orientation});first=last;
         }
         let alpha=sections[0].alpha;
         let uniform_alpha=chunks.iter().all(|c|c.min_alpha==alpha&&c.max_alpha==alpha);
-        Some(Self{sections:Arc::new(sections),chunks:Arc::new(chunks),uniform_alpha})
+        let contour_safe=chunks.iter().fold(0u8,|mask,c|mask|c.orientation)!=3;
+        Some(Self{sections:Arc::new(sections),chunks:Arc::new(chunks),uniform_alpha,contour_safe})
     }
     /// Old and new mutable tail, including the first segment that joins
     /// the retained prefix. Bounds are local and can serve any backend.
@@ -93,6 +107,23 @@ impl Ribbon{
 mod tests{
     use super::*;
     fn fixture(n:usize)->Vec<f64>{(0..n).flat_map(|i|[i as f64,0.,i as f64,5.,(i%7) as f64/7.]).collect()}
+    #[test]
+    fn folded_uniform_ribbon_requires_union_coverage(){
+        let straight=[10.,10.,10.,30.,1.,60.,10.,60.,30.,1.];
+        let old=Ribbon::prepare(&straight,None,0).unwrap();
+        assert!(old.uniform_alpha()&&old.contour_safe());
+        // A short reversal sweeps the same area in the opposite direction.
+        let folded=Ribbon::prepare_tail(&[20.,10.,20.,30.,1.],Some(&old),2).unwrap();
+        assert!(folded.uniform_alpha()&&!folded.contour_safe());
+        let fixed=Ribbon::prepare_tail(&[80.,10.,80.,30.,1.],Some(&folded),2).unwrap();
+        assert!(fixed.contour_safe());
+        let mut long:Vec<_>=(0..100).flat_map(|i|[i as f64,10.,i as f64,30.,1.]).collect();
+        let old=Ribbon::prepare(&long,None,0).unwrap();
+        long.extend([20.,10.,20.,30.,1.]);
+        let incremental=Ribbon::prepare(&long,Some(&old),100).unwrap();
+        assert!(!incremental.contour_safe());
+        assert_eq!(incremental.contour_safe(),Ribbon::prepare(&long,None,0).unwrap().contour_safe());
+    }
     #[test]
     fn unchanged_ribbon_shares_sections_and_alpha_summaries(){
         let old=Ribbon::prepare(&fixture(129),None,0).unwrap();

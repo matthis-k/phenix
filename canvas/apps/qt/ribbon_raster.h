@@ -68,6 +68,7 @@ struct Geometry{
     const CanvasRibbonSection *sections(size_t &count)const{return canvas_ribbon_sections(retained.get(),&count);}
     size_t count()const{size_t n=0;sections(n);return n;}
     bool uniformAlpha()const{return canvas_ribbon_uniform(retained.get());}
+    bool contourSafe()const{return canvas_ribbon_contour_safe(retained.get());}
 };
 inline Geometry prepareTail(const double *values,size_t length,const Geometry *prior=nullptr,size_t keep=0,bool retainRaster=false){
     Geometry out;

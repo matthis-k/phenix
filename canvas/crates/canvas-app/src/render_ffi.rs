@@ -89,6 +89,12 @@ pub unsafe extern "C" fn canvas_ribbon_uniform(ribbon:*const Ribbon)->bool{
     unsafe{ribbon.as_ref()}.is_none_or(Ribbon::uniform_alpha)
 }
 /// # Safety
+/// ribbon is null or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ribbon_contour_safe(ribbon:*const Ribbon)->bool{
+    unsafe{ribbon.as_ref()}.is_none_or(Ribbon::contour_safe)
+}
+/// # Safety
 /// Both handles must be live, and out must be writable.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_ribbon_changed_bounds(ribbon:*const Ribbon,prior:*const Ribbon,keep:usize,out:*mut Rect)->bool{

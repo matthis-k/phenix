@@ -3,6 +3,19 @@ set -Eeuo pipefail
 set -x
 pkg=dev.phenix.canvas.qtpreview
 trap 'adb logcat -d -b crash; adb logcat -d -t 1000 | tail -200; adb exec-out screencap -p > qt-android-failure.png' ERR
+# Tablet-only target: 1920x1200 physical pixels at 240dpi, i.e.
+# the same 1280x800 logical viewport. The phone AVD capped the previous
+# 2560-pixel override at 1920; keep both dimensions within that limit.
+adb shell wm size 1200x1920
+adb shell wm density 240
+# Use WindowManager's rotation commands rather than just writing settings.
+# Ignore app orientation requests for this landscape-only test fixture.
+lock_landscape() {
+    adb shell settings put system accelerometer_rotation 0
+    adb shell wm fixed-to-user-rotation enabled
+    adb shell wm user-rotation lock 1
+}
+lock_landscape
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "${1:?APK path required}"
 adb shell am wait-for-broadcast-idle
@@ -16,11 +29,71 @@ for attempt in {1..30}; do
 done
 adb shell pidof "$pkg"
 adb shell dumpsys window displays | grep "mCurrentFocus=.*$pkg"
-sleep 3
-adb exec-out screencap -p > qt-android-start.png
+# Activity focus is not application readiness: Android can focus the Qt
+# window while native initialization is still running behind its splash.
+# Require a saved Rust notebook and an accessible drawing surface.
+wait_for_canvas() {
+    local attempt candidate
+    for attempt in {1..30}; do
+        candidate="$(adb shell run-as "$pkg" find files -name default.canvas 2>/dev/null | tr -d '\r' | head -1 || true)"
+        if [[ -n "$candidate" ]] &&
+            adb shell uiautomator dump /sdcard/canvas-ready.xml >/dev/null 2>&1 &&
+            adb shell cat /sdcard/canvas-ready.xml | grep -q 'content-desc="Drawing surface"'; then
+            file="$candidate"
+            return 0
+        fi
+        sleep 2
+    done
+    echo "Qt application did not expose a notebook and drawing surface"
+    adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' || true
+    return 1
+}
+wait_for_canvas
+# The emulator may reset the rotation policy while Android boots.
+lock_landscape
+# Give the scenegraph a completed presentation after accessibility is ready.
+sleep 2
+# Wait for the real rotated framebuffer, not merely an active window.
+for attempt in {1..15}; do
+    adb exec-out screencap -p > qt-android-start.png
+    if python3 -c 'import struct,sys; f=open(sys.argv[1],"rb"); h=f.read(24); sys.exit(0 if len(h)==24 and struct.unpack(">II",h[16:24])==(1920,1200) else 1)' qt-android-start.png; then
+        break
+    fi
+    lock_landscape
+    sleep 1
+done
+adb shell wm user-rotation
+adb shell wm size
+python3 - <<'PY'
+import struct
+with open("qt-android-start.png","rb") as f:
+    header=f.read(24)
+assert header[:8]==b"\x89PNG\r\n\x1a\n"
+w,h=struct.unpack(">II",header[16:24])
+assert (w,h)==(1920,1200), ("Expected landscape tablet framebuffer",w,h)
+print("Tablet verification framebuffer:",w,h)
+PY
+adb shell wm size
+adb shell wm density
+# Check the visual integrity of the empty paper away from dock and system bars.
+# Keep collecting the interaction artifacts even if the pixel check fails.
+visual_status=0
+/usr/bin/python3 - <<'PY' || visual_status=$?
+from PIL import Image
+im=Image.open("qt-android-start.png").convert("RGB")
+w,h=im.size
+paper=(250,249,244)
+wrong=[]
+for x in (.35,.50,.65,.80,.90):
+    for y in (.25,.40,.55,.70):
+        p=im.getpixel((int(w*x),int(h*y)))
+        if max(abs(a-b) for a,b in zip(p,paper))>3:
+            wrong.append((x,y,p))
+assert not wrong, ("Canvas paper is not uniformly rendered",wrong)
+print("Android blank-paper pixel check: PASS")
+PY
 # Verify the actual Rust application opened and persisted a notebook rather
 # than merely showing an Android/Qt splash screen.
-file="$(adb shell run-as "$pkg" find files -name default.canvas | tr -d '\r' | head -1)"
 test -n "$file"
 tmp="$(mktemp)"
 adb exec-out run-as "$pkg" cat "$file" > "$tmp"
@@ -33,7 +106,7 @@ PY
 # Query accessible geometry instead of assuming the desktop/phone layout.
 adb shell uiautomator dump /sdcard/canvas-ui.xml
 adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml
-read -r fx fy x1 y1 x2 y2 < <(python3 - <<'PY'
+geometry="$(python3 - <<'PY'
 import xml.etree.ElementTree as ET,re
 nodes=list(ET.parse("/tmp/canvas-ui.xml").iter("node"))
 def bounds(name):
@@ -42,11 +115,20 @@ def bounds(name):
             b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
             if len(b)==4 and b[2]>b[0] and b[3]>b[1]: return b
     raise SystemExit("Missing accessible "+name)
+# The emulator uses 240 dpi (1.5 physical pixels/logical pixel).
+# Undo/redo must remain fully reachable above the Android taskbar.
+for name in ("Undo","Redo"):
+    x,y,r,b=bounds(name)
+    assert b<=1200-96, ("Dock action clipped by system bars",name,(x,y,r,b))
+    # Accessibility reports integer physical edges; allow one pixel of
+    # rounding. Desktop separately asserts the actual 48dp item size.
+    assert b-y>=71 and r-x>=71, ("Dock touch target too small",name,(x,y,r,b))
 a,b,c,d=bounds("Finger drawing")
 l,t,r,bt=bounds("Drawing surface")
 print((a+c)//2,(b+d)//2,l+(r-l)//4,t+(bt-t)//4,l+(r-l)*3//4,t+(bt-t)//2)
 PY
-)
+)"
+read -r fx fy x1 y1 x2 y2 <<< "$geometry"
 check_strokes() {
     adb exec-out run-as "$pkg" cat "$file" > "$tmp"
     python3 - "$tmp" "$1" <<'PY'
@@ -76,10 +158,50 @@ check_strokes 1
 adb exec-out screencap -p > qt-android-finger-ink.png
 adb shell am force-stop "$pkg"
 adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
-sleep 4
+wait_for_canvas
+sleep 2
 check_strokes 1
 adb exec-out screencap -p > qt-android-reopened.png
+# Capture the actual Android settings panel through native accessibility
+# and touch events, not the desktop shell or a synthesized image.
+tap_accessible() {
+    adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
+    adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
+    local xy
+    xy="$(python3 - "$1" <<'PY'
+import sys,re,xml.etree.ElementTree as ET
+for node in ET.parse("/tmp/canvas-ui.xml").iter("node"):
+    if sys.argv[1] in (node.get("content-desc"),node.get("text")):
+        b=list(map(int,re.findall(r"\d+",node.get("bounds",""))))
+        if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
+            print((b[0]+b[2])//2,(b[1]+b[3])//2)
+            break
+else:
+    raise SystemExit("Missing accessible control: "+sys.argv[1])
+PY
+)"
+    adb shell input tap $xy
+    sleep 1
+}
+tap_accessible "Expand tool settings"
+adb exec-out screencap -p > qt-android-tablet-full-settings.png
+tap_accessible "Collapse to quick settings"
+adb exec-out screencap -p > qt-android-tablet-compact-settings.png
+# Diagnostic comparison only, not a replacement for the accelerated smoke.
+activity="$(adb shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)"
+adb shell am force-stop "$pkg"
+if adb shell am start -n "$activity" --es applicationArguments "--software-scenegraph"; then
+    if wait_for_canvas; then
+        sleep 2
+        adb exec-out screencap -p > qt-android-software-diagnostic.png
+        adb logcat -d | grep -F "Canvas diagnostic: software scenegraph requested" || echo "Software backend request not confirmed"
+    else
+        adb exec-out screencap -p > qt-android-software-not-ready.png
+        echo "::warning::Software diagnostic did not initialize a drawing surface; no valid comparison"
+    fi
+fi
 rm -f "$tmp"
 if adb logcat -d -b crash | grep -Fq "Process: $pkg"; then
     exit 1
 fi
+exit "$visual_status"

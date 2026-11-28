@@ -11,6 +11,7 @@
 #include <QtQuick/QQuickPaintedItem>
 #include <QtQuick/QQuickWindow>
 #include <QtQml/QQmlApplicationEngine>
+#include <QtQml/QJSValue>
 #include <QtQml/qqmlregistration.h>
 #include <QGuiApplication>
 #include <QPainter>
@@ -33,6 +34,7 @@
 #include <cstdio>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QTextStream>
 #include <vector>
 #include <memory>
@@ -55,6 +57,7 @@
 #include <QUrl>
 #include <QVariant>
 #include <algorithm>
+#include <utility>
 #include <cmath>
 
 namespace canvas_detail {
@@ -66,8 +69,26 @@ inline QJsonObject object(char *raw) {
 }
 inline QByteArray json(const QJsonArray &value) { return QJsonDocument(value).toJson(QJsonDocument::Compact); }
 inline QByteArray json(const QJsonObject &value) { return QJsonDocument(value).toJson(QJsonDocument::Compact); }
+inline QJsonValue actionValue(const QVariant &value) {
+    // QML object literals passed to a QVariant parameter can arrive as
+    // QJSValue. QJsonValue::fromVariant alone silently converts them to null.
+    if(value.metaType()==QMetaType::fromType<QJSValue>())
+        return actionValue(value.value<QJSValue>().toVariant());
+    if(value.metaType()==QMetaType::fromType<QVariantMap>()){
+        QJsonObject result;
+        const auto map=value.toMap();
+        for(auto it=map.cbegin();it!=map.cend();++it)result.insert(it.key(),actionValue(it.value()));
+        return result;
+    }
+    if(value.metaType()==QMetaType::fromType<QVariantList>()){
+        QJsonArray result;
+        for(const auto &item:value.toList())result.append(actionValue(item));
+        return result;
+    }
+    return QJsonValue::fromVariant(value);
+}
 inline QByteArray payload(const QVariant &value) {
-    return json(QJsonArray{QJsonValue::fromVariant(value)}).mid(1).chopped(1);
+    return json(QJsonArray{actionValue(value)}).mid(1).chopped(1);
 }
 inline QColor color(const QJsonArray &rgb, double alpha = 1.0) {
     QColor c(rgb.at(0).toInt(), rgb.at(1).toInt(), rgb.at(2).toInt());
@@ -117,6 +138,8 @@ using namespace canvas_detail;
 class CanvasItem : public QQuickPaintedItem {
     Q_OBJECT
     QML_NAMED_ELEMENT(CanvasSurface)
+    Q_PROPERTY(QQuickItem* inputExclusion READ inputExclusion WRITE setInputExclusion)
+    Q_PROPERTY(QQuickItem* secondaryInputExclusion READ secondaryInputExclusion WRITE setSecondaryInputExclusion)
     Q_PROPERTY(QVariantList tools READ tools NOTIFY toolsChanged)
     Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
@@ -156,7 +179,14 @@ public:
         m_save.setInterval(350);
         connect(&m_save, &QTimer::timeout, this, [this]{ save(); });
         connect(qApp, &QCoreApplication::aboutToQuit, this, [this]{ if (m_open) save(); });
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state){
+            if(m_open && state!=Qt::ApplicationActive) save();
+        });
     }
+    QQuickItem *inputExclusion() const {return m_inputExclusion.data();}
+    void setInputExclusion(QQuickItem *item){m_inputExclusion=item;}
+    QQuickItem *secondaryInputExclusion() const {return m_secondaryInputExclusion.data();}
+    void setSecondaryInputExclusion(QQuickItem *item){m_secondaryInputExclusion=item;}
     QVariantList tools() const { return m_tools; }
     QString tool() const { return m_tool; }
     QVariantMap interaction() const { return m_interaction; }
@@ -181,9 +211,22 @@ public:
     Q_INVOKABLE bool open(const QUrl &url) {
         if (!url.isLocalFile()) return fail("A local notebook path is required");
         cancel();
-        if (!canvas_open(url.toLocalFile().toUtf8().constData())) return fail("Could not open notebook");
+        if(m_open && !save()) return false;
+        const auto path=QFileInfo(url.toLocalFile()).absoluteFilePath();
+        if (!canvas_open(path.toUtf8().constData())) return fail("Could not open notebook");
         m_save.stop();
         m_open = true;
+        // View state is a local presentation preference, not a document
+        // edit or an undo entry. Separate notebooks retain separate views.
+        m_viewPreference="notebookView/"+QString::fromLatin1(QCryptographicHash::hash(QDir::cleanPath(path).toUtf8(),QCryptographicHash::Sha256).toHex());
+        const auto savedView=QJsonDocument::fromJson(QSettings().value(m_viewPreference).toByteArray());
+        if(savedView.isObject()){
+            const auto view=savedView.object();
+            const auto offset=view.value("offset").toObject();
+            const double scale=view.value("scale").toDouble();
+            if(offset.value("x").isDouble()&&offset.value("y").isDouble()&&std::isfinite(scale)&&scale>0)
+                canvas_view(savedView.toJson(QJsonDocument::Compact).constData());
+        }
         canvas_input_precision(m_precision);
         const auto catalog = object(canvas_tools());
         m_tools = catalog.value("tools").toArray().toVariantList();
@@ -224,6 +267,14 @@ public:
     }
     Q_INVOKABLE bool save() {
         if (!m_open || !canvas_save()) return fail("Save failed");
+        if(!m_viewPreference.isEmpty()&&!m_view.isEmpty()){
+            QSettings preferences;
+            const auto encoded=json(m_view);
+            if(preferences.value(m_viewPreference).toByteArray()!=encoded){
+                preferences.setValue(m_viewPreference,encoded);
+                preferences.sync();
+            }
+        }
         m_save.stop();
         return true;
     }
@@ -298,12 +349,35 @@ public:
         const QVariant inputValue=QJsonObject{{"source",source},{"mime",mime},{"previews",previews},{"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}}}.toVariantMap();
         return action(id,inputValue);
     }
+    Q_INVOKABLE QVariant uiPreference(const QString &key,const QVariant &fallback) const {
+        return QSettings().value("ui/"+key,fallback);
+    }
+    Q_INVOKABLE void setUiPreference(const QString &key,const QVariant &value) {
+        QSettings().setValue("ui/"+key,value);
+    }
+    Q_INVOKABLE QVariantList defaultPins() const {
+        return object(canvas_tools()).value("default_shortcuts").toArray().toVariantList();
+    }
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
+    }
+    Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
+        const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
+        auto values=descriptor.value("values").toObject();
+        if(!values.contains(key))return fail("Unknown tool parameter");
+        const auto next=actionValue(value);
+        if(next.isNull()||next.isUndefined())return fail("Invalid tool parameter");
+        if(m_drawing){
+            m_pendingParameters[id].insert(key,next.toVariant());
+            return true;
+        }
+        values.insert(key,next);
+        return action(id,QJsonObject{{"settings",values}}.toVariantMap());
     }
     Q_INVOKABLE bool action(const QString &id, const QVariant &input) {
         cancel();
         if (!canvas_action(id.toUtf8().constData(), payload(input).constData())) return fail("Tool action failed");
+        m_error.clear();emit errorChanged();
         changed();
         emit toolSettingsChanged();
         return true;
@@ -330,7 +404,47 @@ public:
         if (!save()) return smokeFailure("save",error());
         if (!open(QUrl::fromLocalFile(path))) return smokeFailure("reopen",error());
         if (m_order.size()!=1) return smokeFailure("reopened objects",QString::number(m_order.size()));
+        const auto originalView=m_view;
+        if(!navigate(m_view,{40,60},{120,160},1.75)||m_view==originalView)return smokeFailure("navigate","view unchanged");
+        const auto expectedView=m_view;
+        QTemporaryDir other;
+        if(!other.isValid()||!open(QUrl::fromLocalFile(other.filePath("other.canvas")))||
+           m_view!=originalView||!m_order.isEmpty())return smokeFailure("independent notebook view","view leaked between notebooks");
+        if(!open(QUrl::fromLocalFile(path))||m_view!=expectedView||m_order.size()!=1)
+            return smokeFailure("restore notebook view","pan or zoom was lost");
+        // Restore the original viewport so subsequent renderer fixtures
+        // continue to test their existing world-space coordinates.
+        if(!canvas_view(json(originalView).constData()))return smokeFailure("reset fixture view",error());
+        reload();
+        if(!save())return smokeFailure("save fixture view",error());
+        std::fprintf(stderr,"Notebook viewport persistence: PASS\n");
         return true;
+    }
+    // Shell scenario: UI-selected parameters must reach the actual ink
+    // plugin and raster output, not merely update a label.
+    bool shellDeferredParameter(){
+        if(m_tool!="phenix.ink.pen")return false;
+        const auto count=m_order.size();
+        const auto value=[&]{return menu(m_tool).value("panel").toMap().value("values").toMap().value("width").toDouble();};
+        const double previous=value();
+        begin(sample({320,180},1.,10));append(sample({460,180},1.,20));
+        if(!setParameter(m_tool,"width",7.)||!m_drawing||value()!=previous)return false;
+        finish();
+        return m_order.size()==count+1 && value()==7.;
+    }
+    bool shellParameterStroke(){
+        if(m_tool!="phenix.ink.pen")return false;
+        const auto count=m_order.size();
+        begin(sample({80,120},1.,10));append(sample({240,120},1.,20));finish();
+        if(m_order.size()!=count+1)return false;
+        QImage image(320,200,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
+        {QPainter painter(&image);paint(&painter);}
+        const auto pixel=image.pixelColor(160,120);
+        const auto expected=QColor(220,150,150);
+        const bool ok=std::abs(pixel.red()-expected.red())<=2&&std::abs(pixel.green()-expected.green())<=2&&std::abs(pixel.blue()-expected.blue())<=2
+            &&image.pixelColor(160,124)!=QColor(Qt::white)&&image.pixelColor(160,128)==QColor(Qt::white);
+        std::fprintf(stderr,"UI parameter stroke: %s (%d,%d,%d)\n",ok?"PASS":"FAIL",pixel.red(),pixel.green(),pixel.blue());
+        return ok;
     }
     bool pluginGallery(const QString &path,const QString &artifactDir){
         const auto cases=object(canvas_scenario_catalog()).value("cases").toArray();
@@ -453,6 +567,14 @@ public:
                 QTabletEvent event(type,&device,scene,scene,pressure,15,20,0,0,0,Qt::NoModifier,button,buttons);
                 eventFilter(m_window.data(),&event);
             };
+            // Native tablet events over a floating panel belong to the UI,
+            // not the canvas. This also exercises the window event filter.
+            QQuickItem exclusion(this);
+            exclusion.setPosition({10,10});exclusion.setSize({100,20});
+            setInputExclusion(&exclusion);
+            tablet(QEvent::TabletPress,{30,20},0.5,Qt::LeftButton,Qt::LeftButton);
+            ok &= check(!m_drawing,"tablet press over dock is not ink");
+            setInputExclusion(nullptr);
             tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);
@@ -461,8 +583,12 @@ public:
             const auto count=m_samples.size();
             handleTouch(QEvent::TouchBegin,{{10,10},{20,20}},{},1,Qt::NoModifier);
             ok &= check(m_tablet && m_samples.size()==count && !m_navigating,"palm contact cannot interrupt pen");
-            tablet(QEvent::TabletRelease,{90,50},0.9,Qt::LeftButton,Qt::NoButton);
+            tablet(QEvent::TabletRelease,{600,450},0.,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.size()==1 && !m_drawing,"tablet release commits once");
+            QImage releaseFrame(640,480,QImage::Format_ARGB32_Premultiplied);
+            releaseFrame.fill(Qt::white);
+            {QPainter p(&releaseFrame);paint(&p);}
+            ok &= check(releaseFrame.pixelColor(400,300)==QColor(Qt::white),"zero-pressure release does not draw hover tail");
             const auto beforePalm=m_view;
             handleTouch(QEvent::TouchUpdate,{{10,10},{40,40}},{},2,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{5,5},{70,70}},{},3,Qt::NoModifier);
@@ -1243,6 +1369,21 @@ public:
             return ok;
         };
         bool ok = true;
+        // A short reversal used to cancel the winding contour at the end
+        // of handwritten strokes. Both opaque and translucent folds must
+        // cover the retraced centerline, without double compositing.
+        QImage folds(220,100,QImage::Format_ARGB32_Premultiplied);folds.fill(Qt::white);
+        for(int i=0;i<2;++i){
+            const double y=10.+i*45.,a=i==0?1.:.5;
+            auto folded=preparePrimitive(QJsonObject{{"color",QJsonArray{0,0,0}},
+                {"ribbon",QJsonArray{10,y,10,y+20,a,100,y,100,y+20,a,30,y,30,y+20,a}}});
+            ok &= check(folded.ribbon.uniformAlpha()&&!folded.ribbon.contourSafe(),"fold detection");
+            QPainter p(&folds);paintPrepared(&p,folded);
+            p.end();
+            const auto expected=i==0?0:127;
+            ok &= check(std::abs(folds.pixelColor(70,int(y)+10).red()-expected)<=1,"retraced ink retains coverage once");
+        }
+        if(!artifactDir.isEmpty()){QDir().mkpath(artifactDir);ok &= folds.save(artifactDir+"/ribbon-folds.png");}
         ok &= check(image.pixelColor(50,40) == QColor(30,100,180),"nonzero fill or object transform");
         ok &= check(image.pixelColor(5,5) == QColor(Qt::white),"unexpected outside drawing");
         const auto half = image.pixelColor(130,30);
@@ -1554,7 +1695,10 @@ protected:
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
     bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor){
         if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
-        reload();return true;
+        reload();
+        // Coalesce pan/zoom updates rather than writing on every input event.
+        if(!m_viewPreference.isEmpty())m_save.start();
+        return true;
     }
     void wheelEvent(QWheelEvent *e) override {
         if (m_drawing || m_navigating || !m_open) { e->ignore(); return; }
@@ -1582,7 +1726,7 @@ protected:
         if(event->type()==QEvent::NativeGesture) {
             auto *e=static_cast<QNativeGestureEvent *>(event);
             const auto pos=mapFromScene(e->position());
-            if(!m_open||m_drawing||!contains(pos))return false;
+            if(!m_open||m_drawing||!contains(pos)||overInputExclusion(e->position()))return false;
             if(handleNativeGesture(e->gestureType(),pos,e->value(),e->delta())){
                 e->accept();return true;
             }
@@ -1591,7 +1735,7 @@ protected:
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
-        if (!m_open || (!m_tablet && !contains(pos))) return false;
+        if (!m_open || (!m_tablet && (!contains(pos)||overInputExclusion(e->position())))) return false;
         if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
             e->accept();return true;
         }
@@ -1615,13 +1759,24 @@ protected:
             begin(s,route.value("tool").toString(m_tool));
         } else if (m_tablet && m_drawing) {
             m_input.pen(e); routeInput();
-            if(m_drawing) { append(s); if (event->type() == QEvent::TabletRelease) finish(); }
+            if(m_drawing) {
+                // A zero-pressure release is no longer a contact sample. It
+                // may carry a hover position outside the last ink point.
+                if(event->type()!=QEvent::TabletRelease||s.pressure>0.)append(s);
+                if (event->type() == QEvent::TabletRelease) finish();
+            }
         } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { inputPrecision(1.); m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
         else return false;
         e->accept();
         return true;
     }
 private:
+    bool overInputExclusion(QPointF scene) const {
+        const auto hit=[scene](const QPointer<QQuickItem> &item){
+            return item&&item->isVisible()&&item->contains(item->mapFromScene(scene));
+        };
+        return hit(m_inputExclusion)||hit(m_secondaryInputExclusion);
+    }
     bool smokeFailure(const char *stage,const QString &detail) { std::fprintf(stderr,"Canvas smoke failed: %s %s\n",stage,qPrintable(detail)); return false; }
     static QString mouseSignal(Qt::MouseButton button) {
         switch(button) {
@@ -1908,13 +2063,19 @@ private:
         transientDamage(damage,m_preview);
         presentDamage(damage);
     }
+    QHash<QString,QVariantMap> m_pendingParameters;
     void finish() {
         m_frame.stop();
+        const auto pending=std::exchange(m_pendingParameters,{});
         const bool ok=canvas_commit_samples(m_gestureTool.toUtf8().constData(),m_samples.data(),m_samples.size());
         cancel();
         if (ok) changed(); else fail("Gesture failed");
+        for(auto tool=pending.cbegin();tool!=pending.cend();++tool)
+            for(auto parameter=tool.value().cbegin();parameter!=tool.value().cend();++parameter)
+                setParameter(tool.key(),parameter.key(),parameter.value());
     }
     void cancel() {
+        m_pendingParameters.clear();
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
     }
@@ -2418,7 +2579,7 @@ private:
         case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
         case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
         case PreparedPrimitive::Kind::Ribbon:
-            if(d.ribbon.uniformAlpha())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
+            if(d.ribbon.uniformAlpha()&&d.ribbon.contourSafe())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
             else canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);
             break;
         }
@@ -2481,6 +2642,7 @@ private:
     qint64 m_pointerDeviceId=0;
     bool m_touchContacts=false,m_touchBlocked=false;
     QPointer<QQuickWindow> m_window;
+    QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion;
     QVariantList m_tools;
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
@@ -2507,6 +2669,7 @@ private:
     QJsonArray m_order, m_liveIds, m_overlay;
     std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
+    QString m_viewPreference;
     QTimer m_frame, m_save, m_hold;
     QPointF m_holdOrigin;
     bool m_holdMoved=false;

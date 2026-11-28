@@ -2,6 +2,10 @@
 
 This is a test candidate, not a production release. Automated tests verify document behavior and the emulator smoke covers ordinary drawing, persistence and restart. They do not establish physical stylus latency or human usability. Use the latest APK published after green CI, and export important notebooks before changing signing identity.
 
+## Qt migration corrective pass
+
+The first Qt tablet test exposed a serious shell UX regression and holes at the ends of pressure strokes. Green scenario tests only compared against the already-migrated Qt renderer; they did not certify the old Android UX. The floating dock, compact controls and palette must be verified against the prior Java interaction design, not treated as a new design. The folded ribbon test now checks actual coverage at a reversal. Until screenshots and real-device input are rechecked, this is a corrective candidate, not a new ready-for-user-testing declaration.
+
 ## Maturity
 
 Ready means the interaction and data model are established enough to evaluate detailed behavior; it does not mean physical tablet testing has passed. Prototype means first evaluate the interaction direction and expectations. The following scope applies to the current build.

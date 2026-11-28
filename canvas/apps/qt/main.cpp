@@ -3,6 +3,8 @@
 #include <QQmlError>
 #include <QLibraryInfo>
 #include <cstdio>
+#include <QEventLoop>
+#include <QTimer>
 
 // Nix/Qt logging filters may suppress qWarning. Preserve the actual QML
 // component error regardless of logging configuration.
@@ -28,6 +30,12 @@ int main(int argc,char **argv) {
     QCoreApplication::setApplicationName("Canvas");
     QQuickStyle::setStyle("Material");
     const auto args=app.arguments();
+    // Diagnostic opt-in only: keep the default accelerated backend on real
+    // devices. Compare emulator screenshots using the software scenegraph.
+    if(args.contains("--software-scenegraph")){
+        QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
+        qWarning("Canvas diagnostic: software scenegraph requested");
+    }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");
     const bool shellTest=args.contains("--shell-test");
@@ -68,9 +76,217 @@ int main(int argc,char **argv) {
         if(!artifacts.isEmpty()){
             QDir().mkpath(artifacts);
             if(auto *window=qobject_cast<QQuickWindow *>(engine.rootObjects().first())){
-                auto screenshot=window->grabWindow();
-                if(!screenshot.isNull()) screenshot.save(artifacts+"/qt-material-shell.png");
-                else std::fprintf(stderr,"Offscreen window capture unavailable\n");
+                // Capture actual shell states, not just the primitive renderer.
+                // Process animation frames and the render loop before
+                // capture; processEvents alone does not advance transitions.
+                auto settle=[](){
+                    QEventLoop loop;QTimer::singleShot(350,&loop,&QEventLoop::quit);loop.exec();
+                };
+                auto capture=[&](const QString &name){
+                    settle();
+                    auto image=window->grabWindow();
+                    if(image.isNull()||!image.save(artifacts+"/"+name+".png")){
+                        std::fprintf(stderr,"Shell capture unavailable: %s\n",qPrintable(name));return false;
+                    }
+                    return true;
+                };
+                // Repeater delegates are visual children, not necessarily
+                // QObject descendants of the window.
+                auto findVisual=[&](auto &&self,QQuickItem *item,const QString &name)->QObject*{
+                    if(item->objectName()==name)return item;
+                    for(auto *child:item->childItems())if(auto *found=self(self,child,name))return found;
+                    return nullptr;
+                };
+                auto findUi=[&](const char *name)->QObject*{
+                    const auto key=QString::fromUtf8(name);
+                    if(auto *found=window->findChild<QObject *>(key))return found;
+                    return findVisual(findVisual,window->contentItem(),key);
+                };
+                auto invoke=[&](const char *name,const char *method){
+                    settle();
+                    auto *item=findUi(name);
+                    if(!item){std::fprintf(stderr,"Missing UI: %s\n",name);return false;}
+                    const bool ok=QMetaObject::invokeMethod(item,method,Qt::DirectConnection);
+                    settle();
+                    if(!ok)std::fprintf(stderr,"UI invocation failed: %s/%s\n",name,method);
+                    return ok;
+                };
+                auto visible=[&](const char *name){
+                    auto *item=findUi(name);
+                    return item&&item->property("visible").toBool();
+                };
+                window->resize(1280,800);
+                // Check semantic theme roles, not screenshot-dependent
+                // antialiasing pixels. WCAG relative luminance.
+                auto luminance=[](const QColor &c){
+                    auto linear=[](double v){return v<=.04045?v/12.92:std::pow((v+.055)/1.055,2.4);};
+                    return .2126*linear(c.redF())+.7152*linear(c.greenF())+.0722*linear(c.blueF());
+                };
+                auto contrast=[&](const char *a,const char *b,double minimum){
+                    auto x=luminance(window->property(a).value<QColor>()),y=luminance(window->property(b).value<QColor>());
+                    const auto ratio=(std::max(x,y)+.05)/(std::min(x,y)+.05);
+                    std::fprintf(stderr,"Material contrast %s/%s %.2f: %s\n",a,b,ratio,ratio>=minimum?"PASS":"FAIL");
+                    return ratio>=minimum;
+                };
+                if(!contrast("uiOnSurface","uiSurface",4.5)||!contrast("uiOnSurfaceVariant","uiContainer",4.5)||
+                   !contrast("uiPrimary","uiSelected",4.5)||!contrast("uiFocus","uiSelected",3.)||
+                   !contrast("uiIndicator","uiIndicatorTrack",3.))return 8;
+                if(!capture("qt-material-shell"))return 8;
+                auto checkTouchTarget=[&](const char *name){
+                    auto *item=findUi(name);
+                    const bool ok=item&&item->property("width").toDouble()>=48&&item->property("height").toDouble()>=48;
+                    if(!ok)std::fprintf(stderr,"Material touch target below 48dp: %s\n",name);
+                    return ok;
+                };
+                if(!checkTouchTarget("allToolsButton")||!checkTouchTarget("dockTool-phenix.ink.pen")||
+                   !checkTouchTarget("fingerDrawButton")||!checkTouchTarget("fullSettingsToggle")||
+                   !checkTouchTarget("direct-color-2"))return 8;
+                if(!invoke("allToolsButton","clicked")||!capture("qt-tool-library"))return 8;
+                auto *tile=qobject_cast<QQuickItem*>(findUi("library-tool-phenix.ink.pen"));
+                auto *pin=qobject_cast<QQuickItem*>(findUi("library-pin-phenix.ink.pen"));
+                if(!tile||!pin||tile->height()<48||pin->height()<48||
+                   tile->mapToScene(QPointF()).y()+.1<pin->mapToScene(QPointF(0,pin->height())).y()){
+                    std::fprintf(stderr,"Library tool and pin targets overlap or are too small\n");return 8;
+                }
+                auto *search=findUi("toolSearchField");
+                if(!search||!search->setProperty("text","rectangle")||!invoke("toolSearchField","textEdited")||
+                   visible("toolCategoryScroll")||visible("emptyToolSearch")||!capture("qt-tool-search"))return 8;
+                if(!search->setProperty("text","no-such-tool-123")||!invoke("toolSearchField","textEdited")||
+                   !visible("emptyToolSearch")||!capture("qt-tool-search-empty"))return 8;
+                if(!invoke("clearToolSearch","clicked")||!visible("toolCategoryScroll")||visible("emptyToolSearch")||
+                   !invoke("toolLibraryPopup","close"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!capture("qt-brush-options")||!visible("toolOptionsPopup"))return 8;
+                if(!invoke("option-color","clicked")||!capture("qt-layered-palette")||!visible("toolOptionsPopup")||!visible("quickSettingsPopup"))return 8;
+                if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolOptionsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
+                if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolOptionsPopup"))return 8;
+                auto value=[&](const QString &key){
+                    return canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap().value(key);
+                };
+                auto checkValue=[&](const char *key,const QVariant &expected){
+                    const auto actual=value(key);
+                    if(actual==expected)return true;
+                    std::fprintf(stderr,"UI parameter mismatch %s: expected %s actual %s\n",key,
+                        qPrintable(QString::fromUtf8(payload(expected))),qPrintable(QString::fromUtf8(payload(actual))));
+                    return false;
+                };
+                if(!invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolOptionsPopup"))return 8;
+                if(!capture("qt-applied-color"))return 8;
+                if(!invoke("moreToolSettings","clicked")||!capture("qt-brush-settings")||!visible("toolOptionsPopup")||!invoke("toolSettingsPopup","close")||!invoke("toolOptionsPopup","close"))return 8;
+                if(!invoke("quick-width","clicked")||!capture("qt-quick-size")||!invoke("preset-width-6","clicked")||!checkValue("width",12.))return 8;
+                if(!invoke("quick-opacity","clicked")||!capture("qt-quick-opacity")||!invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5))return 8;
+                if(!canvas->shellParameterStroke()||!capture("qt-adjusted-stroke"))return 8;
+                if(!invoke("quick-color","clicked")||!capture("qt-quick-color")||!invoke("customColorButton","clicked"))return 8;
+                auto *hex=findUi("customHexField");
+                if(!hex||!hex->setProperty("text","#36965c")||!invoke("customHexField","accepted")||!invoke("advancedColorPopup","accept")||!checkValue("color",QVariantList{54,150,92}))return 8;
+                if(!invoke("quickSettingsPopup","close")||!capture("qt-applied-custom-color"))return 8;
+                if(!capture("qt-tablet-side-dock"))return 8;
+                auto *direct=findUi("direct-opacity");
+                if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
+                if(!invoke("direct-color-2","clicked")||!checkValue("color",QVariantList{185,45,45}))return 8;
+                auto *selectedSwatch=findUi("direct-color-2");
+                auto *otherSwatch=findUi("direct-color-1");
+                if(!selectedSwatch||!otherSwatch||!selectedSwatch->property("selected").toBool()||
+                   otherSwatch->property("selected").toBool())return 8;
+                if(!canvas->shellDeferredParameter()||!capture("qt-tablet-direct-adjustments"))return 8;
+                if(!visible("compactSettingsPanel")||findUi("compactSettingsToggle"))return 8;
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
+                   visible("compactSettingsPanel")||!canvas->isEnabled()||!canvas->secondaryInputExclusion()||
+                   !capture("qt-tablet-full-settings"))return 8;
+                auto checkSettingsWidth=[&](const char *label){
+                    auto *panel=findUi("toolSettingsPopup");
+                    if(!panel||!visible("toolSettingsPopup"))return false;
+                    const double w=panel->property("width").toDouble();
+                    const double preferred=panel->property("preferredPanelWidth").toDouble();
+                    const double maximum=panel->property("maximumPanelWidth").toDouble();
+                    const double x=panel->property("x").toDouble();
+                    const bool ok=w>0&&w<=340&&std::abs(w-std::min(preferred,maximum))<1
+                        &&x>=0&&x+w<=window->width()+1&&w<=window->width()-24;
+                    std::fprintf(stderr,"Settings width %s: %s (viewport %d, panel %.1f, preferred %.1f, cap %.1f)\n",
+                        label,ok?"PASS":"FAIL",window->width(),w,preferred,maximum);
+                    return ok;
+                };
+                if(!checkSettingsWidth("tablet 1280"))return 8;
+                auto *fullSwatch=qobject_cast<QQuickItem*>(findUi("full-swatch-color-0"));
+                auto *fullPalette=qobject_cast<QQuickItem*>(findUi("full-palette-color"));
+                if(!fullSwatch||!fullPalette||
+                   std::abs(fullSwatch->mapToScene(QPointF()).y()-fullPalette->mapToScene(QPointF()).y())>1){
+                    std::fprintf(stderr,"Full settings palette must fit on one row\n");return 8;
+                }
+                auto *settingsScroll=findUi("fullSettingsScroll");
+                auto *scrollbar=qobject_cast<QQuickItem*>(findUi("inspectorScrollbar"));
+                auto *scroll=qobject_cast<QQuickItem*>(settingsScroll);
+                if(!scroll||!scrollbar||scrollbar->x()<scroll->width()-12){
+                    std::fprintf(stderr,"Inspector scrollbar must occupy trailing gutter\n");return 8;
+                }
+                if(!settingsScroll||settingsScroll->property("height").toDouble()<=420){
+                    std::fprintf(stderr,"Tablet inspector did not use available vertical space\n");return 8;
+                }
+                auto *opacityLabel=findUi("full-value-opacity");
+                if(!opacityLabel||opacityLabel->property("text").toString()!="75%")return 8;
+                if(!invoke("full-swatch-color-3","clicked")||!checkValue("color",QVariantList{36,107,93})||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("full-value-opacity","clicked")||!visible("quickSettingsPopup")||
+                   !visible("toolSettingsPopup")||!capture("qt-full-opacity-popup")||
+                   !invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5)||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("full-palette-color","clicked")||!visible("quickSettingsPopup")||
+                   !visible("toolSettingsPopup")||!capture("qt-full-color-palette")||
+                   !invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPopup"))return 8;
+                if(!capture("qt-full-settings-applied"))return 8;
+                auto *flowLabel=findUi("full-value-flow");
+                if(!flowLabel||flowLabel->property("text").toString()!="100%")return 8;
+                if(!invoke("full-value-opacity","clicked"))return 8;
+                auto *numericValue=findUi("quickNumericValue");
+                if(!numericValue||numericValue->property("text").toString()!="50"||
+                   !numericValue->setProperty("text","62.5")||
+                   !invoke("quickNumericValue","accepted")||!checkValue("opacity",.625)||
+                   !visible("toolSettingsPopup")||!capture("qt-full-precise-percent"))return 8;
+                // Dismissing an uncommitted adjustment must restore the
+                // actual setting even when the same popup opens again.
+                if(!invoke("full-value-opacity","clicked"))return 8;
+                numericValue=findUi("quickNumericValue");
+                if(!numericValue||numericValue->property("text").toString()!="62.5"||
+                   !numericValue->setProperty("text","20")||
+                   !invoke("quickSettingsPopup","close")||!checkValue("opacity",.625)||
+                   !invoke("full-value-opacity","clicked"))return 8;
+                numericValue=findUi("quickNumericValue");
+                if(!numericValue||numericValue->property("text").toString()!="62.5"||
+                   !invoke("quickSettingsPopup","close")||
+                   !capture("qt-full-settings-grouped"))return 8;
+                window->resize(1920,1080);
+                settle();
+                if(!checkSettingsWidth("desktop 1920")||!capture("qt-desktop-full-settings-bounded"))return 8;
+                window->resize(900,600);
+                settle();
+                if(!checkSettingsWidth("tablet 900")||!capture("qt-tablet-full-settings-bounded"))return 8;
+                window->resize(1280,800);
+                settle();
+                // Different tools remember independent settings density.
+                canvas->setTool("phenix.ink.highlighter");
+                settle();
+                if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPopup")||
+                   !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                settle();
+                if(!visible("toolSettingsPopup")||visible("compactSettingsPanel")||
+                   !capture("qt-tablet-pen-restored-full"))return 8;
+                if(!invoke("collapseFullSettings","clicked")||visible("toolSettingsPopup")||
+                   !visible("compactSettingsPanel")||canvas->secondaryInputExclusion())return 8;
+                canvas->setTool("phenix.ink.highlighter");
+                settle();
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                settle();
+                if(visible("toolSettingsPopup")||!visible("compactSettingsPanel"))return 8;
+                canvas->setTool("phenix.ink.highlighter");
+                settle();
+                if(!visible("toolSettingsPopup")||!checkSettingsWidth("highlighter")||
+                   !capture("qt-tablet-highlighter-full")||!invoke("collapseFullSettings","clicked"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                settle();
+                window->resize(800,1280);
+                if(!capture("qt-tablet-portrait-shell"))return 8;
+                if(!invoke("fullSettingsToggle","clicked")||!checkSettingsWidth("portrait tablet 800")||
+                   !capture("qt-tablet-portrait-full-settings")||!invoke("collapseFullSettings","clicked"))return 8;
             }
         }
         return 0;

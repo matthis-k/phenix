@@ -86,6 +86,7 @@ CanvasRibbonGeometry *canvas_ribbon_prepare(const CanvasRibbonGeometry *prior,si
 void canvas_ribbon_free(CanvasRibbonGeometry *ribbon);
 const CanvasRibbonSection *canvas_ribbon_sections(const CanvasRibbonGeometry *ribbon,size_t *count);
 bool canvas_ribbon_uniform(const CanvasRibbonGeometry *ribbon);
+bool canvas_ribbon_contour_safe(const CanvasRibbonGeometry *ribbon);
 bool canvas_ribbon_changed_bounds(const CanvasRibbonGeometry *ribbon,const CanvasRibbonGeometry *prior,size_t keep,CanvasDamageRect *out);
 // A CPU coverage plan is created at paint time, not during scene preparation.
 typedef struct CanvasCoveragePlan CanvasCoveragePlan;

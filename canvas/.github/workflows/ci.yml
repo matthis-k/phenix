@@ -130,6 +130,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Cache Android Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-qt-6.8.3-java17-${{ runner.os }}-${{ hashFiles('apps/qt/CMakeLists.txt', 'apps/qt/android/**') }}
+          restore-keys: |
+            gradle-qt-6.8.3-java17-${{ runner.os }}-
       - name: Install supported Qt Android NDK and SDK
         run: |
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
@@ -164,7 +173,12 @@ jobs:
             -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018" \
             -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-26 \
             -DCMAKE_BUILD_TYPE=Debug
-          cmake --build build/qt-android --target apk --parallel 2
+          # A transient Maven 429 must not discard the entire compiled APK job.
+          for attempt in 1 2 3; do
+            if cmake --build build/qt-android --target apk --parallel 2; then break; fi
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((attempt * 20))"
+          done
           mapfile -t apks < <(find build/qt-android -path '*/outputs/apk/*/*.apk' -type f)
           test "${#apks[@]}" = 1
           mkdir -p dist
@@ -190,11 +204,14 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Ensure pixel verification dependency
+        run: /usr/bin/python3 -c 'import PIL' || sudo apt-get install -y python3-pil
       - uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
           arch: x86_64
           target: default
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
           disable-animations: true
           script: bash nix/smoke-qt-android.sh smoke-qt/phenix-canvas-qt-preview.apk
       - uses: actions/upload-artifact@v4
