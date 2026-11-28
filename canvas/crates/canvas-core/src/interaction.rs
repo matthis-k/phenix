@@ -175,7 +175,7 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref(),spatial:None }
     }
 }
 pub struct ToolRead<'a> {
@@ -188,8 +188,89 @@ pub struct ToolRead<'a> {
     pub control_state:&'a BTreeMap<u64,Value>,
     pub clipboard:Option<&'a ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
+    pub(crate) spatial:Option<&'a SpatialCache>,
+}
+// Broad phase for immutable editor snapshots. It contains only derived
+// bounds and indices, never payloads or plugin-owned state.
+type Bounds=[f64;4];
+fn intersects(a:Bounds,b:Bounds)->bool{
+    !(a[0]>b[2]||a[2]<b[0]||a[1]>b[3]||a[3]<b[1])
+}
+fn union_bounds(a:Bounds,b:Bounds)->Bounds{
+    [a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]
+}
+struct SpatialEntry{object:usize,layer:usize,bounds:Bounds}
+struct SpatialNode{bounds:Bounds,children:SpatialChildren}
+enum SpatialChildren{Leaf(Vec<SpatialEntry>),Branch(Box<SpatialNode>,Box<SpatialNode>)}
+impl SpatialNode{
+    fn build(mut entries:Vec<SpatialEntry>)->Self{
+        let bounds=entries.iter().skip(1).fold(entries[0].bounds,|a,e|union_bounds(a,e.bounds));
+        let children=if entries.len()<=8{SpatialChildren::Leaf(entries)}else{
+            let axis=usize::from(bounds[3]-bounds[1]>bounds[2]-bounds[0]);
+            let center=|e:&SpatialEntry|e.bounds[axis]*0.5+e.bounds[axis+2]*0.5;
+            let mid=entries.len()/2;
+            entries.select_nth_unstable_by(mid,|a,b|center(a).total_cmp(&center(b)));
+            let right=entries.split_off(mid);
+            SpatialChildren::Branch(Box::new(Self::build(entries)),Box::new(Self::build(right)))
+        };
+        Self{bounds,children}
+    }
+    fn query(&self,bounds:Bounds,out:&mut Vec<(usize,usize)>){
+        if !intersects(self.bounds,bounds){return;}
+        match &self.children{
+            SpatialChildren::Leaf(entries)=>out.extend(entries.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|(e.layer,e.object))),
+            SpatialChildren::Branch(a,b)=>{a.query(bounds,out);b.query(bounds,out);}
+        }
+    }
+}
+struct SpatialIndex{root:Option<SpatialNode>}
+impl SpatialIndex{
+    fn build(d:&Document,c:&Contributions)->Result<Self>{
+        let ranks:BTreeMap<_,_>=d.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(i,l)|(l.id,i)).collect();
+        let mut entries=Vec::new();
+        for (i,o) in d.objects().iter().enumerate(){
+            let Some(&layer)=ranks.get(&o.layer)else{continue;};
+            let Some(bounds)=c.hit_bounds(o)?else{continue;};
+            if !bounds.iter().all(|v|v.is_finite())||bounds[0]>bounds[2]||bounds[1]>bounds[3]{
+                return Err("unindexable bounds".into());
+            }
+            entries.push(SpatialEntry{object:i,layer,bounds});
+        }
+        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(entries))}})
+    }
+    fn candidates(&self,bounds:Bounds)->Vec<usize>{
+        let mut found=Vec::new();
+        if let Some(root)=&self.root{root.query(bounds,&mut found);}
+        // The index partitions space, not paint order. Restore exact picking order.
+        found.sort_unstable_by(|a,b|b.cmp(a));
+        found.into_iter().map(|(_,i)|i).collect()
+    }
+}
+#[derive(Default)]
+pub(crate) struct SpatialCache{
+    scanned:std::sync::atomic::AtomicUsize,
+    index:std::sync::OnceLock<Option<SpatialIndex>>,
+}
+impl SpatialCache{
+    fn candidates(&self,d:&Document,c:&Contributions,bounds:Bounds)->Option<Vec<usize>>{
+        let n=d.objects().len();
+        // Amortize construction over actual linear work; cheap frontmost
+        // picks and small documents need no index at all.
+        if n<128||self.scanned.load(std::sync::atomic::Ordering::Relaxed)<n.saturating_mul(2){return None;}
+        // A failed build (e.g. invalid plugin output) leaves the exact fallback
+        // available. Do not keep retrying a failed build on the same snapshot.
+        self.index.get_or_init(||SpatialIndex::build(d,c).ok()).as_ref().map(|i|i.candidates(bounds))
+    }
+    fn observe(&self,n:usize){
+        if self.index.get().is_none(){
+            let _=self.scanned.fetch_update(std::sync::atomic::Ordering::Relaxed,std::sync::atomic::Ordering::Relaxed,|v|Some(v.saturating_add(n)));
+        }
+    }
 }
 impl ToolRead<'_> {
+    fn spatial_candidates(&self,bounds:Bounds)->Option<Vec<usize>>{
+        self.spatial.and_then(|s|s.candidates(self.document,self.contributions,bounds))
+    }
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn erasable(&self,id:u64)->bool{
@@ -215,19 +296,32 @@ impl ToolRead<'_> {
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
+        let query=[query[0]-tolerance,query[1]-tolerance,query[2]+tolerance,query[3]+tolerance];
         let mut hits=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l| l.visible && !l.locked) {
-            for object in self.document.objects().iter().rev().filter(|o| o.layer == layer.id) {
-                if exclude.contains(&object.id){continue;}
-                let Some(bounds)=self.contributions.hit_bounds(object)?else{continue;};
-                if bounds[0]>query[2]+tolerance||bounds[2]<query[0]-tolerance||bounds[1]>query[3]+tolerance||bounds[3]<query[1]-tolerance{continue;}
-                let Some(paths) = self.paths(object)? else { continue };
-                if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) {
-                    hits.push(object.id);
-                    // Point picking only needs the frontmost exact hit.
-                    if first_only{return Ok(hits);}
+        let mut scanned=0;
+        let mut visit=|object:&Object,indexed:bool|->Result<bool>{
+            scanned+=1;
+            if exclude.contains(&object.id){return Ok(false);}
+            if !indexed{
+                let Some(bounds)=self.contributions.hit_bounds(object)?else{return Ok(false);};
+                if !intersects(bounds,query){return Ok(false);}
+            }
+            let Some(paths)=self.paths(object)?else{return Ok(false);};
+            if paths.iter().any(|p|primitive_hit(p,object.transform,points,tolerance)){
+                hits.push(object.id);
+                return Ok(first_only);
+            }
+            Ok(false)
+        };
+        if let Some(candidates)=self.spatial_candidates(query){
+            for i in candidates{if visit(&self.document.objects()[i],true)?{break;}}
+        }else{
+            'layers:for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
+                for object in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
+                    if visit(object,false)?{break 'layers;}
                 }
             }
+            if let Some(cache)=self.spatial{cache.observe(scanned);}
         }
         Ok(hits)
     }
@@ -239,10 +333,22 @@ impl ToolRead<'_> {
         let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut edge=polygon.to_vec();edge.push(polygon[0]);
         let mut ids=BTreeSet::new();
+        let mut candidates=self.spatial_candidates(query);
+        if let Some(indices)=&mut candidates{indices.sort_unstable();}
         let editable:BTreeSet<_>=self.document.layers().iter().filter(|l|l.visible&&!l.locked).map(|l|l.id).collect();
-        for object in self.document.objects().iter().filter(|o|editable.contains(&o.layer)){
-            let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
-            if b[0]>query[2]||b[2]<query[0]||b[1]>query[3]||b[3]<query[1]{continue;}
+        let indexed=candidates.is_some();
+        let objects=self.document.objects();
+        let mut scanned=0;
+        let candidates:Box<dyn Iterator<Item=&Object>+'_>=match &candidates{
+            Some(indices)=>Box::new(indices.iter().map(|&i|&objects[i])),
+            None=>Box::new(objects.iter().filter(|o|editable.contains(&o.layer))),
+        };
+        for object in candidates{
+            scanned+=1;
+            if !indexed{
+                let Some(b)=self.contributions.hit_bounds(object)?else{continue;};
+                if !intersects(b,query){continue;}
+            }
             let hit=if contained{
                 // Conservative enclosure: include the complete rendered extent,
                 // including stroke width. Concave lassos must not cut through it.
@@ -260,6 +366,7 @@ impl ToolRead<'_> {
             };
             if hit{ids.insert(object.id);}
         }
+        if !indexed{if let Some(cache)=self.spatial{cache.observe(scanned);}}
         // A selected container already owns its descendants.
         Ok(self.selection_roots(&ids))
     }
