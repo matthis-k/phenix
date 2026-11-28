@@ -2,8 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 project(PhenixCanvas LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2)
-qt_standard_project_setup()
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+qt_standard_project_setup(REQUIRES 6.8)
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
@@ -37,12 +37,19 @@ add_custom_target(canvas_rust
 add_library(canvas_app STATIC IMPORTED GLOBAL)
 set_target_properties(canvas_app PROPERTIES IMPORTED_LOCATION "${RUST_ARCHIVE}")
 add_dependencies(canvas_app canvas_rust)
-qt_add_executable(phenix-canvas main.cpp)
+qt_add_executable(phenix-canvas main.cpp canvas_item.h)
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
 target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2)
 if(ANDROID)
-    target_link_libraries(phenix-canvas PRIVATE log android dl m atomic)
+    target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
+    set_target_properties(phenix-canvas PROPERTIES
+        QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
+        QT_ANDROID_MIN_SDK_VERSION 26
+        QT_ANDROID_TARGET_SDK_VERSION 35
+        QT_ANDROID_VERSION_NAME "0.1.0"
+        QT_ANDROID_VERSION_CODE 1
+    )
     target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(phenix-canvas PRIVATE dl pthread m rt util)
@@ -51,7 +58,12 @@ elseif(APPLE)
 elseif(WIN32)
     target_link_libraries(phenix-canvas PRIVATE ws2_32 userenv bcrypt ntdll advapi32)
 endif()
-qt_add_resources(phenix-canvas "qml" PREFIX "/" FILES Main.qml)
+qt_add_qml_module(phenix-canvas
+    URI Phenix.Canvas
+    VERSION 1.0
+    QML_FILES Main.qml
+    RESOURCE_PREFIX /qt/qml
+)
 install(TARGETS phenix-canvas RUNTIME DESTINATION bin BUNDLE DESTINATION . LIBRARY DESTINATION lib)
 if(NOT ANDROID)
     enable_testing()

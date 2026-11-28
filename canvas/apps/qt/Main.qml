@@ -49,7 +49,8 @@ ApplicationWindow {
                 spacing: 4
                 Repeater {
                     model: canvas.tools
-                    delegate: ToolButton {
+                    delegate: Button {
+                        flat: true
                         required property var modelData
                         text: modelData.label
                         highlighted: canvas.tool === modelData.id

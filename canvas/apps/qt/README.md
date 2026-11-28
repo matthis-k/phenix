@@ -6,7 +6,7 @@ retains both frontends and keeps the Java APK build path intact.
 
 ## Desktop
 
-With Qt 6.5+, CMake, a Rust toolchain, and the repository dependencies available:
+With Qt 6.8+, CMake, a Rust toolchain, and the repository dependencies available:
 
     cmake -S apps/qt -B build/qt -DCMAKE_BUILD_TYPE=Release
     cmake --build build/qt
@@ -19,12 +19,18 @@ document, previews and commits a pressure stroke, undoes/redoes, and reopens it.
 
 ## Android
 
-The CMake target selects the Rust Android ABI and NDK compiler when configured
-with a Qt Android kit. For example, use the Qt kit's `qt-cmake` and an installed
-Rust Android target. Qt Android deployment, APK signing, package identity and
-device verification are **not yet integrated into the Nix APK pipeline**.
-Do not replace the existing APK or migrate an app-private notebook without an
-export/backup and signing-compatible packaging.
+The Qt Android preview job installs Qt 6.8.3 and its supported NDK r27c,
+builds an arm64 APK and uploads it as a separate CI artifact. It uses the
+package ID `dev.phenix.canvas.qtpreview` so it does not overwrite the current
+Android installation or access its private notebooks. The build is experimental;
+the existing Nix APK pipeline and signing remain unchanged.
+
+To build locally with an Android Qt kit, use its `qt-cmake` with
+`ANDROID_SDK_ROOT`, `ANDROID_NDK_ROOT`, `ANDROID_ABI=arm64-v8a`,
+`ANDROID_PLATFORM=android-26` and then build the CMake target `apk`.
+The Rust target must be installed. Before replacement, integrate Qt Android
+packaging into the reproducible Nix pipeline, check signing compatibility and
+verify notebook import/export. Distribution requires Qt license compliance.
 
 ## Remaining parity gates
 
