@@ -103,6 +103,16 @@ public:
         // windowChanged connection is established (including test fixtures).
         m_window=window();
         if(m_window)m_window->installEventFilter(this);
+        m_fingerDraw=QSettings().value("input/fingerInk",false).toBool();
+        m_hold.setSingleShot(true);
+        m_hold.setInterval(550);
+        connect(&m_hold,&QTimer::timeout,this,[this]{
+            if(!m_touchContacts||m_touchBlocked||m_tablet||m_navCount>1||m_holdMoved)return;
+            // A long press is an alternate invocation of the same context
+            // menu as a mouse right click. Do not commit the held gesture.
+            const auto pos=m_holdOrigin;
+            if(showContext(pos)){cancel();m_touchBlocked=true;}
+        });
         m_frame.setSingleShot(true);
         m_frame.setInterval(16);
         connect(&m_frame, &QTimer::timeout, this, &CanvasItem::preview);
@@ -124,7 +134,7 @@ public:
         return true;
     }
     bool fingerDraw() const { return m_fingerDraw; }
-    void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; emit fingerDrawChanged(); } }
+    void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; QSettings().setValue("input/fingerInk",value); emit fingerDrawChanged(); } }
     void setTool(const QString &id) {
         if (id == m_tool || !isGesture(id)) return;
         cancel();
@@ -180,6 +190,21 @@ public:
     }
     Q_INVOKABLE void undo() { cancel(); if (canvas_undo()) changed(); }
     Q_INVOKABLE void redo() { cancel(); if (canvas_redo()) changed(); }
+    Q_SIGNAL void contextRequested(const QVariantList &sections,QPointF position);
+    bool showContext(QPointF pos){
+        const auto menu=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),true));
+        const auto sections=menu.value("sections").toArray().toVariantList();
+        if(sections.isEmpty())return false;
+        emit contextRequested(sections,pos);return true;
+    }
+    bool fingerGesture(const QString &tool,QPointF pos) const {
+        for(const auto &entry:m_tools){
+            const auto t=entry.toMap();
+            if(t.value("id").toString()==tool)
+                return t.value("gesture").toBool() && (m_fingerDraw || !t.value("requires_finger_ink").toBool() || canvas_control_hit(tool.toUtf8().constData(),pos.x(),pos.y()));
+        }
+        return false;
+    }
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
     }
@@ -322,7 +347,7 @@ public:
             handleTouch(QEvent::TouchBegin,{{30,40}},{},1,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{80,50}},{},2,Qt::NoModifier);
             handleTouch(QEvent::TouchEnd,{},QPointF(80,50),3,Qt::NoModifier);
-            ok &= check(m_order.isEmpty() && !m_drawing,"finger contact does not draw by default");
+            ok &= check(m_order.isEmpty() && !m_drawing && m_view.value("offset")!=before.value("offset"),"finger pans without drawing by default");
             setFingerDraw(true);
             handleTouch(QEvent::TouchBegin,{{30,40}},{},4,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{80,50}},{},5,Qt::NoModifier);
@@ -338,6 +363,18 @@ public:
             handleTouch(QEvent::TouchBegin,{{30,60}},{},11,Qt::NoModifier);
             handleTouch(QEvent::TouchCancel,{},{},12,Qt::NoModifier);
             ok &= check(!m_drawing && m_order.size()==1,"touch cancellation does not commit");
+            setFingerDraw(false);
+            canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");reload();
+            setTool("phenix.geometry.rectangle-tool");
+            handleTouch(QEvent::TouchBegin,{{100,90}},{},13,Qt::NoModifier);
+            handleTouch(QEvent::TouchUpdate,{{180,150}},{},14,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(180,150),15,Qt::NoModifier);
+            ok &= check(m_order.size()==2,"touch construction works with finger ink disabled");
+            setTool("phenix.selection.select");
+            handleTouch(QEvent::TouchBegin,{{140,90}},{},16,Qt::NoModifier);
+            handleTouch(QEvent::TouchEnd,{},QPointF(140,90),17,Qt::NoModifier);
+            action("phenix.selection.delete",QVariant());
+            ok &= check(m_order.size()==1,"touch selection works without finger ink");
         }else if(name=="trackpad"){
             drag({30,40},{90,50});
             auto scroll=[&](QPoint pixels,QPoint angles,Qt::KeyboardModifiers mods){
@@ -637,7 +674,7 @@ protected:
         const auto route=routeInput();
         const auto hold=route.value("hold").toArray();
         const QString button=mouseSignal(e->button());
-        if (e->button()!=Qt::LeftButton && !hold.contains(button)) { e->ignore(); return; }
+        if (e->button()!=Qt::LeftButton && !hold.contains(button)) { if(e->button()==Qt::RightButton && showContext(e->position()))e->accept();else e->ignore(); return; }
         m_mouseButton=e->button();
         m_pointerDeviceId=e->pointingDevice()->systemId();
         begin(sample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
@@ -699,25 +736,34 @@ protected:
             if(terminal)m_touchBlocked=false;
             return;
         }
-        if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;return; }
+        if(terminal || points.size()>1)m_hold.stop();
+        if(points.size()==1 && QLineF(points.first(),m_holdOrigin).length()>8){m_holdMoved=true;m_hold.stop();}
+        if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;m_navCount=0;return; }
         if (m_drawing && !m_touchDrawing) return;
         if (m_touchDrawing) {
             if (phase==QEvent::TouchEnd && points.isEmpty()) {append(sample(release,1,timestamp));finish();return;}
             if (points.size()!=1) cancel();
             else {append(sample(points.first(),1,timestamp));return;}
         }
-        if (m_fingerDraw && phase==QEvent::TouchBegin && points.size()==1) {
+        if (phase==QEvent::TouchBegin && points.size()==1) {
             forceActiveFocus();m_input.touch(modifiers);
-            const auto route=routeInput();m_touchDrawing=true;
-            begin(sample(points.first(),1,timestamp),route.value("tool").toString(m_tool));
-            return;
+            const auto route=routeInput();
+            const auto tool=route.value("tool").toString(m_tool);
+            m_holdOrigin=points.first();m_holdMoved=false;
+            m_hold.start();
+            if(fingerGesture(tool,points.first())){
+                m_touchDrawing=true;
+                begin(sample(points.first(),1,timestamp),tool);
+                return;
+            }
         }
-        if(points.size()!=2){m_navigating=false;return;}
-        const QPointF center=(points[0]+points[1])/2;
-        const double span=QLineF(points[0],points[1]).length();
+        if(points.isEmpty()||points.size()>2){m_navigating=false;m_navCount=0;return;}
+        const int count=int(points.size());
+        const QPointF center=count==1?points.first():(points[0]+points[1])/2;
+        const double span=count==1?1.:QLineF(points[0],points[1]).length();
         if(span<1)return;
-        if(!m_navigating){
-            m_navigating=true;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
+        if(!m_navigating||m_navCount!=count){
+            m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
             return;
         }
         const double old=m_navBase.value("scale").toDouble(1);
@@ -945,7 +991,7 @@ private:
         if (ok) changed(); else fail("Gesture failed");
     }
     void cancel() {
-        m_frame.stop(); m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
+        m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples = {}; m_preview = {}; m_hover = {}; update();
     }
     void hover(QPointF pos,const QString &resolved={}) {
@@ -1081,7 +1127,10 @@ private:
     qsizetype m_cachedCount=0;
     QJsonArray m_order, m_liveIds, m_overlay, m_samples;
     QJsonObject m_view, m_preview, m_hover;
-    QTimer m_frame, m_save;
+    QTimer m_frame, m_save, m_hold;
+    QPointF m_holdOrigin;
+    bool m_holdMoved=false;
+    int m_navCount=0;
     qint64 m_epoch=0;
     qsizetype m_sent=0;
     QJsonObject m_navBase;

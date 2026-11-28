@@ -109,6 +109,9 @@ pub trait Tool: Send + Sync {
     /// A tool may accept finger gestures in a specific region even when
     /// finger drawing is disabled. Everything else remains navigation.
     fn touch_target(&self,_ctx:&ToolRead<'_>,_at:Point)->Result<bool>{Ok(false)}
+    /// Freehand ink is opt-in for fingers. Other gesture tools are intentional
+    /// interactions and remain usable on touch-only devices.
+    fn requires_finger_ink(&self)->bool{false}
     fn selection_editor(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}

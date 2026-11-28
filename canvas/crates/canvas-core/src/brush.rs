@@ -51,6 +51,7 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn icon(&self)->Option<&'static str>{self.0.icon()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn requires_finger_ink(&self)->bool{true}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(self.0.scenario_methods())}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(self.0.scenarios())}
     fn has_menu(&self)->bool{true}

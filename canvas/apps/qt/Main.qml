@@ -17,8 +17,9 @@ ApplicationWindow {
         objectName: "canvasSurface"
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened
+        enabled: !settings.opened && !openDialog.visible && !inputSettings.opened && !contextDialog.opened
         focus: true
+        onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
         anchors.top: dock.bottom
         anchors.left: parent.left
         anchors.right: parent.right
@@ -32,7 +33,7 @@ ApplicationWindow {
             ToolButton { text: "Undo"; onClicked: { canvas.undo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Redo"; onClicked: { canvas.redo(); canvas.forceActiveFocus() } }
             ToolButton { text: "Input"; onClicked: { inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings)); inputSettings.open() } }
-            ToolButton { objectName: "fingerDrawButton"; text: "Finger"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
+            ToolButton { objectName: "fingerDrawButton"; text: "Finger ink"; checkable: true; checked: canvas.fingerDraw; onClicked: canvas.fingerDraw = checked; Accessible.name: "Finger drawing" }
             Item { Layout.fillWidth: true }
             Label { text: canvas.error; color: "#b91c1c"; elide: Text.ElideRight; Layout.maximumWidth: 300 }
         }
@@ -77,9 +78,38 @@ ApplicationWindow {
             visible: !!canvas.interaction.hint || !!canvas.interaction.pending
             Layout.fillWidth: true
             Label { text: canvas.interaction.hint || ""; Layout.fillWidth: true; wrapMode: Text.WordWrap }
-            Button { text: "Back"; visible: !!canvas.interaction.back; onClicked: canvas.action(canvas.tool, canvas.interaction.back) }
-            Button { text: "Confirm"; visible: !!canvas.interaction.confirm; onClicked: canvas.action(canvas.tool, canvas.interaction.confirm) }
-            Button { text: "Cancel"; visible: !!canvas.interaction.cancel; onClicked: canvas.action(canvas.tool, canvas.interaction.cancel) }
+            Button { text: "Back"; visible: !!canvas.interaction.back; onClicked: { canvas.action(canvas.tool, canvas.interaction.back); canvas.forceActiveFocus() } }
+            Button { text: "Confirm"; visible: !!canvas.interaction.confirm; onClicked: { canvas.action(canvas.tool, canvas.interaction.confirm); canvas.forceActiveFocus() } }
+            Button { text: "Cancel"; visible: !!canvas.interaction.cancel; onClicked: { canvas.action(canvas.tool, canvas.interaction.cancel); canvas.forceActiveFocus() } }
+        }
+    }
+    Dialog {
+        id: contextDialog
+        property var sections: []
+        modal: true
+        anchors.centerIn: parent
+        title: "Canvas actions"
+        width: Math.min(root.width - 24, 360)
+        standardButtons: Dialog.Close
+        onClosed: canvas.forceActiveFocus()
+        contentItem: ColumnLayout {
+            Repeater {
+                model: contextDialog.sections
+                delegate: ColumnLayout {
+                    id: section
+                    required property var modelData
+                    Label { text: section.modelData.menu.title; font.bold: true }
+                    Repeater {
+                        model: section.modelData.menu.choices
+                        delegate: Button {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            onClicked: { contextDialog.close(); canvas.action(section.modelData.tool,modelData.input); canvas.forceActiveFocus() }
+                        }
+                    }
+                }
+            }
         }
     }
     Dialog {

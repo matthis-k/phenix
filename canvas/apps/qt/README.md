@@ -168,3 +168,8 @@ directory, then removed. Media scenarios test asset retention and placement,
 not native PDF decoding. Confirmable construction methods additionally cover
 cancel, back/recapture, and rotation where the draft advertises a rotation
 frame. These rows expand coverage requirements rather than hiding them.
+
+Finger ink is opt-in only for brush tools, not geometry, selection, eraser or
+interactive controls. The normal touch fallback is one-finger pan; two-finger
+navigation cancels unfinished ink. A mouse right-click and touch hold request
+the same plugin-owned context actions. The finger-ink preference persists.
