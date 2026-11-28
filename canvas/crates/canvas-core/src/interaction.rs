@@ -395,7 +395,7 @@ impl ToolRead<'_> {
     /// Visible, unlocked objects in front-to-back paint order. The fallback
     /// operates on rendered primitives, never on a concrete semantic object.
     pub fn erasable(&self,id:u64)->bool{
-        self.document.objects().iter().find(|o|o.id==id)
+        self.document.object(id)
             .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
             .is_some_and(|p|p.0.erasable())
     }
@@ -530,11 +530,11 @@ impl ToolRead<'_> {
         Ok(bounds)
     }
     pub fn bounds(&self, id: u64) -> Result<Option<[f64;4]>> {
-        let Some(object) = self.document.objects().iter().find(|o| o.id==id) else { return Ok(None); };
+        let Some(object) = self.document.object(id) else { return Ok(None); };
         self.object_bounds(object)
     }
     pub fn bounds_with_transform(&self,id:u64,transform:Transform)->Result<Option<[f64;4]>>{
-        let Some(object)=self.document.objects().iter().find(|o|o.id==id) else{return Ok(None);};
+        let Some(object)=self.document.object(id) else{return Ok(None);};
         let mut proposed=object.clone();proposed.transform=transform;
         self.object_bounds(&proposed)
     }
