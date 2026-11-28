@@ -64,7 +64,9 @@ public final class MainActivity extends Activity {
     private static native byte[] nativeAsset(long id);
     private static native String nativeMenu(String id);
     private static native String nativeContextMenu(String id,double x,double y,boolean global);
-    private static final LruCache<Long,Bitmap> images=new LruCache<Long,Bitmap>(64*1024*1024){@Override protected int sizeOf(Long key,Bitmap b){return b.getByteCount();}};
+    private static final LruCache<String,Bitmap> images=new LruCache<String,Bitmap>(64*1024*1024){@Override protected int sizeOf(String key,Bitmap b){return b.getByteCount();}};
+    private static final LruCache<Long,int[]> imageDimensions=new LruCache<>(2048);
+    private static void clearImages(){images.evictAll();imageDimensions.evictAll();}
     private String pendingImport;
 
     private CanvasView drawing;
@@ -113,7 +115,7 @@ public final class MainActivity extends Activity {
             android.util.Log.e("PhenixCanvas","Unable to open notebook "+notebook);
             message("Unable to open notebook; original file retained"); finish(); return;
         }
-        images.evictAll();
+        clearImages();
         try {
             JSONObject config = new JSONObject(nativeTools());
             tools = config.getJSONArray("tools");
@@ -1160,7 +1162,7 @@ public final class MainActivity extends Activity {
     private boolean switchNotebook(File file) {
         drawing.cancelGesture();
         if(!nativeSave() || !nativeOpen(file.getAbsolutePath())) { message("Unable to open notebook; current notebook retained"); return false; }
-        images.evictAll();drawing.resetScene();
+        clearImages();drawing.resetScene();
         getPreferences(MODE_PRIVATE).edit().putString("notebook",file.getName()).apply();
         restoreToolParameters();rebuildQuickbar();drawing.reload();refreshRowsPanel();return true;
     }
@@ -1213,7 +1215,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e){target.delete();message("Import failed");return;}
             drawing.cancelGesture();
             if(nativeSave() && nativeOpen(target.getAbsolutePath())){
-                images.evictAll();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();saveTitle(target.getName(),importedTitle(uri));drawing.reload();refreshRowsPanel();
+                clearImages();drawing.resetScene(); getPreferences(MODE_PRIVATE).edit().putString("notebook",target.getName()).apply();saveTitle(target.getName(),importedTitle(uri));drawing.reload();refreshRowsPanel();
             }else{target.delete();message("Invalid notebook; current notebook retained");}
         } else if(request==EXPORT_NOTE) {
             File temp=new File(getCacheDir(),"export-"+java.util.UUID.randomUUID()+".canvas");
@@ -1888,7 +1890,7 @@ public final class MainActivity extends Activity {
                 if(!first&&dirty.intersect(0,0,w,h)){
                     Canvas c=new Canvas(editedBitmap);c.save();c.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
                     c.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);c.scale(density,density);c.concat(view);
-                    drawGroups(c,0,true);
+                    drawGroups(c,0,true,view);
                     c.restore();
                 }
                 rasterHidden.clear();rasterHidden.addAll(hiddenObjects);
@@ -1949,7 +1951,7 @@ public final class MainActivity extends Activity {
                 view.mapRect(dirty);dirty.left*=density;dirty.top*=density;dirty.right*=density;dirty.bottom*=density;dirty.inset(-3,-3);
                 if(dirty.intersect(0,0,retainedBitmap.getWidth(),retainedBitmap.getHeight())){
                     Canvas cache=new Canvas(retainedBitmap);cache.save();cache.clipRect((int)Math.floor(dirty.left),(int)Math.floor(dirty.top),(int)Math.ceil(dirty.right),(int)Math.ceil(dirty.bottom));
-                    cache.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);cache.scale(density,density);cache.concat(view);drawGroups(cache,0,false);cache.restore();
+                    cache.drawColor(Color.TRANSPARENT,android.graphics.PorterDuff.Mode.CLEAR);cache.scale(density,density);cache.concat(view);drawGroups(cache,0,false,view);cache.restore();
                 }
                 rasterCount=paintOrder.size();dropEdited();
             }
@@ -1958,11 +1960,11 @@ public final class MainActivity extends Activity {
             for(Long id:paintOrder){List<DrawPath> group=retained.get(id);if(group!=null)committed.addAll(group);}
             committed.addAll(overlay);
         }
-        private void drawGroups(Canvas canvas,int start,boolean omitHidden){
+        private void drawGroups(Canvas canvas,int start,boolean omitHidden,Matrix screenView){
             for(int i=start;i<paintOrder.size();i++){
                 Long id=paintOrder.get(i);if(omitHidden&&hiddenObjects.contains(id))continue;
                 RectF b=groupBounds.get(id);if(b!=null&&canvas.quickReject(b,Canvas.EdgeType.AA))continue;
-                List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(canvas,paths,false);
+                List<DrawPath> paths=retained.get(id);if(paths!=null)drawPaths(canvas,paths,false,screenView);
             }
         }
         private boolean drawNavigationPreview(Canvas canvas){
@@ -1975,7 +1977,7 @@ public final class MainActivity extends Activity {
             // Render newly exposed canvas, retaining the old viewport for
             // the overlapping area. Full-resolution vector redraw on release.
             canvas.save();canvas.clipOutRect(covered);canvas.scale(density,density);canvas.concat(previewView);
-            drawGroups(canvas,0,false);canvas.restore();return true;
+            drawGroups(canvas,0,false,previewView);canvas.restore();return true;
         }
         private boolean drawRetained(Canvas screen){
             int w=getWidth(),h=getHeight();
@@ -1990,7 +1992,7 @@ public final class MainActivity extends Activity {
             }
             if(rasterCount<paintOrder.size()){
                 Canvas cache=new Canvas(retainedBitmap);cache.scale(density,density);cache.concat(view);
-                drawGroups(cache,rasterCount,false);
+                drawGroups(cache,rasterCount,false,view);
                 rasterCount=paintOrder.size();
             }
             screen.drawBitmap(retainedBitmap,0f,0f,null);
@@ -2105,8 +2107,37 @@ public final class MainActivity extends Activity {
             }catch(JSONException e){message("Unable to open context menu");}
         }
         void cancelGesture() { cancelHold();dropEdited();clearHover();removeCallbacks(previewFrame);previewScheduled=false;navigating=false; pointer = -1; samples = new JSONArray(); preview.clear(); resetPreviewStream(); clearPreviewEdits(); previewView=null; invalidate(); }
-        private void drawPaths(Canvas canvas, List<DrawPath> paths) {drawPaths(canvas,paths,false);}
-        private void drawPaths(Canvas canvas, List<DrawPath> paths, boolean applyPreview) {
+        private void drawPaths(Canvas canvas,List<DrawPath> paths){drawPaths(canvas,paths,false,null);}
+        private Bitmap imageBitmap(DrawPath d,Matrix objectMatrix,Matrix screenView){
+            int[] size=imageDimensions.get(d.image);
+            byte[] bytes=null;
+            if(size==null){
+                bytes=nativeAsset(d.image);
+                if(bytes==null)return null;
+                BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+                BitmapFactory.decodeByteArray(bytes,0,bytes.length,bounds);
+                if(bounds.outWidth<=0||bounds.outHeight<=0)return null;
+                size=new int[]{bounds.outWidth,bounds.outHeight};imageDimensions.put(d.image,size);
+            }
+            int sample=ImageSampling.exportTier(size[0],size[1],2048);
+            if(screenView!=null){
+                // The renderer knows the viewport explicitly. Canvas.getMatrix
+                // is not reliable on hardware-accelerated Android canvases.
+                float[] edges={d.rect.width(),0,0,d.rect.height()};
+                objectMatrix.mapVectors(edges);screenView.mapVectors(edges);
+                sample=ImageSampling.viewportTier(size[0],size[1],Math.hypot(edges[0],edges[1])*density,Math.hypot(edges[2],edges[3])*density,2048);
+            }
+            String key=d.image+":"+sample;
+            Bitmap bitmap=images.get(key);
+            if(bitmap!=null)return bitmap;
+            if(bytes==null)bytes=nativeAsset(d.image);
+            if(bytes==null)return null;
+            BitmapFactory.Options opts=new BitmapFactory.Options();opts.inSampleSize=sample;
+            bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
+            if(bitmap!=null)images.put(key,bitmap);
+            return bitmap;
+        }
+        private void drawPaths(Canvas canvas,List<DrawPath> paths,boolean applyPreview,Matrix screenView){
             for (DrawPath d : paths) {
                 if(applyPreview && (d.object==null?replaceOverlay:hiddenObjects.contains(d.object)))continue;
                 Matrix matrix=applyPreview&&d.object!=null?objectTransforms.get(d.object):null;
@@ -2121,21 +2152,7 @@ public final class MainActivity extends Activity {
                 }else if(d.image!=null){
                     RectF clip=new RectF();if(canvas.getClipBounds()!=null)clip.set(canvas.getClipBounds());
                     if(RectF.intersects(clip,d.rect)){
-                        Bitmap bitmap=images.get(d.image);
-                        if(bitmap==null){
-                            byte[] bytes=nativeAsset(d.image);
-                            if(bytes!=null){
-                                BitmapFactory.Options opts=new BitmapFactory.Options();opts.inJustDecodeBounds=true;
-                                BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-                                int sample=1;
-                                if(opts.outWidth>0&&opts.outHeight>0){
-                                    while(Math.max(opts.outWidth,opts.outHeight)/sample>2048)sample*=2;
-                                    opts.inJustDecodeBounds=false;opts.inSampleSize=sample;
-                                    bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.length,opts);
-                                    if(bitmap!=null)images.put(d.image,bitmap);
-                                }
-                            }
-                        }
+                        Bitmap bitmap=imageBitmap(d,matrix==null?d.transform:matrix,screenView);
                         if(bitmap!=null)canvas.drawBitmap(bitmap,null,d.rect,bitmapFilter);
                     }
                 }else if(d.mesh!=null){
@@ -2153,10 +2170,11 @@ public final class MainActivity extends Activity {
             boolean cached=stable?drawRetained(canvas):(!hiddenObjects.isEmpty()&&drawHiddenPreview(canvas));
             if(!cached&&hiddenObjects.isEmpty()&&objectTransforms.isEmpty())cached=drawNavigationPreview(canvas);
             if(stable&&editedBitmap!=null)dropEdited();
-            canvas.save();canvas.scale(density,density);canvas.concat(previewView==null?view:previewView);
-            if(cached){if(!replaceOverlay)drawPaths(canvas,overlay);}
-            else drawPaths(canvas,committed,true);
-            drawPaths(canvas,preview);if(pointer<0&&!navigating)drawPaths(canvas,hover);canvas.restore();
+            Matrix screenView=previewView==null?view:previewView;
+            canvas.save();canvas.scale(density,density);canvas.concat(screenView);
+            if(cached){if(!replaceOverlay)drawPaths(canvas,overlay,false,screenView);}
+            else drawPaths(canvas,committed,true,screenView);
+            drawPaths(canvas,preview,false,screenView);if(pointer<0&&!navigating)drawPaths(canvas,hover,false,screenView);canvas.restore();
         }
         private void sample(MotionEvent event,int pointer,int history) {
             if(samples.length()>=20000)return;
