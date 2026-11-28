@@ -175,7 +175,7 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref(),spatial:None }
+        ToolRead { document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref(),spatial:None,semantic_spatial:None }
     }
 }
 pub struct ToolRead<'a> {
@@ -189,6 +189,7 @@ pub struct ToolRead<'a> {
     pub clipboard:Option<&'a ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
     pub(crate) spatial:Option<&'a SpatialCache>,
+    pub(crate) semantic_spatial:Option<&'a SpatialCache>,
 }
 // Broad phase for immutable editor snapshots. It contains only derived
 // bounds and indices, never payloads or plugin-owned state.
@@ -227,39 +228,57 @@ impl SpatialNode{
 // Store stable IDs in the tree. Current paint order and vector positions
 // are independent of its partitioning, so removals and reordering are cheap.
 type Locations=std::collections::HashMap<u64,(usize,usize)>;
+#[derive(Clone,Copy,Default)]
+pub(crate) enum SpatialDomain{#[default] Hit,Semantic}
 struct SpatialIndex{
+    domain:SpatialDomain,
     root:Option<SpatialNode>,
+    unbounded:Vec<u64>,
     locations:Locations,
     dirty:BTreeSet<u64>,
-    delta:std::sync::OnceLock<Option<Vec<SpatialEntry>>>,
+    delta:std::sync::OnceLock<Option<(Vec<SpatialEntry>,Vec<u64>)>>,
 }
 impl SpatialIndex{
-    fn locations(d:&Document)->Locations{
-        let ranks:BTreeMap<_,_>=d.layers().iter().enumerate().filter(|(_,l)|l.visible&&!l.locked).map(|(i,l)|(l.id,i)).collect();
+    fn locations(d:&Document,domain:SpatialDomain)->Locations{
+        let ranks:BTreeMap<_,_>=d.layers().iter().enumerate().filter(|(_,l)|l.visible&&(!l.locked||matches!(domain,SpatialDomain::Semantic))).map(|(i,l)|(l.id,i)).collect();
         d.objects().iter().enumerate().filter_map(|(i,o)|ranks.get(&o.layer).map(|&layer|(o.id,(layer,i)))).collect()
     }
-    fn entry(o:&Object,c:&Contributions)->Result<Option<SpatialEntry>>{
-        let Some(bounds)=c.hit_bounds(o)?else{return Ok(None);};
+    fn collect(domain:SpatialDomain,o:&Object,c:&Contributions,entries:&mut Vec<SpatialEntry>,unbounded:&mut Vec<u64>)->Result<()>{
+        let bounds=match domain{
+            SpatialDomain::Hit=>c.hit_bounds(o)?,
+            SpatialDomain::Semantic=>{
+                let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(());};
+                let Some(b)=g.snap_bounds(o.schema,&o.payload)?else{unbounded.push(o.id);return Ok(());};
+                if !b.iter().all(|v|v.is_finite())||b[0]>b[2]||b[1]>b[3]{unbounded.push(o.id);return Ok(());}
+                let [x,y,r,b]=b;
+                let mut corners=[Point::new(x,y),Point::new(r,y),Point::new(x,b),Point::new(r,b)].map(|p|o.transform.apply(p));
+                if corners.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){unbounded.push(o.id);return Ok(());}
+                let first=corners[0];
+                Some(corners.iter_mut().skip(1).fold([first.x,first.y,first.x,first.y],|a,p|union_bounds(a,[p.x,p.y,p.x,p.y])))
+            }
+        };
+        let Some(bounds)=bounds else{return Ok(());};
         if !bounds.iter().all(|v|v.is_finite())||bounds[0]>bounds[2]||bounds[1]>bounds[3]{
             return Err("unindexable bounds".into());
         }
-        Ok(Some(SpatialEntry{id:o.id,bounds}))
+        entries.push(SpatialEntry{id:o.id,bounds});
+        Ok(())
     }
-    fn build(d:&Document,c:&Contributions)->Result<Self>{
-        let locations=Self::locations(d);
-        let mut entries=Vec::with_capacity(locations.len());
+    fn build(d:&Document,c:&Contributions)->Result<Self>{Self::build_domain(d,c,SpatialDomain::Hit)}
+    fn build_domain(d:&Document,c:&Contributions,domain:SpatialDomain)->Result<Self>{
+        let locations=Self::locations(d,domain);
+        let mut entries=Vec::new();
+        let mut unbounded=Vec::new();
         for o in d.objects(){
-            if locations.contains_key(&o.id){
-                if let Some(entry)=Self::entry(o,c)?{entries.push(entry);}
-            }
+            if locations.contains_key(&o.id){Self::collect(domain,o,c,&mut entries,&mut unbounded)?;}
         }
-        Ok(Self{root:if entries.is_empty(){None}else{Some(SpatialNode::build(&mut entries))},locations,dirty:BTreeSet::new(),delta:Default::default()})
+        Ok(Self{domain,root:if entries.is_empty(){None}else{Some(SpatialNode::build(&mut entries))},unbounded,locations,dirty:BTreeSet::new(),delta:Default::default()})
     }
     /// Advance the base tree to a new committed snapshot without invoking
     /// plugin rendering. Changed bounds are resolved lazily on the next query.
     /// Return false when accumulated edits warrant a fresh balanced tree.
     fn advance(&mut self,old:&Document,next:&Document)->bool{
-        let locations=Self::locations(next);
+        let locations=Self::locations(next,self.domain);
         let budget=(locations.len()/8).max(32).min(512);
         let mut changed=false;
         for (&id,&(_,i)) in &locations{
@@ -283,21 +302,20 @@ impl SpatialIndex{
     fn candidates(&self,d:&Document,c:&Contributions,bounds:Bounds)->Option<Vec<usize>>{
         let delta=self.delta.get_or_init(||{
             let mut entries=Vec::new();
+            let mut unbounded=Vec::new();
             for id in &self.dirty{
                 if let Some(&(_,i))=self.locations.get(id){
-                    match Self::entry(&d.objects()[i],c){
-                        Ok(Some(entry))=>entries.push(entry),
-                        Ok(None)=>{},
-                        Err(_)=>return None,
-                    }
+                    Self::collect(self.domain,&d.objects()[i],c,&mut entries,&mut unbounded).ok()?;
                 }
             }
-            Some(entries)
+            Some((entries,unbounded))
         }).as_ref()?;
         let mut found=Vec::new();
         if let Some(root)=&self.root{root.query(bounds,&mut found);}
+        found.extend(self.unbounded.iter().copied());
         found.retain(|id|!self.dirty.contains(id));
-        found.extend(delta.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|e.id));
+        found.extend(delta.0.iter().filter(|e|intersects(e.bounds,bounds)).map(|e|e.id));
+        found.extend(delta.1.iter().copied());
         // Resolve current placement and restore exact front-to-back order.
         let mut ranked:Vec<_>=found.into_iter().filter_map(|id|self.locations.get(&id).copied()).collect();
         ranked.sort_unstable_by(|a,b|b.cmp(a));
@@ -306,10 +324,13 @@ impl SpatialIndex{
 }
 #[derive(Default)]
 pub(crate) struct SpatialCache{
+    domain:SpatialDomain,
     scanned:std::sync::atomic::AtomicUsize,
     index:std::sync::OnceLock<Option<SpatialIndex>>,
 }
 impl SpatialCache{
+    pub(crate) fn semantic()->Self{Self{domain:SpatialDomain::Semantic,..Self::default()}}
+    fn reset(&mut self){self.scanned=Default::default();self.index=Default::default();}
     fn ready(&self,n:usize)->bool{
         n>=128&&self.scanned.load(std::sync::atomic::Ordering::Relaxed)>=n.saturating_mul(2)
     }
@@ -319,11 +340,11 @@ impl SpatialCache{
         if !self.ready(d.objects().len()){return None;}
         // A failed build (e.g. invalid plugin output) leaves the exact fallback
         // available. Do not keep retrying a failed build on the same snapshot.
-        self.index.get_or_init(||SpatialIndex::build(d,c).ok()).as_ref().and_then(|i|i.candidates(d,c,bounds))
+        self.index.get_or_init(||SpatialIndex::build_domain(d,c,self.domain).ok()).as_ref().and_then(|i|i.candidates(d,c,bounds))
     }
     pub(crate) fn advance(&mut self,old:&Document,next:&Document){
         let n=next.objects().len();
-        if n<128{*self=Self::default();return;}
+        if n<128{self.reset();return;}
         match self.index.get_mut(){
             Some(Some(index))=>{
                 if !index.advance(old,next){
@@ -333,7 +354,7 @@ impl SpatialCache{
                 // paying several more linear scans after a large edit.
                 *self.scanned.get_mut()=n.saturating_mul(2);
             }
-            _=>{*self=Self::default();}
+            _=>{self.reset();}
         }
     }
     fn observe(&self,n:usize){
@@ -343,6 +364,15 @@ impl SpatialCache{
     }
 }
 impl ToolRead<'_> {
+    pub(crate) fn semantic_candidates(&self,bounds:Bounds)->Box<dyn Iterator<Item=&Object>+'_>{
+        if let Some(cache)=self.semantic_spatial{
+            if let Some(indices)=cache.candidates(self.document,self.contributions,bounds){
+                return Box::new(indices.into_iter().map(|i|&self.document.objects()[i]));
+            }
+            cache.observe(self.document.objects().len());
+        }
+        Box::new(self.document.layers().iter().rev().filter(|l|l.visible).flat_map(|layer|self.document.objects().iter().rev().filter(move|o|o.layer==layer.id)))
+    }
     fn spatial_candidates(&self,bounds:Bounds)->Option<Vec<usize>>{
         self.spatial.and_then(|s|s.candidates(self.document,self.contributions,bounds))
     }
