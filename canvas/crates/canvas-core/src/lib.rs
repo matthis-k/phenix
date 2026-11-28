@@ -640,16 +640,16 @@ impl Editor {
     }
     pub fn undo(&mut self) -> bool {
         if let Some(entry) = self.undo.pop_back() {
-            let prior=entry.apply(&self.document);
-            self.redo.push(HistoryEntry::between(&prior,&self.document));
+            let (prior,inverse)=entry.apply(&self.document);
+            self.redo.push(inverse);
             self.spatial.advance(&self.document,&prior); self.semantic_spatial.advance(&self.document,&prior);
             self.document=prior; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
     }
     pub fn redo(&mut self) -> bool {
         if let Some(entry) = self.redo.pop() {
-            let next=entry.apply(&self.document);
-            self.undo.push_back(HistoryEntry::between(&next,&self.document));
+            let (next,inverse)=entry.apply(&self.document);
+            self.undo.push_back(inverse);
             self.spatial.advance(&self.document,&next); self.semantic_spatial.advance(&self.document,&next);
             self.document=next; self.selection.clear(); self.focus=None; self.control_state.clear(); self.contributions.prune_hit_bounds(&self.document); self.reconcile_layer(); true
         } else { false }
