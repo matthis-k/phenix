@@ -86,6 +86,21 @@ inline QJsonObject sample(QPointF pos, double pressure, quint64 time) {
     return {{"position", QJsonObject{{"x", pos.x()}, {"y", pos.y()}}},
             {"pressure", std::clamp(pressure, 0.0, 1.0)}, {"time_ms", qint64(time)}};
 }
+inline CanvasPointerSample typedSample(const QJsonObject &s){
+    CanvasPointerSample out{};
+    const auto position=s.value("position").toObject();
+    out.x=position.value("x").toDouble();out.y=position.value("y").toDouble();
+    out.pressure=s.value("pressure").toDouble();
+    const auto tilt=s.value("tilt");
+    if(tilt.isObject()){
+        out.flags|=CANVAS_SAMPLE_TILT;const auto t=tilt.toObject();
+        out.inclination=t.value("inclination").toDouble();
+        if(t.value("azimuth").isDouble()){out.flags|=CANVAS_SAMPLE_AZIMUTH;out.azimuth=t.value("azimuth").toDouble();}
+    }
+    if(s.value("time_ms").isDouble()){out.flags|=CANVAS_SAMPLE_TIME;out.time_ms=s.value("time_ms").toDouble();}
+    if(s.value("input_speed").isDouble()){out.flags|=CANVAS_SAMPLE_SPEED;out.input_speed=s.value("input_speed").toDouble();}
+    return out;
+}
 }
 
 using namespace canvas_detail;
@@ -392,7 +407,7 @@ public:
             tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);
             ok &= check(m_tablet && m_samples.size()==3,"pressure samples routed");
-            ok &= check(m_samples.first().toObject().value("tilt").isObject(),"tilt normalized");
+            ok &= check((m_samples.front().flags&CANVAS_SAMPLE_TILT)!=0,"tilt normalized");
             const auto count=m_samples.size();
             handleTouch(QEvent::TouchBegin,{{10,10},{20,20}},{},1,Qt::NoModifier);
             ok &= check(m_tablet && m_samples.size()==count && !m_navigating,"palm contact cannot interrupt pen");
@@ -1515,7 +1530,7 @@ private:
         if (tool.isEmpty()) return;
         m_gestureTool = tool;
         m_drawing = true;
-        m_samples = {};
+        m_samples.clear();
         m_preview = {};m_preparedPreview.clear();
         m_hover = {};
         ++m_epoch;
@@ -1524,7 +1539,7 @@ private:
     }
     void append(const QJsonObject &s) {
         if (m_samples.size() >= 20000) return;
-        m_samples.append(s);
+        m_samples.push_back(typedSample(s));
         if (!m_frame.isActive()) m_frame.start();
     }
     // Reconstruct the ordinary scene before rendering. Sequence patches
@@ -1557,9 +1572,9 @@ private:
     }
     void preview() {
         if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
-        QJsonArray delta;
-        for (qsizetype i = m_sent; i < m_samples.size(); ++i) delta.append(m_samples.at(i));
-        auto next = object(canvas_preview_delta(m_gestureTool.toUtf8().constData(), json(delta).constData(), m_epoch, size_t(m_sent)));
+        const size_t start=size_t(m_sent),count=m_samples.size()-start;
+        const auto *tail=count?m_samples.data()+start:nullptr;
+        auto next=object(canvas_preview_samples(m_gestureTool.toUtf8().constData(),tail,count,m_epoch,start));
         const auto wire=next;
         if (!expandPreview(next,m_sent==0?QJsonObject{}:m_preview)) { m_sent = 0; m_preview = {};m_preparedPreview.clear(); fail("Preview failed"); }
         else {
@@ -1570,13 +1585,13 @@ private:
     }
     void finish() {
         m_frame.stop();
-        const bool ok = canvas_commit(m_gestureTool.toUtf8().constData(), json(m_samples).constData());
+        const bool ok=canvas_commit_samples(m_gestureTool.toUtf8().constData(),m_samples.data(),m_samples.size());
         cancel();
         if (ok) changed(); else fail("Gesture failed");
     }
     void cancel() {
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
-        m_samples = {}; m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
+        m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
     }
     void hover(QPointF pos,const QString &resolved={}) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
@@ -2036,7 +2051,8 @@ private:
     quint64 m_viewReuses=0;
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
-    QJsonArray m_order, m_liveIds, m_overlay, m_samples;
+    QJsonArray m_order, m_liveIds, m_overlay;
+    std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QTimer m_frame, m_save, m_hold;
     QPointF m_holdOrigin;
