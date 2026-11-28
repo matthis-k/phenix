@@ -81,13 +81,17 @@ fn render_ink_cached(ink:Ink,budget:usize,previous:Option<&InkPreviewCache>,reta
             out.push(Primitive::Ribbon{sections,color});
         }
     }
+    let mut pigment=None;
     if let Some(t)=ink.texture{
-        texture::render(t,&samples,commands.iter().cloned(),color,ink.width,width_at,alpha,budget,out)?;
+        let old=previous.filter(|p|p.ink.texture==ink.texture&&p.ink.width==ink.width&&p.ink.pressure==ink.pressure&&p.ink.opacity==ink.opacity&&p.ink.flow==ink.flow&&p.ink.pressure_opacity==ink.pressure_opacity&&p.budget==budget)
+            .and_then(|p|p.pigment.as_ref());
+        pigment=texture::render_cached(t,&samples,commands.iter().cloned(),color,ink.width,width_at,alpha,budget,old,retain,out)?;
     }
-    Ok(if retain{Some(InkPreviewCache{ink,smoothed:samples,commands,ribbon})}else{None})
+    Ok(if retain{Some(InkPreviewCache{ink,smoothed:samples,commands,ribbon,pigment,budget})}else{None})
 }
 struct InkPreviewCache{
     ink:Ink,smoothed:Vec<Sample>,commands:Vec<PathCommand>,ribbon:Option<RibbonCache>,
+    pigment:Option<texture::BandCache>,budget:usize,
 }
 struct RibbonCache{
     points:Vec<(Point,f64)>,ends:Vec<usize>,sections:Vec<canvas_core::RibbonSection>,
@@ -153,7 +157,7 @@ fn ribbon_sections(points:&[(Point,f64)],width:impl Fn(f64)->f64,alpha:impl Fn(f
             out.push(section(offset(p,t,r*long),n,r*wide,a));
         }
     };
-    let first_interior=if let Some((sections,stable))=previous.filter(|(s,n)|*n>=2&&s.len()>=n+11){
+    let first_interior=if let Some((sections,stable))=previous.filter(|(s,n)|*n>=2&&s.len()>=*n+11){
         out.extend_from_slice(&sections[..stable+11]);
         stable-1
     }else{
