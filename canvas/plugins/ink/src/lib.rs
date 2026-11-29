@@ -399,7 +399,9 @@ fn smooth_at(samples:&[Sample],i:usize,strength:f64)->Sample{
     let a=samples[i-1].position;let b=samples[i+1].position;
     let left=(mid.position.x-a.x).hypot(mid.position.y-a.y);
     let right=(b.x-mid.position.x).hypot(b.y-mid.position.y);
-    let t=if left+right>0.{left/(left+right)}else{0.5};
+    // Preserve an exactly stationary sample (including non-integer coordinates).
+    if left+right==0.{return dst;}
+    let t=left/(left+right);
     dst.position=Point::new(mid.position.x*(1.-strength)+(a.x+(b.x-a.x)*t)*strength,
         mid.position.y*(1.-strength)+(a.y+(b.y-a.y)*t)*strength);
     dst
