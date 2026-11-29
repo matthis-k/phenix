@@ -52,14 +52,14 @@ fn world_scale(t:Transform)->f64{
     let x=a*a+b*b;let y=c*c+d*d;let cross=a*c+b*d;
     ((x+y+((x-y).powi(2)+4.*cross*cross).sqrt())/2.).sqrt()
 }
-fn contact_radius(ink:&Ink,t:Transform,a:Sample,b:Sample)->f64{
+fn contact_radius(ink:&Ink,scale:f64,a:Sample,b:Sample)->f64{
     let width=if let Some(texture)=ink.texture{
         let tilt=|s:Sample|s.tilt.map_or(0.,|t|t.inclination.sin().powi(2));
         ink.width*(1.+texture.tilt_gain*tilt(a).max(tilt(b)))
     }else if ink.pressure{
         ink.width*(0.1+0.9*super::map_pressure(a.pressure.max(b.pressure),ink.pressure_range))
     }else{ink.width};
-    width*world_scale(t)/2.
+    width*scale/2.
 }
 fn append(samples:&mut Vec<Sample>,s:Sample){
     if samples.last()!=Some(&s){samples.push(s);}
@@ -71,20 +71,39 @@ pub(super) fn split(ink:&Ink,transform:Transform,sweep:&[Point],radius:f64)->Opt
     if sweep.is_empty(){return None;}
     let samples=&ink.samples;
     if samples.is_empty(){return None;}
+    let scale=world_scale(transform);
     if samples.iter().all(|s|s.position==samples[0].position){
         let p=transform.apply(samples[0].position);
         let widest=samples.iter().copied().max_by(|a,b|a.pressure.total_cmp(&b.pressure)).unwrap();
-        return (!intervals(p,p,sweep,radius+contact_radius(ink,transform,widest,widest)).is_empty()).then_some(vec![]);
+        return (!intervals(p,p,sweep,radius+contact_radius(ink,scale,widest,widest)).is_empty()).then_some(vec![]);
     }
     let mut result=vec![];let mut current=vec![];let mut changed=false;
     let finish=|current:&mut Vec<Sample>,result:&mut Vec<Ink>|{
-        if !current.is_empty(){let mut piece=ink.clone();piece.samples=std::mem::take(current);result.push(piece);}
+        if !current.is_empty(){
+            // Clone only brush metadata, never the entire original stroke
+            // for every emitted fragment.
+            let piece=Ink{samples:std::mem::take(current),width:ink.width,smoothing:ink.smoothing,color:ink.color,opacity:ink.opacity,
+                pressure:ink.pressure,pressure_opacity:ink.pressure_opacity,uniform_coverage:ink.uniform_coverage,
+                pressure_range:ink.pressure_range,flow:ink.flow,texture:ink.texture};
+            result.push(piece);
+        }
     };
-    for pair in samples.windows(2){
+    let mut world_a=transform.apply(samples[0].position);
+    for (i,pair) in samples.windows(2).enumerate(){
         let [a,b]=[pair[0],pair[1]];
-        let cuts=intervals(transform.apply(a.position),transform.apply(b.position),sweep,radius+contact_radius(ink,transform,a,b));
-        if cuts.is_empty(){append(&mut current,a);append(&mut current,b);continue;}
-        changed=true;
+        let world_b=transform.apply(b.position);
+        let cuts=intervals(world_a,world_b,sweep,radius+contact_radius(ink,scale,a,b));
+        world_a=world_b;
+        if cuts.is_empty(){
+            if changed{append(&mut current,a);append(&mut current,b);}
+            continue;
+        }
+        if !changed{
+            // A miss allocates no fragment sample buffers. Materialize
+            // the unchanged prefix only when the first cut is found.
+            if i>0{for &sample in &samples[..=i]{append(&mut current,sample);}}
+            changed=true;
+        }
         let mut cursor=0.;
         for (lo,hi) in cuts{
             if lo>cursor+1e-10{
@@ -112,6 +131,20 @@ mod tests{
         assert_eq!(cuts.len(),1);
         assert!((cuts[0].0-0.4).abs()<1e-9);
         assert!((cuts[0].1-0.6).abs()<1e-9);
+    }
+    #[test]fn split_preserves_prefix_and_metadata_after_late_cut(){
+        let samples:Vec<_>=(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect();
+        let ink=Ink{samples,width:2.,smoothing:0.75,color:[25,40,55],opacity:0.8,pressure:false,pressure_opacity:0.,uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
+        let transform=Transform::default();
+        assert!(split(&ink,transform,&[Point::new(950.,100.)],3.).is_none());
+        let result=split(&ink,transform,&[Point::new(950.,-10.),Point::new(950.,10.)],3.5).unwrap();
+        assert_eq!(result.len(),2);
+        assert_eq!(&result[0].samples[..946],&ink.samples[..946]);
+        assert!((result[0].samples.last().unwrap().position.x-945.5).abs()<1e-9);
+        assert!((result[1].samples[0].position.x-954.5).abs()<1e-9);
+        assert_eq!(result[0].color,ink.color);
+        assert_eq!(result[1].flow,ink.flow);
+        assert_eq!(result[1].samples.last(),ink.samples.last());
     }
     #[test]fn disjoint_passes_and_retrace_merge_without_gaps(){
         let a=Point::new(0.,0.);let b=Point::new(100.,0.);

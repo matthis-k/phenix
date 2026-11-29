@@ -601,7 +601,9 @@ fn erase_settings(ctx:&ToolRead<'_>)->Result<Value>{canvas_core::resolve_paramet
 fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
     ctx.document.editable_object(id).is_some()&&ctx.erasable(id)&&(!settings["selection_only"].as_bool().unwrap_or(false)||ctx.selection.contains(&id))
 }
-type Fragments=BTreeMap<u64,std::sync::Arc<Vec<Ink>>>;
+// Immutable individual fragments allow repeated eraser sweeps to share
+// unaffected pieces, including their potentially large sample arrays.
+type Fragments=BTreeMap<u64,std::sync::Arc<Vec<std::sync::Arc<Ink>>>>;
 #[derive(Clone,Default)]
 struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>,contacts:BTreeMap<u64,std::sync::Arc<Vec<canvas_render::textured::Contact>>>}
 pub struct Eraser;
@@ -701,10 +703,14 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
             if !partial{hidden.insert(id);continue;}
             let Some(o)=ctx.document.object(id).filter(|o|o.type_id==TYPE)else{continue;};
             if o.attachment.is_some()||!o.geometry_bindings.is_empty(){continue;}
-            let old=state.fragments.get(&id).cloned().unwrap_or(std::sync::Arc::new(vec![decode(o.schema,&o.payload)?]));
+            let old=match state.fragments.get(&id){
+                Some(pieces) if pieces.is_empty()=>continue,
+                Some(pieces)=>pieces.clone(),
+                None=>std::sync::Arc::new(vec![std::sync::Arc::new(decode(o.schema,&o.payload)?)]),
+            };
             let mut pieces=vec![];let mut changed=false;
             for ink in old.iter(){
-                if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next);changed=true;}
+                if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next.into_iter().map(std::sync::Arc::new));changed=true;}
                 else{pieces.push(ink.clone());}
             }
             if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);state.contacts.remove(&id);}
@@ -713,7 +719,7 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
     Ok((points.last().copied(),hidden,state))
 }
 fn fragment_values(state:&EraseState)->Result<BTreeMap<u64,Vec<Value>>>{
-    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
+    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(|p|serde_json::to_value(p.as_ref())).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
 }
 impl canvas_core::GestureTool for Eraser {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{self.commit_input(samples,ctx,None)}
@@ -736,7 +742,7 @@ impl canvas_core::GestureTool for Eraser {
         let mut state=EraseState::default();
         if let Some(value)=input.get("fragments"){
             let pieces:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
-            for (id,values) in pieces{state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v)).collect::<Result<Vec<_>>>()?));}
+            for (id,values) in pieces{state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v).map(std::sync::Arc::new)).collect::<Result<Vec<_>>>()?));}
         }
         eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state,false)
     }
@@ -762,7 +768,7 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
         }
         if !state.rendered.contains_key(id){
             let mut paths=vec![];
-            for piece in pieces.iter(){render_ink(piece.clone(),&mut paths)?;}
+            for piece in pieces.iter(){render_ink(piece.as_ref().clone(),&mut paths)?;}
             state.rendered.insert(*id,std::sync::Arc::new(paths));
         }
         // The preview transport still owns its group vector; reuse the
