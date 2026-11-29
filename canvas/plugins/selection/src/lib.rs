@@ -333,7 +333,7 @@ fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transfo
     let Some(frame)=canvas_core::object_frame(ctx,object)?else{return Ok(None);};
     let pivot=frame.pivot();
     let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
-        else{Transform::angle_between(pivot,a,b).unwrap_or(0.)};
+        else{canvas_core::snapped_rotation(ctx,frame,a,b,Some(id),ctx.settings)?};
     let transform=if angle==0.{object.transform}else{object.transform.then(Transform::rotation_about(pivot,angle))};
     Ok(Some((id,pivot,transform)))
 }
@@ -363,11 +363,19 @@ impl Tool for Rotate {
         }
         Ok(out)
     }
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
+        canvas_core::ParameterPanel::new(canvas_core::rotation_parameters(),ctx.settings)
+    }
     fn label(&self)->&'static str{"Rotate"}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 20 9 C 18 1 6 1 3 9 C 0 18 12 24 18 17 M 20 3 L 20 9 L 14 9 M 9 10 L 15 10 L 15 16 L 9 16 Z")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(settings)=input.get("settings"){
+            *ctx.settings=canvas_core::update_parameters(&canvas_core::rotation_parameters(),ctx.settings,settings)?;
+            return Ok(());
+        }
         let (a,b)=decode(&input)?;
         if let Some((_,change))=canvas_core::group_adjustment(&ctx.read(),a,b,true)?{
             return canvas_core::apply_group_adjustment(ctx,change);
