@@ -116,6 +116,7 @@ ApplicationWindow {
     }
     readonly property var activeColorParameter:primaryColorParameter(quickMenu)
     readonly property var activeColor:activeColorParameter ? quickMenu.panel.values[activeColorParameter.key] : null
+    readonly property string activeColorHex:root.hex(activeColor)
     property var variants: ({})
     property bool preferencesReady: false
     readonly property int safeMargin: Qt.platform.os === "android" ? 40 : 8
@@ -270,6 +271,7 @@ ApplicationWindow {
         property string label: ""
         property bool hasVariants:false
         property var toolColor:null
+        readonly property string toolColorHex:root.hex(toolColor)
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
         hoverEnabled:true
         Accessible.name:label
@@ -505,7 +507,7 @@ ApplicationWindow {
                                     glyph: toolSlot.modelData.icon || ""
                                     label: toolSlot.modelData.label
                                     checked: canvas.tool===toolSlot.modelData.id
-                                    hasVariants:root.related(toolSlot.modelData).length>1
+                                    hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(toolSlot.modelData.id,root.colorRevision)
                                     Accessible.description:(hasVariants?"Hold for related tools and settings":"Hold for tool settings")+(toolColor?"; color "+root.hex(toolColor):"")
                                     onClicked: root.openTool(toolSlot.modelData,dockToolButton)
@@ -1090,7 +1092,14 @@ ApplicationWindow {
         // moves. Commit only when a preset or Apply is chosen.
         onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        contentItem: ColumnLayout {
+        contentItem:ScrollView {
+            implicitHeight:Math.min(quickPopupBody.implicitHeight,Math.max(100,root.safeHeight-110))
+            contentWidth:availableWidth
+            ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+            clip:true
+            ColumnLayout {
+            id:quickPopupBody
+            width:quickPopup.availableWidth
             Rectangle {
                 visible: quickPopup.kind.type==="number"
                 Layout.fillWidth:true
@@ -1238,6 +1247,7 @@ ApplicationWindow {
                     enabled: Number.isFinite(quickValue.parsedValue) && quickValue.parsedValue>=quickPopup.kind.min && quickValue.parsedValue<=quickPopup.kind.max
                     onClicked: quickPopup.choose(quickPopup.parameter.integer ? Math.round(quickValue.parsedValue) : quickValue.parsedValue)
                 }
+            }
             }
         }
     }
