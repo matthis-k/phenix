@@ -125,11 +125,15 @@ fn render_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Option<&ParameterPr
         if has_base {
             // Constant native path is the fast path; the same ribbon used
             // for variable-pressure ink also supports spatial properties.
-            if samples.len()==1 || (profile.is_none() && ((!ink.pressure && ink.pressure_opacity==0.) || samples.iter().all(|s|s.pressure==samples[0].pressure))) {
+            // A stationary contact can contain multiple pressure updates.
+            // A ribbon has no direction in this case and would be empty.
+            let stationary=samples.iter().all(|s|s.position==samples[0].position);
+            if stationary || (profile.is_none() && ((!ink.pressure && ink.pressure_opacity==0.) || samples.iter().all(|s|s.pressure==samples[0].pressure))) {
                 let first=samples[0].position;
-                let point=(first,samples[0].pressure);
+                let pressure=if stationary{samples.iter().map(|s|s.pressure).fold(0.,f64::max)}else{samples[0].pressure};
+                let point=(first,pressure);
                 let mut commands=vec![PathCommand::Move(first)];
-                if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
+                if stationary { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
                 else { commands.extend_from_slice(segments); }
                 out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:width_at(point),opacity:alpha(point)})});
             } else {
@@ -495,6 +499,20 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::
 #[cfg(test)]
 mod typed_preview_tests{
     use super::*;
+    #[test]
+    fn stationary_pressure_updates_render_a_contact_for_solid_brushes()->Result<()>{
+        for brush in [PEN,FINE,MARKER]{
+            let settings=canvas_core::resolve_parameters(&brush.parameters(),&Value::Null)?;
+            let p=Point::new(20.,30.);
+            let samples=[Sample::new(p,0.2),Sample::new(p,0.9),Sample::new(p,0.1)];
+            let ink=brush.ink(&samples,&settings)?;
+            let mut actual=vec![];render_ink(ink,&mut actual)?;
+            let mut expected=vec![];render_ink(brush.ink(&[samples[1]],&settings)?,&mut expected)?;
+            assert!(!actual.is_empty());
+            assert_eq!(actual,expected,"{}",brush.id);
+        }
+        Ok(())
+    }
     #[test]
     fn direct_ink_render_matches_serialized_render_for_every_brush()->Result<()>{
         use canvas_core::{scenario_samples,resolve_parameters};
