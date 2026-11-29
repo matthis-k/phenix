@@ -357,6 +357,13 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Tablet inspector did not use available vertical space\n");return 8;
                 }
                 if(!invoke("advancedSettingsHeading","clicked")||visible("full-slider-pressure_opacity"))return 8;
+                auto *inlineValue=qobject_cast<QQuickItem*>(findUi("full-input-opacity"));
+                auto *inlineSlider=qobject_cast<QQuickItem*>(findUi("full-slider-opacity"));
+                if(!inlineValue||!inlineSlider||
+                   inlineValue->mapToScene(QPointF(0,inlineValue->height())).y()>inlineSlider->mapToScene(QPointF()).y()+1.||
+                   inlineSlider->width()<inlineValue->width()*2.)return 8;
+                if(!inlineValue->setProperty("text","60")||!invoke("full-input-opacity","accepted")||!checkValue("opacity",.6))return 8;
+                if(!inlineValue->setProperty("text","75")||!invoke("full-input-opacity","accepted")||!checkValue("opacity",.75))return 8;
                 auto *opacityLabel=findUi("full-value-opacity");
                 if(!opacityLabel||opacityLabel->property("text").toString()!="75%")return 8;
                 if(!invoke("full-swatch-color-3","clicked")||!checkValue("color",QVariantList{36,107,93})||!visible("toolSettingsPopup"))return 8;
