@@ -800,8 +800,14 @@ impl Editor {
     }
     /// Hover is presentation-only. No document snapshot, undo or tool state.
     pub fn hover_overlay(&self,id:&str,screen:Point)->Result<Vec<Primitive>>{
+        self.hover_sample(id,PointerSample::new(screen,0.))
+    }
+    pub fn hover_sample(&self,id:&str,mut sample:PointerSample)->Result<Vec<Primitive>>{
+        sample.validate()?;
+        sample.position=self.view.to_document(sample.position);
         let mut out=vec![];
-        if self.controls_enabled(id){draw_hover(&self.read(id),self.view.to_document(screen),&mut out)?;}
+        if self.controls_enabled(id){draw_hover(&self.read(id),sample.position,&mut out)?;}
+        if let Some(tool)=self.contributions.tools.get(id){tool.0.pointer_hover(&self.read(id),sample,&mut out)?;}
         Ok(out)
     }
     pub fn undo(&mut self)->bool{
