@@ -197,3 +197,16 @@ pub unsafe extern "C" fn canvas_textured_vertices(mesh:*const Vec<TexturedVertex
 pub unsafe extern "C" fn canvas_textured_free(mesh:*mut Vec<TexturedVertex>){
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
+
+/// Expand a bounded compact contact chunk into immutable vertex geometry.
+/// The Qt adapter never reconstructs plugin behavior.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*mut Vec<TexturedVertex>{
+    use canvas_render::textured::{self,Contact};
+    super::guard(std::ptr::null_mut(),||{
+        if count>Contact::CHUNK*Contact::WIRE_STRIDE||count%Contact::WIRE_STRIDE!=0{return Ok(std::ptr::null_mut());}
+        let Some(values)=(unsafe{slice(values,count)})else{return Ok(std::ptr::null_mut());};
+        let Some(contacts)=values.chunks_exact(Contact::WIRE_STRIDE).map(Contact::from_wire).collect::<Option<Vec<_>>>()else{return Ok(std::ptr::null_mut());};
+        Ok(textured::mesh(&contacts).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
+    })
+}

@@ -48,8 +48,8 @@ pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
     fn erasable(&self)->bool{true}
-    fn contact_mesh(&self,schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
-        textured_contact_mesh(schema,payload)
+    fn contact_segments(&self,schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{
+        textured_contacts(schema,payload)
     }
     fn paint_bounds(&self,schema:u32,payload:&Value)->Result<Option<[f64;4]>>{
         let ink=decode(schema,payload)?;
@@ -908,7 +908,7 @@ mod spatial_profile_tests{
  /// Experimental alternate rendering contribution for a textured ink payload.
  /// Pigment behavior stays in the plugin; mesh generation is renderer-neutral.
  /// No CPU pigment sites or draw calls are generated here.
-pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+pub fn textured_contacts(schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let ink=decode(schema,payload)?;
     let Some(texture)=ink.texture else{return Ok(None);};
     // Until base pigment and non-accumulating blends are supported by the
@@ -941,7 +941,13 @@ pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canva
         let sample=polyline.iter().copied().max_by(|a,b|a.pressure.total_cmp(&b.pressure)).ok_or("empty contact")?;
         contacts.push(make(sample,sample,sample,true));
     }
-    Ok(Some(canvas_render::textured::mesh(&contacts).ok_or("invalid contact mesh")?))
+    if contacts.iter().any(|c|c.bounds().is_none()){return Err("invalid contact segment".into());}
+    Ok(Some(contacts))
+}
+/// Mesh expansion is deliberately late; the portable scene transport
+/// keeps one compact record per swept contact.
+pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+    textured_contacts(schema,payload)?.map(|contacts|canvas_render::textured::mesh(&contacts).ok_or_else(||"invalid contact mesh".into())).transpose()
 }
 
 #[cfg(test)]

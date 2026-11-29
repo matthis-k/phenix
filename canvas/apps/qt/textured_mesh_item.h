@@ -5,6 +5,7 @@
 #include <QSGTransformNode>
 #include <QMatrix4x4>
 #include <memory>
+#include <vector>
 #include <QSGMaterial>
 #include <QSGMaterialShader>
 #include <QVector>
@@ -44,35 +45,44 @@ public:
 class TexturedContactNode final : public QSGTransformNode {
 public:
     using Mesh=QVector<CanvasTexturedVertex>;
-    void sync(std::shared_ptr<const Mesh> mesh,const QTransform &transform){
+    struct Chunks{
+        size_t contacts=0;
+        std::vector<std::shared_ptr<const Mesh>> meshes;
+    };
+    void sync(std::shared_ptr<const Chunks> chunks,const QTransform &transform){
         setMatrix(QMatrix4x4(transform));
-        if(mesh==m_mesh)return;
-        m_mesh=std::move(mesh);
-        if(!m_node){
-            static const QSGGeometry::Attribute attributes[]={
-                QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
-                QSGGeometry::Attribute::create(1,4,QSGGeometry::FloatType),
-                QSGGeometry::Attribute::create(2,4,QSGGeometry::FloatType),
-                QSGGeometry::Attribute::create(3,4,QSGGeometry::FloatType),
-                QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType),
-                QSGGeometry::Attribute::create(5,4,QSGGeometry::FloatType)
-            };
-            static const QSGGeometry::AttributeSet layout={6,sizeof(CanvasTexturedVertex),attributes};
-            m_node=new QSGGeometryNode;
-            m_node->setGeometry(new QSGGeometry(layout,0));
-            m_node->setFlag(QSGNode::OwnsGeometry);
-            m_node->setMaterial(new TexturedMeshMaterial);
-            m_node->setFlag(QSGNode::OwnsMaterial);
-            m_node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
-            appendChildNode(m_node);
+        if(chunks==m_chunks)return;
+        static const QSGGeometry::Attribute attributes[]={
+            QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
+            QSGGeometry::Attribute::create(1,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(2,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(3,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(5,4,QSGGeometry::FloatType)
+        };
+        static const QSGGeometry::AttributeSet layout={6,sizeof(CanvasTexturedVertex),attributes};
+        size_t keep=0;
+        if(m_chunks)while(keep<m_chunks->meshes.size()&&keep<chunks->meshes.size()&&m_chunks->meshes[keep]==chunks->meshes[keep])++keep;
+        while(m_nodes.size()>keep){
+            auto *node=m_nodes.back();removeChildNode(node);delete node;m_nodes.pop_back();
         }
-        m_node->geometry()->allocate(int(m_mesh->size()));
-        if(!m_mesh->isEmpty())std::memcpy(m_node->geometry()->vertexData(),m_mesh->constData(),size_t(m_mesh->size())*sizeof(CanvasTexturedVertex));
-        m_node->markDirty(QSGNode::DirtyGeometry);
+        for(size_t i=keep;i<chunks->meshes.size();++i){
+            const auto &mesh=*chunks->meshes[i];
+            auto *node=new QSGGeometryNode;
+            node->setGeometry(new QSGGeometry(layout,int(mesh.size())));
+            node->setFlag(QSGNode::OwnsGeometry);
+            node->setMaterial(new TexturedMeshMaterial);
+            node->setFlag(QSGNode::OwnsMaterial);
+            node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
+            node->geometry()->setVertexDataPattern(QSGGeometry::StaticPattern);
+            if(!mesh.isEmpty())std::memcpy(node->geometry()->vertexData(),mesh.constData(),size_t(mesh.size())*sizeof(CanvasTexturedVertex));
+            appendChildNode(node);m_nodes.push_back(node);
+        }
+        m_chunks=std::move(chunks);
     }
 private:
-    QSGGeometryNode *m_node=nullptr;
-    std::shared_ptr<const Mesh> m_mesh;
+    std::vector<QSGGeometryNode*> m_nodes;
+    std::shared_ptr<const Chunks> m_chunks;
 };
 class TexturedMeshItem final : public QQuickItem {
 public:

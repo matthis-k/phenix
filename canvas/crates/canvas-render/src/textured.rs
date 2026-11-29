@@ -12,6 +12,29 @@ pub struct Contact{
     /// Straight RGB, optical accumulation strength in alpha.
     pub material:[f32;4],
 }
+impl Contact{
+    pub const WIRE_STRIDE:usize=20;
+    pub const CHUNK:usize=128;
+    pub fn bounds(&self)->Option<[f32;4]>{
+        if self.start.iter().chain(&self.end).chain(&self.axes).chain(&self.transfer).chain(&self.grain).chain(&self.material).any(|v|!v.is_finite())||
+            self.axes[0]<=0.||self.axes[1]<=0.||self.grain[0]<=0.||
+            (self.axes[2].hypot(self.axes[3])-1.).abs()>1e-3{return None;}
+        let r=self.axes[0].max(self.axes[1]);
+        let [a,b]=self.start;let [x,y]=self.end;
+        let bounds=[a.min(x)-r,b.min(y)-r,a.max(x)+r,b.max(y)+r];
+        bounds.iter().all(|v|v.is_finite()).then_some(bounds)
+    }
+    pub fn wire(self)->impl Iterator<Item=f64>{
+        self.start.into_iter().chain(self.end).chain(self.axes).chain(self.transfer).chain(self.grain).chain(self.material).map(f64::from)
+    }
+    pub fn from_wire(values:&[f64])->Option<Self>{
+        if values.len()!=Self::WIRE_STRIDE{return None;}
+        let pair=|i:usize|[values[i] as f32,values[i+1] as f32];
+        let quad=|i:usize|[values[i] as f32,values[i+1] as f32,values[i+2] as f32,values[i+3] as f32];
+        let contact=Self{start:pair(0),end:pair(2),axes:quad(4),transfer:quad(8),grain:quad(12),material:quad(16)};
+        contact.bounds()?;Some(contact)
+    }
+}
 #[repr(C)]
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Vertex{
@@ -25,14 +48,9 @@ pub struct Vertex{
 pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
     let mut out=Vec::with_capacity(contacts.len().checked_mul(6)?);
     for c in contacts{
-        if c.start.iter().chain(&c.end).chain(&c.axes).chain(&c.transfer).chain(&c.grain).chain(&c.material).any(|v|!v.is_finite())||
-            c.axes[0]<=0.||c.axes[1]<=0.||c.grain[0]<=0.||
-            (c.axes[2].hypot(c.axes[3])-1.).abs()>1e-3{return None;}
+        let [l,t,right,bottom]=c.bounds()?;
         if c.start==c.end&&c.grain[3]==0.{continue;}
-        let r=c.axes[0].max(c.axes[1]);
         let [a,b]=c.start;let [x,y]=c.end;
-        let l=a.min(x)-r;let t=b.min(y)-r;let right=a.max(x)+r;let bottom=b.max(y)+r;
-        if ![l,t,right,bottom].iter().all(|v|v.is_finite()){return None;}
         for position in [[l,t],[right,t],[l,bottom],[l,bottom],[right,t],[right,bottom]]{
             out.push(Vertex{position,endpoints:[a,b,x,y],axes:c.axes,transfer:c.transfer,grain:c.grain,material:c.material});
         }
@@ -63,6 +81,10 @@ mod tests{
     #[test] fn mesh_size_does_not_depend_on_grain_density(){
         let mut c=Contact{start:[1.,2.],end:[1000.,2.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
         assert_eq!(mesh(&[c]).unwrap().len(),6);
+        let wire:Vec<_>=c.wire().collect();
+        assert_eq!(wire.len(),Contact::WIRE_STRIDE);
+        assert_eq!(Contact::from_wire(&wire),Some(c));
+        assert!(Contact::from_wire(&wire[..19]).is_none());
         c.grain[0]=0.001;
         assert_eq!(mesh(&[c]).unwrap().len(),6);
         c.end=c.start;

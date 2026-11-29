@@ -315,7 +315,7 @@ pub trait ObjectType: Send + Sync {
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
     /// Optional renderer-neutral swept-contact material. Backends explicitly
     /// negotiate its use; ordinary rendering remains the portable fallback.
-    fn contact_mesh(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{Ok(None)}
+    fn contact_segments(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{Ok(None)}
     /// Conservative local broad-phase extent, independent of paint expansion.
     fn paint_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
@@ -491,9 +491,9 @@ impl Contributions {
     pub fn uniform_coverage(&self,o:&Object)->bool{
         self.objects.get(&o.type_id).is_some_and(|p|p.0.uniform_coverage(o.schema,&o.payload))
     }
-    pub fn contact_mesh(&self,o:&Object)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+    pub fn contact_segments(&self,o:&Object)->Result<Option<Vec<canvas_render::textured::Contact>>>{
         if o.outline.is_some(){return Ok(None);}
-        match self.objects.get(&o.type_id){Some(p)=>p.0.contact_mesh(o.schema,&o.payload),None=>Ok(None)}
+        match self.objects.get(&o.type_id){Some(p)=>p.0.contact_segments(o.schema,&o.payload),None=>Ok(None)}
     }
     fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
         if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
@@ -752,7 +752,7 @@ impl Editor {
         let Some(input) = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)? else{return Ok(false);};
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
-    pub fn contact_preview(&self,id:&str,samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Vertex>,GesturePreview)>>{
+    pub fn contact_preview(&self,id:&str,samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Contact>,GesturePreview)>>{
         let (a,_)=gesture_points(samples,&self.read(id))?;
         if self.control_at(id,a)?.is_some(){return Ok(None);}
         self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples)

@@ -970,6 +970,7 @@ public:
         QElapsedTimer timer;
         for(int count:{256,1024,4096}){
             std::vector<double> prepare,frame,commit,growing;
+            size_t retainedChunkUpdates=0;
             for(int repeat=0;repeat<7;++repeat){
                 const auto pos=[&](int i){
                     const double t=double(i)/(count-1),distance=count/256.;
@@ -990,9 +991,17 @@ public:
             begin(sample({40,280},.4,0));
             for(int i=1;i<=count;++i){
                 append(sample({40.+(i%500),280.+20.*std::sin(i*.03)},.6,i*4));
-                if(i%32==0){timer.start();preview();m_frame.stop();if(i>count/2)growing.push_back(timer.nsecsElapsed()/1e6);}
+                if(i%32==0){
+                    auto prior=m_preparedPreview.empty()?nullptr:m_preparedPreview.front().contact;
+                    timer.start();preview();m_frame.stop();if(i>count/2)growing.push_back(timer.nsecsElapsed()/1e6);
+                    if(expectGpu&&prior&&!prior->meshes.empty()&&!m_preparedPreview.empty()){
+                        const auto next=m_preparedPreview.front().contact;
+                        if(next&&!next->meshes.empty()&&prior->meshes.front()==next->meshes.front())++retainedChunkUpdates;
+                    }
+                }
             }
             cancel();
+            if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
             report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);
         }
         return true;
@@ -2727,7 +2736,7 @@ private:
         QString layer;
         size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
-        std::shared_ptr<const TexturedContactNode::Mesh> contact;
+        std::shared_ptr<const TexturedContactNode::Chunks> contact;
     };
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
         const auto stroke=d.value("stroke").toObject();
@@ -2820,24 +2829,36 @@ private:
         out.coverageCount=size_t(std::max<qint64>(0,wire.value("coverage_count").toInteger()));
         const auto b=wire.value("bounds").toArray();
         if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
-        if(wire.contains("contact_mesh")){
-            const auto span=wire.value("contact_mesh").toObject();
+        if(wire.contains("contacts")){
+            const auto span=wire.value("contacts").toObject();
             const auto offset=span.value("offset").toInteger(-1),count=span.value("count").toInteger(-1);
-            constexpr size_t stride=22;
-            if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||
-                size_t(count)/stride>size_t(std::numeric_limits<int>::max())||(count&&!data))return false;
-            auto mesh=std::make_shared<TexturedContactNode::Mesh>();
-            mesh->resize(qsizetype(size_t(count)/stride));
-            for(qsizetype i=0;i<mesh->size();++i){
-                float values[stride];
-                for(size_t j=0;j<stride;++j){
-                    values[j]=float(data[size_t(offset)+size_t(i)*stride+j]);
-                    if(!std::isfinite(values[j]))return false;
-                }
-                static_assert(sizeof(CanvasTexturedVertex)==sizeof(values));
-                std::memcpy(&(*mesh)[i],values,sizeof(values));
+            constexpr size_t stride=20,chunk=128;
+            if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||(count&&!data))return false;
+            auto chunks=std::make_shared<TexturedContactNode::Chunks>();
+            const auto patch=wire.value("contact_patch").toObject();
+            size_t keep=0;
+            if(!patch.isEmpty()){
+                const auto prefix=patch.value("keep").toInteger(-1),base=patch.value("base").toInteger(-1);
+                if(!live||!prior||!prior->contact||prefix<0||base<0||prefix>base||size_t(base)!=prior->contact->contacts||size_t(prefix)%chunk)return false;
+                keep=size_t(prefix);
+                if(keep/chunk>prior->contact->meshes.size())return false;
+                chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
             }
-            out.contact=std::move(mesh);
+            if(size_t(count)/stride>std::numeric_limits<size_t>::max()-keep)return false;
+            chunks->contacts=keep+size_t(count)/stride;
+            for(size_t i=0;i<size_t(count);i+=chunk*stride){
+                const auto n=std::min(chunk*stride,size_t(count)-i);
+                auto *handle=canvas_contact_chunk(data+size_t(offset)+i,n);
+                if(!handle)return false;
+                size_t vertexCount=0;
+                const auto *vertices=canvas_textured_vertices(handle,&vertexCount);
+                auto mesh=std::make_shared<TexturedContactNode::Mesh>();
+                mesh->resize(qsizetype(vertexCount));
+                if(vertexCount)std::memcpy(mesh->data(),vertices,vertexCount*sizeof(CanvasTexturedVertex));
+                canvas_textured_free(handle);
+                chunks->meshes.push_back(std::move(mesh));
+            }
+            out.contact=std::move(chunks);
         }
         const auto paths=wire.value("paths").toArray();
         out.primitives.reserve(paths.size());
