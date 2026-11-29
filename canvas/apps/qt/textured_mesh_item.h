@@ -34,8 +34,8 @@ class TexturedMeshMaterial final : public QSGMaterial {
 public:
     TexturedMeshMaterial(){
         setFlag(Blending,true);
-        // The material interprets vertices and endpoints in the same local
-        // coordinate system. Qt must not pretransform only the positions.
+        // The grain is anchored in the original paper coordinates.
+        // Qt must not pretransform positions before the shader sees them.
         setFlag(RequiresFullMatrix,true);
     }
     QSGMaterialType *type() const override{static QSGMaterialType type;return &type;}
@@ -54,13 +54,12 @@ public:
         if(chunks==m_chunks)return;
         static const QSGGeometry::Attribute attributes[]={
             QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
-            QSGGeometry::Attribute::create(1,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(1,3,QSGGeometry::FloatType),
             QSGGeometry::Attribute::create(2,4,QSGGeometry::FloatType),
             QSGGeometry::Attribute::create(3,4,QSGGeometry::FloatType),
-            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType),
-            QSGGeometry::Attribute::create(5,4,QSGGeometry::FloatType)
+            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType)
         };
-        static const QSGGeometry::AttributeSet layout={6,sizeof(CanvasTexturedVertex),attributes};
+        static const QSGGeometry::AttributeSet layout={5,sizeof(CanvasTexturedVertex),attributes};
         size_t keep=0;
         if(m_chunks)while(keep<m_chunks->meshes.size()&&keep<chunks->meshes.size()&&m_chunks->meshes[keep]==chunks->meshes[keep])++keep;
         while(m_nodes.size()>chunks->meshes.size()){
@@ -115,13 +114,12 @@ protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *) override{
         static const QSGGeometry::Attribute attributes[]={
             QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
-            QSGGeometry::Attribute::create(1,4,QSGGeometry::FloatType),
+            QSGGeometry::Attribute::create(1,3,QSGGeometry::FloatType),
             QSGGeometry::Attribute::create(2,4,QSGGeometry::FloatType),
             QSGGeometry::Attribute::create(3,4,QSGGeometry::FloatType),
-            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType),
-            QSGGeometry::Attribute::create(5,4,QSGGeometry::FloatType)
+            QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType)
         };
-        static const QSGGeometry::AttributeSet layout={6,sizeof(CanvasTexturedVertex),attributes};
+        static const QSGGeometry::AttributeSet layout={5,sizeof(CanvasTexturedVertex),attributes};
         auto *node=static_cast<QSGGeometryNode *>(old);
         if(!node){
             node=new QSGGeometryNode;

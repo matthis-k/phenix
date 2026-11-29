@@ -1,7 +1,7 @@
 #version 440
 layout(location=0) in vec2 paper;
-layout(location=1) flat in vec4 vEndpoints;
-layout(location=2) flat in vec4 vAxes;
+layout(location=1) in vec2 vContact;
+layout(location=2) flat in float vLength;
 layout(location=3) flat in vec4 vTransfer;
 layout(location=4) flat in vec4 vGrain;
 layout(location=5) flat in vec4 vMaterial;
@@ -20,26 +20,18 @@ float paperNoise(vec2 p){
     return mix(mix(hash(i),hash(i+vec2(1,0)),t.x),
                mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),t.x),t.y);
 }
-vec2 elliptical(vec2 p) {
-    vec2 u=vAxes.zw; vec2 v=vec2(-u.y,u.x);
-    return vec2(dot(p,u)/vAxes.x,dot(p,v)/vAxes.y);
-}
 void main(){
-    vec2 p=elliptical(paper-vEndpoints.xy);
-    vec2 d=elliptical(vEndpoints.zw-vEndpoints.xy);
-    float len=length(d);
     float dose=0.0; float edge=0.0;
     if(vGrain.w>0.5){
-        edge=length(p);
+        edge=length(vContact);
         dose=max(0.0,1.0-edge*edge);
-    }else if(len>0.000001){
-        vec2 u=d/len;
-        float along=dot(p,u);
-        edge=abs(dot(p,vec2(-u.y,u.x)));
+    }else if(vLength>0.000001){
+        float along=vContact.x;
+        edge=abs(vContact.y);
         float radius=sqrt(max(0.0,1.0-edge*edge));
         // Exact finite sweep integral: adjacent segments do not each stamp a
         // full end-cap. Optical mass is proportional to traversed distance.
-        dose=0.5*max(0.0,min(len,along+radius)-max(0.0,along-radius));
+        dose=0.5*max(0.0,min(vLength,along+radius)-max(0.0,along-radius));
     }
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.

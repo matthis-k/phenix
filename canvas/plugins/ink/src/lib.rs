@@ -1025,6 +1025,7 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     let mut samples=vec![Sample::new(Point::new(10.,20.),0.2),Sample::new(Point::new(110.,20.),0.8)];
     let t=GRAPHITE.texture.unwrap();
     let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
+    let original_contacts=contacts_for_ink(&ink).unwrap().unwrap();
     let original=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
     // A pressure ramp requires more than one contact even on a straight
     // centerline. Every contact still expands to exactly six vertices.
@@ -1033,8 +1034,8 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     samples[1].tilt=Some(canvas_core::PenTilt{inclination:1.,azimuth:Some(0.)});
     samples[0].tilt=samples[1].tilt;
     ink.samples=samples.clone();
-    let tilted=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
-    assert!(tilted[0].axes[0]>original[0].axes[0]);
+    let tilted=contacts_for_ink(&ink).unwrap().unwrap();
+    assert!(tilted[0].axes[0]>original_contacts[0].axes[0]);
     ink.samples=vec![samples[0];128];
     let single=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
     assert_eq!(single.len(),6);

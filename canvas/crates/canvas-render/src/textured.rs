@@ -39,8 +39,10 @@ impl Contact{
 #[derive(Clone,Copy,Debug,PartialEq)]
 pub struct Vertex{
     pub position:[f32;2],
-    pub endpoints:[f32;4],
-    pub axes:[f32;4],
+    /// Affine contact-space coordinates and normalized segment length.
+    /// Moving contacts use (along, perpendicular); taps use ellipse x/y.
+    /// Interpolate the first two components, keep length constant per quad.
+    pub sweep:[f32;3],
     pub transfer:[f32;4],
     pub grain:[f32;4],
     pub material:[f32;4],
@@ -64,11 +66,37 @@ pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
         let corner=|px:f32,py:f32,s:f32,t:f32|[px+ux*along*s+vx*across*t,py+uy*along*s+vy*across*t];
         let l=corner(a,b,-1.,-1.);let r=corner(x,y,1.,-1.);
         let bl=corner(a,b,-1.,1.);let br=corner(x,y,1.,1.);
+        let frame=SweepFrame::new(c);
         for position in [l,r,bl,bl,r,br]{
-            out.push(Vertex{position,endpoints:[a,b,x,y],axes:c.axes,transfer:c.transfer,grain:c.grain,material:c.material});
+            let sweep=frame.project(position);
+            if position.iter().chain(&sweep).any(|v|!v.is_finite()){return None;}
+            out.push(Vertex{position,sweep,transfer:c.transfer,grain:c.grain,material:c.material});
         }
     }
     Some(out)
+}
+// This is a backend-independent affine transform. Project at mesh vertices
+// and let the rasterizer interpolate it, rather than evaluating elliptical
+// divisions, segment length and direction for every fragment.
+struct SweepFrame{
+    start:[f32;2],axes:[f32;4],direction:[f32;2],length:f32,tap:bool,
+}
+impl SweepFrame{
+    fn ellipse(axes:[f32;4],p:[f32;2])->[f32;2]{
+        let [major,minor,ux,uy]=axes;
+        [(p[0]*ux+p[1]*uy)/major,(-p[0]*uy+p[1]*ux)/minor]
+    }
+    fn new(c:&Contact)->Self{
+        let d=Self::ellipse(c.axes,[c.end[0]-c.start[0],c.end[1]-c.start[1]]);
+        let length=d[0].hypot(d[1]);
+        let direction=if length>1e-6{[d[0]/length,d[1]/length]}else{[1.,0.]};
+        Self{start:c.start,axes:c.axes,direction,length,tap:c.grain[3]>0.5}
+    }
+    fn project(&self,p:[f32;2])->[f32;3]{
+        let [x,y]=Self::ellipse(self.axes,[p[0]-self.start[0],p[1]-self.start[1]]);
+        let [ux,uy]=self.direction;
+        if self.tap{[x,y,self.length]}else{[x*ux+y*uy,-x*uy+y*ux,self.length]}
+    }
 }
 /// Reference integral of a unit circular contact kernel along a finite
 /// segment. This is additive under splitting of a collinear segment,
@@ -98,6 +126,35 @@ mod tests{
         let area=((b[0]-a[0])*(d[1]-a[1])-(b[1]-a[1])*(d[0]-a[0])).abs();
         assert!(area<6000.);
         assert!(area>4000.);
+    }
+    #[test] fn sweep_coordinates_interpolate_and_preserve_reference_dose(){
+        let c=Contact{start:[12.,-5.],end:[48.,23.],axes:[5.,2.,0.6,0.8],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
+        let frame=SweepFrame::new(&c);
+        let mesh=mesh(&[c]).unwrap();
+        assert_eq!(std::mem::size_of::<Vertex>(),68);
+        for triangle in mesh.chunks_exact(3){
+            let weights=[0.2,0.3,0.5];
+            let mut position=[0.;2];let mut sweep=[0.;3];
+            for (v,w) in triangle.iter().zip(weights){
+                for i in 0..2{position[i]+=v.position[i]*w;}
+                for i in 0..3{sweep[i]+=v.sweep[i]*w;}
+            }
+            let expected=frame.project(position);
+            for i in 0..3{assert!((expected[i]-sweep[i]).abs()<1e-4);}
+            let [x,y,len]=expected.map(f64::from);
+            let reference=integrated_contact(x,y,len);
+            let [x,y,len]=sweep.map(f64::from);
+            assert!((reference-integrated_contact(x,y,len)).abs()<1e-4);
+        }
+        let endpoint=frame.project(c.end);
+        assert!((endpoint[0]-endpoint[2]).abs()<1e-5);
+        assert!(endpoint[1].abs()<1e-5);
+        let tap=Contact{end:c.start,grain:[0.1,0.5,0.,1.],..c};
+        let frame=SweepFrame::new(&tap);
+        assert_eq!(frame.project(tap.start),[0.,0.,0.]);
+        let p=[tap.start[0]+3.,tap.start[1]+4.];
+        let [x,y,_]=frame.project(p);
+        assert!((x.hypot(y)-1.).abs()<1e-5);
     }
     #[test] fn mesh_size_does_not_depend_on_grain_density(){
         let mut c=Contact{start:[1.,2.],end:[1000.,2.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
