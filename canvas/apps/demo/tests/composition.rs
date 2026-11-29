@@ -1824,24 +1824,33 @@ fn construction_snaps_lock_by_default_and_support_free_mode()->Result<()>{
 #[test]
 fn bezier_endpoint_tangent_acquires_holds_releases_and_reacquires()->Result<()>{
     let tool="phenix.paths.cubic-tool";
-    for (angles,enabled,expected) in [
-        (vec![10.,60.],true,0.),
-        (vec![10.,100.,60.],true,60.),
-        (vec![10.,100.,60.,15.,70.],true,0.),
-        (vec![45.],true,45.),
-        (vec![10.,60.],false,60.),
+    for (observations,enabled,expected) in [
+        (vec![(4.,30.),(15.,30.)],true,0.),
+        (vec![(4.,30.),(25.,30.),(15.,30.)],true,15.),
+        (vec![(4.,30.),(25.,30.),(15.,30.),(3.,30.),(18.,30.)],true,0.),
+        (vec![(10.,30.)],true,10.),
+        (vec![(4.,30.),(15.,30.)],false,15.),
+        // Returning near the anchor can produce wildly varying angular
+        // readings, but must not release a valid existing latch.
+        (vec![(4.,30.),(170.,1.),(90.,5.),(15.,30.)],true,0.),
+        // Nor should a tiny apparently aligned movement acquire it.
+        (vec![(0.,1.),(15.,30.)],true,15.),
     ]{
         let mut doc=Document::default();
         doc.insert(0,"phenix.paths.cubic",1,json!({"points":[{"x":10.,"y":100.},{"x":40.,"y":100.},{"x":70.,"y":100.},{"x":100.,"y":100.}]}))?;
         let mut e=Editor::new(doc,standard())?;
-        assert_eq!(e.parameter_panel(tool)?.unwrap().values["tangent_snap"],json!(true));
+        let defaults=e.parameter_panel(tool)?.unwrap().values;
+        assert_eq!(defaults["tangent_snap"],json!(true));
+        assert_eq!(defaults["tangent_acquire"],json!(5.));
+        assert_eq!(defaults["tangent_release"],json!(20.));
+        assert_eq!(defaults["tangent_baseline"],json!(12.));
         e.apply(tool,0,json!({"settings":{"tangent_snap":enabled}}))?;
         let origin=Point::new(100.,100.);
         let mut samples=vec![canvas_core::PointerSample::new(origin,1.)];
-        for angle in angles{
+        for (angle,length) in observations{
             let a:f64=angle;
             let (sin,cos)=a.to_radians().sin_cos();
-            samples.push(canvas_core::PointerSample::new(Point::new(origin.x+30.*cos,origin.y+30.*sin),1.));
+            samples.push(canvas_core::PointerSample::new(Point::new(origin.x+length*cos,origin.y+length*sin),1.));
         }
         assert!(!e.apply_gesture(tool,0,&samples)?);
         assert!(e.apply_gesture(tool,0,&gesture((240.,150.),(210.,130.)))?);
