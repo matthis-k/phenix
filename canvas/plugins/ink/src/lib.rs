@@ -73,7 +73,7 @@ impl InkStyle<'_>{
         t.grain=self.value("grain",p,t.grain);t.strength=self.value("texture_strength",p,t.strength);
         t.coverage=self.value("coverage",p,t.coverage);t.base=self.value("base",p,t.base);
         t.edge=self.value("edge",p,t.edge);t.variation=self.value("variation",p,t.variation);
-        t.tilt_gain=self.value("tilt_gain",p,t.tilt_gain);t.accumulation=self.value("accumulation",p,t.accumulation);
+        t.tilt_gain=self.value("tilt_gain",p,t.tilt_gain);t.pressure_width=self.value("pressure_width",p,t.pressure_width);t.accumulation=self.value("accumulation",p,t.accumulation);
         t.hardness=t.hardness.map(|h|self.value("hardness",p,h));
         Some(t)
     }
@@ -253,7 +253,7 @@ pub struct InkBrush{
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 14 L 15 4 Q 17 2 19 4 L 20 5 Q 22 7 20 9 L 10 19 Z M 5 14 L 10 19 M 13 6 L 18 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.75,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
 const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,smoothing:0.35,pressure:false,pressure_opacity:1.,flow:0.9,
-    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.,hardness:Some(0.25)}),..PEN};
+    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 17 L 12 8 L 18 14 L 9 23 L 3 23 Z M 12 8 L 16 4 Q 17 3 18 4 L 21 7 Q 22 8 21 9 L 18 14 M 3 20 L 6 23",width:16.,color:[244,207,45],opacity:0.32,smoothing:0.35,pressure:false,..PEN};
 static INK_TYPE:InkType=InkType;
 impl Brush for InkBrush{
@@ -324,7 +324,8 @@ impl Brush for InkBrush{
                 Parameter::number("base","Smooth base",t.base,0.,if t.base==0.{0.}else{1.},if t.base==0.{&[0.]}else{&[0.,0.25,0.5,0.75,1.]}).percent().advanced().describe("Amount of smooth underlying pigment beneath the textured deposits."),
                 Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("Reduces pigment toward the outer edges of the contact footprint."),
                 Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("Variation of pigment intensity caused by paper tooth."),
-                Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]).advanced().describe("How much tilting the stylus widens the shaded contact area."),
+                Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]).advanced().describe("How much tilting the stylus expands the elliptical contact area."),
+                Parameter::number("pressure_width","Upright pressure width effect",t.pressure_width,0.,0.5,&[0.,0.1,0.15,0.25,0.5]).percent().advanced().describe("Width variation from light to full pressure when upright. The effect fades to zero as the stylus tilts; pigment transfer remains pressure-sensitive."),
                 Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly retracing the same area builds up deposited pigment."),
             ]);
         }
@@ -340,15 +341,20 @@ impl Brush for InkBrush{
     }
     fn settings_preview(&self,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         let width=settings["width"].as_f64().ok_or("missing preview width")?;
-        let scale=(viewport.height*0.45/width).min(ctx.view.scale);
+        let tilt_gain=settings["tilt_gain"].as_f64().unwrap_or(0.);
+        let scale=(viewport.height*0.45/(width*(1.+tilt_gain))).min(ctx.view.scale);
         if !scale.is_finite()||scale<=0.{return Err("invalid preview scale".into());}
         let w=viewport.width/scale;let h=viewport.height/scale;
-        let margin=(width/2.+2./scale).min(w*0.2);
+        let margin=(width*(1.+tilt_gain)/2.+2./scale).min(w*0.2);
         let samples=(0..65).map(|i|{
             let t=i as f64/64.;
             let x=margin+(w-2.*margin)*t;
             let y=h*(0.5+0.18*(t*std::f64::consts::TAU).sin())+0.5/scale*(i as f64*2.1).sin();
-            Sample::new(Point::new(x,y),(std::f64::consts::PI*t).sin().clamp(0.,1.))
+            let mut sample=Sample::new(Point::new(x,y),(std::f64::consts::PI*t).sin().clamp(0.,1.));
+            if self.texture.is_some(){
+                sample.tilt=Some(canvas_core::PenTilt{inclination:t*std::f64::consts::FRAC_PI_2,azimuth:Some(std::f64::consts::FRAC_PI_2)});
+            }
+            sample
         }).collect::<Vec<_>>();
         let mut paths=vec![];
         // The reference stroke has no captured guide, just like freehand
@@ -361,7 +367,7 @@ impl Brush for InkBrush{
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
         let key=parameter.key;
-        if !matches!(key,"width"|"opacity"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"|"hardness"){return Ok(None);}
+        if !matches!(key,"width"|"opacity"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"pressure_width"|"accumulation"|"hardness"){return Ok(None);}
         // The help sample is freehand even when guide following is enabled.
         let mut sample_settings=settings.clone();
         sample_settings["follow_guides"]=Value::Bool(false);
@@ -379,7 +385,7 @@ impl Brush for InkBrush{
             let along=if key=="accumulation"{1.-(2.*t-1.).abs()}else{t};
             let x=along*(length+2.*margin)-margin;
             let y=if key=="smoothing"{center+((i as f64*2.1).sin()*2.+(t*std::f64::consts::TAU).sin()*2.)/scale}else{center};
-            let mut s=PointerSample::new(Point::new(x,y),if key=="pressure_opacity"{0.35}else{0.75});
+            let mut s=PointerSample::new(Point::new(x,y),if matches!(key,"pressure_opacity"|"pressure_width"){0.35}else{0.75});
             s.time_ms=Some(i as f64*8.);
             if tilt>0.{s.tilt=Some(PenTilt{inclination:tilt,azimuth:Some(0.6)});}
             s
@@ -407,7 +413,7 @@ impl InkBrush{
             Some(Texture{strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
                 base:number("base")?,edge:number("edge")?,variation:number("variation")?,
                 seed:first.x.to_bits().rotate_left(17)^first.y.to_bits(),
-                tilt_gain:number("tilt_gain")?,accumulation:number("accumulation")?,
+                tilt_gain:number("tilt_gain")?,pressure_width:number("pressure_width")?,accumulation:number("accumulation")?,
                 hardness:self.texture.and_then(|t|t.hardness).map(|_|number("hardness")).transpose()?})
         }else{None};
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
