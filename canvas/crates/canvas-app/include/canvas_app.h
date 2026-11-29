@@ -27,6 +27,7 @@ typedef struct CanvasPointerSample {
     double x,y,pressure,inclination,azimuth,time_ms,input_speed;
     uint32_t flags;
 } CanvasPointerSample;
+char *canvas_hover_sample(const char *tool,const CanvasPointerSample *sample);
 enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
        CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
 char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
