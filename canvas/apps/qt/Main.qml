@@ -2068,12 +2068,54 @@ ApplicationWindow {
                             Layout.fillWidth:true
                             Label {
                                 text:parameter.modelData.label
-                                Layout.fillWidth:true
+                                Layout.maximumWidth:Math.max(42,parent.width-(parameter.kind.type==="number"?160:parameter.kind.type==="range"?160:42))
                                 wrapMode:Text.WordWrap
                                 font.weight:Font.Medium
                                 color:root.uiOnSurface
                             }
                             ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.menuData.panel?settings.menuData.panel.values:({})}
+                            Item {Layout.fillWidth:true}
+                            TextField {
+                                id:fullInput
+                                objectName:"full-input-"+parameter.modelData.key
+                                visible:parameter.kind.type==="number"
+                                Layout.preferredWidth:64
+                                Layout.minimumHeight:root.touchTarget
+                                horizontalAlignment:Text.AlignRight
+                                inputMethodHints:Qt.ImhFormattedNumbersOnly
+                                Accessible.name:parameter.modelData.label
+                                readonly property string formatted:parameter.modelData.percentage?String(Number((Number(parameter.value)*100).toPrecision(5))):String(Number(Number(parameter.value).toPrecision(5)))
+                                Binding {target:fullInput;property:"text";value:fullInput.formatted;when:!fullInput.activeFocus;restoreMode:Binding.RestoreNone}
+                                function submit(){
+                                    let v=text.trim().length?Number(text)/(parameter.modelData.percentage?100:1):NaN
+                                    if(Number.isFinite(v)&&v>=numeric.lo&&v<=numeric.hi&&(!parameter.modelData.integer||Math.round(v)===v))
+                                        settings.applyParameter(parameter.modelData.key,v)
+                                    text=formatted
+                                }
+                                onAccepted:submit()
+                                onEditingFinished:submit()
+                            }
+                            Label {visible:fullInput.visible&&!!parameter.modelData.percentage;text:"%";color:root.uiOnSurfaceVariant}
+                            Button {
+                                id:fullValue
+                                objectName:"full-value-"+parameter.modelData.key
+                                focusPolicy:Qt.NoFocus
+                                visible:parameter.kind.type==="number"
+                                Layout.preferredWidth:28
+                                Layout.minimumHeight:root.touchTarget
+                                property real shownValue:numeric.pressed?numeric.actual(numeric.value):Number(parameter.value)||0
+                                text:parameter.modelData.percentage?Math.round(shownValue*100)+"%":String(Number(shownValue.toPrecision(3)))
+                                Accessible.name:parameter.modelData.label+" presets"
+                                contentItem:ToolGlyph{svg:"M 7 10 L 12 15 L 17 10";ink:root.uiOnSurface}
+                                background:Rectangle{radius:8;color:fullValue.down?root.uiSelected:"#eff3f7"}
+                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,true)
+                            }
+
+                            Label {
+                                visible:parameter.kind.type==="range"
+                                text:parameter.kind.type==="range"?root.parameterLabel(parameter.modelData,parameter.value):""
+                                color:root.uiOnSurface; font.pixelSize:12
+                            }
                         }
                         RowLayout {
                             visible:root.isToggle(parameter.modelData)
@@ -2151,19 +2193,6 @@ ApplicationWindow {
                                     if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
                                 }
                             }
-                            Button {
-                                id:fullValue
-                                objectName:"full-value-"+parameter.modelData.key
-                                focusPolicy:Qt.NoFocus
-                                Layout.preferredWidth:68
-                                Layout.minimumHeight:root.touchTarget
-                                property real shownValue:numeric.pressed?numeric.actual(numeric.value):Number(parameter.value)||0
-                                text:parameter.modelData.percentage?Math.round(shownValue*100)+"%":String(Number(shownValue.toPrecision(3)))
-                                Accessible.name:parameter.modelData.label+": "+text
-                                contentItem:Label{text:fullValue.text;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;color:root.uiOnSurface;font.weight:Font.Medium}
-                                background:Rectangle{radius:8;color:fullValue.down?root.uiSelected:"#eff3f7"}
-                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,true)
-                            }
                         }
                         RowLayout {
                             visible:parameter.kind.type==="range"
@@ -2181,10 +2210,6 @@ ApplicationWindow {
                                 first.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
                                 second.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
                                 Accessible.name:parameter.modelData.label
-                            }
-                            Label {
-                                text:parameter.kind.type==="range"?root.parameterLabel(parameter.modelData,parameter.value):""
-                                color:root.uiOnSurface; font.pixelSize:12
                             }
                         }
                         Flow {
