@@ -1557,6 +1557,37 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
 }
 
 #[test]
+fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Result<()>{
+    let tool="phenix.geometry.line-tool";
+    for (step,raw,expected) in [(5.,27.,25.),(0.1,27.34,27.3),(7.,43.,45.),(0.,43.,45.),(0.,27.,27.)]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        assert_eq!(e.parameter_panel(tool)?.unwrap().values["angle_step"],json!(5.));
+        e.apply(tool,0,json!({"settings":{"angle_step":step}}))?;
+        let a: f64=raw;
+        let b=(100.*a.to_radians().cos(),100.*a.to_radians().sin());
+        e.apply_gesture(tool,0,&gesture((0.,0.),b))?;
+        let o=&e.document().objects()[0];
+        let p:Point=serde_json::from_value(o.payload["end"].clone())?;
+        assert!((p.y.atan2(p.x).to_degrees()-expected).abs()<1e-8);
+        assert!((p.x.hypot(p.y)-100.).abs()<1e-8);
+        assert!(o.construction.as_ref().is_none_or(|s|s.get("angle_step").is_none()));
+    }
+    let mut e=Editor::new(Document::default(),standard())?;
+    e.apply(tool,0,json!({"settings":{"angle_step":5.,"snap_angles":[17.],"angle_snap_tolerance":3.}}))?;
+    let raw=18_f64.to_radians();
+    e.apply_gesture(tool,0,&gesture((0.,0.),(100.*raw.cos(),100.*raw.sin())))?;
+    let p:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
+    assert!((p.y.atan2(p.x).to_degrees()-17.).abs()<1e-8);
+    let mut doc=Document::default();
+    doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":20.},"end":{"x":100.,"y":50.}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    e.apply_gesture(tool,0,&gesture((0.,0.),(101.,31.)))?;
+    let p:Point=serde_json::from_value(e.document().objects().last().unwrap().payload["end"].clone())?;
+    assert!((p.x-100.).abs()<1e-8&&(p.y-31.).abs()<1e-8);
+    Ok(())
+}
+
+#[test]
 fn construction_snaps_lock_by_default_and_support_free_mode()->Result<()>{
     let mut doc=Document::default();
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
