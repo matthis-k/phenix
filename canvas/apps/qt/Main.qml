@@ -2062,7 +2062,8 @@ ApplicationWindow {
                         property var kind:modelData.kind
                         Layout.fillWidth:true
                         spacing:2
-                        visible:!parameter.modelData.advanced || settings.advancedExpanded
+                        visible:(!parameter.modelData.advanced || settings.advancedExpanded)
+                            && (!parameter.modelData.visible_when || settings.menuData.panel.values[parameter.modelData.visible_when[0]] === parameter.modelData.visible_when[1])
                         RowLayout {
                             visible:!root.isToggle(parameter.modelData)
                             Layout.fillWidth:true
