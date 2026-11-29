@@ -331,6 +331,16 @@ int main(int argc,char **argv) {
                 if(!invoke("parameter-help-opacity","clicked")||!previewReady("help-preview-opacity")||
                    !capture("qt-opacity-visual-help"))return 8;
                 if(!invoke("parameter-help-opacity","clicked"))return 8;
+                auto *range=findUi("full-range-pressure_range");
+                if(!range||!visible("full-range-pressure_range")||visible("full-slider-pressure_opacity"))return 8;
+                auto pressure=range->property("first").value<QObject*>();
+                if(!pressure||!pressure->setProperty("value",.3)||!QMetaObject::invokeMethod(pressure,"moved",Qt::DirectConnection))return 8;
+                const auto limits=value("pressure_range").toList();
+                if(limits.size()!=2||std::abs(limits[0].toDouble()-.3)>1e-8||std::abs(limits[1].toDouble()-1.)>1e-8)return 8;
+                if(!previewReady("full-live-stroke")||!capture("qt-pressure-effect-range"))return 8;
+                if(!pressure->setProperty("value",0.)||!QMetaObject::invokeMethod(pressure,"moved",Qt::DirectConnection))return 8;
+                if(!invoke("advancedSettingsHeading","clicked")||!visible("full-slider-pressure_opacity")||
+                   !capture("qt-advanced-ink-settings"))return 8;
                 auto *fullSwatch=qobject_cast<QQuickItem*>(findUi("full-swatch-color-0"));
                 auto *fullPalette=qobject_cast<QQuickItem*>(findUi("full-palette-color"));
                 if(!fullSwatch||!fullPalette||
@@ -346,6 +356,7 @@ int main(int argc,char **argv) {
                 if(!settingsScroll||settingsScroll->property("height").toDouble()<=420){
                     std::fprintf(stderr,"Tablet inspector did not use available vertical space\n");return 8;
                 }
+                if(!invoke("advancedSettingsHeading","clicked")||visible("full-slider-pressure_opacity"))return 8;
                 auto *opacityLabel=findUi("full-value-opacity");
                 if(!opacityLabel||opacityLabel->property("text").toString()!="75%")return 8;
                 if(!invoke("full-swatch-color-3","clicked")||!checkValue("color",QVariantList{36,107,93})||!visible("toolSettingsPopup"))return 8;
