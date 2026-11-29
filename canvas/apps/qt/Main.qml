@@ -283,14 +283,22 @@ ApplicationWindow {
     function refreshQuick() {
         quickMenu=canvas.tool ? canvas.menu(canvas.tool) : ({})
     }
-    function quickLabel(p, draft) {
-        let v=draft === undefined ? quickMenu.panel.values[p.key] : draft
+    function parameterLabel(p,v) {
         if (p.kind.type==="choice") {
             let selected=p.kind.choices.find(c=>JSON.stringify(c[1])===JSON.stringify(v))
             return selected ? selected[0] : String(v)
         }
-        if (p.kind.type==="color") return "#" + Array.from(v).map(n=>Number(n).toString(16).padStart(2,"0")).join("")
+        if (p.kind.type==="color") return root.hex(v)
+        if (!Number.isFinite(Number(v))) return "—"
         return p.percentage ? Math.round(v*100)+"%" : String(Number(Number(v).toPrecision(3)))
+    }
+    function isToggle(p) {
+        let choices=p.kind.type==="choice" ? p.kind.choices : []
+        return choices.length===2 && choices.some(c=>c[0]==="On" && c[1]===true)
+            && choices.some(c=>c[0]==="Off" && c[1]===false)
+    }
+    function quickLabel(p, draft) {
+        return parameterLabel(p,draft === undefined ? quickMenu.panel.values[p.key] : draft)
     }
     Connections {
         target: canvas
@@ -793,12 +801,26 @@ ApplicationWindow {
                 color:root.uiOnSurfaceVariant
                 text:"No matching tools. Try another name."
             }
-            ScrollView {
+            Flickable {
                 id:libraryScroll
+                objectName:"toolLibraryFlickable"
                 visible:toolLibrary.results.length>0
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true
-                ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+                readonly property real availableWidth:Math.max(1,width-14)
+                contentWidth:availableWidth
+                contentHeight:libraryGrid.implicitHeight
+                flickableDirection:Flickable.VerticalFlick
+                boundsBehavior:Flickable.StopAtBounds
+                ScrollBar.vertical:ScrollBar {
+                    parent:libraryScroll
+                    x:libraryScroll.width-width
+                    y:0
+                    height:libraryScroll.height
+                    width:10
+                    policy:libraryScroll.contentHeight>libraryScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
+                }
                 GridLayout {
+                    id:libraryGrid
                     width:libraryScroll.availableWidth
                     columns:Math.max(2,Math.floor(width/118))
                     columnSpacing:6;rowSpacing:6
@@ -912,13 +934,13 @@ ApplicationWindow {
                             required property var modelData
                             objectName:"option-"+modelData.key
                             property var parameterValue:variantMenu.menuData.panel.values[modelData.key]
-                            implicitWidth:68;implicitHeight:root.touchTarget
-                            Accessible.name:modelData.label
-                            contentItem:Row {
+                            implicitWidth:Math.min(variantBody.width,Math.max(84,optionText.implicitWidth+40));implicitHeight:root.touchTarget
+                            Accessible.name:modelData.label+": "+root.parameterLabel(modelData,parameterValue)
+                            contentItem:RowLayout {
                                 spacing:4
                                 ToolGlyph{svg:optionParameter.modelData.icon||"";visible:optionParameter.modelData.kind.type!=="color"}
                                 Rectangle{width:26;height:26;radius:13;visible:optionParameter.modelData.kind.type==="color";color:root.rgb(optionParameter.parameterValue);border.color:"#bcc5cf"}
-                                Label{anchors.verticalCenter:parent.verticalCenter;visible:optionParameter.modelData.kind.type!=="color";text:optionParameter.modelData.percentage?Math.round(optionParameter.parameterValue*100)+"%":String(optionParameter.parameterValue)}
+                                Label{id:optionText;Layout.fillWidth:true;Layout.minimumWidth:0;visible:optionParameter.modelData.kind.type!=="color";elide:Text.ElideRight;text:root.parameterLabel(optionParameter.modelData,optionParameter.parameterValue)}
                             }
                             onClicked:root.openParameter(variantMenu.tool.id,modelData,optionParameter,true)
                         }
@@ -1405,21 +1427,42 @@ ApplicationWindow {
                             color:root.uiOnSurfaceVariant
                         }
                         Label {
+                            visible:!root.isToggle(parameter.modelData)
                             text:parameter.modelData.label
                             Layout.fillWidth:true
                             wrapMode:Text.WordWrap
                             font.weight:Font.Medium
                             color:root.uiOnSurface
                         }
-                        ComboBox {
-                            Layout.fillWidth: true
-                            visible: parameter.kind.type === "choice"
-                            model: visible ? parameter.kind.choices.map(c => c[0]) : []
-                            currentIndex: {
-                                if (!visible) return -1
-                                return parameter.kind.choices.findIndex(c => JSON.stringify(c[1]) === JSON.stringify(parameter.value))
+                        RowLayout {
+                            visible:root.isToggle(parameter.modelData)
+                            Layout.fillWidth:true
+                            Label {
+                                Layout.fillWidth:true
+                                wrapMode:Text.WordWrap
+                                text:parameter.modelData.label
+                                color:root.uiOnSurface
                             }
-                            onActivated: settings.applyParameter(parameter.modelData.key, parameter.kind.choices[currentIndex][1])
+                            Switch {
+                                objectName:"full-toggle-"+parameter.modelData.key
+                                checked:parameter.value===true
+                                Accessible.name:parameter.modelData.label
+                                onToggled:settings.applyParameter(parameter.modelData.key,checked)
+                            }
+                        }
+                        Button {
+                            id:fullChoice
+                            objectName:"full-choice-"+parameter.modelData.key
+                            Layout.fillWidth:true
+                            visible:parameter.kind.type==="choice" && !root.isToggle(parameter.modelData)
+                            text:root.parameterLabel(parameter.modelData,parameter.value)
+                            Accessible.name:parameter.modelData.label+": "+text
+                            contentItem:RowLayout {
+                                Label{Layout.fillWidth:true;elide:Text.ElideRight;text:fullChoice.text}
+                                ToolGlyph{svg:"M 7 10 L 12 15 L 17 10"}
+                            }
+                            // The existing parameter popup excludes canvas input across its entire extent.
+                            onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,false,true)
                         }
                         RowLayout {
                             visible:parameter.kind.type==="number"
