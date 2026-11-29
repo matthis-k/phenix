@@ -189,6 +189,33 @@ impl Document {
         let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.payload=std::sync::Arc::new(payload);Ok(())
     }
+    /// Replace one object's payload with ordered fragments at the original
+    /// stacking position. The first fragment retains the original identity.
+    /// Splitting owned/associated content requires a provider-specific policy.
+    pub fn replace_fragments(&mut self,id:u64,payloads:Vec<Value>)->Result<Vec<u64>>{
+        let index=self.editable_position(id)?;
+        if payloads.is_empty(){self.remove(id)?;return Ok(vec![]);}
+        if payloads.len()==1{
+            self.set_payload(id,payloads.into_iter().next().unwrap())?;
+            return Ok(vec![id]);
+        }
+        let original=self.objects[index].clone();
+        if original.attachment.is_some()||!original.geometry_bindings.is_empty()||self.objects.iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id)){
+            return Err("splitting attached or associated content requires an explicit policy".into());
+        }
+        let extra=u64::try_from(payloads.len()-1)?;
+        let next=self.next_id.checked_add(extra).ok_or("id exhausted")?;
+        let mut ids=vec![id];
+        let mut objects=Vec::with_capacity(payloads.len());
+        for (i,payload) in payloads.into_iter().enumerate(){
+            let mut object=original.clone();
+            if i>0{object.id=self.next_id+(i-1) as u64;ids.push(object.id);}
+            object.payload=Arc::new(payload);objects.push(object);
+        }
+        Arc::make_mut(&mut self.objects).splice(index..=index,objects);
+        self.next_id=next;
+        Ok(ids)
+    }
     pub fn set_construction(&mut self,id:u64,method:Value)->Result<()>{
         let i=self.editable_position(id)?;
         let object=&mut Arc::make_mut(&mut self.objects)[i];
