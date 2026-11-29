@@ -158,12 +158,20 @@ pub fn update_parameters(spec:&[Parameter],current:&Value,patch:&Value)->Result<
     resolve_parameters(spec,&merged)
 }
 #[derive(Serialize)]
-pub struct ParameterPanel{pub parameters:Vec<Parameter>,pub values:Value}
+pub struct ParameterPanel{
+    pub parameters:Vec<Parameter>,pub values:Value,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub construction_modes:Vec<ConstructionMode>,
+}
+#[derive(Clone,Serialize)]
+pub struct ConstructionMode{
+    pub label:&'static str,pub settings:Value,pub icon:ChoiceIcon,pub selected:bool,
+}
 impl ParameterPanel{
     pub fn new(parameters:Vec<Parameter>,current:&Value)->Result<Option<Self>>{
         if parameters.is_empty(){return Ok(None);}
         let values=resolve_parameters(&parameters,current)?;
-        Ok(Some(Self{parameters,values}))
+        Ok(Some(Self{parameters,values,construction_modes:vec![]}))
     }
 }
 pub fn parameter_choices(spec:&[Parameter],current:&Value)->Result<Vec<MenuChoice>>{
