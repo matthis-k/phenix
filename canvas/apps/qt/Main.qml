@@ -320,11 +320,12 @@ ApplicationWindow {
                 PreviewTrack {
                     objectName:"help-preview-"+(help.descriptor.key||"")
                     Layout.fillWidth:true;Layout.preferredHeight:44
-                    visible:help.descriptor.kind && help.descriptor.kind.type==="number"
+                    visible:help.descriptor.kind && (help.descriptor.kind.type==="number"||help.descriptor.kind.type==="range")
+                    sample:help.descriptor.kind && help.descriptor.kind.type==="range"
                     toolId:help.toolId;descriptor:help.descriptor;values:help.values
                     previewEnabled:helpTip.visible
                 }
-                Label {visible:help.descriptor.kind && help.descriptor.kind.type==="number";text:"Minimum → maximum";font.pixelSize:11;color:root.uiOnSurfaceVariant}
+                Label {visible:help.descriptor.kind && (help.descriptor.kind.type==="number"||help.descriptor.kind.type==="range");text:help.descriptor.kind.type==="range"?"Current pressure response":"Minimum → maximum";font.pixelSize:11;color:root.uiOnSurfaceVariant}
             }
             background:Rectangle{radius:8;color:root.uiSurface;border.color:root.uiOutline}
         }
@@ -551,6 +552,7 @@ ApplicationWindow {
             return selected ? selected[0] : String(v)
         }
         if (p.kind.type==="color") return root.hex(v)
+        if (p.kind.type==="range") return v && v.length===2 ? (p.percentage?Math.round(v[0]*100)+"–"+Math.round(v[1]*100)+"%":Number(v[0]).toPrecision(3)+"–"+Number(v[1]).toPrecision(3)) : "—"
         if (!Number.isFinite(Number(v))) return "—"
         return p.percentage ? Math.round(v*100)+"%" : String(Number(Number(v).toPrecision(3)))
     }
@@ -1862,7 +1864,7 @@ ApplicationWindow {
         objectName: "toolSettingsPopup"
         parent:root.contentItem
         property bool dockMode:false
-        onClosed: {dockMode=false;canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
+        onClosed: {advancedExpanded=false;dockMode=false;canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
         property string toolId
         property var menuData: ({})
         property var descriptorParameters:[]
@@ -1870,8 +1872,10 @@ ApplicationWindow {
             let next=menuData.panel?(menuData.panel.parameters||[]):[]
             if(JSON.stringify(next)!==JSON.stringify(descriptorParameters))descriptorParameters=next
         }
-        readonly property var primaryParameters:descriptorParameters.filter(p=>!!p.quick)
-        readonly property var additionalParameters:descriptorParameters.filter(p=>!p.quick)
+        property bool advancedExpanded:false
+        onToolIdChanged:advancedExpanded=false
+        readonly property var primaryParameters:descriptorParameters.filter(p=>!p.advanced)
+        readonly property var additionalParameters:descriptorParameters.filter(p=>!!p.advanced)
         readonly property var orderedParameters:primaryParameters.concat(additionalParameters)
         readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
         function applyParameter(key, value) {
@@ -2058,24 +2062,7 @@ ApplicationWindow {
                         property var kind:modelData.kind
                         Layout.fillWidth:true
                         spacing:2
-                        Rectangle {
-                            visible:settings.primaryParameters.length>0 && parameter.index===settings.primaryParameters.length
-                            Layout.fillWidth:true
-                            Layout.topMargin:6
-                            Layout.preferredHeight:1
-                            color:"#e0e5eb"
-                        }
-                        Label {
-                            objectName:"advancedSettingsHeading"
-                            visible:settings.primaryParameters.length>0 && parameter.index===settings.primaryParameters.length
-                            Layout.fillWidth:true
-                            Layout.topMargin:3
-                            Layout.bottomMargin:4
-                            text:"Advanced"
-                            font.pixelSize:12
-                            font.weight:Font.Medium
-                            color:root.uiOnSurfaceVariant
-                        }
+                        visible:!parameter.modelData.advanced || settings.advancedExpanded
                         RowLayout {
                             visible:!root.isToggle(parameter.modelData)
                             Layout.fillWidth:true
@@ -2178,6 +2165,28 @@ ApplicationWindow {
                                 onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,true)
                             }
                         }
+                        RowLayout {
+                            visible:parameter.kind.type==="range"
+                            Layout.fillWidth:true
+                            RangeSlider {
+                                id:rangeControl
+                                objectName:"full-range-"+parameter.modelData.key
+                                Layout.fillWidth:true
+                                Layout.preferredHeight:48
+                                from:Number(parameter.kind.min ?? 0)
+                                to:Number(parameter.kind.max ?? 1)
+                                first.value:parameter.kind.type==="range"?Number(parameter.value[0]):from
+                                second.value:parameter.kind.type==="range"?Number(parameter.value[1]):to
+                                live:true
+                                first.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
+                                second.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
+                                Accessible.name:parameter.modelData.label
+                            }
+                            Label {
+                                text:parameter.kind.type==="range"?root.parameterLabel(parameter.modelData,parameter.value):""
+                                color:root.uiOnSurface; font.pixelSize:12
+                            }
+                        }
                         Flow {
                             id:fullColorRow
                             visible:parameter.kind.type==="color"
@@ -2224,6 +2233,13 @@ ApplicationWindow {
                             }
                         }
                     }
+                }
+                Button {
+                    objectName:"advancedSettingsHeading"
+                    visible:settings.additionalParameters.length>0
+                    Layout.fillWidth:true
+                    text:settings.advancedExpanded?"Hide advanced settings":"Show advanced settings"
+                    onClicked:settings.advancedExpanded=!settings.advancedExpanded
                 }
                 Repeater {
                     model: settings.menuData.rows_panel ? settings.menuData.rows_panel.actions : []
