@@ -17,6 +17,9 @@ pub struct Parameter {
     /// Optional semantic track appearance, independent of actual rendering.
     #[serde(skip_serializing_if="Option::is_none")]
     pub slider_style:Option<&'static str>,
+    /// Named reference positions, not discrete constraints on numeric values.
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub marks:Vec<(f64,&'static str)>,
     /// Rarely adjusted controls; independent of compact dock eligibility.
     pub advanced:bool,
 }
@@ -73,19 +76,19 @@ impl Parameter{
         let mut choices=Vec::with_capacity(options.len());
         let mut icons=Vec::with_capacity(options.len());
         for (label,value,icon) in options{choices.push((label,value));icons.push(icon);}
-        Self{key,label,description:None,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
+        Self{key,label,description:None,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
     }
     pub fn toggle(key:&'static str,label:&'static str,default:bool)->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
     }
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
     }
     pub fn range(key:&'static str,label:&'static str,default:[f64;2],min:f64,max:f64)->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
     }
     pub fn color(key:&'static str,label:&'static str,default:[u8;3])->Self{
-        Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false,kind:ParameterKind::Color{choices:vec![
+        Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,kind:ParameterKind::Color{choices:vec![
             ("Black",[25,25,25]),("Blue",[39,72,108]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150]),("Yellow",[244,207,45]),("Gray",[90,90,90]),("White",[255,255,255])
         ]}}
     }
@@ -94,6 +97,14 @@ impl Parameter{
     pub fn logarithmic(mut self)->Self{self.logarithmic=true;self}
     pub fn percent(mut self)->Self{self.percentage=true;self}
     pub fn slider_style(mut self,style:&'static str)->Self{self.slider_style=Some(style);self}
+    pub fn marks(mut self,marks:&[(f64,&'static str)])->Self{
+        if let ParameterKind::Number{min,max,..}=&self.kind{
+            self.marks=marks.iter().copied().filter(|(v,label)|v.is_finite()&&v>=min&&v<=max&&!label.is_empty()).collect();
+            self.marks.sort_by(|a,b|a.0.total_cmp(&b.0));
+            self.marks.dedup_by(|a,b|a.0==b.0);
+        }
+        self
+    }
     pub fn advanced(mut self)->Self{self.advanced=true;self}
     pub fn integer(mut self)->Self{self.integer=true;self}
     fn valid(&self,v:&Value)->bool{
@@ -208,4 +219,13 @@ fn range_parameter_validates_both_endpoints_as_one_value(){
     let spec=[Parameter::range("response","Response",[0.,1.],0.,1.)];
     for v in [json!([0.,1.]),json!([0.4,0.4]),json!([0.2,0.8])]{assert!(resolve_parameters(&spec,&json!({"response":v})).is_ok());}
     for v in [json!([0.8,0.2]),json!([-0.1,1.]),json!([0.,1.1]),json!([0.5]),json!(0.5)]{assert!(resolve_parameters(&spec,&json!({"response":v})).is_err());}
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_marks_are_reference_positions_not_value_constraints(){
+    let p=Parameter::number("hardness","Hardness",0.25,0.,1.,&[]).percent().marks(&[(1.,"6H"),(0.5,"HB"),(0.,"6B"),(2.,"invalid"),(f64::NAN,"invalid")]);
+    assert_eq!(p.marks,vec![(0.,"6B"),(0.5,"HB"),(1.,"6H")]);
+    assert!(p.valid(&json!(0.37)));
+    assert_eq!(p.sweep_value(0.37),Some(0.37));
 }
