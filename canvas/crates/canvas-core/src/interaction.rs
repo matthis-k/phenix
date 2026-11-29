@@ -122,6 +122,8 @@ pub trait Tool: Send + Sync {
     /// Freehand ink is opt-in for fingers. Other gesture tools are intentional
     /// interactions and remain usable on touch-only devices.
     fn requires_finger_ink(&self)->bool{false}
+    /// The number of leading preview primitives opting into uniform coverage.
+    fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
