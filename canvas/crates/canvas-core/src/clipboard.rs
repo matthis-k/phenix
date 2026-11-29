@@ -14,15 +14,24 @@ impl ClipboardFragment{
         if ids.is_empty(){return Err("empty selection".into());}
         let d=ctx.document;
         let mut included=ids.clone();
-        loop{
-            let before=included.len();
-            for o in d.objects(){if o.attachment.as_ref().is_some_and(|a|included.contains(&a.parent)){included.insert(o.id);}}
-            if included.len()==before{break;}
+        let mut children=BTreeMap::<u64,Vec<u64>>::new();
+        for o in d.objects(){
+            if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
+        }
+        let mut pending:Vec<_>=ids.iter().copied().collect();
+        while let Some(id)=pending.pop(){
+            if let Some(descendants)=children.get(&id){
+                for &child in descendants{if included.insert(child){pending.push(child);}}
+            }
         }
         let mut objects=vec![];let mut assets=BTreeMap::new();let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
-        // Preserve paint order, including all descendants.
+        // Group once, then preserve layer order and within-layer paint order.
+        let mut by_layer=BTreeMap::<u64,Vec<&Object>>::new();
+        for o in d.objects().iter().filter(|o|included.contains(&o.id)){
+            by_layer.entry(o.layer).or_default().push(o);
+        }
         for l in d.layers(){
-            for o in d.objects().iter().filter(|o|o.layer==l.id&&included.contains(&o.id)){
+            for o in by_layer.remove(&l.id).unwrap_or_default(){
                 if !l.visible||l.locked{return Err("selection is not editable".into());}
                 let mut o=o.clone();
                 if o.attachment.as_ref().is_some_and(|a|!included.contains(&a.parent)){o.attachment=None;o.layout_base=None;}
