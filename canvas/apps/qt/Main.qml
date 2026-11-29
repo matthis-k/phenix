@@ -1081,6 +1081,15 @@ ApplicationWindow {
         ColumnLayout {
             Button{text:"Open notebook";Layout.fillWidth:true;onClicked:{fileMenu.close();openDialog.open()}}
             Button{text:"Save notebook";Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.save()}}
+            Repeater {
+                model:canvas.tools.filter(t=>t.file_input && t.file_input.length)
+                delegate:Button {
+                    required property var modelData
+                    text:modelData.label
+                    Layout.fillWidth:true
+                    onClicked:{fileMenu.close();root.openTool(modelData,null)}
+                }
+            }
             Button{text:"Undo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.undo()}}
             Button{text:"Redo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.redo()}}
             Button{text:root.sideDock?"Use bottom dock":"Use side dock";Layout.fillWidth:true;onClicked:{fileMenu.close();root.changeDockOrientation()}}
