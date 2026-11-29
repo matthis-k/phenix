@@ -277,15 +277,17 @@ impl GestureTool for Select {
             return Ok(preview);
         }
         let (a,b)=decode(input)?;
-        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,false)?{
-            return canvas_core::preview_group_adjustment(ctx,frame,change);
+        if let Some((frame,change,feedback))=canvas_core::group_adjustment_with_feedback(ctx,a,b,false)?{
+            let mut preview=canvas_core::preview_group_adjustment(ctx,frame,change)?;
+            feedback.draw(ctx.view,&mut preview.paths);
+            return Ok(preview);
         }
         if ctx.selection.len()==1{
-            if let Some(edit)=canvas_core::adjustment_at(ctx,a,b,None)?{return canvas_core::preview_adjustment(ctx,&edit);}
+            if let Some((edit,feedback))=canvas_core::adjustment_with_feedback(ctx,a,b,None)?{let mut preview=canvas_core::preview_adjustment(ctx,&edit)?;feedback.draw(ctx.view,&mut preview.paths);return Ok(preview);}
         }
         if let Some(id)=target(ctx,a)? {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
-            if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}else{delta=ctx.aligned_translation(&std::collections::BTreeSet::from([id]),delta)?;}
+            if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}else{let aligned=ctx.translation_alignment(&std::collections::BTreeSet::from([id]),delta)?;delta=aligned.delta;canvas_core::draw_alignment_guides(&aligned.guides,ctx.view,&mut preview.paths);}
             if let Some(object)=ctx.document.object(id){
                 let transform=object.transform.then(Transform::translation(delta));
                 preview.object_transforms.insert(id,transform);

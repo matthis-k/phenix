@@ -47,6 +47,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
     let mut seed=Editor::new(Document::default(),canvas_standard::contributions()?)?;
     let tool="phenix.geometry.rectangle-tool";
     seed.apply_gesture(tool,0,&[PointerSample::new(Point::new(0.,0.),1.),PointerSample::new(Point::new(8.,8.),1.)])?;
+    if let Some(confirm)=seed.interaction_status(tool)?.and_then(|status|status.confirm){seed.apply(tool,0,confirm)?;}
     let object=seed.document().objects().first().ok_or("rectangle benchmark fixture missing")?.clone();
     let mut doc=Document::default();
     let mut built=0;
@@ -100,6 +101,7 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
         for n in 0..repeats{
             let x=6000.+n as f64*20.;
             editor.apply_gesture(tool,0,&[PointerSample::new(Point::new(x,0.),1.),PointerSample::new(Point::new(x+8.,8.),1.)])?;
+            if let Some(confirm)=editor.interaction_status(tool)?.and_then(|status|status.confirm){editor.apply(tool,0,confirm)?;}
             let at=Point::new(x+4.,0.);
             let t=Instant::now();let hits=editor.read(tool).hits(at,2.)?;
             post_edit.push(t.elapsed().as_secs_f64()*1000.);

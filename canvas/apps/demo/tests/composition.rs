@@ -2048,7 +2048,7 @@ fn rotation_defaults_and_exact_guide_alignment()->Result<()>{
     let point=|distance:f64|Point::new(center.x+distance*cos,center.y+distance*sin);
     doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":point(-100.),"end":point(100.)}))?;
     let e=Editor::new(doc,standard())?;
-    let tool=canvas_selection::ROTATE;
+    let tool="phenix.selection.rotate";
     let defaults=e.parameter_panel(tool)?.unwrap().values;
     assert_eq!(defaults["rotation_step"],json!(0.));
     assert_eq!(defaults["rotation_follow_guides"],json!(true));
@@ -2073,7 +2073,7 @@ fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result
     use canvas_core::InteractionProfile;
     let mut e=Editor::new(Document::default(),standard())?;
     let line="phenix.geometry.line-tool";
-    let rotate=canvas_selection::ROTATE;
+    let rotate="phenix.selection.rotate";
     let panel=|editor:&Editor,id|editor.parameter_panel(id).unwrap().unwrap().values;
     assert_eq!(panel(&e,line)["snap_property"],json!("off"));
     assert_eq!(panel(&e,line)["lock_snaps"],json!(false));
@@ -2102,12 +2102,39 @@ fn normal_alignment_is_transient_local_and_preserves_other_axis()->Result<()>{
     let id=e.document().objects()[0].id;
     let ids=BTreeSet::from([id]);
     let raw=Point::new(60.,7.);
-    let select=canvas_selection::SELECT;
-    let delta=e.read(select).aligned_translation(&ids,raw)?;
+    let select="phenix.selection.select";
+    let aligned=e.read(select).translation_alignment(&ids,raw)?;
+    assert_eq!(aligned.guides.len(),1);
+    assert_eq!(aligned.guides[0].0.y,aligned.guides[0].1.y);
+    let delta=aligned.delta;
     assert!((delta.x-raw.x).abs()<1e-9);
     assert!((delta.y-10.).abs()<1e-9);
     e.apply(select,0,json!({"settings":{"alignment_distance":0.}}))?;
     assert_eq!(e.read(select).aligned_translation(&ids,raw)?,raw);
+    assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
+    Ok(())
+}
+
+#[test]
+fn resize_snaps_to_other_geometry_and_preview_reports_actual_target()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.line-tool";
+    e.apply_gesture(tool,0,&gesture((20.,20.),(60.,20.)))?;
+    let id=e.document().objects()[0].id;
+    // The reference must not select itself; insert it before selecting the receiver again.
+    e.apply("phenix.geometry.construct.point",0,json!({"x":100.,"y":40.}))?;
+    e.apply("phenix.selection.select",0,json!({"start":{"x":40.,"y":20.},"end":{"x":40.,"y":20.}}))?;
+    assert!(e.selection().contains(&id));
+    let samples=gesture((60.,20.),(98.,41.));
+    let (edit,feedback)=canvas_core::adjustment_with_feedback(&e.read("phenix.selection.select"),Point::new(60.,20.),Point::new(98.,41.),None)?.unwrap();
+    assert_eq!(feedback.snap.unwrap().point,Point::new(100.,40.));
+    let endpoint:Point=serde_json::from_value(edit.payload.unwrap()["end"].clone())?;
+    assert_eq!(endpoint,Point::new(100.,40.));
+    let preview=e.preview("phenix.selection.select",&samples)?;
+    assert!(preview.hidden_objects.contains(&id));
+    e.apply_gesture("phenix.selection.select",0,&samples)?;
+    let endpoint:Point=serde_json::from_value(e.document().object(id).unwrap().payload["end"].clone())?;
+    assert_eq!(endpoint,Point::new(100.,40.));
     assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
     Ok(())
 }

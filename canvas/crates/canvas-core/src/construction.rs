@@ -193,7 +193,7 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -511,7 +511,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     else{ctx.selection.clear();ctx.selection.insert(id);}
                     Ok(())
                 }
-                Command::Adjust{edit}=>{
+                Command::Adjust{edit,..}=>{
                     if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.object().id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
                 }
@@ -563,7 +563,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.object().id()))?{return Ok(Some(json!({"construction":Command::Adjust{edit}})));}
+            if let Some((edit,feedback))=adjustment_with_feedback(ctx,a,b,Some(self.0.object().id()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
                 if let Some(id)=ctx.nearest_reference(self.0.object().id(),a,8./ctx.view.scale)?{
                     return Ok(Some(json!({"construction":Command::Select{id}})));
@@ -587,8 +587,9 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:Vec::new()}},other=>other};
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
-            Command::Adjust{edit}=>{
+            Command::Adjust{edit,feedback}=>{
                 let mut p=preview_adjustment(ctx,&edit)?;
+                feedback.draw(ctx.view,&mut p.paths);
                 if self.profile(ctx.profile).is_construction(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
@@ -627,6 +628,11 @@ pub fn gesture_points(samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Point
 /// Generic edit description, independent of the plugin's semantic payload.
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct Adjustment{pub id:u64,pub transform:Transform,pub payload:Option<Value>}
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+pub struct AdjustmentFeedback{pub guides:Vec<(Point,Point)>,pub snap:Option<SnapHit>}
+impl AdjustmentFeedback{
+    pub fn draw(&self,view:Viewport,out:&mut Vec<Primitive>){draw_alignment_guides(&self.guides,view,out);if let Some(hit)=self.snap{hit.draw(view,out);}}
+}
 fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
     ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
 }
@@ -747,15 +753,17 @@ fn rotation_quantizes_absolute_orientation(){
     }
 }
 /// Common group rotation/translation uses one transform about a common pivot.
-pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{
+pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{Ok(group_adjustment_with_feedback(ctx,a,b,rotate_anywhere)?.map(|(frame,change,_)|(frame,change)))}
+pub fn group_adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform,AdjustmentFeedback)>>{
     if ctx.selection.len()<2{return Ok(None);}
     let Some(frame)=group_frame(ctx)?else{return Ok(None);};
     let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.);
     if !rotating&&!frame.contains(a){return Ok(None);}
+    let mut feedback=AdjustmentFeedback::default();
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
         let pivot=frame.pivot();Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,None,ctx.settings.get("style").unwrap_or(ctx.settings))?)
-    }else{Transform::translation(ctx.aligned_translation(&ctx.selection_roots(ctx.selection),delta(a,b))?)};
-    Ok(Some((frame,change)))
+    }else{let aligned=ctx.translation_alignment(&ctx.selection_roots(ctx.selection),delta(a,b))?;feedback.guides=aligned.guides;Transform::translation(aligned.delta)};
+    Ok(Some((frame,change,feedback)))
 }
 pub fn apply_group_adjustment(ctx:&mut ToolContext<'_>,change:Transform)->Result<()>{
     for id in ctx.read().selection_roots(ctx.selection){
@@ -778,7 +786,8 @@ fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
 }
 /// Hit precedence: rotation, semantic handles, selected interior, then the
 /// caller may interpret a gesture as new construction or ordinary selection.
-pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<Adjustment>>{
+pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<Adjustment>>{Ok(adjustment_with_feedback(ctx,a,b,only_type)?.map(|(edit,_)|edit))}
+pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<(Adjustment,AdjustmentFeedback)>>{
     if !finite(a)||!finite(b){return Err("invalid adjustment points".into());}
     for &id in ctx.selection{
         let Some(o)=editable(ctx,id)else{continue;};
@@ -787,10 +796,11 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         let pivot=frame.pivot();let rotation=frame.rotation_handle(ctx.view);
         let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
+        let mut feedback=AdjustmentFeedback::default();
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{
             if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,Some(id),ctx.settings.get("style").unwrap_or(ctx.settings))?));}
-            return Ok(Some(edit));
+            return Ok(Some((edit,feedback)));
         }
         let handles=handle_positions(ctx,o)?;
         if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
@@ -801,15 +811,35 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
                 // gesture resolver supplies the local displacement.
                 let local=Point::new(target.x+d.x,target.y+d.y);
                 let p=provider(ctx,o).ok_or("missing provider")?;
-                let payload=p.editing().ok_or("missing editing capability")?.edit(o.schema,&o.payload,&h.key,local)?;
+                let editing=p.editing().ok_or("missing editing capability")?;
+                let mut payload=editing.edit(o.schema,&o.payload,&h.key,local)?;
+                // A provider may project a handle onto a shape-specific axis.
+                // Accept a snap only when the resulting handle actually meets
+                // the target; invalid or unattainable snaps fall back to raw.
+                let distance=ctx.settings["style"]["geometry_snap_distance"].as_f64()
+                    .or_else(||ctx.settings["alignment_distance"].as_f64()).unwrap_or(ctx.profile.snap_distance());
+                if distance>0.&&matches!(h.gesture,ControlGesture::Drag)&&matches!(h.target,ControlTarget::Point)&&!o.geometry_bindings.contains_key(&h.key){
+                    let world=o.transform.apply(local);
+                    let exclude=BTreeSet::from([id]);
+                    if let Some(hit)=ctx.snap_hit_excluding(world,distance/ctx.view.scale,&exclude)?{
+                        if let Ok(proposed)=editing.edit(o.schema,&o.payload,&h.key,inverse.apply(hit.point)){
+                            if p.validate(o.schema,&proposed).is_ok(){
+                                let resolved=editing.handles(o.schema,&proposed)?.into_iter().find(|control|control.key==h.key);
+                                if resolved.is_some_and(|control|dist(o.transform.apply(control.position),hit.point)<=1e-6/ctx.view.scale){
+                                    payload=proposed;feedback.snap=Some(hit);
+                                }
+                            }
+                        }
+                    }
+                }
                 p.validate(o.schema,&payload)?;
                 if payload!=*o.payload{edit.payload=Some(payload);}
             }
-            return Ok(Some(edit));
+            return Ok(Some((edit,feedback)));
         }
         if frame.contains(a){
-            if moving{edit.transform=o.transform.then(Transform::translation(ctx.aligned_translation(&BTreeSet::from([id]),delta(a,b))?));}
-            return Ok(Some(edit));
+            if moving{let aligned=ctx.translation_alignment(&BTreeSet::from([id]),delta(a,b))?;feedback.guides=aligned.guides;edit.transform=o.transform.then(Transform::translation(aligned.delta));}
+            return Ok(Some((edit,feedback)));
         }
     }
     Ok(None)

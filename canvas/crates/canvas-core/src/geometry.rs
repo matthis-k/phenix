@@ -708,10 +708,14 @@ impl ToolRead<'_> {
     /// Prefer nearby semantic points and crossings over curve interiors.
     /// Work is bounded to the eight closest eligible curve candidates.
     pub fn snap_hit(&self,query:Point,tolerance:f64)->Result<Option<SnapHit>>{
-        Ok(self.snap_query(query,tolerance,false)?.map(|m|m.hit))
+        Ok(self.snap_query(query,tolerance,false,&BTreeSet::new())?.map(|m|m.hit))
     }
     pub fn snap_match(&self,query:Point,tolerance:f64)->Result<Option<SnapMatch>>{
-        self.snap_query(query,tolerance,true)
+        self.snap_query(query,tolerance,true,&BTreeSet::new())
+    }
+    /// Editing a handle must not snap to its own pre-edit geometry.
+    pub fn snap_hit_excluding(&self,query:Point,tolerance:f64,exclude:&BTreeSet<u64>)->Result<Option<SnapHit>>{
+        Ok(self.snap_query(query,tolerance,false,exclude)?.map(|m|m.hit))
     }
     /// Resolve against current geometry independently of visibility and zoom.
     pub fn resolve_geometry_anchor(&self,target:&GeometryAnchor)->Result<Option<Point>>{
@@ -727,13 +731,14 @@ impl ToolRead<'_> {
         let len=vector.x.hypot(vector.y);
         Ok((len.is_finite()&&len>1e-12).then(||Point::new(vector.x/len,vector.y/len)))
     }
-    fn snap_query(&self,query:Point,tolerance:f64,capture:bool)->Result<Option<SnapMatch>>{
+    fn snap_query(&self,query:Point,tolerance:f64,capture:bool,exclude:&BTreeSet<u64>)->Result<Option<SnapMatch>>{
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
         let mut best:Option<(SnapHit,Option<(u64,usize)>)>=None;
         let mut curves:Vec<(CurveGuide<'_>,Projection,usize)>=vec![];
         let radius=tolerance*2.;
         let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
         for object in self.semantic_candidates(bounds){
+                if exclude.contains(&object.id){continue;}
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str())else{continue;};
                 let Some(geometry)=provider.0.geometry()else{continue;};
                 for (index,anchor) in geometry.anchors(object.schema,&object.payload)?.into_iter().enumerate(){
