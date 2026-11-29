@@ -89,6 +89,7 @@ version = "0.1.0"
 dependencies = [
  "phenix-plugin",
  "canvas-core",
+ "canvas-render",
  "serde",
  "serde_json",
 ]

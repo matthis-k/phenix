@@ -1,4 +1,5 @@
 #include "canvas_item.h"
+#include "textured_mesh_item.h"
 #include "construction_icon_provider.h"
 #include <QQuickStyle>
 #include <QQmlError>
@@ -48,6 +49,46 @@ int main(int argc,char **argv) {
     if(args.contains("--software-scenegraph")){
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qWarning("Canvas diagnostic: software scenegraph requested");
+    }
+    if(args.contains("--graphite-gpu-probe")){
+        qInstallMessageHandler(diagnostics);
+        QQuickWindow window;
+        window.resize(640,480);window.setColor(Qt::white);
+        auto *item=new TexturedMeshItem(window.contentItem());
+        item->setSize(QSizeF(640,480));
+        const auto stroke=[&](double y,double pressure,double tilt){
+            QJsonArray samples;
+            for(int i=0;i<=50;++i){
+                samples.append(QJsonObject{{"position",QJsonObject{{"x",40.+10.*i},{"y",y+8.*std::sin(i*0.15)}}},{"pressure",pressure},
+                    {"tilt",QJsonObject{{"inclination",tilt},{"azimuth",1.0}}}});
+            }
+            const QJsonObject texture{{"strength",1.},{"grain",1.2},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
+                {"tilt_gain",2.8},{"pressure_width",.15},{"accumulation",1.},{"hardness",.25}};
+            const QJsonObject ink{{"samples",samples},{"width",24.},{"smoothing",.35},{"color",QJsonArray{90,90,90}},{"opacity",.95},{"pressure",false},{"pressure_opacity",1.},{"flow",.9},{"texture",texture}};
+            return item->appendPayload(QJsonDocument(ink).toJson(QJsonDocument::Compact));
+        };
+        if(!stroke(90.,.2,0.)||!stroke(180.,.9,0.)||!stroke(270.,.9,1.)||!stroke(360.,.9,0.)||!stroke(360.,.9,0.))return 9;
+        window.show();
+        QEventLoop loop;QTimer::singleShot(750,&loop,&QEventLoop::quit);loop.exec();
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software){
+            std::fprintf(stderr,"GPU probe requires an accelerated scene graph\n");return 9;
+        }
+        const auto image=window.grabWindow();
+        if(image.isNull())return 9;
+        // Inspect optical mass and repeated-pass buildup, not just an image
+        // file's existence. Use a central region away from stroke endcaps.
+        auto mass=[&](int y){
+            const double sx=double(image.width())/640.,sy=double(image.height())/480.;
+            double total=0.;
+            for(int j=qRound((y-18)*sy);j<qRound((y+18)*sy);++j)for(int x=qRound(100*sx);x<qRound(500*sx);++x)
+                total+=255-qGray(image.pixel(x,j));
+            return total;
+        };
+        const double light=mass(90),heavy=mass(180),repeat=mass(360);
+        std::fprintf(stderr,"Contact shader optical mass light %.0f heavy %.0f repeat %.0f\n",light,heavy,repeat);
+        const auto output=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
+        if(!output.isEmpty()){QDir().mkpath(output);if(!image.save(output+"/graphite-gpu-probe.png"))return 9;}
+        return light>0.&&heavy>light&&repeat>heavy?0:9;
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");
@@ -524,10 +565,10 @@ int main(int argc,char **argv) {
                 if(visible("quickSettingsPopup")&&!invoke("quickSettingsPopup","close"))return 8;
                 // Real settings panels use the contributed icon assets.
                 for(const auto &entry:std::vector<std::pair<const char*,int>>{
-                    {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",2},
-                    {"phenix.geometry.ellipse-tool",3},{"phenix.geometry.oval-tool",3},
-                    {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",2},
-                    {"phenix.geometry.construct.ellipse",3},{"phenix.geometry.construct.oval",3}}){
+                    {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",3},
+                    {"phenix.geometry.ellipse-tool",4},{"phenix.geometry.oval-tool",4},
+                    {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",3},
+                    {"phenix.geometry.construct.ellipse",4},{"phenix.geometry.construct.oval",4}}){
                     canvas->setTool(entry.first);settle();
                     if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
                     if(!visible("constructionModeStrip"))return 8;

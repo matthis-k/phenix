@@ -2249,8 +2249,8 @@ fn navigation_preserves_selection_draft_history_and_preview_commit_agree()->Resu
     let revision=e.document_revision();
     e.set_view(canvas_core::Viewport{offset:Point::new(0.123,-0.456),scale:1.789})?;
     let stationary=gesture((50.,70.),(50.,70.));
-    let original_view=e.view();
     for tool in ["phenix.navigation.pan","phenix.navigation.zoom"]{
+        let original_view=e.view();
         assert_eq!(e.preview(tool,&stationary)?.view,original_view);
         assert!(!e.apply_gesture(tool,0,&stationary)?);
         assert_eq!(e.view(),original_view);

@@ -49,7 +49,7 @@ impl Texture{
         let minor=base*(1.+0.25*self.tilt_gain*side);
         (major,minor)
     }
-    fn transfer(self,pressure:f64)->(f64,f64,f64){
+    pub(super) fn transfer(self,pressure:f64)->(f64,f64,f64){
         let p=pressure.clamp(0.,1.);
         if let Some(h)=self.hardness{
             // Soft lead deposits readily at light pressure and fills more
@@ -84,7 +84,7 @@ struct Station{sample:Sample,dx:f64,dy:f64}
 struct Deposit{site:Option<Site>,dab:PigmentDab}
 pub(crate) struct TextureHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<Site,PigmentDab>>}
 
-fn effective_grain(texture:Texture,width:f64)->f64{
+pub(super) fn effective_grain(texture:Texture,width:f64)->f64{
     texture.grain.min(width).max(0.05).max(width/MAX_LANES as f64)
 }
 fn check_length(texture:Texture,width:f64,length:f64)->Result<()>{
@@ -137,6 +137,15 @@ pub fn render(
 )->Result<Option<TextureHistory>>{
     texture.validate()?;
     if !varying&&(texture.strength==0.||texture.coverage==0.){return Ok(None);}
+    let polyline=contact_polyline(samples,segments);
+    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
+    if !total.is_finite(){return Err("invalid texture length".into());}
+    if !varying{check_length(texture,width,total)?;}
+    let grain=effective_grain(texture,width);
+    render_grain(texture,&polyline,color,grain,&style_at,varying,previous,retain,out)
+}
+/// Shared centerline approximation for CPU reference and GPU brush paths.
+pub(super) fn contact_polyline(samples:&[Sample],segments:impl Iterator<Item=PathCommand>)->Vec<Sample>{
     let first=&samples[0];
     let mut polyline=vec![*first];
     for (i,command) in segments.enumerate(){
@@ -152,11 +161,7 @@ pub fn render(
             _=>polyline.push(*b)
         }
     }
-    let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
-    if !total.is_finite(){return Err("invalid texture length".into());}
-    if !varying{check_length(texture,width,total)?;}
-    let grain=effective_grain(texture,width);
-    render_grain(texture,&polyline,color,grain,&style_at,varying,previous,retain,out)
+    polyline
 }
 fn footprint_width(style:DepositStyle,input:Station)->f64{
     let (major,minor)=style.texture.contact_axes(style.contact_width,input.sample);

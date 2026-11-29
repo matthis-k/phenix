@@ -888,3 +888,61 @@ mod spatial_profile_tests{
         Ok(())
     }
 }
+
+ /// Experimental alternate rendering contribution for a textured ink payload.
+ /// Pigment behavior stays in the plugin; mesh generation is renderer-neutral.
+ /// No CPU pigment sites or draw calls are generated here.
+pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+    let ink=decode(schema,payload)?;
+    let Some(texture)=ink.texture else{return Ok(None);};
+    // Until base pigment and non-accumulating blends are supported by the
+    // shader, retain the reference renderer for these configurations.
+    if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
+    let style=InkStyle{ink:&ink,profile:None};
+    let geometry=InkGeometry::update(&ink,None);
+    let polyline=texture::contact_polyline(geometry.samples.values(),geometry.segments.values().iter().cloned());
+    let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
+        let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
+        let (x,y)=sample.tilt.and_then(|t|t.azimuth).map_or((1.,0.),|a|(a.sin(),-a.cos()));
+        let (recruitment,tooth_loss,mass)=texture.transfer(sample.pressure);
+        let side=1.+texture.tilt_gain*sample.tilt.map_or(0.,|t|t.inclination.sin().powi(2));
+        let color=ink.color.map(|c|c as f32/255.);
+        canvas_render::textured::Contact{
+            start:[a.position.x as f32,a.position.y as f32],end:[b.position.x as f32,b.position.y as f32],
+            axes:[(major*0.5) as f32,(minor*0.5) as f32,x as f32,y as f32],
+            transfer:[(texture.coverage*recruitment) as f32,tooth_loss as f32,(style.alpha((sample.position,sample.pressure))*texture.strength*mass/side.sqrt()) as f32,texture.edge as f32],
+            grain:[texture::effective_grain(texture,ink.width) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
+            material:[color[0],color[1],color[2],texture.accumulation as f32],
+        }
+    };
+    let mut contacts=Vec::new();
+    for pair in polyline.windows(2){
+        let a=pair[0];let b=pair[1];
+        if a.position==b.position{continue;}
+        contacts.push(make(a,b,a.interpolate(b,0.5),false));
+    }
+    if contacts.is_empty(){
+        let sample=polyline.iter().copied().max_by(|a,b|a.pressure.total_cmp(&b.pressure)).ok_or("empty contact")?;
+        contacts.push(make(sample,sample,sample,true));
+    }
+    Ok(Some(canvas_render::textured::mesh(&contacts).ok_or("invalid contact mesh")?))
+}
+
+#[cfg(test)]
+#[test]
+fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
+    let mut samples=vec![Sample::new(Point::new(10.,20.),0.2),Sample::new(Point::new(110.,20.),0.8)];
+    let t=GRAPHITE.texture.unwrap();
+    let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
+    let original=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
+    assert_eq!(original.len(),6);
+    samples[1].tilt=Some(canvas_core::PenTilt{inclination:1.,azimuth:Some(0.)});
+    samples[0].tilt=samples[1].tilt;
+    ink.samples=samples.clone();
+    let tilted=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
+    assert!(tilted[0].axes[0]>original[0].axes[0]);
+    ink.samples=vec![samples[0];128];
+    let single=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
+    assert_eq!(single.len(),6);
+    assert_eq!(single[0].grain[3],1.);
+}

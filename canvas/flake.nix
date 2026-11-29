@@ -66,8 +66,8 @@
         version = "0.1.0";
         inherit src cargoDeps;
         nativeBuildInputs = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config
-          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook ];
-        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine ];
+          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook pkgs.qt6.qtshadertools ];
+        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine pkgs.qt6.qtshadertools ];
         cmakeDir = "../apps/qt";
         CARGO_NET_OFFLINE = "true";
         # Exercise the installed wrapper in a separate flake check. Do not

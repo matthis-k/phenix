@@ -82,6 +82,13 @@ typedef struct CanvasCoverageTriangle {
 } CanvasCoverageTriangle;
 typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTile;
 bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
+// Experimental renderer-neutral swept contact mesh. Vertices are packed
+// float attributes matching the generic shader pipeline.
+typedef struct CanvasTexturedMesh CanvasTexturedMesh;
+typedef struct CanvasTexturedVertex { float position[2],endpoints[4],axes[4],transfer[4],grain[4],material[4]; } CanvasTexturedVertex;
+CanvasTexturedMesh *canvas_textured_mesh(const char *payload);
+const CanvasTexturedVertex *canvas_textured_vertices(const CanvasTexturedMesh *mesh,size_t *count);
+void canvas_textured_free(CanvasTexturedMesh *mesh);
 // Local-space geometry is retained independently of the chosen renderer.
 // Values are a suffix of five doubles per section; keep counts sections.
 typedef struct CanvasRibbonGeometry CanvasRibbonGeometry;

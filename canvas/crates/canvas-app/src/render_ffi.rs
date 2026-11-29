@@ -175,3 +175,25 @@ pub unsafe extern "C" fn canvas_render_visible_points(geometry:*const Geometry,q
     let (start,count)=unsafe{geometry.as_ref()}.map_or((0,0),|g|g.visible_points(query));
     PointSpan{start,count}
 }
+
+use canvas_render::textured::Vertex as TexturedVertex;
+/// Experimental adapter: input is a serialized plugin ink payload; the
+/// returned immutable mesh owns its vertices until released.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_textured_mesh(payload:*const std::os::raw::c_char)->*mut Vec<TexturedVertex>{
+    super::guard(std::ptr::null_mut(),||{
+        if payload.is_null(){return Ok(std::ptr::null_mut());}
+        let payload:serde_json::Value=serde_json::from_slice(unsafe{std::ffi::CStr::from_ptr(payload)}.to_bytes())?;
+        Ok(canvas_ink::textured_contact_mesh(1,&payload)?.map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_textured_vertices(mesh:*const Vec<TexturedVertex>,count:*mut usize)->*const TexturedVertex{
+    let vertices=unsafe{mesh.as_ref()}.map_or(&[][..],|v|v.as_slice());
+    if let Some(n)=unsafe{count.as_mut()}{*n=vertices.len();}
+    vertices.as_ptr()
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_textured_free(mesh:*mut Vec<TexturedVertex>){
+    if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
+}

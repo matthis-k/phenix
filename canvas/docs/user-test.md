@@ -71,3 +71,19 @@ Technical readiness for owner review is distinct from owner approval. Before req
 Owner decision: whole-stroke erasing is the default in both profiles. Partial stroke erasing remains selectable, and an explicit choice survives profile changes. This is a default decision, not approval of eraser performance.
 
 Navigation review: the shared viewport reanchor operation preserves exact stationary/clamped view state. Pointer-device scenarios cover pan and zoom round trips, stationary contact, and scale limits. Integration coverage checks that navigation preserves selection, drafts and document history. Actual touch/pinch and keyboard/mouse routing remain covered by the Qt device adapters; verify physical-device behavior during owner review.
+
+## GPU graphite rendering candidate
+The current document canvas still uses the CPU reference texture renderer.
+An opt-in `phenix-canvas --graphite-gpu-probe` exercises a real Qt Quick
+scene-graph material from the same stored ink payload and plugin transfer
+model. It emits a compact six-vertex quad per swept contact segment, not
+paper-grain dabs. The shader integrates a finite elliptical sweep, hashes
+document-space grain, adapts texture coverage to minification, and uses
+premultiplied source-over optical accumulation. No solid base stroke is
+added. This is a prototype, not a replacement for committed rendering yet.
+Before activation, integrate ordered scene nodes/tiles and incremental
+preview transport, validate mixed-layer ordering, edits, erasing, zoom and
+undo/redo, benchmark CPU and GPU end-to-end, and compare real-device
+appearance. The CPU renderer remains the fallback/reference.
+Research: Ciallo (SIGGRAPH 2024, DOI 10.1145/3641519.3657418);
+Graphite GPU brush engine discussion #4195; Qt 6 QSGMaterialShader/qsb.
