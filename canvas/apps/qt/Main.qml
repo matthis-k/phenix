@@ -2149,6 +2149,27 @@ ApplicationWindow {
                             // The existing parameter popup excludes canvas input across its entire extent.
                             onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,true)
                         }
+                        TextField {
+                            id:numberListInput
+                            visible:parameter.kind.type==="number_list"
+                            objectName:"full-list-"+parameter.modelData.key
+                            Layout.fillWidth:true
+                            placeholderText:"Comma-separated values"
+                            selectByMouse:true
+                            Accessible.name:parameter.modelData.label
+                            readonly property string formatted:parameter.kind.type==="number_list" && parameter.value ? Array.from(parameter.value).join(", ") : ""
+                            Binding {target:numberListInput;property:"text";value:numberListInput.formatted;when:!numberListInput.activeFocus;restoreMode:Binding.RestoreNone}
+                            function submit(){
+                                if(!visible)return
+                                let parts=text.trim().length?text.split(/[,;\s]+/).filter(v=>v.length>0):[]
+                                let values=parts.map(v=>Number(v))
+                                if(values.length<=Number(parameter.kind.max_count)&&values.every(v=>Number.isFinite(v)&&v>=Number(parameter.kind.min)&&v<=Number(parameter.kind.max)))
+                                    settings.applyParameter(parameter.modelData.key,values)
+                                text=formatted
+                            }
+                            onAccepted:submit()
+                            onEditingFinished:submit()
+                        }
                         RowLayout {
                             visible:parameter.kind.type==="number"
                             Layout.fillWidth:true
