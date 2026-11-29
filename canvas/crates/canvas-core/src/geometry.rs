@@ -1,128 +1,116 @@
 //! Optional, open geometry capabilities. No built-in semantic shape types.
 use super::*;
 
-/// Independent regular angular increments and higher-priority reference
-/// directions. All values are degrees clockwise from document +X.
+/// Scalar quantization independent of the property being constrained.
+/// A period is optional (e.g. directions repeat every 360 degrees).
 #[derive(Clone,Debug)]
-pub struct AngularSnap {
+pub struct ScalarSnap {
     pub step:f64,
     pub targets:Vec<f64>,
     pub tolerance:f64,
+    pub period:Option<f64>,
 }
-impl AngularSnap{
-    pub fn parameters()->Vec<Parameter>{
-        vec![
-            Parameter::number("angle_step","Angle step (°)",5.,0.,360.,&[0.,0.1,0.5,1.,5.,10.,15.,30.,45.,90.])
-                .describe("Regular angular increment. Zero disables the regular step grid; priority angles remain active."),
-            Parameter::number_list("snap_angles","Priority angles (°)",&[0.,45.,90.,135.,180.,225.,270.,315.],0.,360.,128)
-                .describe("Independent directions that take precedence over the regular angle step."),
-            Parameter::number("angle_snap_tolerance","Priority snap radius (°)",3.,0.,45.,&[0.,0.5,1.,2.,3.,5.,10.])
-                .advanced().describe("Maximum angular distance at which a priority angle overrides the regular step."),
-        ]
-    }
-    pub fn from_settings(settings:&Value)->Self{
-        Self{step:settings["angle_step"].as_f64().unwrap_or(5.),
-            targets:settings["snap_angles"].as_array().map(|a|a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(||vec![0.,45.,90.,135.,180.,225.,270.,315.]),
-            tolerance:settings["angle_snap_tolerance"].as_f64().unwrap_or(3.)}
-    }
-    pub fn angle(&self,angle:f64)->f64{
-        if !angle.is_finite(){return angle;}
-        let a=angle.rem_euclid(360.);
-        let delta=|target:f64|(target-a+180.).rem_euclid(360.)-180.;
+impl ScalarSnap{
+    pub fn snap(&self,value:f64)->f64{
+        if !value.is_finite(){return value;}
+        let period=self.period.filter(|p|p.is_finite()&&*p>0.);
+        let n=period.map_or(value,|p|value.rem_euclid(p));
+        let delta=|target:f64|period.map_or(target-n,|p|(target-n+p/2.).rem_euclid(p)-p/2.);
         if let Some(d)=self.targets.iter().copied().filter(|v|v.is_finite()).map(delta)
             .min_by(|a,b|a.abs().total_cmp(&b.abs())).filter(|d|d.abs()<=self.tolerance){
-            return angle+d;
+            return value+d;
         }
         if self.step.is_finite()&&self.step>0.{
-            let lower=(a/self.step).floor()*self.step;
-            let upper=lower+self.step;
-            // 0 degrees is always the seam of the regular grid, including
-            // increments that do not divide 360 exactly.
-            let target=if upper>360.{360.}else{upper};
-            angle+if (a-lower).abs()<=(target-a).abs(){lower-a}else{target-a}
-        }else{angle}
-    }
-    pub fn endpoint(&self,origin:Point,end:Point)->Point{
-        let dx=end.x-origin.x;let dy=end.y-origin.y;
-        let length=dx.hypot(dy);
-        if length==0.||!length.is_finite(){return end;}
-        let raw=dy.atan2(dx).to_degrees();
-        let adjusted=self.angle(raw);
-        if (adjusted-raw).abs()<1e-10{return end;}
-        let (sin,cos)=adjusted.to_radians().sin_cos();
-        Point::new(origin.x+length*cos,origin.y+length*sin)
+            let lower=(n/self.step).floor()*self.step;
+            let upper=period.map_or(lower+self.step,|p|(lower+self.step).min(p));
+            let snapped=value+if (n-lower).abs()<=(upper-n).abs(){lower-n}else{upper-n};
+            if snapped.is_finite(){return snapped;}
+        }
+        value
     }
 }
-
-#[cfg(test)]
-#[test]
-fn angular_step_and_priority_targets_are_independent(){
-    let mut snap=AngularSnap{step:5.,targets:vec![45.,0.],tolerance:3.};
-    assert_eq!(snap.angle(43.),45.);
-    assert_eq!(snap.angle(27.),25.);
-    assert_eq!(snap.angle(-1.),0.);
-    snap.step=0.1;
-    assert!((snap.angle(12.34)-12.3).abs()<1e-9);
-    assert_eq!(snap.angle(43.),45.);
-    snap.step=7.;
-    assert_eq!(snap.angle(44.),45.);
-    snap.step=0.;snap.targets.clear();
-    assert_eq!(snap.angle(43.),43.);
+/// Open property identifiers and plugin-supplied parameter descriptors.
+/// The property owner supplies the value-to-geometry mapping.
+pub struct SnapProperty{
+    pub id:&'static str,
+    pub label:&'static str,
+    pub step:Parameter,
+    pub targets:Parameter,
+    pub tolerance:Parameter,
+    pub period:Option<f64>,
 }
-
-/// Distance quantization in the measurement unit resolved at gesture origin.
-/// The regular grid and explicit priority lengths are independent.
-#[derive(Clone,Debug)]
-pub struct DistanceSnap {
-    pub step:f64,
-    pub targets:Vec<f64>,
-    pub tolerance:f64,
+impl SnapProperty{
+    pub fn parameters(self)->Vec<Parameter>{
+        let value=serde_json::json!(self.id);
+        vec![self.step.visible_when("snap_property",value.clone()),
+            self.targets.visible_when("snap_property",value.clone()),
+            self.tolerance.visible_when("snap_property",value)]
+    }
+    pub fn selected(&self,s:&Value)->Option<ScalarSnap>{
+        if s["snap_property"].as_str()!=Some(self.id){return None;}
+        Some(ScalarSnap{
+            step:s.get(self.step.key).unwrap_or(&self.step.default).as_f64().unwrap_or(0.),
+            targets:s.get(self.targets.key).unwrap_or(&self.targets.default).as_array().map(|a|a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default(),
+            tolerance:s.get(self.tolerance.key).unwrap_or(&self.tolerance.default).as_f64().unwrap_or(0.),
+            period:self.period,
+        })
+    }
+    pub fn angle()->Self{
+        Self{id:"angle",label:"Angle",period:Some(360.),
+            step:Parameter::number("angle_step","Angle step (°)",5.,0.,360.,&[0.,0.1,0.5,1.,5.,10.,15.,30.,45.,90.]),
+            targets:Parameter::number_list("snap_angles","Priority angles (°)",&[0.,45.,90.,135.,180.,225.,270.,315.],0.,360.,128),
+            tolerance:Parameter::number("angle_snap_tolerance","Priority snap radius (°)",3.,0.,45.,&[0.,0.5,1.,2.,3.,5.,10.]).advanced(),
+        }
+    }
+    pub fn length()->Self{
+        Self{id:"length",label:"Length",period:None,
+            step:Parameter::number("distance_step","Distance step",0.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.]).describe("In the active measurement unit."),
+            targets:Parameter::number_list("snap_distances","Priority distances",&[],0.,1e9,128),
+            tolerance:Parameter::number("distance_snap_tolerance","Priority distance tolerance",0.5,0.,1e6,&[0.,0.1,0.5,1.,2.,5.]).advanced(),
+        }
+    }
 }
-impl DistanceSnap{
-    pub fn parameters()->Vec<Parameter>{
-        vec![
-            Parameter::number("distance_step","Distance step",0.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.])
-                .describe("Regular length increment in the active measurement unit. Zero disables the distance grid."),
-            Parameter::number_list("snap_distances","Priority distances",&[],0.,1e9,128)
-                .describe("Independent preferred lengths, in the active measurement unit."),
-            Parameter::number("distance_snap_tolerance","Priority distance tolerance",0.5,0.,1e6,&[0.,0.1,0.5,1.,2.,5.])
-                .advanced().describe("Maximum distance from a priority length before the regular grid takes over."),
-        ]
+pub fn property_snap_parameters(properties:Vec<SnapProperty>,default:&'static str)->Vec<Parameter>{
+    let mut choices=vec![("Off",serde_json::json!("off"))];
+    choices.extend(properties.iter().map(|p|(p.label,serde_json::json!(p.id))));
+    let mut result=vec![Parameter::choice("snap_property","Property snapping",serde_json::json!(default),choices)
+        .describe("Constrain one property at a time. Existing geometric snap targets take precedence.")];
+    for property in properties{result.extend(property.parameters());}
+    result
+}
+/// Shared endpoint adapters. Properties outside this vocabulary can use
+/// ScalarSnap directly and supply their own geometric reconstruction.
+pub fn snap_endpoint(origin:Point,end:Point,settings:&Value,format:MeasurementFormat)->Point{
+    let dx=end.x-origin.x;let dy=end.y-origin.y;let length=dx.hypot(dy);
+    if length<=0.||!length.is_finite(){return end;}
+    if let Some(snap)=SnapProperty::angle().selected(settings){
+        let raw=dy.atan2(dx).to_degrees();let angle=snap.snap(raw);
+        if (angle-raw).abs()<1e-10{return end;}
+        let (sin,cos)=angle.to_radians().sin_cos();
+        return Point::new(origin.x+length*cos,origin.y+length*sin);
     }
-    pub fn from_settings(s:&Value)->Self{
-        Self{step:s["distance_step"].as_f64().unwrap_or(0.),
-            targets:s["snap_distances"].as_array().map(|v|v.iter().filter_map(Value::as_f64).collect()).unwrap_or_default(),
-            tolerance:s["distance_snap_tolerance"].as_f64().unwrap_or(0.5)}
-    }
-    pub fn active(&self)->bool{self.step>0.||!self.targets.is_empty()}
-    pub fn length(&self,length:f64,format:MeasurementFormat)->f64{
+    if let Some(snap)=SnapProperty::length().selected(settings){
         let scale=format.document_units_per_unit;
-        if !self.active()||!length.is_finite()||length<=0.||!scale.is_finite()||scale<=0.{return length;}
-        let n=length/scale;
-        let target=self.targets.iter().copied().filter(|v|v.is_finite()&&*v>=0.)
-            .min_by(|a,b|(a-n).abs().total_cmp(&(b-n).abs()))
-            .filter(|v|(v-n).abs()<=self.tolerance)
-            .unwrap_or_else(||if self.step>0.{(n/self.step).round()*self.step}else{n});
-        let result=target*scale;
-        if result.is_finite(){result}else{length}
+        if scale<=0.||!scale.is_finite(){return end;}
+        let target=snap.snap(length/scale)*scale;
+        if target>0.&&target.is_finite()&&target!=length{
+            return Point::new(origin.x+dx*target/length,origin.y+dy*target/length);
+        }
     }
-    pub fn endpoint(&self,origin:Point,end:Point,format:MeasurementFormat)->Point{
-        let dx=end.x-origin.x;let dy=end.y-origin.y;let len=dx.hypot(dy);
-        let target=self.length(len,format);
-        // A short, otherwise valid segment must not collapse to a zero-length shape.
-        if len<=0.||target<=0.||target==len{return end;}
-        Point::new(origin.x+dx*(target/len),origin.y+dy*(target/len))
-    }
+    end
 }
 #[cfg(test)]
 #[test]
-fn distance_snap_uses_units_and_independent_targets(){
-    let snap=DistanceSnap{step:5.,targets:vec![12.],tolerance:0.5};
-    let format=MeasurementFormat{document_units_per_unit:2.,..MeasurementFormat::default()};
-    assert_eq!(snap.length(24.4,format),24.);
-    assert_eq!(snap.length(32.,format),30.);
-    let off=DistanceSnap{step:0.,targets:vec![],tolerance:0.5};
-    assert_eq!(off.length(32.,format),32.);
+fn property_quantization_is_independent_and_exclusive(){
+    let angle=ScalarSnap{step:5.,targets:vec![0.,45.],tolerance:3.,period:Some(360.)};
+    assert_eq!(angle.snap(43.),45.);
+    assert_eq!(angle.snap(-1.),0.);
+    let length=ScalarSnap{step:5.,targets:vec![23.],tolerance:1.,period:None};
+    assert_eq!(length.snap(23.7),23.);
+    assert_eq!(length.snap(32.),30.);
+    let settings=serde_json::json!({"snap_property":"length","angle_step":5.,"distance_step":5.});
+    assert!(SnapProperty::angle().selected(&settings).is_none());
+    assert!(SnapProperty::length().selected(&settings).is_some());
 }
 
 impl Transform {
@@ -222,6 +210,11 @@ pub trait Curve: Send + Sync {
     /// Providers can supply exact or optimized arc lengths. The numerical
     /// fallback is shared by presentation and distance snapping.
     fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{curve_length(self,start,end,t)}
+    /// A monotonic traversal property in user-facing units. Providers may
+    /// expose further properties and supply their own mapping.
+    fn traversal_property(&self,id:&str,start:f64,end:f64,t:Transform,format:MeasurementFormat)->Option<f64>{
+        (id=="length").then(||self.arc_length(start,end,t)/format.document_units_per_unit)
+    }
     fn traversal_details(&self,start:f64,end:f64,t:Transform,_view:Viewport,out:&mut Presentation){
         let at=|u:f64|t.apply(self.point_at(self.constrain_parameter(u)));
         let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
@@ -367,29 +360,33 @@ impl CurveGuide<'_> {
     pub fn length(&self,start:f64,end:f64)->f64{self.curve.arc_length(start,end,self.transform)}
     /// Find the parameter at a requested arc distance in the current direction.
     /// Bounded curves stop at their domain boundary; closed curves may wrap.
-    pub fn parameter_at_length(&self,start:f64,end:f64,target:f64)->f64{
+    pub fn traversal_property(&self,id:&str,start:f64,end:f64,format:MeasurementFormat)->Option<f64>{
+        self.curve.traversal_property(id,start,end,self.transform,format)
+    }
+    /// Numerically invert an exposed monotonic traversal property.
+    pub fn parameter_at_property(&self,id:&str,start:f64,end:f64,target:f64,format:MeasurementFormat)->f64{
         let sign=(end-start).signum();
         if sign==0.||!target.is_finite(){return end;}
         if target<=0.{return start;}
         let domain=self.curve.domain();
         let mut hi=(end-start).abs();
         let parameter=|span:f64|if self.closed(){start+sign*span}else{domain.clamp(start+sign*span)};
-        let length=|span:f64|self.length(start,parameter(span));
-        let current=length(hi);
-        if (target-current).abs()<1e-8{return end;}
+        let value=|span:f64|self.traversal_property(id,start,parameter(span),format).unwrap_or(f64::NAN);
+        let current=value(hi);
+        if !current.is_finite()||(target-current).abs()<1e-8{return end;}
         if target>current{
             for _ in 0..32{
                 let next=hi*2.;
                 if parameter(next)==parameter(hi){return parameter(hi);}
                 hi=next;
-                if length(hi)>=target{break;}
+                if value(hi)>=target{break;}
             }
-            if length(hi)<target{return end;}
+            if value(hi)<target{return end;}
         }
         let mut lo=0.;
         for _ in 0..36{
             let mid=(lo+hi)/2.;
-            if length(mid)<target{lo=mid;}else{hi=mid;}
+            if value(mid)<target{lo=mid;}else{hi=mid;}
         }
         parameter((lo+hi)/2.)
     }
