@@ -2765,9 +2765,13 @@ private:
         }
         constexpr int side=int(canvas_tiles::side);
         for(const auto &tile:canvas_tiles::completeTiles(ox,oy,m_cache.width(),m_cache.height())){
-            if(canvas_tiles::contained(tile.key,nx,ny,nextSize.width(),nextSize.height())||m_worldTiles.contains(tile.key))continue;
-            auto pixels=m_cache.copy(tile.x,tile.y,side,side);
-            if(!pixels.isNull()){const auto bytes=size_t(pixels.sizeInBytes());m_worldTiles.put(tile.key,std::move(pixels),bytes);}
+            if(canvas_tiles::contained(tile.key,nx,ny,nextSize.width(),nextSize.height()))continue;
+            m_worldTiles.acquire(tile.key,{},[&]()->std::optional<std::pair<QImage,size_t>>{
+                auto pixels=m_cache.copy(tile.x,tile.y,side,side);
+                if(pixels.isNull())return std::nullopt;
+                const auto bytes=size_t(pixels.sizeInBytes());
+                return std::make_pair(std::move(pixels),bytes);
+            });
         }
     }
     void restoreWorldTiles(QRegion &dirty){
@@ -2787,36 +2791,29 @@ private:
             dirty=dirty.subtracted(rect);++m_worldTileReuses;
         }
     }
-    struct CachedView{QTransform transform;QImage raster;};
-    // Exact-transform LRU. Keep the current image plus at most 24 MiB
-    // of other completed views. No approximate scaling of committed pixels.
+    // Exact-transform views are another resource in the same bounded
+    // cache infrastructure. View identity is independent of tile policy.
+    static std::string viewCacheScope(const QSize &size,const QTransform &t){
+        QStringList parts{QString::number(size.width()),QString::number(size.height())};
+        for(double v:{t.m11(),t.m12(),t.m13(),t.m21(),t.m22(),t.m23(),t.m31(),t.m32(),t.m33()})
+            parts.append(QString::number(v,'g',17));
+        return parts.join('/').toStdString();
+    }
     void retainView(){
         if(!m_reuseViews||m_cache.isNull()||m_cachedCount!=m_order.size())return;
-        constexpr qint64 budget=24*1024*1024;
-        if(m_cache.sizeInBytes()>budget)return;
-        m_viewCache.erase(std::remove_if(m_viewCache.begin(),m_viewCache.end(),[&](const auto &v){
-            return v.transform==m_cacheTransform&&v.raster.size()==m_cache.size();
-        }),m_viewCache.end());
-        qint64 used=m_cache.sizeInBytes();
-        for(const auto &v:m_viewCache)used+=v.raster.sizeInBytes();
-        while(!m_viewCache.empty()&&(used>budget||m_viewCache.size()>=8)){
-            used-=m_viewCache.front().raster.sizeInBytes();
-            m_viewCache.erase(m_viewCache.begin());
-        }
-        m_viewCache.push_back({m_cacheTransform,m_cache});
+        m_viewCache.put({0,0},m_cache,size_t(m_cache.sizeInBytes()),viewCacheScope(m_cache.size(),m_cacheTransform));
     }
     bool restoreView(const QSize &size,const QTransform &transform){
         if(!m_reuseViews||m_cache.isNull())return false;
-        for(auto it=m_viewCache.begin();it!=m_viewCache.end();++it){
-            if(it->transform!=transform||it->raster.size()!=size)continue;
-            auto restored=std::move(it->raster);
-            m_viewCache.erase(it);
-            retainView();
-            m_cache=std::move(restored);m_cacheTransform=transform;m_cachedCount=m_order.size();
-            ++m_viewReuses;
-            return true;
-        }
-        return false;
+        const auto scope=viewCacheScope(size,transform);
+        const auto *value=m_viewCache.get({0,0},scope);
+        if(!value)return false;
+        auto restored=*value;
+        m_viewCache.remove({0,0},scope);
+        retainView();
+        m_cache=std::move(restored);m_cacheTransform=transform;m_cachedCount=m_order.size();
+        ++m_viewReuses;
+        return true;
     }
     bool drawCached(QPainter *p,const QRegion *clip=nullptr) {
         const QSize size(p->device()->width(),p->device()->height());
@@ -3393,11 +3390,10 @@ private:
                     const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
                     if(previous.contains(tileKey))++m_hybridTileHits;
                     auto *node=static_cast<QSGSimpleTextureNode*>(retain(tileKey,[&]()->QSGNode*{
-                        QImage image;
-                        if(const auto *cached=root->tiles.get(worldKey,scope)){image=*cached;++m_hybridTileHits;}
-                        else{
-                            image=QImage(side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
-                            if(image.isNull())return nullptr;
+                        bool hit=false;
+                        const auto image=root->tiles.acquire(worldKey,scope,[&]()->std::optional<std::pair<QImage,size_t>>{
+                            QImage image(side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
+                            if(image.isNull())return std::nullopt;
                             image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                             QPainter painter(&image);
                             painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
@@ -3408,10 +3404,13 @@ private:
                             painter.setWorldTransform(tileView,true);
                             for(auto n:members)run[n](&painter);
                             painter.end();
-                            root->tiles.put(worldKey,image,size_t(image.sizeInBytes()),scope);
                             ++m_hybridTileRasters;
-                        }
-                        auto *texture=window()->createTextureFromImage(image);
+                            const auto bytes=size_t(image.sizeInBytes());
+                            return std::make_pair(std::move(image),bytes);
+                        },&hit);
+                        if(!image)return nullptr;
+                        if(hit)++m_hybridTileHits;
+                        auto *texture=window()->createTextureFromImage(*image);
                         if(!texture)return nullptr;
                         auto *node=new QSGSimpleTextureNode;
                         node->setTexture(texture);node->setOwnsTexture(true);
@@ -3604,7 +3603,7 @@ private:
     quint64 m_panReuses=0;
     canvas_media::Cache m_images;
     QImage m_cache,m_referenceEdit;
-    std::vector<CachedView> m_viewCache;
+    canvas_tiles::Cache<QImage> m_viewCache{24u*1024u*1024u};
     canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
     QTransform m_tileAnchor;
     bool m_tileAnchorValid=false,m_reuseTiles=true;

@@ -59,79 +59,34 @@ pub fn contained(x:i64,y:i64,offset_x:i64,offset_y:i64,width:i32,height:i32)->bo
     let Some(y)=y.checked_mul(side).and_then(|n|n.checked_add(offset_y))else{return false;};
     x>=guard&&y>=guard&&x<=i64::from(width)-guard-side&&y<=i64::from(height)-guard-side
 }
-use std::collections::{BTreeMap,BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeSet;
 /// A scope identifies composition, raster scale and content generation.
 /// Coordinates are shared across CPU and GPU caches; never depend on pan.
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct CacheKey{pub scope:Vec<u8>,pub x:i64,pub y:i64}
-struct Entry<V>{value:V,bytes:usize,access:u64}
-/// Resource-agnostic byte-bounded LRU. Eviction drops the native resource
-/// owner supplied by the backend, on the thread performing the operation.
-pub struct Cache<V>{
-    entries:BTreeMap<CacheKey,Entry<V>>,
-    recency:BTreeSet<(u64,CacheKey)>,
-    budget:usize,used:usize,clock:u64,side:i32,
-}
+/// Spatial policy composed with the generic resource cache.
+pub struct Cache<V>{storage:crate::cache::Cache<CacheKey,V>,side:i32}
 impl<V> Cache<V>{
-    pub fn new(budget:usize,side:i32)->Self{
-        Self{entries:BTreeMap::new(),recency:BTreeSet::new(),budget,used:0,clock:0,side:side.max(1)}
+    pub fn new(budget:usize,side:i32)->Self{Self{storage:crate::cache::Cache::new(budget),side:side.max(1)}}
+    pub fn bytes(&self)->usize{self.storage.bytes()}
+    pub fn contains(&self,key:&CacheKey)->bool{self.storage.contains(key)}
+    pub fn clear(&mut self){self.storage.clear();}
+    pub fn get(&mut self,key:&CacheKey)->Option<&V>{self.storage.get(key)}
+    pub fn put(&mut self,key:CacheKey,value:V,bytes:usize){self.storage.put(key,value,bytes);}
+    pub fn remove(&mut self,key:&CacheKey)->Option<V>{self.storage.remove(key)}
+    pub fn acquire<B:crate::cache::ResourceBackend<CacheKey,Resource=V>>(&mut self,key:CacheKey,backend:&mut B)->Result<(V,bool),B::Error> where V:Clone{
+        self.storage.acquire(key,backend)
     }
-    pub fn bytes(&self)->usize{self.used}
-    pub fn contains(&self,key:&CacheKey)->bool{self.entries.contains_key(key)}
-    pub fn clear(&mut self){self.entries.clear();self.recency.clear();self.used=0;self.clock=0;}
-    fn tick(&mut self)->u64{
-        if self.clock==u64::MAX{
-            let old=std::mem::take(&mut self.recency);
-            self.clock=0;
-            for (_,key) in old{
-                self.clock+=1;
-                self.entries.get_mut(&key).unwrap().access=self.clock;
-                self.recency.insert((self.clock,key));
-            }
-        }
-        self.clock+=1;self.clock
-    }
-    fn remove(&mut self,key:&CacheKey){
-        if let Some(entry)=self.entries.remove(key){
-            self.used-=entry.bytes;
-            self.recency.remove(&(entry.access,key.clone()));
-        }
-    }
-    pub fn get(&mut self,key:&CacheKey)->Option<&V>{
-        if !self.entries.contains_key(key){return None;}
-        let access=self.tick();
-        let old=self.entries.get(key)?.access;
-        self.recency.remove(&(old,key.clone()));
-        let entry=self.entries.get_mut(key)?;
-        entry.access=access;
-        self.recency.insert((access,key.clone()));
-        Some(&entry.value)
-    }
-    pub fn put(&mut self,key:CacheKey,value:V,bytes:usize){
-        if bytes==0||bytes>self.budget{return;}
-        self.remove(&key);
-        while self.used>self.budget-bytes{
-            let Some((_,victim))=self.recency.first().cloned()else{break;};
-            self.remove(&victim);
-        }
-        let access=self.tick();
-        self.recency.insert((access,key.clone()));
-        self.entries.insert(key,Entry{value,bytes,access});
-        self.used+=bytes;
-    }
-    /// Damage is half-open on the named scope's lattice. Unknown damage
-    /// conservatively invalidates that entire scope, not other scales.
+    /// Damage is half-open on the named scope's lattice.
     pub fn invalidate(&mut self,scope:&[u8],damage:&[Rect])->usize{
         let unknown=damage.iter().any(|r|!r.valid());
         let side=f64::from(self.side);
-        let victims:Vec<_>=self.entries.keys().filter(|k|{
+        self.storage.invalidate(|k|{
             if k.scope!=scope{return false;}
             let x=k.x as f64*side;let y=k.y as f64*side;
             unknown||damage.iter().any(|r|r.left<x+side&&r.right>x&&r.top<y+side&&r.bottom>y)
-        }).cloned().collect();
-        let count=victims.len();
-        for k in victims{self.remove(&k);}
-        count
+        })
     }
 }
 #[cfg(test)]

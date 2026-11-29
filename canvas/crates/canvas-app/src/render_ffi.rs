@@ -33,7 +33,8 @@ use canvas_render::tiles::{self,CacheKey,RasterTile};
 /// lifetime transitions are synchronous on the calling cache-owner thread.
 pub struct NativeTile{value:*mut std::ffi::c_void,release:unsafe extern "C" fn(*mut std::ffi::c_void)}
 impl Drop for NativeTile{fn drop(&mut self){unsafe{(self.release)(self.value);}}}
-type NativeTileCache=tiles::Cache<NativeTile>;
+type NativeTileResource=std::rc::Rc<NativeTile>;
+type NativeTileCache=tiles::Cache<NativeTileResource>;
 #[repr(C)]
 #[derive(Clone,Copy)]
 pub struct NativeTileKey{x:i64,y:i64,scope:*const u8,scope_len:usize}
@@ -72,9 +73,55 @@ pub unsafe extern "C" fn canvas_tile_cache_get(cache:*mut NativeTileCache,key:Na
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_put(cache:*mut NativeTileCache,key:NativeTileKey,value:*mut std::ffi::c_void,bytes:usize,release:unsafe extern "C" fn(*mut std::ffi::c_void)){
     if value.is_null(){return;}
-    let value=NativeTile{value,release};
+    let value=std::rc::Rc::new(NativeTile{value,release});
     super::guard((),||{
         if let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)}){c.put(k,value,bytes);}
+        Ok(())
+    });
+}
+
+#[repr(C)]
+pub struct NativeTileCreated{value:*mut std::ffi::c_void,bytes:usize}
+type CreateTile=unsafe extern "C" fn(*mut std::ffi::c_void)->NativeTileCreated;
+struct NativeBackend{
+    context:*mut std::ffi::c_void,create:CreateTile,
+    release:unsafe extern "C" fn(*mut std::ffi::c_void),bytes:usize,
+}
+impl canvas_render::cache::ResourceBackend<CacheKey> for NativeBackend{
+    type Resource=NativeTileResource;type Error=();
+    fn create(&mut self,_:&CacheKey)->std::result::Result<Self::Resource,()>{
+        let created=unsafe{(self.create)(self.context)};
+        if created.value.is_null(){return Err(());}
+        self.bytes=created.bytes;
+        Ok(std::rc::Rc::new(NativeTile{value:created.value,release:self.release}))
+    }
+    fn memory_cost(&self,_:&Self::Resource)->usize{self.bytes}
+}
+/// Synchronous resource creation on cache miss. The lease keeps even an
+/// oversized (uncached) resource alive until the adapter releases it.
+/// The callback must not unwind or reenter this cache.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_acquire(cache:*mut NativeTileCache,key:NativeTileKey,context:*mut std::ffi::c_void,create:CreateTile,release:unsafe extern "C" fn(*mut std::ffi::c_void),hit:*mut bool)->*mut NativeTileResource{
+    super::guard(std::ptr::null_mut(),||{
+        let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)})else{return Ok(std::ptr::null_mut());};
+        let mut backend=NativeBackend{context,create,release,bytes:0};
+        let Ok((resource,was_hit))=c.acquire(k,&mut backend)else{return Ok(std::ptr::null_mut());};
+        if let Some(h)=unsafe{hit.as_mut()}{*h=was_hit;}
+        Ok(Box::into_raw(Box::new(resource)))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_lease_value(lease:*const NativeTileResource)->*const std::ffi::c_void{
+    unsafe{lease.as_ref()}.map_or(std::ptr::null(),|v|v.value.cast_const())
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_lease_free(lease:*mut NativeTileResource){
+    if !lease.is_null(){drop(unsafe{Box::from_raw(lease)});}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_remove(cache:*mut NativeTileCache,key:NativeTileKey){
+    super::guard((),||{
+        if let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)}){c.remove(&k);}
         Ok(())
     });
 }

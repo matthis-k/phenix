@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -45,6 +46,25 @@ public:
     }
     void put(Key key,Value value,std::size_t bytes,std::string_view scope={}){
         canvas_tile_cache_put(cache.get(),native(key,scope),new Value(std::move(value)),bytes,release);
+    }
+    void remove(Key key,std::string_view scope={}){canvas_tile_cache_remove(cache.get(),native(key,scope));}
+    // The backend closure returns an optional (resource, byte cost).
+    // Rust owns hit/miss control flow and lifetime, even for rejected tiles.
+    template<class Producer>
+    std::optional<Value> acquire(Key key,std::string_view scope,Producer producer,bool *hit=nullptr){
+        auto create=[](void *context) noexcept -> CanvasTileCreated{
+            try{
+                auto result=(*static_cast<Producer*>(context))();
+                if(!result)return {};
+                const auto bytes=result->second;
+                return {new Value(std::move(result->first)),bytes};
+            }catch(...){return {};}
+        };
+        std::unique_ptr<CanvasTileLease,decltype(&canvas_tile_lease_free)> lease(
+            canvas_tile_cache_acquire(cache.get(),native(key,scope),&producer,create,release,hit),canvas_tile_lease_free);
+        const auto *value=static_cast<const Value*>(canvas_tile_lease_value(lease.get()));
+        if(!value)return std::nullopt;
+        return *value;
     }
 };
 }

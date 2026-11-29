@@ -10,3 +10,5 @@ pub mod geometry;
 pub mod textured;
 
 pub mod tiles;
+
+pub mod cache;
