@@ -1,5 +1,19 @@
 //! Optional, open geometry capabilities. No built-in semantic shape types.
 use super::*;
+use kurbo::{ParamCurve,ParamCurveArclen,ParamCurveNearest};
+
+impl From<Point> for kurbo::Point{
+    fn from(p:Point)->Self{Self::new(p.x,p.y)}
+}
+impl From<kurbo::Point> for Point{
+    fn from(p:kurbo::Point)->Self{Self::new(p.x,p.y)}
+}
+impl From<Transform> for kurbo::Affine{
+    fn from(t:Transform)->Self{Self::new(t.0)}
+}
+impl From<kurbo::Affine> for Transform{
+    fn from(t:kurbo::Affine)->Self{Self(t.as_coeffs())}
+}
 
 /// Gesture-local hysteresis: enter at a narrow threshold, release only
 /// beyond a wider threshold. The caller supplies a nonnegative error.
@@ -252,12 +266,11 @@ fn property_quantization_is_independent_and_exclusive(){
 impl Transform {
     /// Composition in application order: first self, then next.
     pub fn then(self,next:Self)->Self {
-        let [a,b,c,d,e,f]=self.0;let [g,h,i,j,k,l]=next.0;
-        Self([g*a+i*b,h*a+j*b,g*c+i*d,h*c+j*d,g*e+i*f+k,h*e+j*f+l])
+        (kurbo::Affine::from(next)*kurbo::Affine::from(self)).into()
     }
-    pub fn translation(delta:Point)->Self {Self([1.,0.,0.,1.,delta.x,delta.y])}
+    pub fn translation(delta:Point)->Self {kurbo::Affine::translate(kurbo::Vec2::new(delta.x,delta.y)).into()}
     pub fn rotation(angle:f64)->Self {
-        let (sin,cos)=angle.sin_cos();Self([cos,sin,-sin,cos,0.,0.])
+        kurbo::Affine::rotate(angle).into()
     }
     pub fn rotation_about(pivot:Point,angle:f64)->Self {
         Self::translation(Point::new(-pivot.x,-pivot.y)).then(Self::rotation(angle)).then(Self::translation(pivot))
@@ -280,9 +293,10 @@ impl Transform {
     }
     /// Project into this rigid frame (not a general affine inverse).
     pub fn inverse(self)->Option<Self>{
-        let [a,b,c,d,e,f]=self.0;let det=a*d-b*c;
+        let affine=kurbo::Affine::from(self);
+        let det=affine.determinant();
         if det==0.||!det.is_finite(){return None;}
-        let inverse=Self([d/det,-b/det,-c/det,a/det,(c*f-d*e)/det,(b*e-a*f)/det]);
+        let inverse=Self::from(affine.inverse());
         inverse.0.iter().all(|v|v.is_finite()).then_some(inverse)
     }
     pub fn rigid_local(self,p:Point)->Point{
@@ -290,8 +304,7 @@ impl Transform {
         Point::new(a*x+b*y,c*x+d*y)
     }
     pub fn apply(self, p: Point) -> Point {
-        let [a,b,c,d,e,f]=self.0;
-        Point::new(a*p.x+c*p.y+e,b*p.x+d*p.y+f)
+        (kurbo::Affine::from(self)*kurbo::Point::from(p)).into()
     }
 }
 
@@ -307,7 +320,7 @@ impl PathCommand {
 pub struct Projection { pub point: Point, pub distance: f64, pub parameter:f64 }
 impl Projection {
     pub fn new(point: Point, query: Point,parameter:f64) -> Self {
-        Self { point, distance: (point.x-query.x).hypot(point.y-query.y),parameter }
+        Self { point, distance: kurbo::Point::from(point).distance(query.into()),parameter }
     }
 }
 
@@ -362,6 +375,27 @@ pub trait Curve: Send + Sync {
 }
 
 
+/// Adapter for native Kurbo parametric curves. The plugin chooses and
+/// constructs C; no Phenix shape enumeration or duplicate evaluator is needed.
+/// Curves with other domains or specialised maths can implement Curve directly.
+#[derive(Clone,Copy,Debug)]
+pub struct KurboCurve<C>(pub C);
+impl<C> Curve for KurboCurve<C>
+where C:ParamCurve+ParamCurveArclen+ParamCurveNearest+Clone+Send+Sync,
+      kurbo::Affine:std::ops::Mul<C,Output=C>{
+    fn point_at(&self,t:f64)->Point{self.0.eval(t).into()}
+    fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
+        let curve=kurbo::Affine::from(t)*self.0.clone();
+        curve.subsegment(start.min(end).clamp(0.,1.)..start.max(end).clamp(0.,1.)).arclen(1e-6)
+    }
+    fn project(&self,q:Point,t:Transform)->Option<Projection>{
+        let curve=kurbo::Affine::from(t)*self.0.clone();
+        let nearest=curve.nearest(q.into(),1e-6);
+        if !CurveDomain::UNIT.contains(nearest.t)||!nearest.distance_sq.is_finite(){return None;}
+        let hit=Projection::new(curve.eval(nearest.t).into(),q,nearest.t);
+        hit.distance.is_finite().then_some(hit)
+    }
+}
 /// Reusable affine geometry, defined by two control points and a parameter
 /// domain. The second point defines t=1, not a mandatory endpoint.
 /// Persistent coordinates remain fractions of the defining vector.
@@ -387,14 +421,15 @@ impl Curve for AffineCurve{
         Some((transform.apply(self.point_at(lo)),transform.apply(self.point_at(hi))))
     }
     fn point_at(&self,t:f64)->Point{
-        Point::new(self.origin.x+(self.direction_point.x-self.origin.x)*t,self.origin.y+(self.direction_point.y-self.origin.y)*t)
+        kurbo::Line::new(kurbo::Point::from(self.origin),kurbo::Point::from(self.direction_point)).eval(t).into()
     }
     fn project(&self,q:Point,transform:Transform)->Option<Projection>{
         let a=transform.apply(self.origin);
         let b=transform.apply(self.direction_point);
-        let dx=b.x-a.x;let dy=b.y-a.y;let length=dx.hypot(dy);
+        let a=kurbo::Point::from(a);let b=kurbo::Point::from(b);
+        let direction=b-a;let length=direction.hypot();
         if !self.domain.valid()||!length.is_finite()||length<=0.{return None;}
-        let u=self.domain.clamp(((q.x-a.x)*(dx/length)+(q.y-a.y)*(dy/length))/length);
+        let u=self.domain.clamp((kurbo::Point::from(q)-a).dot(direction/length)/length);
         let point=transform.apply(self.point_at(u));
         let result=Projection::new(point,q,u);
         (result.distance.is_finite()&&self.domain.contains(u)).then_some(result)
@@ -929,4 +964,16 @@ pub(crate) fn reference_world_paths(provider:&dyn ObjectType,schema:u32,payload:
     Ok(Some(base.into_iter().filter_map(|p|if let Primitive::Path{commands,..}=p{
         Some(Primitive::Path{commands:commands.iter().map(|c|c.transformed(transform)).collect(),fill:None,stroke:Some(stroke.clone())})
     }else{None}).collect()))
+}
+
+#[test]
+fn kurbo_adapter_preserves_affine_convention_and_exact_line_projection(){
+    let t=Transform::translation(Point::new(4.,8.)).then(Transform::rotation(std::f64::consts::FRAC_PI_2));
+    let p=t.apply(Point::new(2.,3.));
+    assert!((p.x+11.).abs()<1e-9&&(p.y-6.).abs()<1e-9);
+    let p=t.inverse().unwrap().apply(p);assert!((p.x-2.).abs()<1e-9&&(p.y-3.).abs()<1e-9);
+    let c=KurboCurve(kurbo::Line::new((0.,0.),(10.,0.)));
+    let p=c.project(Point::new(4.,3.),Transform::default()).unwrap();
+    assert!((p.parameter-0.4).abs()<1e-9&&(p.distance-3.).abs()<1e-9);
+    assert!((c.arc_length(0.2,0.8,Transform::default())-6.).abs()<1e-9);
 }
