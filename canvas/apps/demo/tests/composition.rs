@@ -1585,6 +1585,34 @@ fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
 }
 
 #[test]
+fn circle_construction_modes_share_geometry_and_expose_static_icons()->Result<()>{
+    for (method,points) in [
+        ("radius",vec![Point::new(100.,100.),Point::new(150.,100.)]),
+        ("diameter",vec![Point::new(50.,100.),Point::new(150.,100.)]),
+        ("three_points",vec![Point::new(100.,50.),Point::new(150.,100.),Point::new(100.,150.)]),
+    ]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        let tool=canvas_geometry::TOOL;
+        e.apply(tool,0,json!({"settings":{"circle_method":method}}))?;
+        let panel=e.parameter_panel(tool)?.unwrap();
+        assert_eq!(panel.construction_modes.len(),3);
+        assert_eq!(panel.construction_modes.iter().filter(|m|m.selected).count(),1);
+        assert!(panel.construction_modes.iter().all(|m|!m.icon.path.is_empty()&&m.icon.accent.is_some()));
+        if method=="three_points"{
+            for point in points{e.apply_gesture(tool,0,&[canvas_core::PointerSample::new(point,1.)])?;}
+        }else{
+            let a=points[0];let b=points[1];
+            e.apply_gesture(tool,0,&gesture((a.x,a.y),(b.x,b.y)))?;
+        }
+        let object=&e.document().objects()[0];
+        assert_eq!(object.payload["center"],json!({"x":100.,"y":100.}));
+        assert_eq!(object.payload["radius"],json!(50.));
+        assert_eq!(object.construction.as_ref().unwrap()["circle_method"],method);
+    }
+    Ok(())
+}
+
+#[test]
 fn snapping_profiles_are_independent_per_tool_and_survive_mode_switches()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let line="phenix.geometry.line-tool";
