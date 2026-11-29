@@ -127,9 +127,9 @@ fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primiti
         i=end;
     }
 }
-type CapturedAnchors=BTreeMap<usize,GeometryAnchor>;
+type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
-    match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(BTreeMap::new())}
+    match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
 fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
@@ -141,7 +141,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors
         if handles.iter().any(|(i,_)|*i==index){
             let hit=ctx.snap_match(p,8./ctx.view.scale)?;
             feedback=hit.as_ref().map(|h|h.hit);
-            if let Some(target)=hit.and_then(|h|h.target){anchors.insert(index,target);}
+            if let Some(target)=hit.and_then(|h|h.target){anchors.retain(|(i,_)|*i!=index);anchors.push((index,target));}
         }else{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;}
         Ok(feedback.map_or(p,|h|h.point))
     };
@@ -247,7 +247,7 @@ impl<S:Construction> ConstructionTool<S>{
             ctx.document.set_construction(id,Value::Object(method))?;
             if settings["lock_snaps"].as_bool().unwrap_or(false){
                 for (index,handle) in self.0.attachment_handles(&settings){
-                    if let Some(target)=anchors.get(&index){ctx.document.bind_geometry(id,handle,target.clone())?;}
+                    if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){ctx.document.bind_geometry(id,handle,target.clone())?;}
                 }
             }
         }
@@ -389,7 +389,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
             }
         }else if complete{
-            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:BTreeMap::new()}}))?;
+            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:Vec::new()}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
         }else{self.draw_capture_guides(&points,ctx,out)?;}
@@ -438,7 +438,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         if prior.len()<=end{prior.truncate(offset);break;}
                         offset=end;
                     }
-                    let mut anchors=captured_anchors(ctx.settings)?;anchors.retain(|index,_|*index<prior.len());
+                    let mut anchors=captured_anchors(ctx.settings)?;anchors.retain(|(index,_)|*index<prior.len());
                     if let Some(s)=ctx.settings.as_object_mut(){
                         if prior.is_empty(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}else{s.insert("points".into(),serde_json::to_value(prior)?);s.insert("anchors".into(),serde_json::to_value(anchors)?);}
                     }
@@ -463,7 +463,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         }else{
             // Programmatic insertion uses the exact same object codec.
             let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ObjectDraft::local(input)};
-            self.insert(ctx,shape,false,BTreeMap::new())
+            self.insert(ctx,shape,false,Vec::new())
         }
     }
 }
@@ -496,7 +496,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     }
                     {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings(ctx.settings)?)?}
                 }else{prior}
-            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:BTreeMap::new()}})));
+            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new()}})));
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
@@ -511,14 +511,14 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         }
         let settings=self.settings(ctx.settings)?;
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
-        let anchors=if handles.is_empty(){BTreeMap::new()}else{captured_anchors(ctx.settings)?};
+        let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
         let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx)?;
         Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
         let mut draft_transform=self.draft_transform(ctx.settings);
-        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:BTreeMap::new()}},other=>other};
+        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:Vec::new()}},other=>other};
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit}=>{
