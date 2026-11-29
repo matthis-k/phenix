@@ -273,7 +273,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn straight_shapes_are_cross_plugin_guides(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
-    assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
+    assert!(!e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
+    e.apply("phenix.geometry.rectangle-tool",0,json!({"construction":{"kind":"confirm"}})).unwrap();
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
@@ -1170,11 +1171,13 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(canvas_core::resolve_parameters(&plain,&json!({"size":3.5})).is_ok());
 }
 
-#[test] fn aligned_shapes_commit_on_one_diagonal_and_rotated_rectangle_uses_two_gestures(){
+#[test] fn aligned_shapes_initialize_boundary_drafts_and_rotated_rectangle_uses_two_gestures(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     for (i,tool) in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.rectangle-tool"].into_iter().enumerate(){
         let x=100.+200.*i as f64;
-        assert!(e.apply_gesture(tool,0,&gesture((x,100.),(x+80.,160.))).unwrap());
+        assert!(!e.apply_gesture(tool,0,&gesture((x,100.),(x+80.,160.))).unwrap());
+        assert_eq!(e.document().objects().len(),i);
+        e.apply(tool,0,json!({"construction":{"kind":"confirm"}})).unwrap();
     }
     let t="phenix.geometry.rectangle-tool";e.apply(t,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(t,0,&gesture((800.,100.),(830.,140.))).unwrap());
@@ -1192,6 +1195,52 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let table="phenix.table.create";e.apply_gesture(table,0,&gesture((300.,300.),(450.,450.))).unwrap();
     assert!(has(&e.overlay(table).unwrap()));
     assert!(e.render().unwrap().groups.iter().all(|(_,p,_)|!has(p)));
+}
+
+#[test]
+fn merged_bounds_support_corner_resize_then_rotation_for_all_three_shapes()->Result<()>{
+    for tool in ["phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",
+        "phenix.geometry.construct.rectangle","phenix.geometry.construct.ellipse","phenix.geometry.construct.oval"]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(200.,180.)))?);
+        assert!(e.interaction_status(tool)?.unwrap().confirm.is_some());
+        assert!(!e.apply_gesture(tool,0,&gesture((200.,180.),(230.,210.)))?);
+        let transform=canvas_core::Transform::rotation_about(Point::new(165.,155.),0.4);
+        e.apply(tool,0,json!({"construction":{"kind":"rotate_draft","transform":transform}}))?;
+        e.apply(tool,0,json!({"construction":{"kind":"confirm"}}))?;
+        assert_eq!(e.document().objects().len(),1);
+        assert!(e.document().objects()[0].transform.0[1].abs()>0.1);
+        assert!(e.undo());
+        assert!(e.document().objects().is_empty());
+    }
+    Ok(())
+}
+#[test]
+fn graphite_hover_uses_tilt_footprint_without_committing_ink()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool=canvas_ink::PENCIL;
+    e.apply(tool,0,json!({"settings":{"width":10.}}))?;
+    let before=e.document().clone();
+    let center=Point::new(100.,100.);
+    let bounds=|paths:Vec<Primitive>|{
+        let mut xs=vec![];let mut ys=vec![];
+        for path in paths{
+            if let Primitive::Path{commands,..}=path{
+                for c in commands{if let PathCommand::Move(p)|PathCommand::Line(p)=c{xs.push(p.x);ys.push(p.y);}}
+            }
+        }
+        let span=|v:&[f64]|v.iter().copied().fold(f64::NEG_INFINITY,f64::max)-v.iter().copied().fold(f64::INFINITY,f64::min);
+        (span(&xs),span(&ys))
+    };
+    let upright=canvas_core::PointerSample::new(center,0.);
+    let normal=bounds(e.hover_sample(tool,upright)?);
+    assert!(normal.0>0.&&(normal.0-normal.1).abs()<1e-6);
+    let tilted=canvas_core::PointerSample{tilt:Some(canvas_core::PenTilt{inclination:1.3,azimuth:Some(0.)}),..upright};
+    let side=bounds(e.hover_sample(tool,tilted)?);
+    assert!(side.1>normal.1*2.&&side.1>side.0);
+    assert_eq!(e.document(),&before);
+    assert!(!e.undo());
+    Ok(())
 }
 
 #[test] fn four_boundaries_remain_a_draft_until_explicit_confirmation(){
@@ -1589,9 +1638,9 @@ fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     for (tool,count) in [
         ("phenix.geometry.circle-tool",3),("phenix.geometry.construct.circle",3),
-        ("phenix.geometry.rectangle-tool",3),("phenix.geometry.construct.rectangle",3),
-        ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
-        ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
+        ("phenix.geometry.rectangle-tool",2),("phenix.geometry.construct.rectangle",2),
+        ("phenix.geometry.ellipse-tool",3),("phenix.geometry.construct.ellipse",3),
+        ("phenix.geometry.oval-tool",3),("phenix.geometry.construct.oval",3),
     ]{
         let panel=e.parameter_panel(tool)?.unwrap();
         assert_eq!(panel.construction_modes.len(),count, "{tool}");
