@@ -34,6 +34,9 @@ pub trait Construction: Send + Sync {
     fn capture_parameters(&self)->Vec<Parameter>{vec![]}
     /// Optional constraint used only when no existing geometry target was acquired.
     fn constrain_endpoint(&self,_origin:Point,end:Point,_settings:&Value,_format:MeasurementFormat)->Point{end}
+    /// Gesture-local tangent constraint. The snapped anchor is independent
+    /// of whether a persistent position attachment is requested.
+    fn constrain_tangent(&self,_index:usize,anchor:Point,raw:Point,_target:Option<&GeometryAnchor>,_samples:&[PointerSample],_ctx:&ToolRead<'_>,_settings:&Value)->Result<Point>{let _=anchor;Ok(raw)}
     /// Valid capture coordinates for a representation, owned by the shape.
     /// The adapter expands these into every supported capture gesture/device.
     /// None leaves the cells visibly missing rather than inventing geometry.
@@ -81,6 +84,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn capture_parameters(&self)->Vec<Parameter>{self.shape.capture_parameters()}
     fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value,format:MeasurementFormat)->Point{self.shape.constrain_endpoint(origin,end,s,format)}
+    fn constrain_tangent(&self,index:usize,anchor:Point,raw:Point,target:Option<&GeometryAnchor>,samples:&[PointerSample],ctx:&ToolRead<'_>,s:&Value)->Result<Point>{self.shape.constrain_tangent(index,anchor,raw,target,samples,ctx,s)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
@@ -140,7 +144,7 @@ type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(Point,Point)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
+fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(Point,Point)->Result<Point>,tangent:impl Fn(usize,Point,Point,Option<&GeometryAnchor>)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
@@ -168,9 +172,11 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors
                     if has_start||!tap{let index=points.len();let origin=points[start];points.push(snap(b,index,Some(origin))?); }
                 }
                 Capture::Tangent=>{
-                    let anchor=snap(a,points.len(),None)?;
+                    let index=points.len();
+                    let anchor=snap(a,index,None)?;
+                    let target=ctx.snap_match(a,8./ctx.view.scale)?.and_then(|m|m.target);
                     points.push(anchor);
-                    points.push(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y));
+                    points.push(tangent(index,anchor,Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),target.as_ref())?);
                 }
             }
             return Ok((points,feedback,anchors));
@@ -535,7 +541,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|a,b|{
             if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(b);}
             Ok(self.0.constrain_endpoint(a,b,&settings,ctx.measurement_format_at(a,false)?))
-        })?;
+        },|index,anchor,raw,target|self.0.constrain_tangent(index,anchor,raw,target,samples,ctx,&settings))?;
         Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
