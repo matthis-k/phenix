@@ -346,6 +346,8 @@ mod scenario;
 pub use scenario::*;
 mod geometry;
 pub use geometry::*;
+/// Shared native geometry vocabulary for plugins; document DTOs remain stable.
+pub use kurbo;
 mod construction;
 pub use construction::*;
 mod presentation;
