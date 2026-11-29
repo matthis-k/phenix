@@ -1383,3 +1383,50 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.parameter_sweep(canvas_ink::FINELINER,"hardness",&Value::Null,viewport)?.is_none());
     Ok(())
 }
+
+#[test]
+fn associative_snap_preserves_semantic_segment_fraction()->Result<()>{
+    use canvas_core::{GeometryAnchor,SnapKind,Transform};
+    let mut doc=Document::default();
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
+    let e=Editor::new(doc.clone(),standard())?;
+    let read=e.read(canvas_ink::TOOL);
+    let query=Point::new(60.,1.);
+    let snap=read.snap_match(query,2.)?.unwrap();
+    assert_eq!(snap.hit.kind,SnapKind::Curve);
+    assert_eq!(snap.hit.point,read.snap_hit(query,2.)?.unwrap().point);
+    let target=snap.target.unwrap();
+    assert_eq!(target.object_id,line);
+    assert_eq!(target.feature.feature,"segment");
+    assert!((target.feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-12);
+    let target:GeometryAnchor=serde_json::from_value(serde_json::to_value(target)?)?;
+    doc.set_payload(line,json!({"start":{"x":0,"y":0},"end":{"x":150,"y":60}}))?;
+    doc.set_transform(line,Transform::translation(Point::new(10.,20.)))?;
+    doc.set_layer_visibility(0,false)?;
+    let changed=Editor::new(doc,standard())?;
+    let point=changed.read(canvas_ink::TOOL).resolve_geometry_anchor(&target)?.unwrap();
+    assert!((point.x-110.).abs()<1e-10&&(point.y-60.).abs()<1e-10);
+    let mut invalid=target;invalid.feature.feature="unknown".into();
+    assert!(changed.read(canvas_ink::TOOL).resolve_geometry_anchor(&invalid)?.is_none());
+    Ok(())
+}
+#[test]
+fn associative_circle_preserves_local_angle_and_named_center()->Result<()>{
+    let mut doc=Document::default();
+    let id=doc.insert(0,canvas_geometry::TYPE,1,json!({"center":{"x":0,"y":0},"radius":10}))?;
+    let e=Editor::new(doc.clone(),standard())?;
+    let read=e.read(canvas_ink::TOOL);
+    let center=read.snap_match(Point::new(0.,0.),0.1)?.unwrap().target.unwrap();
+    assert_eq!(center.feature.feature,"center");
+    let d=10./2_f64.sqrt();
+    let arc=read.snap_match(Point::new(d,d),0.1)?.unwrap().target.unwrap();
+    assert_eq!(arc.feature.feature,"circumference");
+    assert!((arc.feature.coordinate.as_f64().unwrap()-0.125).abs()<1e-10);
+    doc.set_payload(id,json!({"center":{"x":5,"y":7},"radius":20}))?;
+    let moved=Editor::new(doc,standard())?;
+    let read=moved.read(canvas_ink::TOOL);
+    assert_eq!(read.resolve_geometry_anchor(&center)?,Some(Point::new(5.,7.)));
+    let p=read.resolve_geometry_anchor(&arc)?.unwrap();
+    assert!((p.x-5.-2.*d).abs()<1e-9&&(p.y-7.-2.*d).abs()<1e-9);
+    Ok(())
+}
