@@ -40,6 +40,9 @@ pub trait Construction: Send + Sync {
     /// Optional semantic instruction per capture; generic wording is the fallback.
     fn capture_hint(&self,_step:usize,_settings:&Value)->Option<&'static str>{None}
     fn build(&self,points:&[Point],settings:&Value)->Result<ObjectDraft>;
+    /// Map captured point indices to persistent receiver handles. A shape
+    /// opts in only where a captured point has well-defined edit semantics.
+    fn attachment_handles(&self,_settings:&Value)->Vec<(usize,&'static str)>{vec![]}
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
@@ -73,6 +76,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
+    fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{self.shape.attachment_handles(s)}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
@@ -123,33 +127,44 @@ fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primiti
         i=end;
     }
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Vec<Point>,Option<SnapHit>)>{
+type CapturedAnchors=BTreeMap<usize,GeometryAnchor>;
+fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
+    match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(BTreeMap::new())}
+}
+fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
     let tap=dist(a,b)*ctx.view.scale<=3.;
     let mut feedback=None;
-    let mut snap=|p|->Result<Point>{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;Ok(feedback.map_or(p,|h|h.point))};
+    let mut snap=|p,index|->Result<Point>{
+        if handles.iter().any(|(i,_)|*i==index){
+            let hit=ctx.snap_match(p,8./ctx.view.scale)?;
+            feedback=hit.as_ref().map(|h|h.hit);
+            if let Some(target)=hit.and_then(|h|h.target){anchors.insert(index,target);}
+        }else{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;}
+        Ok(feedback.map_or(p,|h|h.point))
+    };
     let mut start=0;
     for c in captures{
         let end=start+c.arity();
         if points.len()<end{
             match c{
-                Capture::Point=>points.push(snap(b)?),
+                Capture::Point=>{let index=points.len();points.push(snap(b,index)?);},
                 Capture::Endpoints=>{
                     let has_start=points.len()>start;
-                    if !has_start{points.push(snap(a)?);}
+                    if !has_start{{let index=points.len();points.push(snap(a,index)?);};}
                     // A tap supplies only the first endpoint; a following tap
                     // or drag supplies the second one.
-                    if has_start||!tap{points.push(snap(b)?);}
+                    if has_start||!tap{{let index=points.len();points.push(snap(b,index)?);};}
                 }
                 Capture::Tangent=>{
-                    let anchor=snap(a)?;
+                    let anchor=snap(a,points.len())?;
                     points.push(anchor);
                     points.push(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y));
                 }
             }
-            return Ok((points,feedback));
+            return Ok((points,feedback,anchors));
         }
         start=end;
     }
@@ -157,7 +172,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,samples:&[PointerSample],ct
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -192,7 +207,7 @@ impl<S:Construction> ConstructionTool<S>{
         }
         Ok(out)
     }
-    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",true).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
     fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
@@ -222,7 +237,7 @@ impl<S:Construction> ConstructionTool<S>{
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
     }
-    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool)->Result<()>{
+    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors)->Result<()>{
         self.0.object().validate(1,&shape.payload)?;
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
@@ -230,9 +245,14 @@ impl<S:Construction> ConstructionTool<S>{
             let settings=self.settings(ctx.settings)?;
             let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
             ctx.document.set_construction(id,Value::Object(method))?;
+            if settings["lock_snaps"].as_bool().unwrap_or(false){
+                for (index,handle) in self.0.attachment_handles(&settings){
+                    if let Some(target)=anchors.get(&index){ctx.document.bind_geometry(id,handle,target.clone())?;}
+                }
+            }
         }
         if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
-        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");}
+        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
         if select{ctx.selection.clear();ctx.selection.insert(id);}
         Ok(())
     }
@@ -329,6 +349,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
         if points(ctx)?.is_empty(){
             for &id in ctx.selection{if let Some(o)=editable(ctx,id){if o.type_id==self.0.object().id(){
+                for handle in o.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
                 for (label,method) in self.0.representations(){let method=resolve_parameters(&self.0.construction_parameters(),&method)?;if o.construction.as_ref()!=Some(&method){choices.push(MenuChoice{label:format!("Convert selected {}: {}",self.0.label(),label),input:json!({"construction":Command::Convert{id,method}})});}}
             }}}}
         choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});
@@ -386,12 +407,17 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let old=self.settings(ctx.settings)?;
             let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
             if ctx.settings.is_null(){*ctx.settings=json!({});}
-            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");}
+            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");ctx.settings.as_object_mut().unwrap().remove("anchors");}
+            if style["lock_snaps"].as_bool()==Some(false){ctx.settings.as_object_mut().unwrap().remove("anchors");}
             ctx.settings["style"]=style;
             return Ok(());
         }
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
+                Command::Unlock{id,handle}=>{
+                    if !ctx.selection.contains(&id)||!ctx.document.object(id).is_some_and(|o|o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
+                    ctx.document.unbind_geometry(id,&handle)?;Ok(())
+                }
                 Command::Convert{id,method}=>{
                     if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
                     let spec=self.0.construction_parameters();let method=resolve_parameters(&spec,&method)?;
@@ -400,10 +426,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
                 Command::RotateDraft{transform}=>{
                     let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
-                    ctx.settings["draft_transform"]=serde_json::to_value(transform)?;Ok(())
+                    ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
-                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||p.len()!=self.count(ctx.settings)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings)?;self.insert(ctx,shape,true)}
-                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");}ctx.selection.clear();Ok(())}
+                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||p.len()!=self.count(ctx.settings)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors)}
+                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
@@ -412,8 +438,9 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         if prior.len()<=end{prior.truncate(offset);break;}
                         offset=end;
                     }
+                    let mut anchors=captured_anchors(ctx.settings)?;anchors.retain(|index,_|*index<prior.len());
                     if let Some(s)=ctx.settings.as_object_mut(){
-                        if prior.is_empty(){s.remove("points");s.remove("draft_transform");}else{s.insert("points".into(),serde_json::to_value(prior)?);}
+                        if prior.is_empty(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}else{s.insert("points".into(),serde_json::to_value(prior)?);s.insert("anchors".into(),serde_json::to_value(anchors)?);}
                     }
                     Ok(())
                 }
@@ -427,16 +454,16 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.object().id()){return Err("wrong adjustment type".into());}
                     apply_adjustment(ctx,&edit)
                 }
-                Command::Capture{points,..}=>{
+                Command::Capture{points,anchors,..}=>{
                     if points.len()>self.count(ctx.settings)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
-                    if points.len()==self.count(ctx.settings)?&&!self.needs_confirm(ctx.settings)?{let shape=self.shape(&points,ctx.settings)?;self.insert(ctx,shape,true)}
-                    else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.selection.clear();Ok(())}
+                    if points.len()==self.count(ctx.settings)?&&!self.needs_confirm(ctx.settings)?{let shape=self.shape(&points,ctx.settings)?;self.insert(ctx,shape,true,anchors)}
+                    else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.selection.clear();Ok(())}
                 }
             }
         }else{
             // Programmatic insertion uses the exact same object codec.
             let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ObjectDraft::local(input)};
-            self.insert(ctx,shape,false)
+            self.insert(ctx,shape,false,BTreeMap::new())
         }
     }
 }
@@ -469,7 +496,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     }
                     {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings(ctx.settings)?)?}
                 }else{prior}
-            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap}})));
+            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:BTreeMap::new()}})));
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
@@ -482,13 +509,16 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }
             }
         }
-        let (points,snap)=collect(self.captures(ctx.settings)?,prior,samples,ctx)?;
-        Ok(Some(json!({"construction":Command::Capture{points,snap}})))
+        let settings=self.settings(ctx.settings)?;
+        let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
+        let anchors=if handles.is_empty(){BTreeMap::new()}else{captured_anchors(ctx.settings)?};
+        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx)?;
+        Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
         let mut draft_transform=self.draft_transform(ctx.settings);
-        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None}},other=>other};
+        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:BTreeMap::new()}},other=>other};
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit}=>{
@@ -497,8 +527,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
-            Command::Convert{..}|Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
-            Command::Capture{points,snap}=>{
+            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
+            Command::Capture{points,snap,..}=>{
                 if points.len()==self.count(ctx.settings)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
