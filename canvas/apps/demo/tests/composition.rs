@@ -1497,3 +1497,51 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
     saved.validate()?;
     Ok(())
 }
+
+#[test]
+fn construction_snaps_lock_by_default_and_support_free_mode()->Result<()>{
+    let mut doc=Document::default();
+    let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    let line="phenix.geometry.line-tool";
+    // Two taps exercise pending capture identity across separate gestures.
+    e.apply_gesture(line,0,&gesture((60.,1.),(60.,1.)))?;
+    e.apply_gesture(line,0,&gesture((60.,80.),(60.,80.)))?;
+    let child=e.document().objects().last().unwrap();
+    assert_eq!(child.type_id,"phenix.geometry.line");
+    let child_id=child.id;
+    assert_eq!(child.geometry_bindings["start"].object_id,guide);
+    assert!((child.geometry_bindings["start"].feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-10);
+    e.apply(line,0,json!({"construction":{"kind":"unlock","id":child_id,"handle":"start"}}))?;
+    assert!(e.document().object(child_id).unwrap().geometry_bindings.is_empty());
+    assert!(e.undo());
+    assert!(e.document().object(child_id).unwrap().geometry_bindings.contains_key("start"));
+    // Use a different tool so the selected line's adjustment handles do not
+    // intercept a fresh construction gesture.
+    let free="phenix.paths.cubic-tool";
+    e.apply(free,0,json!({"settings":{"lock_snaps":false}}))?;
+    e.apply_gesture(free,0,&gesture((30.,1.),(20.,30.)))?;
+    e.apply_gesture(free,0,&gesture((120.,60.),(100.,80.)))?;
+    let child=e.document().objects().last().unwrap();
+    assert_eq!(child.type_id,"phenix.paths.cubic");
+    assert!(child.geometry_bindings.is_empty());
+    let p:Point=serde_json::from_value(child.payload["points"][0].clone())?;
+    assert!((p.x-30.).abs()<1e-10&&p.y.abs()<1e-10);
+    Ok(())
+}
+#[test]
+fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
+    let mut doc=Document::default();
+    let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.paths.cubic-tool";
+    e.apply_gesture(tool,0,&gesture((60.,1.),(90.,30.)))?;
+    e.apply_gesture(tool,0,&gesture((60.,1.),(30.,30.)))?;
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.geometry_bindings.len(),2);
+    assert_eq!(o.geometry_bindings["start"],o.geometry_bindings["end"]);
+    assert_eq!(o.geometry_bindings["start"].object_id,guide);
+    assert_eq!(o.payload["points"][0],o.payload["points"][3]);
+    assert_ne!(o.payload["points"][1],o.payload["points"][2]);
+    Ok(())
+}
