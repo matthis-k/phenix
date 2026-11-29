@@ -431,12 +431,18 @@ pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+        Ok(["tap","sweep","miss","retrace-multiple"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
         let mut out=vec![];
         for device in POINTER_DEVICES{
+            out.push(ToolScenario{method:"retrace-multiple".into(),device:(*device).into(),steps:vec![
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,100.),Point::new(100.,100.)])},
+                scenario_gesture(device,&[Point::new(65.,15.),Point::new(65.,125.),Point::new(65.,15.)]),
+                ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()})
+            ]});
             for method in ["tap","sweep","miss"]{
                 let points=match method{"tap"=>vec![Point::new(65.,40.)],"sweep"=>vec![Point::new(65.,15.),Point::new(65.,65.)],_=>vec![Point::new(65.,100.),Point::new(95.,110.)]};
                 out.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
