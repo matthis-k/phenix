@@ -14,7 +14,18 @@ static void diagnostics(QtMsgType type,const QMessageLogContext &,const QString 
     std::fflush(stderr);
 }
 static bool loadShell(QQmlApplicationEngine &engine) {
-    engine.addImageProvider("construction-icons",new ConstructionIconProvider);
+    auto *icons=new ConstructionIconProvider;
+    engine.addImageProvider("construction-icons",icons);
+    // Exercise the actual provider when running the shell/visual tests.
+    if(QCoreApplication::arguments().contains("--shell-test")||QCoreApplication::arguments().contains("--icon-test")){
+        const auto id=QJsonDocument(QJsonArray{QStringLiteral("M 3 12 H 21"),QStringLiteral("M 12 12 V 3")}).toJson(QJsonDocument::Compact).toBase64(QByteArray::Base64UrlEncoding|QByteArray::OmitTrailingEquals);
+        QSize extent;
+        const auto first=icons->requestImage(QString::fromLatin1(id),&extent,QSize(144,144));
+        const auto second=icons->requestImage(QString::fromLatin1(id),nullptr,QSize(144,144));
+        if(first.isNull()||extent!=QSize(144,144)||first.cacheKey()!=second.cacheKey()){
+            std::fprintf(stderr,"Construction icon asset cache failed\n");return false;
+        }
+    }
     QObject::connect(&engine,&QQmlApplicationEngine::warnings, &engine,
         [](const QList<QQmlError> &errors){
             for(const auto &error:errors)std::fprintf(stderr,"QML: %s\n",qPrintable(error.toString()));
