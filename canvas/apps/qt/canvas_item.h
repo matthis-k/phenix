@@ -55,7 +55,6 @@
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
-#include <QCache>
 #include <atomic>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
@@ -438,7 +437,7 @@ public:
             const auto settings=request.value("values").toObject();
             auto context=settings;if(!key.isEmpty())context.remove(key);
             const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
-            if(auto *cached=m_parameterPreviews.object(cacheKey)){results[i]=*cached;continue;}
+            if(const auto *cached=m_parameterPreviews.get(cacheKey.toStdString())){results[i]=*cached;continue;}
             pending.push_back({i,cacheKey,w,h});
             wire.append(QJsonObject{{"tool",id},{"key",key},{"values",settings},{"viewport",QJsonObject{{"width",w},{"height",h}}}});
         }
@@ -482,7 +481,13 @@ public:
         },parallelRaster&&independent);
         // Cache and Qt-facing result list are confined to the calling thread.
         for(size_t i=0;i<pending.size();++i){
-            m_parameterPreviews.insert(pending[i].key,new QVariantMap(rendered[i]));
+            // Charge for encoded image payload and keep the previous
+            // 64-entry upper bound via a minimum per-entry cost.
+            const auto source=rendered[i].value("source").toString();
+            if(!source.isEmpty()){
+                const auto bytes=size_t(source.size())*sizeof(QChar)+sizeof(QVariantMap)+size_t(pending[i].key.size())*sizeof(QChar);
+                m_parameterPreviews.put(pending[i].key.toStdString(),rendered[i],std::max(bytes,parameterPreviewBudget/64));
+            }
             results[pending[i].index]=rendered[i];
         }
         return results;
@@ -3589,7 +3594,8 @@ private:
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion;
     QVariantList m_tools;
-    QCache<QString,QVariantMap> m_parameterPreviews{64};
+    static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
+    canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget};
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;

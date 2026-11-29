@@ -4,7 +4,6 @@
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
-#include <QHash>
 #include <QTransform>
 #include <QRectF>
 #include <algorithm>
@@ -26,7 +25,9 @@ inline int levelFor(const QSize &source,const QRectF &rect,const QTransform &dev
 }
 class Cache{
     canvas_tiles::Cache<QImage> images;
-    QHash<qint64,QSize> dimensions;
+    // Retain the previous 2048-entry limit without clearing all metadata
+    // when one more image is encountered.
+    canvas_tiles::Cache<QSize> dimensions{2048u*sizeof(QSize)};
     QImage find(qint64 id,int level){
         const auto *image=images.get({id,level});
         return image?*image:QImage{};
@@ -44,7 +45,8 @@ public:
     // Cache policy uses the same projected footprint as decoded images.
     template<class LoadBytes>
     QImage getEncoded(qint64 id,const QRectF &rect,const QTransform &device,LoadBytes load,bool adaptive=true){
-        QSize baseSize=dimensions.value(id);
+        const auto *known=dimensions.get({id,0});
+        QSize baseSize=known?*known:QSize{};
         if(!baseSize.isEmpty()){
             const int level=adaptive?levelFor(baseSize,rect,device):0;
             auto hit=find(id,level);
@@ -62,16 +64,14 @@ public:
             if(base.isNull())return {};
             if(base.width()>2048||base.height()>2048)base=base.scaled(2048,2048,Qt::KeepAspectRatio,Qt::SmoothTransformation);
             baseSize=base.size();
-            if(dimensions.size()>=2048&&!dimensions.contains(id))dimensions.clear();
-            dimensions.insert(id,baseSize);
+            dimensions.put({id,0},baseSize,sizeof(QSize));
             const int level=adaptive?levelFor(baseSize,rect,device):0;
             auto image=level?base.scaled(std::max(1,base.width()>>level),std::max(1,base.height()>>level),Qt::IgnoreAspectRatio,Qt::SmoothTransformation):base;
             insert(id,level,image);return image;
         }
         baseSize=source;
         if(source.width()>2048||source.height()>2048)baseSize.scale(2048,2048,Qt::KeepAspectRatio);
-        if(dimensions.size()>=2048&&!dimensions.contains(id))dimensions.clear();
-        dimensions.insert(id,baseSize);
+        dimensions.put({id,0},baseSize,sizeof(QSize));
         const int level=adaptive?levelFor(baseSize,rect,device):0;
         auto hit=find(id,level);
         if(!hit.isNull())return hit;

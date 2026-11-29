@@ -64,6 +64,11 @@ public:
         canvas_tile_cache_put(cache.get(),native(key,scope),new Value(std::move(value)),bytes,release);
     }
     void remove(Key key,std::string_view scope={}){canvas_tile_cache_remove(cache.get(),native(key,scope));}
+    // Nonspatial resources use their identity as the scope; the spatial
+    // coordinate is an implementation detail of the native bridge.
+    const Value *get(std::string_view identity){return get({0,0},identity);}
+    void put(std::string_view identity,Value value,std::size_t bytes){put({0,0},std::move(value),bytes,identity);}
+    void remove(std::string_view identity){remove({0,0},identity);}
     // The backend closure returns an optional (resource, byte cost).
     // Rust owns hit/miss control flow and lifetime, even for rejected tiles.
     template<class Producer>
