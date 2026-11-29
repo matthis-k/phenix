@@ -1667,3 +1667,32 @@ fn infinite_line_and_ray_are_unbounded_and_clipped_to_the_view()->Result<()>{
     assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
     Ok(())
 }
+
+#[test]
+fn angle_guide_uses_two_rays_and_attaches_vertex()->Result<()>{
+    let mut e=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+    let point=canvas_geometry::POINT_TOOL;
+    let angle=canvas_geometry::ANGLE_TOOL;
+    e.apply_gesture(point,0,&gesture((40.,100.),(40.,100.)))?;
+    let vertex=e.document().objects()[0].id;
+    e.apply_gesture(angle,0,&gesture((40.,100.),(120.,100.)))?;
+    e.apply_gesture(angle,0,&gesture((40.,30.),(40.,30.)))?;
+    assert_eq!(e.document().objects().len(),2);
+    let guide=e.document().objects().last().unwrap();
+    assert_eq!(guide.geometry_bindings["vertex"].object_id,vertex);
+    let id=guide.id;
+    let read=e.read(angle);
+    let first=read.snap_match(Point::new(240.,101.),3.)?.unwrap();
+    assert_eq!(first.target.unwrap().feature.feature,"first-arm");
+    let second=read.snap_match(Point::new(41.,-100.),3.)?.unwrap();
+    assert_eq!(second.target.unwrap().feature.feature,"second-arm");
+    assert!(read.snap_match(Point::new(-100.,100.),3.)?.is_none());
+    assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
+    e.apply(point,0,json!({"construction":{"kind":"select","id":vertex}}))?;
+    e.apply_gesture(point,0,&gesture((40.,100.),(60.,120.)))?;
+    let guide=e.document().object(id).unwrap();
+    let p:Point=serde_json::from_value(guide.payload["vertex"].clone())?;
+    assert_eq!(guide.transform.apply(p),Point::new(60.,120.));
+    assert!(e.undo());
+    Ok(())
+}
