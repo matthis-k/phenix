@@ -1,6 +1,6 @@
 //! Shared implementation for parameterized straight-edge shapes. Shape
 //! definitions are static geometry; runtime contributions use the open traits.
-use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Projection,Result,Stroke,ToolContribution,Transform};
+use canvas_core::{Color,Curve,GeometryProvider,Capture,Construction,ConstructionTool,ObjectDraft,PayloadEditing,CanvasControl,ObjectContribution,ObjectType,PathCommand,Point, Primitive,Result,Stroke,ToolContribution,Transform};
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use std::marker::PhantomData;
@@ -51,14 +51,8 @@ fn decode<S:Shape>(schema:u32,value:&Value)->Result<Ends>{
     if ![e.start.x,e.start.y,e.end.x,e.end.y].iter().all(|v|v.is_finite()) || !S::valid(e){return Err("invalid shape".into());}
     Ok(e)
 }
-struct Edge(Point,Point);
-impl Curve for Edge{
-    fn point_at(&self,t:f64)->Point{Point::new(self.0.x+(self.1.x-self.0.x)*t,self.0.y+(self.1.y-self.0.y)*t)}
-    fn project(&self,q:Point,t:Transform)->Option<Projection>{
-        let a=t.apply(self.0);let b=t.apply(self.1);let dx=b.x-a.x;let dy=b.y-a.y;
-        let len=dx*dx+dy*dy;let u=if len>0.{((q.x-a.x)*dx+(q.y-a.y)*dy)/len}else{0.}.clamp(0.,1.);
-        Some(Projection::new(Point::new(a.x+u*dx,a.y+u*dy),q,u))
-    }
+fn edge(a:Point,b:Point)->canvas_core::AffineCurve{
+    canvas_core::AffineCurve{origin:a,direction_point:b,domain:canvas_core::CurveDomain::UNIT}
 }
 struct Provider<S:Shape>(PhantomData<S>);
 impl<S:Shape> ObjectType for Provider<S>{
@@ -90,8 +84,8 @@ impl<S:Shape> GeometryProvider for Provider<S>{
     fn anchors(&self,schema:u32,p:&Value)->Result<Vec<Point>>{Ok(S::vertices(decode::<S>(schema,p)?))}
     fn curves(&self,schema:u32,p:&Value)->Result<Vec<Box<dyn Curve>>>{
         let points=S::vertices(decode::<S>(schema,p)?);
-        let mut curves:Vec<Box<dyn Curve>>=points.windows(2).map(|w|Box::new(Edge(w[0],w[1])) as Box<dyn Curve>).collect();
-        if S::closed(){curves.push(Box::new(Edge(*points.last().unwrap(),points[0])));}
+        let mut curves:Vec<Box<dyn Curve>>=points.windows(2).map(|w|Box::new(edge(w[0],w[1])) as Box<dyn Curve>).collect();
+        if S::closed(){curves.push(Box::new(edge(*points.last().unwrap(),points[0])));}
         Ok(curves)
     }
 }
