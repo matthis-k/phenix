@@ -75,6 +75,10 @@ void canvas_input_free(CanvasInputRouter *router);
 typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
 typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;
 CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t count,bool known,double width,double height,double padding);
+// Physical-pixel lattice: 256px interior plus 4px gutter on each edge.
+enum { CANVAS_RASTER_TILE_SIDE=256, CANVAS_RASTER_TILE_GUTTER=4, CANVAS_RASTER_MAX_TILES=256 };
+typedef struct CanvasRasterTile { int64_t key_x,key_y; double screen_x,screen_y; } CanvasRasterTile;
+size_t canvas_render_raster_tiles(CanvasDamageRect extent,double offset_x,double offset_y,CanvasRasterTile *out,size_t capacity);
 int32_t canvas_render_image_level(int32_t width,int32_t height,double projected_x,double projected_y);
 typedef struct CanvasCoverageVertex { double x,y,alpha; } CanvasCoverageVertex;
 typedef struct CanvasCoverageTriangle {

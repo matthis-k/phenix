@@ -56,6 +56,7 @@
 #include <QImageReader>
 #include <QBuffer>
 #include <QCache>
+#include <atomic>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
@@ -1071,6 +1072,30 @@ public:
             finish();const auto lowerCommit=capture();
             if(!check(!lowerCommit.isNull()&&lowerLive==lowerCommit,"lower layer preview matches commit"))return false;
             if(!lowerCommit.save(artifactDir+"/contact-gpu-layers.png"))return false;
+            // Dense ordinary content in the mixed renderer. Measure cold
+            // whole-run raster vs warm world tiles on nonidentical views.
+            for(int i=0;i<48;++i)stroke(pen,{30.+i%8*72.,30.+i/8*56.},{85.+i%8*72.,75.+i/8*56.});
+            const auto base=m_view;
+            auto pan=[&](int i){return navigate(base,{0,0},{double(i%4)*32.,double(i%3)*16.},1.);};
+            std::vector<QImage> reference;
+            std::vector<double> cold,warm;
+            m_hybridTiles=false;
+            for(int i=0;i<12;++i){
+                if(!pan(i))return false;
+                timer.restart();reference.push_back(capture());cold.push_back(timer.nsecsElapsed()/1e6);
+            }
+            m_hybridTiles=true;
+            const auto hits=m_hybridTileHits.load();
+            const auto rasters=m_hybridTileRasters.load();
+            for(int i=0;i<12;++i){
+                if(!pan(i))return false;
+                timer.restart();const auto image=capture();warm.push_back(timer.nsecsElapsed()/1e6);
+                // The same physical pixel lattice at integer translation
+                // must match the untiled reference exactly.
+                if(!check(image==reference[size_t(i)],"hybrid tile pan matches reference"))return false;
+            }
+            if(!check(m_hybridTileHits.load()>hits&&m_hybridTileRasters.load()>rasters,"hybrid tile pan retains raster work"))return false;
+            report(48,"hybrid_pan_uncached",cold);report(48,"hybrid_pan_tiles",warm);
         }
         return true;
     }
@@ -3286,7 +3311,12 @@ private:
     // transparent QPainter runs for the existing portable vocabulary.
     // Retained runs are reused during brush motion and untouched mesh nodes
     // never re-upload merely because a viewport or selection changed.
-    struct HybridRoot : QSGClipNode { QHash<QString,QSGNode*> nodes; };
+    struct HybridRoot : QSGClipNode {
+        QHash<QString,QSGNode*> nodes;
+        // Render-thread-owned. Retain offscreen pixel tiles independently
+        // of QSG texture lifetime; visible textures stay in scene nodes.
+        QCache<QString,QImage> tiles{32*1024*1024};
+    };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
         root->setIsRectangular(true);root->setClipRect(boundingRect());
@@ -3317,23 +3347,82 @@ private:
         const QRect viewport(QPoint(0,0),pixels);
         QRect runBounds;
         bool unbounded=false;
-        auto extendBounds=[&](const PreparedGroup &g,const QTransform &transform){
-            if(!g.hasBounds||!transform.isAffine()||!view.isAffine()){unbounded=true;return;}
+        auto extendBounds=[&](const PreparedGroup &g,const QTransform &transform)->QRectF{
+            if(!g.hasBounds||!transform.isAffine()||!view.isAffine()){unbounded=true;return {};}
             const auto b=(transform*view*QTransform::fromScale(dpr,dpr)).mapRect(g.bounds).adjusted(-4,-4,4,4);
-            if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom())){unbounded=true;return;}
+            if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom())){unbounded=true;return {};}
             runBounds=runBounds.united(b.intersected(QRectF(viewport)).toAlignedRect());
+            return b;
         };
         auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
         paper->setRect(boundingRect());paper->setColor(fillColor());
         using Paint=std::function<void(QPainter*)>;
         std::vector<Paint> run;
+        // Stable paint entries carry conservative bounds and individual
+        // content identities. Dynamic overlays deliberately omit these.
+        std::vector<std::pair<QRectF,QString>> stable;
         QString runKey;
         int runIndex=0;
         auto flush=[&]{
             if(run.empty())return;
-            const auto key="raster:"+QString::number(runIndex++)+":"+viewKey+":"+runKey;
+            const auto index=QString::number(runIndex++);
+            const auto key="raster:"+index+":"+viewKey+":"+runKey;
             const QRect extent=unbounded?viewport:runBounds.intersected(viewport);
-            if(!extent.isEmpty())retain(key,[&]()->QSGNode*{
+            bool tiled=false;
+            constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
+            const bool largeRun=qint64(extent.width())*extent.height()>=side*side||run.size()>=8;
+            if(m_hybridTiles&&!unbounded&&!extent.isEmpty()&&largeRun&&stable.size()==run.size()&&view.isAffine()&&dpr>0.){
+                CanvasRasterTile tiles[CANVAS_RASTER_MAX_TILES];
+                const CanvasDamageRect bounds{double(extent.left()),double(extent.top()),double(extent.x()+extent.width()),double(extent.y()+extent.height())};
+                const auto count=canvas_render_raster_tiles(bounds,view.dx()*dpr,view.dy()*dpr,tiles,CANVAS_RASTER_MAX_TILES);
+                const auto scaleKey=QString::number(view.m11(),'g',17)+"/"+QString::number(dpr,'g',17);
+                tiled=count>0;
+                for(size_t i=0;i<count;++i){
+                    const auto &tile=tiles[i];
+                    const QRectF screen(tile.screen_x,tile.screen_y,side,side);
+                    const auto padded=screen.adjusted(-gutter,-gutter,gutter,gutter);
+                    std::vector<size_t> members;
+                    QString signature;
+                    for(size_t n=0;n<stable.size();++n)if(stable[n].first.intersects(padded)){
+                        members.push_back(n);
+                        signature+=QString::number(stable[n].second.size())+":"+stable[n].second;
+                    }
+                    if(members.empty())continue;
+                    const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
+                    if(previous.contains(tileKey))++m_hybridTileHits;
+                    auto *node=static_cast<QSGSimpleTextureNode*>(retain(tileKey,[&]()->QSGNode*{
+                        QImage image;
+                        if(const auto *cached=root->tiles.object(tileKey)){image=*cached;++m_hybridTileHits;}
+                        else{
+                            image=QImage(side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
+                            if(image.isNull())return nullptr;
+                            image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+                            QPainter painter(&image);
+                            painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                            // Rasterize against a fixed document lattice, not
+                            // the moving viewport. Gutters preserve filtering.
+                            const QTransform tileView(view.m11(),view.m12(),view.m21(),view.m22(),
+                                (gutter-double(tile.key_x)*side)/dpr,(gutter-double(tile.key_y)*side)/dpr);
+                            painter.setWorldTransform(tileView,true);
+                            for(auto n:members)run[n](&painter);
+                            painter.end();
+                            root->tiles.insert(tileKey,new QImage(image),image.sizeInBytes());
+                            ++m_hybridTileRasters;
+                        }
+                        auto *texture=window()->createTextureFromImage(image);
+                        if(!texture)return nullptr;
+                        auto *node=new QSGSimpleTextureNode;
+                        node->setTexture(texture);node->setOwnsTexture(true);
+                        node->setSourceRect(QRectF(gutter,gutter,side,side));
+                        return node;
+                    }));
+                    if(node){
+                        node->setRect(QRectF(screen.x()/dpr,screen.y()/dpr,side/dpr,side/dpr));
+                        node->setFiltering(QSGTexture::Linear);
+                    }
+                }
+            }
+            if(!tiled&&!extent.isEmpty())retain(key,[&]()->QSGNode*{
                 QImage image(extent.size(),QImage::Format_ARGB32_Premultiplied);
                 if(image.isNull())return nullptr;
                 image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
@@ -3349,7 +3438,7 @@ private:
                 node->setRect(QRectF(extent.x()/dpr,extent.y()/dpr,extent.width()/dpr,extent.height()/dpr));node->setFiltering(QSGTexture::Nearest);
                 return node;
             });
-            run.clear();runKey.clear();runBounds={};unbounded=false;
+            run.clear();stable.clear();runKey.clear();runBounds={};unbounded=false;
         };
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
@@ -3365,12 +3454,15 @@ private:
         using CoverageInput=std::pair<const PreparedGroup*,QTransform>;
         std::vector<CoverageInput> coverage;
         QString coverageKey;
+        bool coverageStable=true;
         const bool unionPreview=coveragePreview();
         QSet<QString> composedPreviewLayers;
         auto flushCoverage=[&]{
             if(coverage.empty())return;
             runKey+="coverage:"+coverageKey;
-            for(const auto &[g,t]:coverage)extendBounds(*g,t);
+            QRectF bounds;
+            for(const auto &[g,t]:coverage)bounds=bounds.united(extendBounds(*g,t));
+            if(coverageStable)stable.emplace_back(bounds,"coverage:"+coverageKey);
             run.push_back([this,items=std::move(coverage)](QPainter *p){
                 std::vector<CoverageColor> colors;
                 for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
@@ -3379,14 +3471,15 @@ private:
                     }
                 paintCoverage(p,colors);
             });
-            coverage.clear();coverageKey.clear();
+            coverage.clear();coverageKey.clear();coverageStable=true;
         };
-        auto drawGroupInOrder=[&](const QString &nodeKey,const PreparedGroup &g,const QTransform &transform,const QString &signature){
+        auto drawGroupInOrder=[&](const QString &nodeKey,const PreparedGroup &g,const QTransform &transform,const QString &signature,bool cacheable){
             if(g.contact){mesh(nodeKey,g,transform);return;}
-            if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";}
+            if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";coverageStable=coverageStable&&cacheable;}
             if(g.primitives.size()>g.coverageCount){
                 runKey+=signature+";";
-                extendBounds(g,transform);
+                const auto bounds=extendBounds(g,transform);
+                if(cacheable)stable.emplace_back(bounds,signature);
                 run.push_back([this,g=&g,transform](QPainter *p){
                     p->save();p->setWorldTransform(transform,true);
                     for(size_t i=g->coverageCount;i<g->primitives.size();++i)paintPrepared(p,g->primitives[i]);
@@ -3403,7 +3496,7 @@ private:
                 const auto &g=m_preparedPreview[i];
                 if(!g.replacement.isEmpty()||g.layer!=id)continue;
                 if(g.contact)mesh("preview:"+id+":"+QString::number(qulonglong(i)),g,g.transform);
-                else if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
+                else if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;coverageStable=false;}
             }
             flushCoverage();composedPreviewLayers.insert(id);
         };
@@ -3412,13 +3505,13 @@ private:
                 size_t fragment=0;
                 for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k){
                     const auto fragmentKey="replacement:"+k+":"+QString::number(qulonglong(fragment++));
-                    drawGroupInOrder(fragmentKey,replacement,replacement.transform,fragmentKey+":"+frame);
+                    drawGroupInOrder(fragmentKey,replacement,replacement.transform,fragmentKey+":"+frame,false);
                 }
                 return;
             }
             const auto replacement=transforms.value(k).toArray();
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
-            drawGroupInOrder(k,g,transform,k+"/"+QString::number(g.generation)+QString::fromUtf8(json(replacement)));
+            drawGroupInOrder(k,g,transform,k+"/"+QString::number(g.generation)+QString::fromUtf8(json(replacement)),replacement.isEmpty());
         };
         qsizetype position=0;
         for(const auto &layerId:m_layerOrder){
@@ -3483,6 +3576,8 @@ private:
         &&QQuickWindow::sceneGraphBackend()!="software"
         &&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
+    bool m_hybridTiles=true;
+    std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     QString m_graphitePath;
     InputAdapter m_input;
     QJsonArray m_profile;

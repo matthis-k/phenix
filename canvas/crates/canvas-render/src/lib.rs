@@ -8,3 +8,5 @@ pub mod plan;
 pub mod geometry;
 
 pub mod textured;
+
+pub mod tiles;
