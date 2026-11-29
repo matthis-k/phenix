@@ -56,8 +56,8 @@ pub struct NativeTileCoord{x:i64,y:i64}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_keys(cache:*const NativeTileCache,scope:*const u8,scope_len:usize,out:*mut NativeTileCoord,capacity:usize)->usize{
     super::guard(0,||{
-        let Some(c)=unsafe{cache.as_ref()}else{return Ok(0);};
-        let Some(scope)=unsafe{slice(scope,scope_len)}else{return Ok(0);};
+        let Some(c)=(unsafe{cache.as_ref()})else{return Ok(0);};
+        let Some(scope)=(unsafe{slice(scope,scope_len)})else{return Ok(0);};
         let count=c.keys().filter(|k|k.scope==scope).count();
         if count>0&&count<=capacity&&!out.is_null()&&out.is_aligned(){
             for (i,k) in c.keys().filter(|k|k.scope==scope).enumerate(){
@@ -150,9 +150,9 @@ pub unsafe extern "C" fn canvas_tile_cache_remove(cache:*mut NativeTileCache,key
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_invalidate(cache:*mut NativeTileCache,scope:*const u8,scope_len:usize,damage:*const Rect,count:usize)->usize{
     super::guard(0,||{
-        let Some(c)=unsafe{cache.as_mut()}else{return Ok(0);};
-        let Some(scope)=unsafe{slice(scope,scope_len)}else{return Ok(0);};
-        let Some(damage)=unsafe{slice(damage,count)}else{return Ok(0);};
+        let Some(c)=(unsafe{cache.as_mut()})else{return Ok(0);};
+        let Some(scope)=(unsafe{slice(scope,scope_len)})else{return Ok(0);};
+        let Some(damage)=(unsafe{slice(damage,count)})else{return Ok(0);};
         Ok(c.invalidate(scope,damage))
     })
 }
