@@ -453,3 +453,44 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     }
     Ok(())
 }
+
+/// Whether a proposed edit touches a receiver or a referenced object.
+/// Fast path for ordinary drawing: no speculative document or rendering.
+pub(crate) fn geometry_edit_relevant(d:&Document,ids:&BTreeSet<u64>)->bool{
+    d.objects().iter().any(|o|!o.geometry_bindings.is_empty()&&
+        (ids.contains(&o.id)||o.geometry_bindings.values().any(|a|ids.contains(&a.object_id))))
+}
+/// Preview uses exactly the materialized payloads from the normal resolver.
+/// Keep unaffected retained groups and avoid filling committed geometry caches.
+pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Document,preview:&mut GesturePreview,replace_all:bool)->Result<()>{
+    for o in next.objects(){
+        let Some(before)=old.object(o.id)else{continue;};
+        if o.same_render(before)||!next.layers().iter().any(|l|l.id==o.layer&&l.visible){continue;}
+        if replace_all||!o.same_geometry(before){
+            let provider=c.objects.get(&o.type_id).ok_or("missing preview provider")?;
+            let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
+            preview.object_transforms.remove(&o.id);
+            preview.hidden_objects.insert(o.id);
+            preview.groups.push((o.transform,paths));
+            if let Some(reference)=provider.0.reference_paths(o.schema,&o.payload)?{
+                for p in reference{if let Primitive::Path{commands,..}=p{
+                    preview.paths.push(Primitive::Path{commands:commands.iter().map(|c|c.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./preview.view.scale,opacity:0.65})});
+                }}
+            }
+        }else{preview.object_transforms.insert(o.id,o.transform);}
+    }
+    Ok(())
+}
+/// A tool proposing transforms need not know about dependent shapes.
+pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview:&mut GesturePreview)->Result<()>{
+    if preview.object_transforms.is_empty(){return Ok(());}
+    let ids=preview.object_transforms.keys().copied().collect();
+    if !geometry_edit_relevant(old,&ids){return Ok(());}
+    let mut next=old.clone();
+    for (&id,&transform) in &preview.object_transforms{
+        let i=next.object_position(id).ok_or("unknown preview object")?;
+        Arc::make_mut(&mut next.objects)[i].transform=transform;
+    }
+    reconcile_geometry_bindings(c,old,&mut next)?;
+    preview_geometry_delta(c,old,&next,preview,false)
+}
