@@ -1822,6 +1822,39 @@ fn construction_snaps_lock_by_default_and_support_free_mode()->Result<()>{
     Ok(())
 }
 #[test]
+fn bezier_endpoint_tangent_acquires_holds_releases_and_reacquires()->Result<()>{
+    let tool="phenix.paths.cubic-tool";
+    for (angles,enabled,expected) in [
+        (vec![10.,60.],true,0.),
+        (vec![10.,100.,60.],true,60.),
+        (vec![10.,100.,60.,15.,70.],true,0.),
+        (vec![45.],true,45.),
+        (vec![10.,60.],false,60.),
+    ]{
+        let mut doc=Document::default();
+        doc.insert(0,"phenix.paths.cubic",1,json!({"points":[{"x":10.,"y":100.},{"x":40.,"y":100.},{"x":70.,"y":100.},{"x":100.,"y":100.}]}))?;
+        let mut e=Editor::new(doc,standard())?;
+        assert_eq!(e.parameter_panel(tool)?.unwrap().values["tangent_snap"],json!(true));
+        e.apply(tool,0,json!({"settings":{"tangent_snap":enabled}}))?;
+        let origin=Point::new(100.,100.);
+        let mut samples=vec![canvas_core::PointerSample::new(origin,1.)];
+        for angle in angles{
+            let a:f64=angle;
+            let (sin,cos)=a.to_radians().sin_cos();
+            samples.push(canvas_core::PointerSample::new(Point::new(origin.x+30.*cos,origin.y+30.*sin),1.));
+        }
+        assert!(!e.apply_gesture(tool,0,&samples)?);
+        assert!(e.apply_gesture(tool,0,&gesture((240.,150.),(210.,130.)))?);
+        let curve=e.document().objects().last().unwrap();
+        let p:Point=serde_json::from_value(curve.payload["points"][1].clone())?;
+        let dx=p.x-origin.x;let dy=p.y-origin.y;
+        assert!((dy.atan2(dx).to_degrees()-expected).abs()<1e-8);
+        assert!((dx.hypot(dy)-30.).abs()<1e-8);
+    }
+    Ok(())
+}
+
+#[test]
 fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
     let mut doc=Document::default();
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
