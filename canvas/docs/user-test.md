@@ -6,6 +6,27 @@ This is a test candidate, not a production release. Automated tests verify docum
 
 The first Qt tablet test exposed a serious shell UX regression and holes at the ends of pressure strokes. Green scenario tests only compared against the already-migrated Qt renderer; they did not certify the old Android UX. The floating dock, compact controls and palette must be verified against the prior Java interaction design, not treated as a new design. The folded ribbon test now checks actual coverage at a reversal. Until screenshots and real-device input are rechecked, this is a corrective candidate, not a new ready-for-user-testing declaration.
 
+## Active product scope (2026-11-29)
+
+Keep: normal pen, highlighter, fineliner, experimental graphite, eraser;
+pan and zoom; tap/rectangle selection, lasso, add/subtract variants,
+rotation, delete and clipboard; line, circle, rectangle, ellipse, oval
+and Bézier, both drawing and invisible construction versions; layers.
+
+Planned, in scope but not implemented: point, infinite line, ray and angle.
+
+Defer: measurement frame creation, calibration, image/PDF import and table
+creation. Unregistered in the app, retained in the explicit development
+composition for testing. Existing document objects remain decodable and
+renderable. Existing object-specific editing controls are not removed by
+this scope change.
+
+Remove: grease and watercolor creation presets. The shared texture and
+document payload mechanisms remain available.
+
+`canvas_standard::ACTIVE_TOOLS` is the allowlist for active app tools.
+Product acceptance is an independent decision.
+
 ## Product acceptance register
 
 Only explicit approval from the product owner counts as viable. CI passing, prototypes working, or an earlier "ready for test" description is not product approval. The source of truth for approved tool IDs is `canvas_standard::USER_APPROVED_TOOLS`; the shell exposes readiness in the tool library and inspector. Every other contribution defaults to Work in progress.
@@ -19,8 +40,9 @@ Only explicit approval from the product owner counts as viable. CI passing, prot
 | Grease and watercolor pencils | Removed from product scope | No further development until explicitly requested |
 | Eraser, navigation, selection, transforms and clipboard | Work in progress | Complete real-device workflow and UX review |
 | Construction guides, geometry and paths | Work in progress | Construction interactions, intersections, adjustment and conversions |
-| Tables | Work in progress | Creation settings, structural edits, alignment and cell interactions |
-| Layers, media, notebooks, PDF and shared shell | Work in progress | Usability and end-to-end product review |
+| Tables | Deferred | Creation settings, structural edits, alignment and cell interactions |
+| Layers, notebooks and shared shell | Work in progress | Usability and end-to-end product review |
+| Media/PDF import, measurement frame and calibration | Deferred | Outside active app composition |
 
 Do not promote another feature without explicit user acceptance. Record the approved scope and unresolved feedback in this register when updating the allowlist. A viable tool is not a declaration of production readiness for the entire application.
 
@@ -30,10 +52,9 @@ Not implemented capabilities remain outside product acceptance.
 
 1. Clean or expendable notebook: use Ink pen, Fineliner and Highlight. Draw at least 100 short strokes, then a few long continuous ones. Compare beginning and end of the notebook.
 2. Sweep whole-stroke eraser through many marks, hold the pen button if supported, and undo the erase. Test pan/pinch and 2/3-finger undo/redo. Check for lost marks, lag, stutter or accidental ink.
-3. Use selection, region selection, movement, copy/cut/paste and image placement. Check same content after closing/reopening.
+3. Use selection, region selection, movement and copy/cut/paste. Check same content after closing/reopening.
 4. Try layer panel and notebook library. Enable additional tools through Tools; long-press a pinned tool for related variants and settings.
-5. Evaluate prototypes: graphite first, then table editing and geometric construction. For graphite test light/heavy pressure, tilted vs upright, rapid vs slow motion, and long repeated shading. Table: in alignment mode drag a cell range, tap a row/column header or select all; apply stretch independently. Normal mode resizes dividers, row/column modes insert/delete tracks.
-6. Import a small PDF and annotate; export and inspect elsewhere. Try a clipboard media URI if your Android source app supplies one.
+5. Evaluate graphite and geometric construction. For graphite test light/heavy pressure, tilted vs upright, rapid vs slow motion, and long repeated shading. For geometry, check shared guides, locked snapping and shape adjustment.
 
 ## Feedback format
 
