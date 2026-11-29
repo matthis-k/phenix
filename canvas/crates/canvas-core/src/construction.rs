@@ -502,10 +502,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             let (a,b)=gesture_points(samples,ctx)?;
             if let Some(edit)=adjustment_at(ctx,a,b,Some(self.0.object().id()))?{return Ok(Some(json!({"construction":Command::Adjust{edit}})));}
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
-                if let Some(hit)=ctx.nearest_curve(a,8./ctx.view.scale)?{
-                    if ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
-                        return Ok(Some(json!({"construction":Command::Select{id:hit.object_id}})));
-                    }
+                if let Some(id)=ctx.nearest_reference(self.0.object().id(),a,8./ctx.view.scale)?{
+                    return Ok(Some(json!({"construction":Command::Select{id}})));
                 }
             }
         }
