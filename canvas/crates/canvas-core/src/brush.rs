@@ -27,6 +27,8 @@ pub trait Brush:Send+Sync{
     fn icon(&self)->Option<&'static str>{None}
     fn group(&self)->Option<ToolGroup>{None}
     fn uniform_coverage(&self,_settings:&Value)->bool{false}
+    /// Default guide-following preference, independently selected by each brush.
+    fn follow_guides_by_default(&self)->bool{false}
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
@@ -56,7 +58,7 @@ pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> BrushTool<B>{
     fn parameters(&self)->Vec<Parameter>{
         let mut p=self.0.parameters();
-        p.push(Parameter::toggle("follow_guides","Follow construction guides",false).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
+        p.push(Parameter::toggle("follow_guides","Follow construction guides",self.0.follow_guides_by_default()).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
         p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true).advanced().describe("Dragging backward along the same guide shortens the current guided stroke."));
         p.push(Parameter::toggle("angle_radians","Angles in radians",false).advanced().describe("Display guided angles in radians rather than degrees."));
         p
@@ -94,7 +96,7 @@ impl<B:Brush> Tool for BrushTool<B>{
         Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(),ctx.settings)?}))
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if ctx.settings["follow_guides"].as_bool().unwrap_or(false){ctx.reference_overlay(out)?;}
+        if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
         Ok(())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
