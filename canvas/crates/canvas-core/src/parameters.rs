@@ -24,6 +24,8 @@ pub struct Parameter {
 #[serde(tag="type",rename_all="snake_case")]
 pub enum ParameterKind {
     Number{min:f64,max:f64,choices:Vec<f64>},
+    /// Ordered interval, edited and validated atomically.
+    Range{min:f64,max:f64},
     Color{choices:Vec<(&'static str,[u8;3])>},
     Choice{choices:Vec<(&'static str,Value)>},
     /// The same choice semantics, with contributed compact presentation.
@@ -79,6 +81,9 @@ impl Parameter{
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
         Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
     }
+    pub fn range(key:&'static str,label:&'static str,default:[f64;2],min:f64,max:f64)->Self{
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false}
+    }
     pub fn color(key:&'static str,label:&'static str,default:[u8;3])->Self{
         Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,advanced:false,kind:ParameterKind::Color{choices:vec![
             ("Black",[25,25,25]),("Blue",[39,72,108]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150]),("Yellow",[244,207,45]),("Gray",[90,90,90]),("White",[255,255,255])
@@ -94,6 +99,7 @@ impl Parameter{
     fn valid(&self,v:&Value)->bool{
         match &self.kind{
             ParameterKind::Number{min,max,..}=>v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max&&(!self.integer||n.fract()==0.)),
+            ParameterKind::Range{min,max}=>serde_json::from_value::<[f64;2]>(v.clone()).is_ok_and(|[a,b]|a.is_finite()&&b.is_finite()&&a>=*min&&b<=*max&&a<=b),
             ParameterKind::Color{..}=>serde_json::from_value::<[u8;3]>(v.clone()).is_ok(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().any(|(_,x)|x==v),
         }
@@ -101,6 +107,7 @@ impl Parameter{
     fn choices(&self)->Vec<(String,Value)>{
         match &self.kind{
             ParameterKind::Number{choices,..}=>choices.iter().map(|n|(n.to_string(),json!(n))).collect(),
+            ParameterKind::Range{..}=>vec![],
             ParameterKind::Color{choices}=>choices.iter().map(|(l,c)|(l.to_string(),json!(c))).collect(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().map(|(l,v)|(l.to_string(),v.clone())).collect(),
         }
@@ -193,4 +200,12 @@ mod sweep_mapping_tests{
         assert_eq!(p.sweep_value(0.5),Some(5.));
         assert!(Parameter::toggle("on","On",false).sweep_value(0.).is_none());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn range_parameter_validates_both_endpoints_as_one_value(){
+    let spec=[Parameter::range("response","Response",[0.,1.],0.,1.)];
+    for v in [json!([0.,1.]),json!([0.4,0.4]),json!([0.2,0.8])]{assert!(resolve_parameters(&spec,&json!({"response":v})).is_ok());}
+    for v in [json!([0.8,0.2]),json!([-0.1,1.]),json!([0.,1.1]),json!([0.5]),json!(0.5)]{assert!(resolve_parameters(&spec,&json!({"response":v})).is_err());}
 }
