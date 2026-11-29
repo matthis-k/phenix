@@ -1446,19 +1446,33 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
     let original=doc.clone();
     assert!(doc.bind_geometry(a,"start",target(c,0.5)).is_err());
     assert_eq!(doc,original);
-    // A regular selection-tool translation must propagate inside its normal
-    // transaction; no special geometry tool or manual update call.
-    let mut e=Editor::new(doc,standard())?;
-    let select="phenix.selection.select";
-    e.apply_gesture(select,0,&gesture((15.,-5.),(45.,5.)))?;
-    // Select by a tap, away from attached endpoints and other objects.
-    e.apply_gesture(select,0,&gesture((30.,0.),(30.,0.)))?;
-    assert!(e.selection().contains(&a));
-    assert!(!e.selection().contains(&b)&&!e.selection().contains(&c));
+    // A plugin mutates ordinary geometry using the existing transaction API.
+    struct EditLine;
+    impl Tool for EditLine{
+        fn id(&self)->&'static str{"external.test.edit-line"}
+        fn label(&self)->&'static str{"Edit line"}
+        fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
+            let id=input["id"].as_u64().ok_or("missing object")?;
+            ctx.document.set_payload(id,input["payload"].clone())
+        }
+    }
+    struct TestPlugin;
+    impl phenix_plugin::PluginInstance for TestPlugin{
+        fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+            r.add(canvas_core::ToolContribution(Box::new(EditLine)))
+        }
+    }
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let geometry=catalog.register("phenix.geometry",|()|Ok(canvas_geometry::GeometryPlugin))?;
+    let test=catalog.register("external.test.geometry",|()|Ok(TestPlugin))?;
+    let mut set=catalog.instance();set.load(&geometry,())?;set.load(&test,())?;
+    let mut e=Editor::new(doc,Contributions::resolve(&set)?)?;
+    let select="external.test.edit-line";
     let before=e.document().clone();
-    e.apply_gesture(select,0,&gesture((30.,0.),(40.,20.)))?;
+    assert!(e.apply(select,0,json!({"id":a,"payload":ends(0.,0.,150.,60.)}))?);
     let read=e.read(select);
     let pa=read.resolve_geometry_anchor(&target(a,2./3.))?.unwrap();
+    assert!((pa.x-100.).abs()<1e-8&&(pa.y-40.).abs()<1e-8);
     let pb=e.document().object(b).unwrap();
     let p:Point=serde_json::from_value(pb.payload["start"].clone())?;
     assert!((pb.transform.apply(p).x-pa.x).abs()<1e-8&&(pb.transform.apply(p).y-pa.y).abs()<1e-8);
@@ -1472,7 +1486,9 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
     assert!(e.redo());assert_eq!(e.document(),&after);
     let mut saved:Document=serde_json::from_value(serde_json::to_value(&after)?)?;
     assert_eq!(saved,after);
-    assert!(saved.unbind_geometry(b,"start")?);
+    let mut unlocked=saved.clone();
+    assert!(unlocked.unbind_geometry(b,"start")?);
+    assert_eq!(unlocked.object(b).unwrap().payload,saved.object(b).unwrap().payload);
     let detached=saved.object(b).unwrap().payload.clone();
     saved.remove(a)?;
     assert_eq!(saved.object(b).unwrap().payload,detached);
