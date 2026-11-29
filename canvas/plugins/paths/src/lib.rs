@@ -67,10 +67,12 @@ impl Construction for CubicType{
         use canvas_core::Parameter;
         vec![
             Parameter::toggle("tangent_snap","Snap connected tangents",true).quick("M 2 18 Q 8 18 12 12 Q 16 6 22 6 M 6 18 L 18 6"),
-            Parameter::number("tangent_acquire","Tangent capture tolerance",0.2,0.,1.,&[0.05,0.1,0.2,0.3,0.5]).percent().advanced()
-                .visible_when("tangent_snap",serde_json::json!(true)).describe("Fraction of a right angle. 20% captures within 18 degrees."),
-            Parameter::number("tangent_release","Tangent release angle (°)",90.,1.,180.,&[30.,45.,60.,90.,120.,180.]).advanced()
+            Parameter::number("tangent_acquire","Tangent capture angle (°)",5.,0.,90.,&[1.,3.,5.,10.,15.,20.]).advanced()
+                .visible_when("tangent_snap",serde_json::json!(true)).describe("Acquire exact continuation when the measured angle is within this tolerance."),
+            Parameter::number("tangent_release","Tangent release angle (°)",20.,1.,180.,&[10.,15.,20.,30.,45.,90.]).advanced()
                 .visible_when("tangent_snap",serde_json::json!(true)).describe("Once aligned, release only beyond this angle; then the narrower capture range applies again."),
+            Parameter::number("tangent_baseline","Minimum tangent measurement (px)",12.,1.,64.,&[4.,8.,12.,16.,24.,32.]).advanced()
+                .visible_when("tangent_snap",serde_json::json!(true)).describe("Ignore angular changes too close to the pointer origin. The last reliable snap state remains active until the pointer is far enough away."),
         ]
     }
     fn constrain_tangent(&self,_index:usize,anchor:Point,raw:Point,target:Option<&canvas_core::GeometryAnchor>,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>,s:&Value)->Result<Point>{
@@ -78,15 +80,16 @@ impl Construction for CubicType{
         let Some(target)=target else{return Ok(raw);};
         let Some(dir)=ctx.continuation_direction(target)?else{return Ok(raw);};
         let Some(first)=samples.first()else{return Ok(raw);};
-        let mut latch=canvas_core::SnapLatch::new(s["tangent_acquire"].as_f64().unwrap_or(0.2)*90.,s["tangent_release"].as_f64().unwrap_or(90.));
-        // Replay raw samples, so preview and commit agree independently of
-        // frame scheduling. A zero-length vector cannot acquire a direction.
+        let mut latch=canvas_core::SnapLatch::new(s["tangent_acquire"].as_f64().unwrap_or(5.),s["tangent_release"].as_f64().unwrap_or(20.));
+        let baseline=s["tangent_baseline"].as_f64().unwrap_or(12.);
+        // Use the original pointer origin, not consecutive event positions.
+        // Near the origin there is insufficient angular evidence: preserve
+        // the previous reliable latch state rather than flickering on jitter.
+        // Replay raw samples so preview and commit agree.
         let mut aligned=false;
         for sample in samples.iter().skip(1){
-            let dx=sample.position.x-first.position.x;let dy=sample.position.y-first.position.y;
-            if dx.hypot(dy)<1e-9{continue;}
-            let error=(dir.x*dy-dir.y*dx).atan2(dir.x*dx+dir.y*dy).abs().to_degrees();
-            aligned=latch.update(error);
+            let displacement=Point::new(sample.position.x-first.position.x,sample.position.y-first.position.y);
+            aligned=latch.update_direction(dir,displacement,baseline);
         }
         let length=(raw.x-anchor.x).hypot(raw.y-anchor.y);
         Ok(if aligned{Point::new(anchor.x+dir.x*length,anchor.y+dir.y*length)}else{raw})
