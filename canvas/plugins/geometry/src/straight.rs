@@ -82,6 +82,8 @@ impl<S:Shape> ObjectType for Provider<S>{
     }
 }
 impl<S:Shape> GeometryProvider for Provider<S>{
+    fn anchor_names(&self)->&[&str]{if S::closed(){&["start","corner-x","end","corner-y"]}else{&["start","end"]}}
+    fn curve_names(&self)->&[&str]{if S::closed(){&["edge-start-x","edge-x-end","edge-end-y","edge-y-start"]}else{&["segment"]}}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
         let e=decode::<S>(s,p)?;Ok(Some([e.start.x.min(e.end.x),e.start.y.min(e.end.y),e.start.x.max(e.end.x),e.start.y.max(e.end.y)]))
     }
