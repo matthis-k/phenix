@@ -239,7 +239,9 @@ fn render_grain(
         value.alpha=accumulate(value.alpha,dab.alpha,dab.accumulation);
         value
     };
-    let history=if retain{
+    // A tap is a two-dimensional tip contact, not a single transverse
+    // row. Do not retain its special station layout as a moving-stroke prefix.
+    let history=if retain&&total!=0.{
         let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
         let cache=LocalSequence::update_independent(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
             let mut deposits=vec![];
@@ -262,7 +264,25 @@ fn render_grain(
             scratch.clear();
             let local=style_at(station.sample);
             let g=if varying{effective_grain(local.texture,local.width)}else{grain};
-            deposits_for(local,g,i,station,&mut scratch);
+            if total==0.{
+                // Integrate bounded parallel chords through the tip. As
+                // with a moving stroke, deposition is spatial, not temporal.
+                let radius=local.contact_width/2.;
+                let rows=(radius*2./(g*0.75)).ceil().clamp(1.,96.) as usize;
+                let angle=station.sample.tilt.and_then(|t|t.azimuth).unwrap_or(0.);
+                let (dy,dx)=angle.sin_cos();
+                for row in 0..rows{
+                    let u=2.*(row as f64+0.5)/rows as f64-1.;
+                    let offset=u*radius;
+                    let mut sample=station.sample;
+                    sample.position=Point::new(sample.position.x+dx*offset,sample.position.y+dy*offset);
+                    let mut chord=local;
+                    chord.contact_width*= (1.-u*u).max(0.).sqrt();
+                    deposits_for(chord,g,row,Station{sample,dx,dy},&mut scratch);
+                }
+            }else{
+                deposits_for(local,g,i,station,&mut scratch);
+            }
             for &d in &scratch{
                 if let Some(site)=d.site{let next=combine(pigment.get(&site),d.dab);pigment.insert(site,next);}
                 else{emit_dab(&mut buckets,d.dab);}
@@ -280,6 +300,25 @@ fn render_grain(
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn graphite_contact_has_two_dimensional_coverage_and_matches_preview()->Result<()>{
+        let sample=Sample::new(Point::new(30.,40.),1.);
+        let texture=Texture{strength:1.,grain:0.4,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:0.,accumulation:1.,hardness:Some(0.)};
+        let style=|_:Sample|DepositStyle{texture,width:16.,contact_width:16.,alpha:1.};
+        let grain=effective_grain(texture,16.);
+        let mut full=vec![];let mut preview=vec![];
+        render_grain(texture,&[sample],Color(90,90,90),grain,&style,false,None,false,&mut full)?;
+        let history=render_grain(texture,&[sample],Color(90,90,90),grain,&style,false,None,true,&mut preview)?;
+        assert!(history.is_none());
+        assert_eq!(full,preview);
+        let points:Vec<_>=full.iter().flat_map(|p|match p{
+            Primitive::Path{commands,..}=>commands.iter().filter_map(|c|match c{PathCommand::Move(p)=>Some(*p),_=>None}).collect::<Vec<_>>(),
+            _=>vec![],
+        }).collect();
+        assert!(points.iter().any(|p|p.x<26.)&&points.iter().any(|p|p.x>34.));
+        assert!(points.iter().any(|p|p.y<36.)&&points.iter().any(|p|p.y>44.));
+        Ok(())
+    }
     #[test] fn optical_coverage_saturates(){
         assert_eq!(accumulate(0.,0.2,1.),0.2);
         assert!((accumulate(0.2,0.2,1.)-0.36).abs()<1e-12);
