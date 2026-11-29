@@ -1,5 +1,6 @@
 #pragma once
 #include "canvas_app.h"
+#include "tile_cache.h"
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
@@ -24,31 +25,19 @@ inline int levelFor(const QSize &source,const QRectF &rect,const QTransform &dev
     return canvas_render_image_level(source.width(),source.height(),x,y);
 }
 class Cache{
-    struct Entry{qint64 id;int level;QImage image;quint64 access;};
-    std::vector<Entry> entries;
+    canvas_tiles::Cache<QImage> images;
     QHash<qint64,QSize> dimensions;
-    qint64 budget,used=0;
-    quint64 clock=0;
     QImage find(qint64 id,int level){
-        for(auto &e:entries)if(e.id==id&&e.level==level){e.access=++clock;return e.image;}
-        return {};
+        const auto *image=images.get({id,level});
+        return image?*image:QImage{};
     }
     void insert(qint64 id,int level,const QImage &image){
-        const auto bytes=image.sizeInBytes();
-        if(bytes<=0||bytes>budget)return;
-        for(auto it=entries.begin();it!=entries.end();++it)if(it->id==id&&it->level==level){
-            used-=it->image.sizeInBytes();entries.erase(it);break;
-        }
-        while(!entries.empty()&&used>budget-bytes){
-            auto victim=std::min_element(entries.begin(),entries.end(),[](const auto &a,const auto &b){return a.access<b.access;});
-            used-=victim->image.sizeInBytes();entries.erase(victim);
-        }
-        entries.push_back({id,level,image,++clock});used+=bytes;
+        if(!image.isNull())images.put({id,level},image,size_t(image.sizeInBytes()));
     }
 public:
-    explicit Cache(qint64 bytes=48ll*1024*1024):budget(std::max<qint64>(0,bytes)){}
-    void clear(){entries.clear();dimensions.clear();used=0;clock=0;}
-    qint64 retainedBytes()const{return used;}
+    explicit Cache(qint64 bytes=48ll*1024*1024):images(size_t(std::max<qint64>(0,bytes))){}
+    void clear(){images.clear();dimensions.clear();}
+    qint64 retainedBytes()const{return qint64(images.bytes());}
     // Determine the bounded source dimensions before allocating pixels.
     // The format plugin may decode directly at the requested resolution;
     // formats without native scaling use QImageReader's scaling fallback.

@@ -1458,7 +1458,7 @@ public:
             drawLive(oldRibbon,full,Qt::red);drawLive(newRibbon,updated,Qt::red);ok &= benchCheck(bool(oldRibbon==newRibbon),"oldRibbon==newRibbon",__LINE__);
             liveNext=std::move(updated);
         }
-        ok &= benchCheck(bool(liveNext.raster->bytes<=canvas_ribbon::RasterCache::budget),"liveNext.raster->bytes<=canvas_ribbon::RasterCache::budget",__LINE__);
+        ok &= benchCheck(bool(liveNext.raster->bytes()<=canvas_ribbon::RasterCache::budget),"liveNext.raster->bytes()<=canvas_ribbon::RasterCache::budget",__LINE__);
         // Compare conservative point spans with an exhaustive draw under
         // translation, reflection, rotation and pressure-independent opacity.
         QJsonArray pointWire;

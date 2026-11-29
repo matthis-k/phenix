@@ -35,6 +35,22 @@ template<class Value> class Cache{
     static void release(void *value){delete static_cast<Value*>(value);}
 public:
     explicit Cache(std::size_t budget,int tileSide=int(side)):cache(canvas_tile_cache_new(budget,tileSide),canvas_tile_cache_free){}
+    Cache(const Cache &other):cache(canvas_tile_cache_clone(other.cache.get()),canvas_tile_cache_free){}
+    Cache &operator=(const Cache &other){
+        if(this!=&other)cache.reset(canvas_tile_cache_clone(other.cache.get()));
+        return *this;
+    }
+    Cache(Cache&&)=default;
+    Cache &operator=(Cache&&)=default;
+    std::vector<Key> keys(std::string_view scope={})const{
+        const auto *bytes=reinterpret_cast<const uint8_t*>(scope.data());
+        const auto count=canvas_tile_cache_keys(cache.get(),bytes,scope.size(),nullptr,0);
+        std::vector<CanvasNativeTileCoord> native(count);
+        if(count&&canvas_tile_cache_keys(cache.get(),bytes,scope.size(),native.data(),count)!=count)return {};
+        std::vector<Key> result;result.reserve(count);
+        for(const auto &k:native)result.emplace_back(k.x,k.y);
+        return result;
+    }
     void clear(){canvas_tile_cache_clear(cache.get());}
     std::size_t bytes()const{return canvas_tile_cache_bytes(cache.get());}
     bool contains(Key key,std::string_view scope={})const{return canvas_tile_cache_contains(cache.get(),native(key,scope));}

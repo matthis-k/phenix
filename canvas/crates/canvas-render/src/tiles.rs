@@ -66,10 +66,12 @@ use std::collections::BTreeSet;
 #[derive(Clone,Debug,PartialEq,Eq,PartialOrd,Ord)]
 pub struct CacheKey{pub scope:Vec<u8>,pub x:i64,pub y:i64}
 /// Spatial policy composed with the generic resource cache.
+#[derive(Clone)]
 pub struct Cache<V>{storage:crate::cache::Cache<CacheKey,V>,side:i32}
 impl<V> Cache<V>{
     pub fn new(budget:usize,side:i32)->Self{Self{storage:crate::cache::Cache::new(budget),side:side.max(1)}}
     pub fn bytes(&self)->usize{self.storage.bytes()}
+    pub fn keys(&self)->impl Iterator<Item=&CacheKey>{self.storage.keys()}
     pub fn contains(&self,key:&CacheKey)->bool{self.storage.contains(key)}
     pub fn clear(&mut self){self.storage.clear();}
     pub fn get(&mut self,key:&CacheKey)->Option<&V>{self.storage.get(key)}

@@ -45,6 +45,28 @@ unsafe fn native_tile_key(key:NativeTileKey)->Option<CacheKey>{
 pub extern "C" fn canvas_tile_cache_new(budget:usize,side:i32)->*mut NativeTileCache{
     super::guard(std::ptr::null_mut(),||Ok(Box::into_raw(Box::new(tiles::Cache::new(budget,side)))))
 }
+/// A snapshot shares immutable native resources; bookkeeping is independent.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_clone(cache:*const NativeTileCache)->*mut NativeTileCache{
+    super::guard(std::ptr::null_mut(),||Ok(unsafe{cache.as_ref()}.map_or(std::ptr::null_mut(),|c|Box::into_raw(Box::new(c.clone())))))
+}
+#[repr(C)]
+pub struct NativeTileCoord{x:i64,y:i64}
+/// Enumerate coordinates in a scope, writing only if capacity suffices.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_keys(cache:*const NativeTileCache,scope:*const u8,scope_len:usize,out:*mut NativeTileCoord,capacity:usize)->usize{
+    super::guard(0,||{
+        let Some(c)=unsafe{cache.as_ref()}else{return Ok(0);};
+        let Some(scope)=unsafe{slice(scope,scope_len)}else{return Ok(0);};
+        let count=c.keys().filter(|k|k.scope==scope).count();
+        if count>0&&count<=capacity&&!out.is_null()&&out.is_aligned(){
+            for (i,k) in c.keys().filter(|k|k.scope==scope).enumerate(){
+                unsafe{out.add(i).write(NativeTileCoord{x:k.x,y:k.y});}
+            }
+        }
+        Ok(count)
+    })
+}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_free(cache:*mut NativeTileCache){
     if !cache.is_null(){drop(unsafe{Box::from_raw(cache)});}

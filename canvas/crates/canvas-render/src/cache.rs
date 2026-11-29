@@ -9,9 +9,11 @@ pub trait ResourceBackend<K>{
     fn create(&mut self,key:&K)->Result<Self::Resource,Self::Error>;
     fn memory_cost(&self,resource:&Self::Resource)->usize;
 }
+#[derive(Clone)]
 struct Entry<V>{value:V,bytes:usize,access:u64}
 /// Resource-agnostic byte-bounded LRU. Eviction drops the native resource
 /// owner supplied by the backend, on the thread performing the operation.
+#[derive(Clone)]
 pub struct Cache<K,V>{
     entries:BTreeMap<K,Entry<V>>,
     recency:BTreeSet<(u64,K)>,
@@ -22,6 +24,7 @@ impl<K:Ord+Clone,V> Cache<K,V>{
         Self{entries:BTreeMap::new(),recency:BTreeSet::new(),budget,used:0,clock:0}
     }
     pub fn bytes(&self)->usize{self.used}
+    pub fn keys(&self)->impl Iterator<Item=&K>{self.entries.keys()}
     pub fn contains(&self,key:&K)->bool{self.entries.contains_key(key)}
     pub fn clear(&mut self){self.entries.clear();self.recency.clear();self.used=0;self.clock=0;}
     fn tick(&mut self)->u64{
@@ -93,6 +96,20 @@ impl<K:Ord+Clone,V> Cache<K,V>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn snapshots_share_resources_but_not_invalidation(){
+        let mut original=Cache::new(8);
+        let a=std::sync::Arc::new(5);
+        original.put(1,a.clone(),4);
+        original.put(2,std::sync::Arc::new(6),4);
+        let mut next=original.clone();
+        assert_eq!(next.keys().copied().collect::<Vec<_>>(),vec![1,2]);
+        assert!(std::sync::Arc::ptr_eq(next.get(&1).unwrap(),&a));
+        next.invalidate(|k|*k==2);
+        next.put(3,std::sync::Arc::new(7),4);
+        assert!(original.contains(&2)&&!original.contains(&3));
+        assert!(next.contains(&3)&&!next.contains(&2));
+        assert_eq!(original.bytes(),8);assert_eq!(next.bytes(),8);
+    }
     #[test]fn interchangeable_backends_share_cache_policy(){
         struct Backend{calls:usize,bytes:usize}
         impl ResourceBackend<u32> for Backend{
