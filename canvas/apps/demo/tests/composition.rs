@@ -525,7 +525,9 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let mut samples=gesture((10.,20.),(130.,20.)).to_vec();
     samples[0].pressure=0.5;samples[1].pressure=1.;
-    for tool in ["phenix.ink.pencil","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil"]{
+    let tool="phenix.ink.pencil";
+    for hardness in [0.15,0.5,0.85]{
+        e.apply(tool,0,json!({"settings":{"hardness":hardness}})).unwrap();
         let first=e.preview(tool,&samples).unwrap();
         assert_eq!(first.paths,e.preview(tool,&samples).unwrap().paths);
         assert!(first.paths.len()>1);
@@ -1072,7 +1074,7 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.render().unwrap().groups[0].1.is_empty());
     assert!(!e.overlay(guide).unwrap().is_empty());
     assert!(e.overlay(canvas_ink::TOOL).unwrap().is_empty());
-    for tool in [canvas_ink::TOOL,"phenix.ink.pencil","phenix.ink.watercolor-pencil"]{
+    for tool in [canvas_ink::TOOL,canvas_ink::FINELINER,canvas_ink::PENCIL,canvas_ink::HIGHLIGHT]{
         e.apply(tool,0,json!({"settings":{"follow_guides":true}})).unwrap();
         e.apply_gesture(tool,0,&gesture((151.,101.),(100.,153.))).unwrap();
         let o=e.document().objects().last().unwrap();
@@ -1378,6 +1380,6 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     }}
     assert!(soft>hard&&hard>0.);
     assert!(e.apply(tool,0,settings(1.1)).is_err());
-    assert!(e.parameter_sweep("phenix.ink.grease-pencil","hardness",&Value::Null,viewport)?.is_none());
+    assert!(e.parameter_sweep(canvas_ink::FINELINER,"hardness",&Value::Null,viewport)?.is_none());
     Ok(())
 }
