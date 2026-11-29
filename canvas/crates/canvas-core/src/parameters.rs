@@ -29,6 +29,8 @@ pub enum ParameterKind {
     Number{min:f64,max:f64,choices:Vec<f64>},
     /// Ordered interval, edited and validated atomically.
     Range{min:f64,max:f64},
+    /// Editable collection of numeric reference values, not a choice menu.
+    NumberList{min:f64,max:f64,max_count:usize},
     Color{choices:Vec<(&'static str,[u8;3])>},
     Choice{choices:Vec<(&'static str,Value)>},
     /// The same choice semantics, with contributed compact presentation.
@@ -87,6 +89,9 @@ impl Parameter{
     pub fn range(key:&'static str,label:&'static str,default:[f64;2],min:f64,max:f64)->Self{
         Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
     }
+    pub fn number_list(key:&'static str,label:&'static str,default:&[f64],min:f64,max:f64,max_count:usize)->Self{
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::NumberList{min,max,max_count},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+    }
     pub fn color(key:&'static str,label:&'static str,default:[u8;3])->Self{
         Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,kind:ParameterKind::Color{choices:vec![
             ("Black",[25,25,25]),("Blue",[39,72,108]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150]),("Yellow",[244,207,45]),("Gray",[90,90,90]),("White",[255,255,255])
@@ -111,6 +116,7 @@ impl Parameter{
         match &self.kind{
             ParameterKind::Number{min,max,..}=>v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max&&(!self.integer||n.fract()==0.)),
             ParameterKind::Range{min,max}=>serde_json::from_value::<[f64;2]>(v.clone()).is_ok_and(|[a,b]|a.is_finite()&&b.is_finite()&&a>=*min&&b<=*max&&a<=b),
+            ParameterKind::NumberList{min,max,max_count}=>v.as_array().is_some_and(|values|values.len()<=*max_count&&values.iter().all(|v|v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max))),
             ParameterKind::Color{..}=>serde_json::from_value::<[u8;3]>(v.clone()).is_ok(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().any(|(_,x)|x==v),
         }
@@ -118,7 +124,7 @@ impl Parameter{
     fn choices(&self)->Vec<(String,Value)>{
         match &self.kind{
             ParameterKind::Number{choices,..}=>choices.iter().map(|n|(n.to_string(),json!(n))).collect(),
-            ParameterKind::Range{..}=>vec![],
+            ParameterKind::Range{..}|ParameterKind::NumberList{..}=>vec![],
             ParameterKind::Color{choices}=>choices.iter().map(|(l,c)|(l.to_string(),json!(c))).collect(),
             ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().map(|(l,v)|(l.to_string(),v.clone())).collect(),
         }
@@ -228,4 +234,12 @@ fn numeric_marks_are_reference_positions_not_value_constraints(){
     assert_eq!(p.marks,vec![(0.,"6B"),(0.5,"HB"),(1.,"6H")]);
     assert!(p.valid(&json!(0.37)));
     assert_eq!(p.sweep_value(0.37),Some(0.37));
+}
+
+#[cfg(test)]
+#[test]
+fn numeric_lists_validate_all_entries_and_allow_empty(){
+    let spec=[Parameter::number_list("angles","Angles",&[0.,45.],0.,360.,3)];
+    for v in [json!([]),json!([12.3,45.]),json!([360.])]{assert!(resolve_parameters(&spec,&json!({"angles":v})).is_ok());}
+    for v in [json!([-1.]),json!([361.]),json!([1.,2.,3.,4.]),json!(45.)]{assert!(resolve_parameters(&spec,&json!({"angles":v})).is_err());}
 }
