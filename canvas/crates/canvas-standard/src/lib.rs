@@ -41,7 +41,7 @@ pub const ACTIVE_TOOLS:&[&str]=&[
     "phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",canvas_paths::TOOL,
     "phenix.geometry.construct.line","phenix.geometry.construct.circle","phenix.geometry.construct.rectangle",
     "phenix.geometry.construct.ellipse","phenix.geometry.construct.oval","phenix.paths.construct.cubic",
-    canvas_layers::TOOL,canvas_geometry::POINT_TOOL,
+    canvas_layers::TOOL,canvas_media::IMPORT,canvas_geometry::POINT_TOOL,
     "phenix.geometry.construct.infinite-line","phenix.geometry.construct.ray",canvas_geometry::ANGLE_TOOL,
 ];
 
@@ -57,7 +57,7 @@ fn active_product_scope_is_exact_and_deferred_content_remains_available(){
     let full=development_contributions().unwrap();
     let actual=active.tool_ids().collect::<BTreeSet<_>>();
     assert_eq!(actual,ACTIVE_TOOLS.iter().copied().collect());
-    let deferred=["phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate",canvas_media::IMPORT,canvas_table::TOOL];
+    let deferred=["phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate",canvas_media::PDF_IMPORT,canvas_table::TOOL];
     assert_eq!(full.tool_ids().filter(|id|!actual.contains(id)).collect::<BTreeSet<_>>(),deferred.into_iter().collect());
     assert_eq!(active.object_ids().collect::<BTreeSet<_>>(),full.object_ids().collect());
     for id in ["phenix.geometry.measurement-frame",canvas_media::TYPE,canvas_table::TYPE]{
