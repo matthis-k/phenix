@@ -36,6 +36,8 @@ impl ObjectType for CubicType {
     }
 }
 impl GeometryProvider for CubicType {
+    fn anchor_names(&self)->&[&str]{&["start","end","midpoint"]}
+    fn curve_names(&self)->&[&str]{&["curve"]}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
         let c=decode(s,p)?;Ok(Some(c.points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
     }
@@ -46,6 +48,7 @@ impl GeometryProvider for CubicType {
     fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }
 impl Construction for CubicType{
+    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"start"),(2,"end")]}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Bézier"}
@@ -60,6 +63,14 @@ impl Construction for CubicType{
     }
 }
 impl PayloadEditing for CubicType{
+    fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
+        let mut c=decode(s,v)?;
+        for (name,&p) in points{
+            let (i,j)=match name.as_str(){"start"=>(0,1),"end"=>(3,2),_=>return Err("unknown Bézier attachment".into())};
+            c.points[j].x+=p.x-c.points[i].x;c.points[j].y+=p.y-c.points[i].y;c.points[i]=p;
+        }
+        Ok(Some(serde_json::to_value(c)?))
+    }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;
         Ok(["start","outgoing","incoming","end"].into_iter().zip(c.points).map(|(key,p)|CanvasControl::handle(key,p)).collect())
