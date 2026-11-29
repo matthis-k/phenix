@@ -265,6 +265,77 @@ ApplicationWindow {
             PathSvg{path:glyphShape.svg}
         }
     }
+    // A parameter sweep is a read-only tool preview. The renderer is shared
+    // with the document; QML only lays out and rotates the rasterized track.
+    property var parameterDraft:({})
+    function setParameterDraft(id,key,value) {parameterDraft={tool:id,key:key,value:value}}
+    function clearParameterDraft(){parameterDraft=({})}
+    function previewValues(id,values) {
+        let v=Object.assign({},values||{})
+        if(parameterDraft.tool===id && parameterDraft.key in v)
+            v[parameterDraft.key]=parameterDraft.value
+        return v
+    }
+    component PreviewTrack: Item {
+        id:previewTrack
+        property string toolId:""
+        property var descriptor:({})
+        property var values:({})
+        property bool vertical:false
+        property bool previewEnabled:true
+        property real fraction:0
+        readonly property var contextValues:root.previewValues(toolId,values)
+        readonly property string signature:{
+            let v=Object.assign({},contextValues)
+            delete v[descriptor.key]
+            return toolId+"|"+(descriptor.key||"")+"|"+JSON.stringify(v)
+        }
+        property string rendered:""
+        readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
+        function schedule(){
+            if(visible && previewEnabled && descriptor.kind && descriptor.kind.type==="number" && toolId)
+                refreshTimer.restart()
+        }
+        onSignatureChanged:schedule()
+        onVisibleChanged:schedule()
+        onPreviewEnabledChanged:schedule()
+        Component.onCompleted:schedule()
+        Timer {
+            id:refreshTimer
+            interval:60;repeat:false
+            onTriggered:if(previewTrack.visible && previewTrack.previewEnabled)
+                previewTrack.rendered=canvas.parameterPreview(previewTrack.toolId,previewTrack.descriptor.key,previewTrack.contextValues)
+        }
+        Rectangle {
+            anchors.fill:parent
+            radius:5;color:"#faf9f4";border.color:root.uiOutline
+            visible:previewTrack.renderedPreview
+        }
+        Image {
+            id:strokeImage
+            anchors.centerIn:parent
+            width:previewTrack.vertical?previewTrack.height:previewTrack.width
+            height:previewTrack.vertical?previewTrack.width:previewTrack.height
+            rotation:previewTrack.vertical?-90:0
+            source:previewTrack.rendered
+            cache:false
+            fillMode:Image.Stretch
+            visible:previewTrack.renderedPreview
+        }
+        Rectangle {
+            anchors.centerIn:parent
+            width:previewTrack.vertical?4:parent.width
+            height:previewTrack.vertical?parent.height:4
+            radius:2;color:root.uiIndicatorTrack
+            visible:!previewTrack.renderedPreview
+            Rectangle {
+                anchors.left:parent.left;anchors.bottom:parent.bottom
+                width:previewTrack.vertical?parent.width:parent.width*previewTrack.fraction
+                height:previewTrack.vertical?parent.height*previewTrack.fraction:parent.height
+                radius:2;color:root.uiPrimary
+            }
+        }
+    }
     component ChoiceGlyph: Item {
         id:choiceGlyph
         property var presentation:null
@@ -389,7 +460,7 @@ ApplicationWindow {
     Connections {
         target: canvas
         function onToolsChanged() { root.loadPreferences();root.colorRevision++ }
-        function onToolChanged() { root.refreshQuick();root.syncToolSettings() }
+        function onToolChanged() { root.clearParameterDraft();root.refreshQuick();root.syncToolSettings() }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
@@ -515,7 +586,7 @@ ApplicationWindow {
                 ScrollView {
                     visible: root.dockOpen
                     Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
-                    Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-370-(dockPalette.visible?dockPalette.implicitHeight+6:0))):root.touchTarget
+                    Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-430-(dockPalette.visible?dockPalette.implicitHeight:0))):root.touchTarget
                     clip: true
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
                     ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
@@ -579,12 +650,19 @@ ApplicationWindow {
                         Accessible.name:root.activeColorParameter?root.activeColorParameter.label+": "+root.hex(root.activeColor):"Color"
                         contentItem:Item {
                             Rectangle {
-                                anchors.centerIn:parent;width:30;height:30;radius:15
+                                anchors.horizontalCenter:parent.horizontalCenter;anchors.top:parent.top
+                                anchors.topMargin:1;width:28;height:28;radius:14
                                 color:root.rgb(root.activeColor);border.color:root.uiOnSurfaceVariant
                             }
-                            ToolGlyph {
-                                anchors.right:parent.right;anchors.bottom:parent.bottom
-                                svg:"M 8 12 L 12 16 L 16 12"
+                            Shape {
+                                anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom
+                                width:10;height:6
+                                preferredRendererType:Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor:root.uiOnSurface;strokeWidth:1.5;fillColor:"transparent"
+                                    startX:0;startY:0
+                                    PathLine{x:5;y:5} PathLine{x:10;y:0}
+                                }
                             }
                         }
                         onClicked:if(root.activeColorParameter)root.openParameter(canvas.tool,root.activeColorParameter,dockColor,false)
@@ -592,17 +670,27 @@ ApplicationWindow {
                     Flickable {
                         id:dockSwatchScroll
                         Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
-                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,Math.max(root.touchTarget,root.safeHeight-470)):root.touchTarget
+                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,root.touchTarget*(root.safeHeight>=1000?4:root.safeHeight>=680?3:2)):root.touchTarget
                         clip:true
                         contentWidth:swatchGrid.implicitWidth
                         contentHeight:swatchGrid.implicitHeight
+                        onContentHeightChanged:contentY=Math.min(contentY,Math.max(0,contentHeight-height))
+                        onContentWidthChanged:contentX=Math.min(contentX,Math.max(0,contentWidth-width))
                         flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
                         boundsBehavior:Flickable.StopAtBounds
+                        ScrollBar.vertical:ScrollBar {
+                            policy:root.sideDock && dockSwatchScroll.contentHeight>dockSwatchScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
+                            width:4;padding:0
+                        }
+                        ScrollBar.horizontal:ScrollBar {
+                            policy:!root.sideDock && dockSwatchScroll.contentWidth>dockSwatchScroll.width?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
+                            height:4;padding:0
+                        }
                         Grid {
                             id:swatchGrid
-                            columns:root.sideDock?1:4
+                            columns:root.sideDock?1:Math.max(1,root.paletteEntries(root.activeColorParameter).length)
                             Repeater {
-                                model:root.paletteEntries(root.activeColorParameter).slice(0,4)
+                                model:root.paletteEntries(root.activeColorParameter)
                                 delegate:ToolButton {
                                     id:railSwatch
                                     required property var modelData
@@ -673,14 +761,14 @@ ApplicationWindow {
                             Accessible.name: modelData.label+": "+root.quickLabel(modelData)
                             icon.color: "transparent"
                             property bool iconChoice:!!modelData.kind.icons
-                            implicitWidth: iconChoice?root.touchTarget:modelData.kind.type==="color" ? 64 : Math.max(48,implicitContentWidth+24)
+                            implicitWidth:root.sideDock||iconChoice?root.touchTarget:modelData.kind.type==="color"?64:Math.max(60,Math.ceil(settingsMetrics.advanceWidth(text))+36)
                             contentItem: Item {
                                 Row {
                                     visible:!quickDockButton.iconChoice
                                     anchors.centerIn: parent; spacing: 4
                                     ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
                                     Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
-                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?Math.max(0,quickDockButton.width-8):implicitWidth;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
+                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?root.touchTarget-8:Math.max(24,quickDockButton.implicitWidth-36);horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
                                     ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
                                 }
                                 ChoiceGlyph {
@@ -715,65 +803,21 @@ ApplicationWindow {
                                 padding:0
                                 focusPolicy:Qt.NoFocus
                                 orientation:Qt.Vertical
-                                // Render the semantic magnitude on the track itself:
-                                // thickness widens towards the maximum; opacity
-                                // reveals the checkerboard at the transparent end.
-                                background:Item {
-                                    id:semanticTrack
-                                    x:0;y:0;width:directSlider.width;height:directSlider.height
-                                    Rectangle {
-                                        anchors.centerIn:parent
-                                        width:22;height:parent.height-12;radius:11
-                                        color:root.uiIndicatorTrack
-                                        border.color:root.uiOutline
-                                        visible:quickEntry.descriptor.key==="width"
-                                        Shape {
-                                            anchors.fill:parent
-                                            anchors.margins:3
-                                            preferredRendererType:Shape.CurveRenderer
-                                            antialiasing:true
-                                            ShapePath {
-                                                strokeColor:"transparent";strokeWidth:0
-                                                fillColor:root.uiPrimary
-                                                startX:2;startY:1
-                                                PathLine{x:14;y:1}
-                                                PathLine{x:8;y:semanticTrack.height-21}
-                                                PathLine{x:2;y:1}
-                                            }
-                                        }
-                                    }
-                                    Item {
-                                        id:alphaTrack
-                                        visible:quickEntry.descriptor.key==="opacity"
-                                        anchors.centerIn:parent
-                                        width:20;height:parent.height-12
-                                        clip:true
-                                        Grid {
-                                            columns:2
-                                            Repeater {
-                                                model:2*Math.ceil(alphaTrack.height/10)
-                                                delegate:Rectangle {
-                                                    required property int index
-                                                    width:10;height:10
-                                                    color:(Math.floor(index/2)+index%2)%2===0?"#d1d7df":"#ffffff"
-                                                }
-                                            }
-                                        }
-                                        Rectangle {
-                                            anchors.fill:parent
-                                            gradient:Gradient {
-                                                GradientStop{position:0;color:root.uiPrimary}
-                                                GradientStop{position:1;color:"transparent"}
-                                            }
-                                        }
-                                        Rectangle{anchors.fill:parent;color:"transparent";border.color:root.uiOutline}
-                                    }
+                                background:PreviewTrack {
+                                    x:(directSlider.width-width)/2;y:6
+                                    width:30;height:directSlider.height-12
+                                    toolId:canvas.tool
+                                    descriptor:quickEntry.descriptor
+                                    values:root.quickMenu.panel?root.quickMenu.panel.values:({})
+                                    vertical:true;fraction:directSlider.position
+                                    previewEnabled:directSlider.visible
                                 }
                                 handle:Rectangle {
                                     x:(directSlider.width-width)/2
                                     y:6+directSlider.visualPosition*(directSlider.height-12-height)
-                                    width:32;height:8;radius:4
-                                    color:root.uiPrimary;border.color:"white";border.width:2
+                                    width:38;height:8;radius:3
+                                    color:"transparent";border.color:root.uiPrimary;border.width:2
+                                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
                                 }
                                 from:0;to:1
                                 Accessible.name:quickEntry.descriptor.label
@@ -790,8 +834,11 @@ ApplicationWindow {
                                 }
                                 value:normalized(current)
                                 function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
-                                onMoved:if(!pressed)commitValue()
-                                onPressedChanged:if(!pressed && Math.abs(actual(value)-current)>0.00001)commitValue()
+                                onMoved:if(pressed)root.setParameterDraft(canvas.tool,quickEntry.descriptor.key,actual(value));else commitValue()
+                                onPressedChanged:if(!pressed){
+                                    root.clearParameterDraft()
+                                    if(Math.abs(actual(value)-current)>0.00001)commitValue()
+                                }
                             }
                         }
                     }
@@ -1063,7 +1110,12 @@ ApplicationWindow {
                     IconButton{glyph:root.pins.includes(variantMenu.tool.id)?"M 8 3 L 16 3 L 15 9 L 19 13 L 5 13 L 9 9 Z M 12 13 L 12 22":"M 12 4 L 12 20 M 4 12 L 20 12";label:root.pins.includes(variantMenu.tool.id)?"Unpin tool":"Pin tool";onClicked:root.togglePin(variantMenu.tool.id)}
                     IconButton{glyph:"M 6 6 L 18 18 M 18 6 L 6 18";label:"Close tool options";onClicked:variantMenu.close()}
                 }
+                Label {
+                    Layout.fillWidth:true;visible:root.related(variantMenu.tool).length>1
+                    text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
+                }
                 Flow {
+                    visible:root.related(variantMenu.tool).length>1
                     Layout.fillWidth:true;spacing:4
                     Repeater {
                         model:root.related(variantMenu.tool)
@@ -1071,6 +1123,7 @@ ApplicationWindow {
                             required property var modelData
                             glyph:modelData.icon||"";label:modelData.label||""
                             checked:variantMenu.tool.id===modelData.id
+                            toolColor:root.toolColor(modelData.id,root.colorRevision)
                             onClicked:{
                                 if(modelData.gesture){
                                     canvas.activate(modelData.id)
@@ -1081,6 +1134,11 @@ ApplicationWindow {
                         }
                     }
                 }
+                Rectangle{Layout.fillWidth:true;Layout.preferredHeight:1;color:root.uiOutline;visible:!!variantMenu.menuData.panel}
+                Label {
+                    Layout.fillWidth:true;visible:!!variantMenu.menuData.panel
+                    text:"Quick properties";color:root.uiOnSurfaceVariant;font.pixelSize:12
+                }
                 Flow {
                     Layout.fillWidth:true;spacing:4
                     Repeater {
@@ -1090,11 +1148,12 @@ ApplicationWindow {
                             required property var modelData
                             objectName:"option-"+modelData.key
                             property var parameterValue:variantMenu.menuData.panel.values[modelData.key]
-                            implicitWidth:Math.min(variantBody.width,Math.max(84,optionText.implicitWidth+40));implicitHeight:root.touchTarget
+                            implicitWidth:Math.min(variantBody.width,Math.max(84,Math.ceil(settingsMetrics.advanceWidth(root.parameterLabel(modelData,parameterValue)))+40));implicitHeight:root.touchTarget
                             Accessible.name:modelData.label+": "+root.parameterLabel(modelData,parameterValue)
                             contentItem:RowLayout {
                                 spacing:4
-                                ToolGlyph{svg:optionParameter.modelData.icon||"";visible:optionParameter.modelData.kind.type!=="color"}
+                                ChoiceGlyph{visible:!!optionParameter.modelData.kind.icons;presentation:root.choiceIcon(optionParameter.modelData,optionParameter.parameterValue)}
+                                ToolGlyph{svg:optionParameter.modelData.icon||"";visible:optionParameter.modelData.kind.type!=="color"&&!optionParameter.modelData.kind.icons}
                                 Rectangle{width:26;height:26;radius:13;visible:optionParameter.modelData.kind.type==="color";color:root.rgb(optionParameter.parameterValue);border.color:"#bcc5cf"}
                                 Label{id:optionText;Layout.fillWidth:true;Layout.minimumWidth:0;visible:optionParameter.modelData.kind.type!=="color";elide:Text.ElideRight;text:root.parameterLabel(optionParameter.modelData,optionParameter.parameterValue)}
                             }
@@ -1152,23 +1211,6 @@ ApplicationWindow {
             ColumnLayout {
             id:quickPopupBody
             width:quickPopup.availableWidth
-            Rectangle {
-                visible: quickPopup.kind.type==="number"
-                Layout.fillWidth:true
-                implicitHeight:64
-                radius:8
-                color:"#faf9f4"
-                border.color:"#e1e4e8"
-                clip:true
-                Rectangle {
-                    anchors.centerIn:parent
-                    width:parent.width*0.78
-                    height:Math.min(42,Math.max(1,quickPopup.parameter.key==="width"?quickValue.parsedValue||1:Number(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.width : 4)||4))
-                    radius:height/2
-                    color:root.rgb(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.color : null)
-                    opacity:quickPopup.parameter.key==="opacity"?Math.max(0,Math.min(1,quickValue.parsedValue||0)):Number(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.opacity ?? 1 : 1)
-                }
-            }
             RowLayout {
                 visible:quickPopup.kind.type==="color"
                 Layout.fillWidth:true
@@ -1184,7 +1226,7 @@ ApplicationWindow {
                 IconButton {
                     objectName:"managePalettesButton"
                     label:"Manage palettes"
-                    glyph:"M 12 3 L 12 21 M 3 12 L 21 12 M 5 5 L 19 19 M 5 19 L 19 5"
+                    glyph:"M 3 6 L 21 6 M 3 12 L 21 12 M 3 18 L 21 18 M 8 3 L 8 9 M 16 9 L 16 15 M 10 15 L 10 21"
                     onClicked:{paletteManager.anchorBox=root.popupRect(quickPopup);paletteManager.open()}
                 }
             }
@@ -1269,7 +1311,23 @@ ApplicationWindow {
             Slider {
                 id: quickSlider
                 visible: quickPopup.kind.type==="number"
-                Layout.fillWidth: true
+                Layout.fillWidth:true;Layout.preferredHeight:48
+                leftPadding:8;rightPadding:8
+                background:PreviewTrack {
+                    x:quickSlider.leftPadding;y:(quickSlider.height-height)/2
+                    width:quickSlider.availableWidth;height:36
+                    toolId:quickPopup.toolId;descriptor:quickPopup.parameter
+                    values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
+                    previewEnabled:quickPopup.opened && quickSlider.visible
+                    fraction:quickSlider.position
+                }
+                handle:Rectangle {
+                    x:quickSlider.leftPadding+quickSlider.visualPosition*(quickSlider.availableWidth-width)
+                    y:(quickSlider.height-height)/2
+                    width:10;height:40;radius:3;color:"transparent"
+                    border.color:root.uiPrimary;border.width:2
+                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
+                }
                 from: 0
                 to: 1
                 Accessible.name:quickPopup.parameter.label || "Value"
@@ -1338,13 +1396,17 @@ ApplicationWindow {
         onOpened:{paletteName.text="";selectedSwatch=-1}
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem:ScrollView {
+            id:paletteManagerScroll
             implicitHeight:Math.min(paletteBody.implicitHeight,Math.max(100,root.safeHeight-110))
+            rightPadding:8
             contentWidth:availableWidth
             clip:true
             ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
             ColumnLayout {
                 id:paletteBody
-                width:paletteManager.availableWidth
+                objectName:"paletteManagerBody"
+                width:paletteManagerScroll.availableWidth
+                spacing:8
                 ComboBox {
                     Layout.fillWidth:true
                     model:["Tool presets"].concat(root.namedPalettes.map(p=>p.name))
@@ -1363,16 +1425,24 @@ ApplicationWindow {
                     Layout.fillWidth:true
                     Button {
                         objectName:"createPaletteButton"
+                        Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                        leftPadding:6;rightPadding:6
                         text:"Create"
                         enabled:root.paletteNameAvailable(paletteName.text)
                         onClicked:if(root.createPalette(paletteName.text,[])){paletteName.clear();paletteManager.selectedSwatch=-1}
                     }
                     Button {
+                        objectName:"duplicatePaletteButton"
+                        Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                        leftPadding:6;rightPadding:6
                         text:"Duplicate"
                         enabled:root.paletteNameAvailable(paletteName.text)
                         onClicked:if(root.createPalette(paletteName.text,root.paletteEntries(quickPopup.parameter).map(c=>c[1]))){paletteName.clear();paletteManager.selectedSwatch=-1}
                     }
                     Button {
+                        objectName:"renamePaletteButton"
+                        Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                        leftPadding:6;rightPadding:6
                         text:"Rename"
                         enabled:!!paletteManager.selected && root.paletteNameAvailable(paletteName.text)
                         onClicked:{
@@ -1387,6 +1457,17 @@ ApplicationWindow {
                     wrapMode:Text.WordWrap
                     visible:!paletteManager.selected
                     text:"Tool presets are contributed by the tool. Duplicate them to edit a custom palette."
+                }
+                Label {
+                    visible:!!paletteManager.selected
+                    Layout.fillWidth:true
+                    font.bold:true
+                    text:"Swatches ("+(paletteManager.selected?paletteManager.selected.colors.length:0)+")"
+                }
+                Label {
+                    visible:!!paletteManager.selected && paletteManager.selected.colors.length===0
+                    Layout.fillWidth:true;wrapMode:Text.WordWrap
+                    color:root.uiOnSurfaceVariant;text:"No swatches yet. Enter a color below to add one."
                 }
                 Flow {
                     Layout.fillWidth:true
@@ -1413,7 +1494,7 @@ ApplicationWindow {
                     Layout.fillWidth:true
                     TextField {
                         id:swatchHex
-                        Layout.fillWidth:true
+                        Layout.fillWidth:true;Layout.minimumWidth:0
                         placeholderText:"#RRGGBB"
                         Accessible.name:"Swatch color hex"
                         text:root.hex(quickPopup.current)
@@ -1422,11 +1503,17 @@ ApplicationWindow {
                     }
                     Button {
                         text:"Add"
+                        objectName:"paletteAddSwatch"
+                        Layout.minimumWidth:0;Layout.preferredWidth:62
+                        leftPadding:6;rightPadding:6
                         enabled:swatchHex.validHex
                         onClicked:root.replacePalette(paletteManager.selected.name,paletteManager.selected.colors.concat([swatchHex.rgbValue()]))
                     }
                     Button {
                         text:"Edit"
+                        objectName:"paletteEditSwatch"
+                        Layout.minimumWidth:0;Layout.preferredWidth:62
+                        leftPadding:6;rightPadding:6
                         enabled:swatchHex.validHex && paletteManager.selectedSwatch>=0
                         onClicked:paletteManager.editSwatch(swatchHex.rgbValue())
                     }
@@ -1434,9 +1521,11 @@ ApplicationWindow {
                 RowLayout {
                     visible:!!paletteManager.selected
                     Layout.fillWidth:true
-                    Button {text:"←";Accessible.name:"Move swatch earlier";enabled:paletteManager.selectedSwatch>0;onClicked:paletteManager.moveSwatch(-1)}
-                    Button {text:"→";Accessible.name:"Move swatch later";enabled:!!paletteManager.selected && paletteManager.selectedSwatch>=0 && paletteManager.selectedSwatch<paletteManager.selected.colors.length-1;onClicked:paletteManager.moveSwatch(1)}
+                    Button {text:"←";Layout.minimumWidth:48;Layout.preferredWidth:48;leftPadding:4;rightPadding:4;Accessible.name:"Move swatch earlier";enabled:paletteManager.selectedSwatch>0;onClicked:paletteManager.moveSwatch(-1)}
+                    Button {text:"→";Layout.minimumWidth:48;Layout.preferredWidth:48;leftPadding:4;rightPadding:4;Accessible.name:"Move swatch later";enabled:!!paletteManager.selected && paletteManager.selectedSwatch>=0 && paletteManager.selectedSwatch<paletteManager.selected.colors.length-1;onClicked:paletteManager.moveSwatch(1)}
                     Button {
+                        objectName:"paletteRemoveSwatch"
+                        Layout.fillWidth:true;Layout.minimumWidth:0;leftPadding:6;rightPadding:6
                         text:"Remove swatch"
                         enabled:paletteManager.selectedSwatch>=0
                         onClicked:{
@@ -1644,7 +1733,7 @@ ApplicationWindow {
         property bool fromOptions:false
         property bool dockMode:false
         property rect anchorBox:Qt.rect(0,0,0,0)
-        onClosed: {fromOptions=false;dockMode=false;if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
+        onClosed: {root.clearParameterDraft();fromOptions=false;dockMode=false;if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
         property string toolId
         property var menuData: ({})
         readonly property var descriptorParameters:menuData.panel?(menuData.panel.parameters||[]):[]
@@ -1662,8 +1751,29 @@ ApplicationWindow {
         }
         modal:false;focus:!dockMode;z:30
         closePolicy:dockMode||(quickPopup.visible&&quickPopup.fromSettings)?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        x:root.popupX(fromOptions?anchorBox:root.anchorRect(dock),width,height,fromOptions||root.sideDock)
-        y:root.popupY(fromOptions?anchorBox:root.anchorRect(dock),width,height,fromOptions||root.sideDock)
+        // Position after geometry settles instead of binding y to Dialog's
+        // implicit height, which is adjusted by Qt's popup positioner.
+        function reposition(){
+            if(!visible)return
+            let anchor=fromOptions?anchorBox:root.anchorRect(dock)
+            x=root.popupX(anchor,width,height,fromOptions||root.sideDock)
+            y=root.popupY(anchor,width,height,fromOptions||root.sideDock)
+        }
+        onOpened:Qt.callLater(reposition)
+        onWidthChanged:Qt.callLater(reposition)
+        onHeightChanged:Qt.callLater(reposition)
+        Connections {
+            target:dock
+            function onXChanged(){Qt.callLater(settings.reposition)}
+            function onYChanged(){Qt.callLater(settings.reposition)}
+            function onWidthChanged(){Qt.callLater(settings.reposition)}
+            function onHeightChanged(){Qt.callLater(settings.reposition)}
+        }
+        Connections {
+            target:root
+            function onWidthChanged(){Qt.callLater(settings.reposition)}
+            function onHeightChanged(){Qt.callLater(settings.reposition)}
+        }
         // A local inspector, never a stretching pane. The viewport cap
         // keeps it near a quarter of a wide tablet/desktop canvas, while
         // small screens still have enough space for usable controls.
@@ -1818,7 +1928,24 @@ ApplicationWindow {
                                 id:numeric
                                 objectName:"full-slider-"+parameter.modelData.key
                                 Layout.fillWidth:true
-                                Layout.minimumWidth:60
+                                Layout.minimumWidth:60;Layout.preferredHeight:48
+                                leftPadding:7;rightPadding:7
+                                background:PreviewTrack {
+                                    objectName:"preview-track-"+parameter.modelData.key
+                                    x:numeric.leftPadding;y:(numeric.height-height)/2
+                                    width:numeric.availableWidth;height:36
+                                    toolId:settings.toolId;descriptor:parameter.modelData
+                                    values:settings.menuData.panel?settings.menuData.panel.values:({})
+                                    previewEnabled:settings.opened && numeric.visible && numeric.enabled
+                                    fraction:numeric.position
+                                }
+                                handle:Rectangle {
+                                    x:numeric.leftPadding+numeric.visualPosition*(numeric.availableWidth-width)
+                                    y:(numeric.height-height)/2
+                                    width:10;height:40;radius:3;color:"transparent"
+                                    border.color:root.uiPrimary;border.width:2
+                                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
+                                }
                                 focusPolicy:Qt.NoFocus
                                 Accessible.name:parameter.modelData.label
                                 property real lo:Number(parameter.kind.min ?? 0)
@@ -1835,8 +1962,11 @@ ApplicationWindow {
                                 enabled:hi>lo
                                 value:normalized(Number(parameter.value)||0)
                                 function commitValue(){settings.applyParameter(parameter.modelData.key,actual(value))}
-                                onMoved:if(!pressed)commitValue()
-                                onPressedChanged:if(!pressed&&visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
+                                onMoved:if(pressed)root.setParameterDraft(settings.toolId,parameter.modelData.key,actual(value));else commitValue()
+                                onPressedChanged:if(!pressed){
+                                    root.clearParameterDraft()
+                                    if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
+                                }
                             }
                             Button {
                                 id:fullValue
@@ -1861,7 +1991,7 @@ ApplicationWindow {
                             // Avoid stranding it alone on a second row.
                             readonly property int presetCount:Math.max(1,Math.min(4,Math.floor((width+spacing-root.touchTarget)/(root.touchTarget+spacing))))
                             Repeater {
-                                model:parameter.kind.type==="color"?(parameter.kind.choices||[]).slice(0,fullColorRow.presetCount):[]
+                                model:parameter.kind.type==="color"?root.paletteEntries(parameter.modelData).slice(0,fullColorRow.presetCount):[]
                                 delegate:ToolButton {
                                     id:fullSwatch
                                     required property var modelData
