@@ -64,7 +64,7 @@ impl SnapProperty{
     }
     pub fn length()->Self{
         Self{id:"length",label:"Length",period:None,
-            step:Parameter::number("distance_step","Distance step",0.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.]).describe("In the active measurement unit."),
+            step:Parameter::number("distance_step","Distance step",1.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.]).describe("In the active measurement unit."),
             targets:Parameter::number_list("snap_distances","Priority distances",&[],0.,1e9,128),
             tolerance:Parameter::number("distance_snap_tolerance","Priority distance tolerance",0.5,0.,1e6,&[0.,0.1,0.5,1.,2.,5.]).advanced(),
         }
@@ -74,7 +74,7 @@ pub fn property_snap_parameters(properties:Vec<SnapProperty>,default:&'static st
     let mut choices=vec![("Off",serde_json::json!("off"))];
     choices.extend(properties.iter().map(|p|(p.label,serde_json::json!(p.id))));
     let mut result=vec![Parameter::choice("snap_property","Property snapping",serde_json::json!(default),choices)
-        .describe("Constrain one property at a time. Existing geometric snap targets take precedence.")];
+        .quick("M 3 18 L 12 5 L 21 18 M 6 14 H 18 M 12 5 V 21").describe("Constrain one property at a time. Existing geometric snap targets take precedence.")];
     for property in properties{result.extend(property.parameters());}
     result
 }
