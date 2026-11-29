@@ -10,10 +10,9 @@ const OVAL:&str="phenix.geometry.oval";
 fn mid(a:Point,b:Point)->Point{Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.)}
 fn free(s:&Value)->bool{s["free_orientation"].as_bool().unwrap_or(false)}
 fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
-fn representations()->Vec<(&'static str,Value)>{vec![("Bounding diagonal",serde_json::json!({})),("Four boundaries",serde_json::json!({"boundaries":true})),("Radius and width",serde_json::json!({"free_orientation":true})),("Diameter and width",serde_json::json!({"free_orientation":true,"diameter":true}))]}
+fn representations()->Vec<(&'static str,Value)>{vec![("Boundaries",serde_json::json!({"boundaries":true})),("Radius and width",serde_json::json!({"free_orientation":true})),("Diameter and width",serde_json::json!({"free_orientation":true,"diameter":true}))]}
 fn representation_icons(path:&'static str)->Vec<canvas_core::ChoiceIcon>{
-    ["M 2 5 L 22 5 M 2 19 H 22 M 2 5 V 19 M 22 5 V 19 M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01",
-     "M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15 M 12 2 V 5 M 12 19 V 22 M 1 12 H 3 M 21 12 H 23",
+    ["M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01 M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15",
      "M 12 12 H 22 M 12 12 V 5 M 12 12 h .01 M 22 12 h .01 M 12 5 h .01",
      "M 2 12 H 22 M 12 12 V 5 M 2 12 h .01 M 22 12 h .01 M 12 5 h .01"
     ].into_iter().map(|accent|canvas_core::ChoiceIcon{path,accent:Some(accent)}).collect()
@@ -21,7 +20,7 @@ fn representation_icons(path:&'static str)->Vec<canvas_core::ChoiceIcon>{
 fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
-    canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false),
+    canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true),
 ]}
 fn axis_draft(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<ObjectDraft>{
     let axis=Point::new(tip.x-center.x,tip.y-center.y);
@@ -119,7 +118,7 @@ impl Construction for EllipseType{
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag opposite corners, then adjust bounds or rotate"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
@@ -232,7 +231,7 @@ impl Construction for OvalType{
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag bounding diagonal"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag opposite corners, then adjust bounds or rotate"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
