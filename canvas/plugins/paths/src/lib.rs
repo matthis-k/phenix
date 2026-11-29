@@ -37,6 +37,14 @@ impl ObjectType for CubicType {
 }
 impl GeometryProvider for CubicType {
     fn anchor_names(&self)->&[&str]{&["start","end","midpoint"]}
+    fn continuation_direction(&self,s:u32,v:&Value,f:&canvas_core::FeatureCoordinate)->Result<Option<Point>>{
+        if !f.coordinate.is_null(){return Ok(None);}
+        let [a,b,c,d]=decode(s,v)?.points;
+        let (origin,inside)=match f.feature.as_str(){
+            "start"=>(a,[b,c,d]),"end"=>(d,[c,b,a]),_=>return Ok(None),
+        };
+        Ok(inside.into_iter().map(|p|Point::new(origin.x-p.x,origin.y-p.y)).find(|v|v.x.hypot(v.y)>1e-12))
+    }
     fn curve_names(&self)->&[&str]{&["curve"]}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
         let c=decode(s,p)?;Ok(Some(c.points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
@@ -55,6 +63,34 @@ impl Construction for CubicType{
     fn icon(&self)->Option<&'static str>{Some("M 3 20 C 5 3 17 3 21 17 M 3 20 L 5 3 M 17 3 L 21 17 M 3 20 L 3 20 M 21 17 L 21 17")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([100,72,160])}
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
+        use canvas_core::Parameter;
+        vec![
+            Parameter::toggle("tangent_snap","Snap connected tangents",true).quick("M 2 18 Q 8 18 12 12 Q 16 6 22 6 M 6 18 L 18 6"),
+            Parameter::number("tangent_acquire","Tangent capture tolerance",0.2,0.,1.,&[0.05,0.1,0.2,0.3,0.5]).percent().advanced()
+                .visible_when("tangent_snap",serde_json::json!(true)).describe("Fraction of a right angle. 20% captures within 18 degrees."),
+            Parameter::number("tangent_release","Tangent release angle (°)",90.,1.,180.,&[30.,45.,60.,90.,120.,180.]).advanced()
+                .visible_when("tangent_snap",serde_json::json!(true)).describe("Once aligned, release only beyond this angle; then the narrower capture range applies again."),
+        ]
+    }
+    fn constrain_tangent(&self,_index:usize,anchor:Point,raw:Point,target:Option<&canvas_core::GeometryAnchor>,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>,s:&Value)->Result<Point>{
+        if !s["tangent_snap"].as_bool().unwrap_or(true){return Ok(raw);}
+        let Some(target)=target else{return Ok(raw);};
+        let Some(dir)=ctx.continuation_direction(target)?else{return Ok(raw);};
+        let Some(first)=samples.first()else{return Ok(raw);};
+        let mut latch=canvas_core::SnapLatch::new(s["tangent_acquire"].as_f64().unwrap_or(0.2)*90.,s["tangent_release"].as_f64().unwrap_or(90.));
+        // Replay raw samples, so preview and commit agree independently of
+        // frame scheduling. A zero-length vector cannot acquire a direction.
+        let mut aligned=false;
+        for sample in samples.iter().skip(1){
+            let dx=sample.position.x-first.position.x;let dy=sample.position.y-first.position.y;
+            if dx.hypot(dy)<1e-9{continue;}
+            let error=(dir.x*dy-dir.y*dx).atan2(dir.x*dx+dir.y*dy).abs().to_degrees();
+            aligned=latch.update(error);
+        }
+        let length=(raw.x-anchor.x).hypot(raw.y-anchor.y);
+        Ok(if aligned{Point::new(anchor.x+dir.x*length,anchor.y+dir.y*length)}else{raw})
+    }
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(25.,40.),Point::new(50.,15.),Point::new(125.,75.),Point::new(155.,100.)])}
     fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor toward curve"})}
