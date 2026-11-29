@@ -258,7 +258,9 @@ impl Brush for InkBrush{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
     fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
-        ["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect()
+        let mut methods:Vec<_>=["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect();
+        if self.id==HIGHLIGHT{methods.push(canvas_core::ScenarioMethod::pointer("overlapping-strokes"));}
+        methods
     }
     fn scenarios(&self)->Vec<canvas_core::ToolScenario>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
@@ -271,6 +273,15 @@ impl Brush for InkBrush{
                 cases.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
                     scenario_gesture(device,&points),
                     ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),..Default::default()})
+                ]});
+            }
+        }
+        if self.id==HIGHLIGHT{
+            for device in POINTER_DEVICES{
+                cases.push(ToolScenario{method:"overlapping-strokes".into(),device:(*device).into(),steps:vec![
+                    scenario_gesture(device,&[Point::new(25.,50.),Point::new(120.,50.)]),
+                    scenario_gesture(device,&[Point::new(70.,20.),Point::new(70.,85.)]),
+                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(2),object_type:Some(TYPE.into()),..Default::default()})
                 ]});
             }
         }
