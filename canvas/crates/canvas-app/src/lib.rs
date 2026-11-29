@@ -342,6 +342,20 @@ pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char
     })
 }
 /// # Safety
+/// id and sample must point to valid input for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_hover_sample(id:*const c_char,sample:*const CanvasPointerSample)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        let raw=unsafe{sample.as_ref()}.ok_or("missing hover sample")?;
+        let sample=PointerSample::try_from(*raw)?;
+        session(|s|{
+            let paths=s.editor.hover_sample(&id,sample)?;
+            Ok(scene_json(Scene{groups:vec![(Transform::default(),paths,None)],unavailable:vec![]}))
+        })
+    })
+}
+/// # Safety
 /// id must point to a valid NUL-terminated UTF-8 string.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_control_hit(id:*const c_char,x:f64,y:f64)->bool{
