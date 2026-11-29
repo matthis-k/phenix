@@ -265,6 +265,21 @@ ApplicationWindow {
             PathSvg{path:glyphShape.svg}
         }
     }
+    component ChoiceGlyph: Item {
+        id:choiceGlyph
+        property var presentation:null
+        implicitWidth:24;implicitHeight:24
+        width:24;height:24
+        ToolGlyph {
+            anchors.centerIn:parent
+            svg:choiceGlyph.presentation?choiceGlyph.presentation.path:""
+        }
+        ToolGlyph {
+            anchors.centerIn:parent
+            svg:choiceGlyph.presentation?(choiceGlyph.presentation.accent||""):""
+            ink:"#287858"
+        }
+    }
     component IconButton: ToolButton {
         id: iconButton
         property string glyph: ""
@@ -349,6 +364,19 @@ ApplicationWindow {
         if (p.kind.type==="color") return root.hex(v)
         if (!Number.isFinite(Number(v))) return "—"
         return p.percentage ? Math.round(v*100)+"%" : String(Number(Number(v).toPrecision(3)))
+    }
+    function choiceIndex(p,value) {
+        return p.kind.choices.findIndex(c=>JSON.stringify(c[1])===JSON.stringify(value))
+    }
+    function choiceIcon(p,value) {
+        if(!p.kind.icons)return null
+        return p.kind.icons[root.choiceIndex(p,value)]||null
+    }
+    function cycleChoice(p,delta) {
+        if(!p.kind.choices.length)return
+        let i=root.choiceIndex(p,quickMenu.panel.values[p.key])
+        let n=p.kind.choices.length
+        root.applyParameter(canvas.tool,p.key,p.kind.choices[(i+delta+n)%n][1])
     }
     function isToggle(p) {
         let choices=p.kind.type==="choice" ? p.kind.choices : []
@@ -644,15 +672,39 @@ ApplicationWindow {
                             text: modelData.kind.type==="color" ? "" : root.quickLabel(modelData)
                             Accessible.name: modelData.label+": "+root.quickLabel(modelData)
                             icon.color: "transparent"
-                            implicitWidth: modelData.kind.type==="color" ? 64 : Math.max(48,implicitContentWidth+24)
-                            contentItem: Row {
-                                anchors.centerIn: parent; spacing: 4
-                                ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
-                                Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
-                                Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?Math.max(0,quickDockButton.width-8):implicitWidth;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
-                                ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
+                            property bool iconChoice:!!modelData.kind.icons
+                            implicitWidth: iconChoice?root.touchTarget:modelData.kind.type==="color" ? 64 : Math.max(48,implicitContentWidth+24)
+                            contentItem: Item {
+                                Row {
+                                    visible:!quickDockButton.iconChoice
+                                    anchors.centerIn: parent; spacing: 4
+                                    ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
+                                    Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
+                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?Math.max(0,quickDockButton.width-8):implicitWidth;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
+                                    ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
+                                }
+                                ChoiceGlyph {
+                                    anchors.centerIn:parent
+                                    visible:quickDockButton.iconChoice
+                                    presentation:quickDockButton.iconChoice?root.choiceIcon(quickDockButton.modelData,root.quickMenu.panel.values[quickDockButton.modelData.key]):null
+                                }
                             }
-                            onClicked: root.openParameter(canvas.tool,modelData,quickDockButton,false)
+                            ToolTip.text:Accessible.name
+                            ToolTip.visible:hovered && !pressed && Qt.platform.os!=="android"
+                            onClicked:if(iconChoice)root.cycleChoice(modelData,1);else root.openParameter(canvas.tool,modelData,quickDockButton,false)
+                            onPressAndHold:if(iconChoice)root.openParameter(canvas.tool,modelData,quickDockButton,false)
+                            DragHandler {
+                                enabled:quickDockButton.iconChoice
+                                target:null
+                                xAxis.enabled:root.sideDock
+                                yAxis.enabled:!root.sideDock
+                                property real distance:0
+                                onActiveTranslationChanged:if(active)distance=root.sideDock?activeTranslation.x:activeTranslation.y
+                                onActiveChanged:{
+                                    if(active)distance=0
+                                    else if(Math.abs(distance)>12)root.cycleChoice(quickDockButton.modelData,distance>0?1:-1)
+                                }
+                            }
                             }
                             Slider {
                                 id:directSlider
@@ -1163,6 +1215,11 @@ ApplicationWindow {
                                     radius:height/2
                                     color:root.rgb(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.color : null)
                                     opacity:quickPopup.parameter.key==="opacity"?Number(presetButton.optionValue):1
+                                }
+                                ChoiceGlyph {
+                                    visible:!!quickPopup.kind.icons
+                                    anchors.horizontalCenter:parent.horizontalCenter
+                                    presentation:quickPopup.kind.icons?quickPopup.kind.icons[presetButton.index]:null
                                 }
                                 Label {anchors.horizontalCenter:parent.horizontalCenter;text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12}
                             }
@@ -1747,6 +1804,7 @@ ApplicationWindow {
                             text:root.parameterLabel(parameter.modelData,parameter.value)
                             Accessible.name:parameter.modelData.label+": "+text
                             contentItem:RowLayout {
+                                ChoiceGlyph{visible:!!parameter.kind.icons;presentation:root.choiceIcon(parameter.modelData,parameter.value)}
                                 Label{Layout.fillWidth:true;elide:Text.ElideRight;text:fullChoice.text}
                                 ToolGlyph{svg:"M 7 10 L 12 15 L 17 10"}
                             }
