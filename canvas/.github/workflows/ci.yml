@@ -106,6 +106,41 @@ jobs:
           path: qt-results/
           retention-days: 90
           if-no-files-found: warn
+  contact-render:
+    # This job runs the actual Qt shader scene graph using Mesa llvmpipe
+    # on a hosted runner. The timing is a CPU-backed RHI reference, not
+    # a physical tablet GPU benchmark.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless OpenGL and Qt host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl-dev libegl-dev libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 mesa-utils
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools
+          cache: true
+      - name: Build Qt contact scene
+        run: |
+          cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/contact-render --parallel 2
+      - name: Test shader and measure both actual scene paths
+        run: |
+          bash nix/test-contact-render.sh build/contact-render/phenix-canvas contact-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-render-performance
+          path: contact-results/
+          retention-days: 90
+          if-no-files-found: warn
   qt-android:
     strategy:
       fail-fast: false

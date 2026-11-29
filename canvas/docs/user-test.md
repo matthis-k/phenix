@@ -89,3 +89,5 @@ Research: Ciallo (SIGGRAPH 2024, DOI 10.1145/3641519.3657418);
 Graphite GPU brush engine discussion #4195; Qt 6 QSGMaterialShader/qsb.
 
 The opt-in `PHENIX_CANVAS_GPU_TEXTURES=1` candidate now negotiates alternate contact geometry for actual document deltas and brush previews. The hybrid scene graph retains GPU meshes in stacking order and interleaves transparent raster runs for portable primitives, including same-layer highlighter coverage. Software/default rendering remains unchanged. Partial eraser replacement previews and exact hit-testing still use the CPU reference; parity and performance require CI/device verification before enabling by default.
+
+Dedicated `contact-render` CI now compiles the shader and runs the actual window in both reference and hybrid modes on Mesa software OpenGL. Its artifact records graphics driver metadata, pressure/buildup probe output, mixed scene images, live preview/commit/stacking/highlighter/eraser checks, and P50/P95/max timing for 256/1024/4096-sample preview preparation, growing previews, commit, and synchronous frame readback. These are hosted-runner reference timings, not tablet GPU measurements.

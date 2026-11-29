@@ -50,6 +50,25 @@ int main(int argc,char **argv) {
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qWarning("Canvas diagnostic: software scenegraph requested");
     }
+    const int contactIndex=args.indexOf("--contact-scene-bench");
+    if(contactIndex>=0){
+        if(contactIndex+1>=args.size())return 9;
+        const auto mode=args.at(contactIndex+1);
+        if(mode!="cpu"&&mode!="gpu")return 9;
+        qputenv("PHENIX_CANVAS_GPU_TEXTURES",mode=="gpu"?"1":"0");
+        qInstallMessageHandler(diagnostics);
+        QTemporaryDir dir;
+        if(!dir.isValid())return 9;
+        QQuickWindow window;
+        window.resize(640,480);
+        auto *canvas=new CanvasItem(window.contentItem());
+        canvas->setSize(QSizeF(640,480));
+        window.show();
+        QEventLoop loop;QTimer::singleShot(400,&loop,&QEventLoop::quit);loop.exec();
+        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)return 9;
+        const auto output=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR",QDir::currentPath());
+        return canvas->contactSceneBench(dir.filePath("contact.canvas"),output,mode=="gpu")?0:9;
+    }
     if(args.contains("--graphite-gpu-probe")){
         qInstallMessageHandler(diagnostics);
         QQuickWindow window;
