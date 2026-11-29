@@ -89,6 +89,9 @@ pub trait Curve: Send + Sync {
     fn point_at(&self, t: f64) -> Point;
     fn closed(&self)->bool{false}
     fn domain(&self)->CurveDomain{CurveDomain::UNIT}
+    /// Optional exact finite viewport representation of an unbounded curve.
+    /// Other unbounded curve families may supply their own implementation.
+    fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
     fn constrain_parameter(&self,t:f64)->f64{
         if self.closed(){t.rem_euclid(1.)}else{self.domain().clamp(t)}
     }
@@ -110,6 +113,18 @@ pub trait Curve: Send + Sync {
 pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
 impl Curve for AffineCurve{
     fn domain(&self)->CurveDomain{self.domain}
+    fn clipped_segment(&self,transform:Transform,bounds:[f64;4])->Option<(Point,Point)>{
+        let a=transform.apply(self.origin);let b=transform.apply(self.direction_point);
+        let mut lo=self.domain.min;let mut hi=self.domain.max;
+        for (origin,delta,min,max) in [(a.x,b.x-a.x,bounds[0],bounds[2]),(a.y,b.y-a.y,bounds[1],bounds[3])]{
+            if delta==0.{if origin<min||origin>max{return None;}continue;}
+            let x=(min-origin)/delta;let y=(max-origin)/delta;
+            lo=lo.max(x.min(y));hi=hi.min(x.max(y));
+            if lo>hi{return None;}
+        }
+        if !self.domain.contains(lo)||!self.domain.contains(hi){return None;}
+        Some((transform.apply(self.point_at(lo)),transform.apply(self.point_at(hi))))
+    }
     fn point_at(&self,t:f64)->Point{
         Point::new(self.origin.x+(self.direction_point.x-self.origin.x)*t,self.origin.y+(self.direction_point.y-self.origin.y)*t)
     }
@@ -292,13 +307,7 @@ impl ToolRead<'_> {
         for layer in self.document.layers().iter().filter(|l|l.visible){
             for o in self.document.objects().iter().filter(|o|o.layer==layer.id){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
-                if let Some(paths)=provider.0.reference_paths(o.schema,&o.payload)?{
-                    for p in paths{
-                        if let Primitive::Path{commands,..}=p{
-                            out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./self.view.scale,opacity:0.55})});
-                        }
-                    }
-                }
+                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,self.view,self.screen_extent,0.55)?{out.extend(paths);}
             }
         }
         Ok(())
@@ -533,7 +542,7 @@ pub(crate) fn geometry_edit_relevant(d:&Document,ids:&BTreeSet<u64>)->bool{
 }
 /// Preview uses exactly the materialized payloads from the normal resolver.
 /// Keep unaffected retained groups and avoid filling committed geometry caches.
-pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Document,preview:&mut GesturePreview,replace_all:bool)->Result<()>{
+pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Document,preview:&mut GesturePreview,replace_all:bool,extent:[f64;2])->Result<()>{
     for o in next.objects(){
         let Some(before)=old.object(o.id)else{continue;};
         if o.same_render(before)||!next.layers().iter().any(|l|l.id==o.layer&&l.visible){continue;}
@@ -543,17 +552,13 @@ pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Docume
             preview.object_transforms.remove(&o.id);
             preview.hidden_objects.insert(o.id);
             preview.groups.push((o.transform,paths));
-            if let Some(reference)=provider.0.reference_paths(o.schema,&o.payload)?{
-                for p in reference{if let Primitive::Path{commands,..}=p{
-                    preview.paths.push(Primitive::Path{commands:commands.iter().map(|c|c.transformed(o.transform)).collect(),fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./preview.view.scale,opacity:0.65})});
-                }}
-            }
+            if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,preview.view,extent,0.65)?{preview.paths.extend(paths);}
         }else{preview.object_transforms.insert(o.id,o.transform);}
     }
     Ok(())
 }
 /// A tool proposing transforms need not know about dependent shapes.
-pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview:&mut GesturePreview)->Result<()>{
+pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview:&mut GesturePreview,extent:[f64;2])->Result<()>{
     if preview.object_transforms.is_empty(){return Ok(());}
     let ids=preview.object_transforms.keys().copied().collect();
     if !geometry_edit_relevant(old,&ids){return Ok(());}
@@ -563,7 +568,7 @@ pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview
         Arc::make_mut(&mut next.objects)[i].transform=transform;
     }
     reconcile_geometry_bindings(c,old,&mut next)?;
-    preview_geometry_delta(c,old,&next,preview,false)
+    preview_geometry_delta(c,old,&next,preview,false,extent)
 }
 
 #[cfg(test)]
@@ -594,4 +599,27 @@ mod curve_domain_tests{
         assert_eq!(p.point,Point::new(-50000.,0.));
         assert!((curve_length(&c,-100.,100.,Transform::default())-200.).abs()<1e-9);
     }
+}
+
+/// Reference paint is derived from the current view, never persisted as
+/// an oversized segment. Finite control geometry is still used for editing.
+pub(crate) fn reference_world_paths(provider:&dyn ObjectType,schema:u32,payload:&Value,transform:Transform,view:Viewport,extent:[f64;2],opacity:f64)->Result<Option<Vec<Primitive>>>{
+    let Some(base)=provider.reference_paths(schema,payload)?else{return Ok(None);};
+    let stroke=Stroke{color:Color(70,140,230),width:1./view.scale,opacity};
+    if let Some(geometry)=provider.geometry(){
+        let curves=geometry.curves(schema,payload)?;
+        if curves.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
+            let a=view.to_document(Point::new(0.,0.));let b=view.to_document(Point::new(extent[0],extent[1]));
+            let mut out=vec![];
+            for c in curves.iter().filter(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
+                if let Some((a,b))=c.clipped_segment(transform,[a.x,a.y,b.x,b.y]){
+                    out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(stroke.clone())});
+                }
+            }
+            return Ok(Some(out));
+        }
+    }
+    Ok(Some(base.into_iter().filter_map(|p|if let Primitive::Path{commands,..}=p{
+        Some(Primitive::Path{commands:commands.iter().map(|c|c.transformed(transform)).collect(),fill:None,stroke:Some(stroke.clone())})
+    }else{None}).collect()))
 }
