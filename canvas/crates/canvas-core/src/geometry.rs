@@ -6,10 +6,26 @@ use super::*;
 #[derive(Clone,Copy,Debug)]
 pub struct SnapLatch{pub acquire:f64,pub release:f64,engaged:bool}
 impl SnapLatch{
-    pub fn new(acquire:f64,release:f64)->Self{Self{acquire:acquire.max(0.).min(release),release:release.max(0.),engaged:false}}
+    pub fn new(acquire:f64,release:f64)->Self{
+        let release=release.max(0.);
+        Self{acquire:acquire.max(0.).min(release),release,engaged:false}
+    }
     pub fn update(&mut self,error:f64)->bool{
         if error.is_finite(){self.engaged=if self.engaged{error<=self.release}else{error<=self.acquire};}
         self.engaged
+    }
+    /// Direction comparisons are ill-conditioned over short baselines.
+    /// Keep the last latch state until there is enough displacement to
+    /// infer intent. Use vectors in the same coordinate frame; callers
+    /// choose a meaningful reference (a fixed anchor or a longer chord).
+    /// The baseline is a reliability gate, not a geometry constraint.
+    pub fn update_direction(&mut self,reference:Point,displacement:Point,min_baseline:f64)->bool{
+        let len=displacement.x.hypot(displacement.y);
+        let ref_len=reference.x.hypot(reference.y);
+        if !len.is_finite()||!ref_len.is_finite()||len<min_baseline.max(1e-9)||ref_len<1e-12{return self.engaged;}
+        let a=Point::new(reference.x/ref_len,reference.y/ref_len);
+        let b=Point::new(displacement.x/len,displacement.y/len);
+        self.update((a.x*b.y-a.y*b.x).atan2(a.x*b.x+a.y*b.y).abs().to_degrees())
     }
 }
 #[test]
@@ -18,6 +34,18 @@ fn snap_latch_acquires_releases_and_reacquires(){
     for (error,expected) in [(45.,false),(17.,true),(45.,true),(90.,true),(91.,false),(45.,false),(18.,true)]{
         assert_eq!(latch.update(error),expected);
     }
+}
+
+#[test]
+fn magnetic_direction_ignores_unreliable_baselines_and_keeps_intent(){
+    let mut latch=SnapLatch::new(5.,20.);
+    let axis=Point::new(1.,0.);
+    let vector=|angle:f64,len:f64|{let(s,c)=angle.to_radians().sin_cos();Point::new(c*len,s*len)};
+    for (angle,len,expected) in [
+        (0.,2.,false),(4.,40.,true),(15.,40.,true),
+        (170.,1.,true),(90.,5.,true),(21.,40.,false),
+        (0.,2.,false),(15.,40.,false),(4.,40.,true),
+    ]{assert_eq!(latch.update_direction(axis,vector(angle,len),12.),expected);}
 }
 
 /// Scalar quantization independent of the property being constrained.
