@@ -506,6 +506,7 @@ pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
+        r.add(ToolContribution(Box::new(AreaCapture)))?;
         r.add(ToolContribution(Box::new(Lasso)))?;
         r.add(ToolContribution(Box::new(Delete)))?;
         r.add(ToolContribution(Box::new(Rotate)))?;
@@ -513,7 +514,7 @@ impl phenix_plugin::PluginInstance for SelectionPlugin {
             (ADD,"Add selection",Combine::Add,false),(SUBTRACT,"Subtract selection",Combine::Subtract,false),
             (LASSO_ADD,"Add lasso",Combine::Add,true),(LASSO_SUBTRACT,"Subtract lasso",Combine::Subtract,true),
         ]{r.add(ToolContribution(Box::new(SelectionVariant{id,label,combine,lasso})))?;}
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,LASSO,ROTATE,DELETE]))
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,LASSO,ROTATE,DELETE,AREA_CAPTURE]))
     }
 }
 
@@ -527,5 +528,121 @@ impl Tool for Delete {
     fn apply(&self,ctx:&mut ToolContext<'_>,_:Value)->Result<()> {
         ctx.document.remove_many(ctx.selection)?;
         ctx.selection.clear(); Ok(())
+    }
+}
+
+pub const AREA_CAPTURE:&str="phenix.selection.area-capture";
+struct AreaCapture;
+use canvas_core::{CaptureRegion,CaptureDestination,ImageCapture,Parameter,ParameterPanel,InteractionStatus,ToolMenu,MenuChoice};
+fn capture_parameters()->Vec<Parameter>{
+    vec![Parameter::icon_choices("rotated","Capture shape",json!(false),vec![
+        ("Rectangle",json!(false),canvas_core::ChoiceIcon{path:"M 3 5 L 21 5 L 21 19 L 3 19 Z",accent:None}),
+        ("Rotated rectangle",json!(true),canvas_core::ChoiceIcon{path:"M 3 13 L 13 3 L 21 11 L 11 21 Z",accent:None})
+    ])]
+}
+fn capture_region(ctx:&ToolRead<'_>)->Option<CaptureRegion>{
+    serde_json::from_value(ctx.settings["region"].clone()).ok()
+}
+fn capture_baseline(ctx:&ToolRead<'_>)->Option<[Point;2]>{
+    serde_json::from_value(ctx.settings["baseline"].clone()).ok()
+}
+fn capture_outline(region:CaptureRegion,view:Viewport,out:&mut Vec<Primitive>){
+    let [a,b,c,d]=region.corners();
+    out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b),PathCommand::Line(c),PathCommand::Line(d),PathCommand::Close],
+        fill:None,stroke:Some(Stroke{color:Color(30,112,222),width:2./view.scale,opacity:1.})});
+}
+fn baseline_outline([a,b]:[Point;2],view:Viewport,out:&mut Vec<Primitive>){
+    out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(Stroke{color:Color(30,112,222),width:2./view.scale,opacity:1.})});
+}
+fn capture_choices()->Vec<MenuChoice>{
+    vec![MenuChoice{label:"Copy image to clipboard".into(),input:json!({"capture":"clipboard"})},
+         MenuChoice{label:"Export PNG".into(),input:json!({"capture":"export"})},
+         MenuChoice{label:"Clear area".into(),input:json!({"clear":true})}]
+}
+impl Tool for AreaCapture{
+    fn id(&self)->&'static str{AREA_CAPTURE}
+    fn label(&self)->&'static str{"Capture area"}
+    fn icon(&self)->Option<&'static str>{Some("M 8 3 L 3 3 L 3 8 M 16 3 L 21 3 L 21 8 M 21 16 L 21 21 L 16 21 M 8 21 L 3 21 L 3 16 M 7 7 L 17 7 L 17 17 L 7 17 Z M 7 15 L 11 11 L 14 14 L 17 11")}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(capture_parameters(),&ctx.settings["parameters"])}
+    fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Capture area".into(),choices:if capture_region(ctx).is_some(){capture_choices()}else{vec![]}}))}
+    fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
+        let baseline=capture_baseline(ctx).is_some();let ready=capture_region(ctx).is_some();
+        let rotated=ctx.settings["parameters"]["rotated"].as_bool().unwrap_or(false);
+        Ok(Some(InteractionStatus{hint:if ready{"Hold inside area for copy/export · drag to replace"}else if baseline{"Tap or drag to set rectangle depth"}else if rotated{"Drag the first edge of the capture area"}else{"Drag a rectangle to capture visible content"}.into(),
+            pending:baseline||ready,cancel:(baseline||ready).then(||json!({"clear":true})),back:None,confirm:None}))
+    }
+    fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
+        Ok(capture_region(ctx).filter(|r|r.contains(at)).map(|_|ToolMenu{title:"Capture area".into(),choices:capture_choices()}))
+    }
+    fn image_capture(&self,ctx:&ToolRead<'_>,input:&Value)->Result<Option<ImageCapture>>{
+        let Some(destination)=input.get("capture")else{return Ok(None);};
+        let destination=serde_json::from_value(destination.clone())?;
+        let region=capture_region(ctx).ok_or("select a capture area first")?;
+        Ok(Some(ImageCapture{region,destination}))
+    }
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if !ctx.settings.is_object(){*ctx.settings=json!({});}
+        if let Some(parameters)=input.get("settings"){
+            ctx.settings["parameters"]=canvas_core::resolve_parameters(&capture_parameters(),parameters)?;
+            ctx.settings["baseline"]=Value::Null;ctx.settings["region"]=Value::Null;
+        }else if input["clear"]==true{
+            ctx.settings["region"]=Value::Null;ctx.settings["baseline"]=Value::Null;
+        }else if let Some(region)=input.get("region"){
+            let region:CaptureRegion=serde_json::from_value(region.clone())?;region.validate()?;
+            ctx.settings["region"]=json!(region);ctx.settings["baseline"]=Value::Null;
+        }else if let Some(baseline)=input.get("baseline"){
+            let [a,b]:[Point;2]=serde_json::from_value(baseline.clone())?;
+            if ![a.x,a.y,b.x,b.y].iter().all(|v|v.is_finite())||(b.x-a.x).hypot(b.y-a.y)<=0.{return Err("invalid capture baseline".into());}
+            ctx.settings["baseline"]=baseline.clone();ctx.settings["region"]=Value::Null;
+        }
+        Ok(())
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        if let Some(region)=capture_region(ctx){capture_outline(region,ctx.view,out);}
+        if let Some(baseline)=capture_baseline(ctx){baseline_outline(baseline,ctx.view,out);}
+        Ok(())
+    }
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(["rectangle","rotated"].into_iter().map(ScenarioMethod::pointer).collect())}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut cases=vec![];
+        for device in POINTER_DEVICES{
+            for rotated in [false,true]{
+                let mut steps=vec![seed_stroke(device,40.),ScenarioStep::Action{tool:None,input:json!({"settings":{"rotated":rotated}})},
+                    scenario_gesture(device,&[Point::new(15.,20.),Point::new(115.,60.)])];
+                if rotated{steps.push(scenario_gesture(device,&[Point::new(75.,95.)]));}
+                steps.push(expectation(1,0));
+                cases.push(ToolScenario{method:if rotated{"rotated"}else{"rectangle"}.into(),device:(*device).into(),steps});
+            }
+        }Ok(cases)
+    }
+}
+impl GestureTool for AreaCapture{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+        let (a,b)=canvas_core::gesture_points(samples,ctx)?;
+        let tolerance=3./ctx.view.scale;
+        if ctx.settings["parameters"]["rotated"].as_bool().unwrap_or(false){
+            if let Some([o,e])=capture_baseline(ctx){
+                let dx=e.x-o.x;let dy=e.y-o.y;let width=dx.hypot(dy);
+                let depth=(-(b.x-o.x)*dy+(b.y-o.y)*dx)/width;
+                if depth.abs()<tolerance{return Ok(None);}
+                // Negative depth is accommodated by moving the origin to
+                // the opposite edge, preserving the dragged horizontal axis.
+                let origin=if depth<0.{Point::new(o.x-depth*dy/width,o.y+depth*dx/width)}else{o};
+                return Ok(Some(json!({"region":CaptureRegion{origin,width,height:depth.abs(),angle:dy.atan2(dx)}})));
+            }
+            if (b.x-a.x).hypot(b.y-a.y)<tolerance{return Ok(None);}
+            return Ok(Some(json!({"baseline":[a,b]})));
+        }
+        let width=(b.x-a.x).abs();let height=(b.y-a.y).abs();
+        if width<tolerance||height<tolerance{return Ok(None);}
+        Ok(Some(json!({"region":CaptureRegion{origin:Point::new(a.x.min(b.x),a.y.min(b.y)),width,height,angle:0.}})))
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
+        if let Some(region)=input.get("region"){capture_outline(serde_json::from_value(region.clone())?,ctx.view,&mut preview.paths);}
+        if let Some(baseline)=input.get("baseline"){baseline_outline(serde_json::from_value(baseline.clone())?,ctx.view,&mut preview.paths);}
+        Ok(preview)
     }
 }

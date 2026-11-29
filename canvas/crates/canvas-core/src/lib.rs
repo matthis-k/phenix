@@ -553,6 +553,11 @@ impl Editor {
     pub fn take_requested_tool(&mut self)->Option<String>{self.requested_tool.take()}
     pub fn clipboard(&self)->Option<&ClipboardFragment>{self.clipboard.as_ref()}
     pub fn set_clipboard(&mut self,value:Option<ClipboardFragment>){self.clipboard=value;}
+    pub fn image_capture(&self,id:&str,input:&Value)->Result<Option<ImageCapture>>{
+        let request=self.contributions.tools.get(id).ok_or("unknown tool")?.0.image_capture(&self.read(id),input)?;
+        if let Some(c)=request{c.region.validate()?;}
+        Ok(request)
+    }
     pub fn context_menu(&self,id:&str,screen:Point)->Result<Option<ToolMenu>>{
         if !screen.x.is_finite()||!screen.y.is_finite(){return Err("invalid context point".into());}
         let Some(tool)=self.contributions.tools.get(id)else{return Ok(None);};

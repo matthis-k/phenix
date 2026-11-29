@@ -47,6 +47,8 @@
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
+#include <QClipboard>
+#include <QNativeInterface>
 #include <QCache>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
@@ -449,8 +451,63 @@ public:
         values.insert(key,next);
         return action(id,QJsonObject{{"settings",values}}.toVariantMap());
     }
+    Q_SIGNAL void captureExportRequested();
+    Q_SIGNAL void captureCopied();
+    Q_INVOKABLE bool saveCapturedImage(const QUrl &url){
+        if(m_capturedImage.isNull())return fail("No captured image");
+        QFile file(url.isLocalFile()?url.toLocalFile():url.toString());
+        if(!file.open(QIODevice::WriteOnly)||!m_capturedImage.save(&file,"PNG"))return fail("Could not export PNG");
+        m_capturedImage={};return true;
+    }
+    Q_INVOKABLE void discardCapturedImage(){m_capturedImage={};}
+    QImage renderCapture(const QJsonObject &region){
+        const auto origin=region.value("origin").toObject();
+        const double x=origin.value("x").toDouble(),y=origin.value("y").toDouble();
+        const double w=region.value("width").toDouble(),h=region.value("height").toDouble(),a=region.value("angle").toDouble();
+        if(!(w>0&&h>0&&std::isfinite(w)&&std::isfinite(h)&&std::isfinite(a)))return {};
+        const double dpr=window()?window()->devicePixelRatio():1.;
+        const double scale=std::min({std::max(1.,viewScale()*dpr),8192./w,8192./h,std::sqrt(32000000./w/h)});
+        const int pw=std::max(1,int(std::ceil(w*scale))),ph=std::max(1,int(std::ceil(h*scale)));
+        QImage image(pw,ph,QImage::Format_ARGB32_Premultiplied);
+        if(image.isNull())return {};
+        image.fill(QColor("#faf9f4"));
+        QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        const double c=std::cos(a)*scale,s=std::sin(a)*scale;
+        painter.setWorldTransform(QTransform(c,-s,s,c,-c*x-s*y,s*x-c*y));
+        for(const auto &entry:m_order)drawCommitted(&painter,key(entry));
+        painter.end();return image;
+    }
+    bool copyCapturedImage(const QImage &image){
+#ifdef Q_OS_ANDROID
+        QTemporaryDir temp;
+        if(!temp.isValid()||!image.save(temp.filePath("capture.png"),"PNG"))return false;
+        const auto context=QNativeInterface::QAndroidApplication::context();
+        if(!context.isValid())return false;
+        return QJniObject::callStaticMethod<jboolean>("dev/phenix/canvas/qtpreview/CaptureClipboard","copy",
+            "(Landroid/content/Context;Ljava/lang/String;)Z",context.object<jobject>(),QJniObject::fromString(temp.filePath("capture.png")).object<jstring>());
+#else
+        auto *clipboard=QGuiApplication::clipboard();
+        if(!clipboard)return false;
+        clipboard->setImage(image);return true;
+#endif
+    }
     Q_INVOKABLE bool action(const QString &id, const QVariant &input) {
         cancel();
+        // The tool supplies the capture rectangle and destination. The
+        // platform owns rendering and clipboard/file access, not tool IDs.
+        if(actionValue(input).toObject().contains("capture")){
+            const auto request=object(canvas_image_capture(id.toUtf8().constData(),payload(input).constData()));
+            auto image=renderCapture(request.value("region").toObject());
+            if(image.isNull())return fail("Could not render capture area");
+            if(request.value("destination").toString()=="clipboard"){
+                if(!copyCapturedImage(image))return fail("Image clipboard unavailable; use Export PNG");
+                emit captureCopied();return true;
+            }
+            if(request.value("destination").toString()=="export"){
+                m_capturedImage=std::move(image);emit captureExportRequested();return true;
+            }
+            return fail("Unsupported capture destination");
+        }
         if (!canvas_action(id.toUtf8().constData(), payload(input).constData())) return fail("Tool action failed");
         m_error.clear();emit errorChanged();
         changed();
@@ -2759,6 +2816,7 @@ private:
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion;
     QVariantList m_tools;
     QCache<QString,QVariantMap> m_parameterPreviews{64};
+    QImage m_capturedImage;
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;

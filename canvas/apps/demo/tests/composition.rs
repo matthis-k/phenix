@@ -1322,3 +1322,30 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     for i in [0,1,4]{assert_eq!(batch[i].as_ref().unwrap(),&e.parameter_sweep(&requests[i].tool,&requests[i].key,&requests[i].values,viewport)?);}
     Ok(())
 }
+
+#[test] fn area_capture_is_transient_and_rotates_into_orthogonal_output()->Result<()>{
+    use canvas_core::{CaptureDestination,Point};
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.selection.area-capture";
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,30.),(120.,70.)))?;
+    let before=e.document().clone();
+    assert!(!e.apply_gesture(tool,0,&gesture((10.,10.),(100.,80.)))?);
+    let c=e.image_capture(tool,&json!({"capture":"clipboard"}))?.unwrap();
+    assert_eq!(c.destination,CaptureDestination::Clipboard);
+    assert_eq!(c.region.origin,Point::new(10.,10.));assert_eq!((c.region.width,c.region.height,c.region.angle),(90.,70.,0.));
+    assert!(e.context_menu(tool,Point::new(40.,40.))?.is_some());
+    assert!(e.context_menu(tool,Point::new(150.,150.))?.is_none());
+    e.apply(tool,0,json!({"settings":{"rotated":true}}))?;
+    assert!(!e.apply_gesture(tool,0,&gesture((20.,20.),(60.,60.)))?);
+    assert!(!e.apply_gesture(tool,0,&gesture((40.,80.),(40.,80.)))?);
+    let c=e.image_capture(tool,&json!({"capture":"export"}))?.unwrap();
+    assert_eq!(c.destination,CaptureDestination::Export);
+    assert!((c.region.angle-std::f64::consts::FRAC_PI_4).abs()<1e-9);
+    assert!((c.region.width-40f64.hypot(40.)).abs()<1e-9);
+    assert!(c.region.height>0.);
+    assert_eq!(e.document(),&before);
+    assert_eq!(e.selection().len(),0);
+    e.apply(tool,0,json!({"clear":true}))?;
+    assert!(e.image_capture(tool,&json!({"capture":"clipboard"})).is_err());
+    Ok(())
+}

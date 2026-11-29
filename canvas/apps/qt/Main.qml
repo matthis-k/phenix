@@ -267,15 +267,8 @@ ApplicationWindow {
     }
     // A parameter sweep is a read-only tool preview. The renderer is shared
     // with the document; QML only lays out and rotates the rasterized track.
-    property var parameterDraft:({})
-    function setParameterDraft(id,key,value) {parameterDraft={tool:id,key:key,value:value}}
-    function clearParameterDraft(){parameterDraft=({})}
-    function previewValues(id,values) {
-        let v=Object.assign({},values||{})
-        if(parameterDraft.tool===id && parameterDraft.key in v)
-            v[parameterDraft.key]=parameterDraft.value
-        return v
-    }
+    // Slider thumbs and numeric labels remain live; dependent tracks read
+    // committed settings only, never a transient drag value.
     // Coalesce independent visible tracks into one read-only Rust batch.
     property var pendingPreviewTracks:[]
     function requestPreview(track){
@@ -284,7 +277,7 @@ ApplicationWindow {
     }
     Timer {
         id:previewBatchTimer
-        interval:root.parameterDraft.tool?32:16
+        interval:16
         repeat:false
         onTriggered:{
             let tracks=root.pendingPreviewTracks.filter(t=>t && t.visible && t.previewEnabled && t.descriptor.kind && t.descriptor.kind.type==="number")
@@ -306,7 +299,7 @@ ApplicationWindow {
         property bool vertical:false
         property bool previewEnabled:true
         property real fraction:0
-        readonly property var contextValues:root.previewValues(toolId,values)
+        readonly property var contextValues:values||({})
         readonly property string signature:{
             let v=Object.assign({},contextValues)
             delete v[descriptor.key]
@@ -502,7 +495,7 @@ ApplicationWindow {
     Connections {
         target: canvas
         function onToolsChanged() { root.loadPreferences();root.colorRevision++ }
-        function onToolChanged() { root.clearParameterDraft();root.refreshQuick();root.syncToolSettings() }
+        function onToolChanged() { root.refreshQuick();root.syncToolSettings() }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
@@ -549,9 +542,11 @@ ApplicationWindow {
         secondaryInputExclusion: root.fullSettings ? settings.background : null
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !variantMenu.opened && !fileMenu.opened && !advancedColor.opened
+        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !captureDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !variantMenu.opened && !fileMenu.opened && !advancedColor.opened
         focus: true
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
+        onCaptureExportRequested: captureDialog.open()
+        onCaptureCopied: captureNotice.open()
         anchors.fill: parent
     }
     FileDialog {
@@ -559,6 +554,23 @@ ApplicationWindow {
         nameFilters: ["Canvas documents (*.canvas)"]
         onAccepted: { canvas.open(selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
+    }
+    FileDialog {
+        id:captureDialog
+        title:"Export area as PNG"
+        fileMode:FileDialog.SaveFile
+        nameFilters:["PNG image (*.png)"]
+        defaultSuffix:"png"
+        onAccepted:{canvas.saveCapturedImage(selectedFile);canvas.forceActiveFocus()}
+        onRejected:{canvas.discardCapturedImage();canvas.forceActiveFocus()}
+    }
+    Popup {
+        id:captureNotice
+        anchors.centerIn:parent
+        padding:14
+        closePolicy:Popup.NoAutoClose
+        contentItem:Label{text:"Image copied to clipboard";color:root.uiOnSurface}
+        Timer{interval:1400;running:captureNotice.opened;onTriggered:captureNotice.close()}
     }
     FileDialog {
         id: mediaDialog
@@ -878,9 +890,8 @@ ApplicationWindow {
                                 }
                                 value:normalized(current)
                                 function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
-                                onMoved:if(pressed)root.setParameterDraft(canvas.tool,quickEntry.descriptor.key,actual(value));else commitValue()
+                                onMoved:if(!pressed)commitValue()
                                 onPressedChanged:if(!pressed){
-                                    root.clearParameterDraft()
                                     if(Math.abs(actual(value)-current)>0.00001)commitValue()
                                 }
                             }
@@ -1794,7 +1805,7 @@ ApplicationWindow {
         property bool fromOptions:false
         property bool dockMode:false
         property rect anchorBox:Qt.rect(0,0,0,0)
-        onClosed: {root.clearParameterDraft();fromOptions=false;dockMode=false;if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
+        onClosed: {fromOptions=false;dockMode=false;if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
         property string toolId
         property var menuData: ({})
         readonly property var descriptorParameters:menuData.panel?(menuData.panel.parameters||[]):[]
@@ -2030,9 +2041,8 @@ ApplicationWindow {
                                 enabled:hi>lo
                                 value:normalized(Number(parameter.value)||0)
                                 function commitValue(){settings.applyParameter(parameter.modelData.key,actual(value))}
-                                onMoved:if(pressed)root.setParameterDraft(settings.toolId,parameter.modelData.key,actual(value));else commitValue()
+                                onMoved:if(!pressed)commitValue()
                                 onPressedChanged:if(!pressed){
-                                    root.clearParameterDraft()
                                     if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
                                 }
                             }
