@@ -105,7 +105,7 @@ impl<B:Brush> Tool for BrushTool<B>{
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            *ctx.settings=resolve_parameters(&self.parameters(),settings)?;return Ok(());
+            *ctx.settings=update_parameters(&self.parameters(),ctx.settings,settings)?;return Ok(());
         }
         let provider=self.0.object_type();
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
