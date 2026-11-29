@@ -577,12 +577,22 @@ pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
         let mut out=vec![];
         for device in POINTER_DEVICES{
+            let mut steps=Vec::new();
+            for i in 0..12{
+                let y=30.+i as f64*30.;
+                steps.push(ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,y),Point::new(130.,y)])});
+            }
+            steps.push(ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":10.}})});
+            let sweep:Vec<_>=(0..=120).map(|i|Point::new(80.,10.+i as f64*3.)).collect();
+            steps.push(scenario_gesture(device,&sweep));
+            steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(24),object_type:Some(TYPE.into()),..Default::default()}));
+            out.push(ToolScenario{method:"partial-long-sweep".into(),device:(*device).into(),steps});
             out.push(ToolScenario{method:"partial-crossing".into(),device:(*device).into(),steps:vec![
                 ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(130.,40.)])},
                 ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial"}})},

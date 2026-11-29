@@ -2198,3 +2198,29 @@ fn rounded_shape_axis_alignment_changes_one_dimension_and_reports_projection()->
     }
     Ok(())
 }
+
+#[test]
+fn partial_eraser_incremental_preview_retains_unaffected_fragments()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let pen=canvas_ink::TOOL;let eraser=canvas_ink::ERASE;
+    e.apply(pen,0,json!({"settings":{"smoothing":0.,"width":4.}}))?;
+    for y in [40.,100.]{
+        e.apply_gesture(pen,0,&gesture((20.,y),(120.,y)))?;
+    }
+    e.apply(eraser,0,json!({"settings":{"mode":"partial","radius":10.}}))?;
+    let samples:Vec<_>=[10.,70.,130.].into_iter().map(|y|canvas_core::PointerSample::new(Point::new(70.,y),0.5)).collect();
+    let first=e.preview(eraser,&samples[..2])?;
+    assert_eq!(first.hidden_objects.len(),1);
+    assert_eq!(first.groups.len(),1);
+    let incremental=e.preview_incremental(eraser,&samples,Some(&first.history(2)))?;
+    assert_eq!(incremental.hidden_objects.len(),2);
+    assert_eq!(incremental.groups.len(),2);
+    assert_eq!(incremental.groups[0],first.groups[0]);
+    let repeated=e.preview_incremental(eraser,&samples,Some(&incremental.history(samples.len())))?;
+    assert_eq!(incremental.groups,repeated.groups);
+    assert_eq!(e.document().objects().len(),2);
+    e.apply_gesture_incremental(eraser,0,&samples,Some(&repeated.history(samples.len())))?;
+    assert_eq!(e.document().objects().len(),4);
+    assert!(e.undo());assert_eq!(e.document().objects().len(),2);
+    Ok(())
+}
