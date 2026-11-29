@@ -39,6 +39,7 @@ fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     let [lo,hi]=ink.pressure_range;
     if !(0. ..=1.).contains(&lo)||!(lo..=1.).contains(&hi){return Err("invalid pressure range".into());}
+    if ink.uniform_coverage&&(ink.texture.is_some()||ink.pressure||ink.pressure_opacity!=0.){return Err("uniform coverage requires constant-width, constant-opacity ink".into());}
     if let Some(t)=ink.texture{t.validate()?;texture::validate_samples(t,ink.width,&ink.samples)?;}
     Ok(())
 }
@@ -589,6 +590,20 @@ mod typed_preview_tests{
         let mut stored=serde_json::to_value(&original)?;
         stored.as_object_mut().unwrap().remove("pressure_range");
         assert_eq!(decode(1,&stored)?.pressure_range,[0.,1.]);
+        Ok(())
+    }
+    #[test]
+    fn highlighter_coverage_is_default_and_optional_without_changing_stroke_geometry()->Result<()>{
+        let samples=[Sample::new(Point::new(20.,30.),0.1),Sample::new(Point::new(80.,30.),0.9)];
+        let mut settings=canvas_core::resolve_parameters(&MARKER.parameters(),&Value::Null)?;
+        let ink=MARKER.ink(&samples,&settings)?;
+        assert!(INK_TYPE.uniform_coverage(1,&serde_json::to_value(&ink)?));
+        let mut uniform=vec![];render_ink(ink,&mut uniform)?;
+        settings["uniform_coverage"]=serde_json::json!(false);
+        let ink=MARKER.ink(&samples,&settings)?;
+        assert!(!INK_TYPE.uniform_coverage(1,&serde_json::to_value(&ink)?));
+        let mut ordinary=vec![];render_ink(ink,&mut ordinary)?;
+        assert_eq!(uniform,ordinary);
         Ok(())
     }
     #[test]
