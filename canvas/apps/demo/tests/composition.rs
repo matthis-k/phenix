@@ -1560,7 +1560,7 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
 fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
     let line="phenix.geometry.line-tool";
     let mut e=Editor::new(Document::default(),standard())?;
-    assert_eq!(e.parameter_panel(line)?.unwrap().values["distance_step"],json!(0.));
+    assert_eq!(e.parameter_panel(line)?.unwrap().values["distance_step"],json!(1.));
     e.apply(line,0,json!({"settings":{"snap_property":"length","distance_step":5.,"snap_distances":[23.],"distance_snap_tolerance":1.}}))?;
     e.apply_gesture(line,0,&gesture((0.,0.),(23.7,0.)))?;
     let end:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
