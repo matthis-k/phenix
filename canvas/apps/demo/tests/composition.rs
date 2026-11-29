@@ -2030,3 +2030,34 @@ fn angle_guide_uses_two_rays_and_attaches_vertex()->Result<()>{
     assert!(e.undo());
     Ok(())
 }
+
+#[test]
+fn rotation_defaults_and_exact_guide_alignment()->Result<()>{
+    use canvas_core::{SelectionFrame,Transform};
+    let mut doc=Document::default();
+    let angle=33.4_f64.to_radians();
+    let (sin,cos)=angle.sin_cos();
+    // A construction line near the prospective upper edge.
+    let center=Point::new(50.+20.*sin,20.-20.*cos);
+    let point=|distance:f64|Point::new(center.x+distance*cos,center.y+distance*sin);
+    doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":point(-100.),"end":point(100.)}))?;
+    let e=Editor::new(doc,standard())?;
+    let tool=canvas_selection::ROTATE;
+    let defaults=e.parameter_panel(tool)?.unwrap().values;
+    assert_eq!(defaults["rotation_step"],json!(1.));
+    assert_eq!(defaults["rotation_follow_guides"],json!(true));
+    let frame=SelectionFrame{bounds:[0.,0.,100.,40.],transform:Transform::default()};
+    let a=Point::new(100.,20.);
+    let raw=32.6_f64.to_radians();
+    let b=Point::new(50.+50.*raw.cos(),20.+50.*raw.sin());
+    let ctx=e.read(tool);
+    let aligned=canvas_core::snapped_rotation(&ctx,frame,a,b,None,&defaults)?;
+    assert!((aligned.to_degrees()-33.4).abs()<1e-8);
+    let settings=json!({"rotation_follow_guides":false,"rotation_step":1.});
+    let stepped=canvas_core::snapped_rotation(&ctx,frame,a,b,None,&settings)?;
+    assert!((stepped.to_degrees()-33.).abs()<1e-8);
+    let settings=json!({"rotation_follow_guides":false,"rotation_step":0.});
+    let free=canvas_core::snapped_rotation(&ctx,frame,a,b,None,&settings)?;
+    assert!((free.to_degrees()-32.6).abs()<1e-8);
+    Ok(())
+}
