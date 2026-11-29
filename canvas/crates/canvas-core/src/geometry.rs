@@ -128,26 +128,112 @@ pub fn property_snap_parameters(properties:Vec<SnapProperty>,default:&'static st
     for property in properties{result.extend(property.parameters());}
     result
 }
-/// Shared endpoint adapters. Properties outside this vocabulary can use
-/// ScalarSnap directly and supply their own geometric reconstruction.
+/// An open scalar-to-point mapping. Plugins may use the supplied
+/// mathematical mappings or define a custom reconstruction. No shape IDs
+/// or plugin-specific data enter the quantization machinery.
+pub trait PointPropertyMapping:Send+Sync{
+    fn measure(&self,point:Point)->Option<f64>;
+    fn reconstruct(&self,point:Point,value:f64)->Option<Point>;
+}
+/// Radial length, in units selected by the caller. The original direction
+/// remains invariant when the scalar changes.
+pub struct RadialMapping{pub origin:Point,pub units_per_value:f64}
+impl PointPropertyMapping for RadialMapping{
+    fn measure(&self,p:Point)->Option<f64>{
+        let len=(p.x-self.origin.x).hypot(p.y-self.origin.y);
+        (len>0.&&len.is_finite()&&self.units_per_value.is_finite()&&self.units_per_value>0.).then(||len/self.units_per_value)
+    }
+    fn reconstruct(&self,p:Point,value:f64)->Option<Point>{
+        let raw=self.measure(p)?;
+        if value<=0.||!value.is_finite(){return None;}
+        let factor=value/raw;
+        Some(Point::new(self.origin.x+(p.x-self.origin.x)*factor,self.origin.y+(p.y-self.origin.y)*factor))
+    }
+}
+/// Directed angle relative to an arbitrary reference ray. Reconstruction
+/// preserves the original radial length.
+pub struct DirectionMapping{pub origin:Point,pub reference_degrees:f64}
+impl PointPropertyMapping for DirectionMapping{
+    fn measure(&self,p:Point)->Option<f64>{
+        let (x,y)=(p.x-self.origin.x,p.y-self.origin.y);
+        (x.hypot(y)>0.&&x.is_finite()&&y.is_finite()&&self.reference_degrees.is_finite()).then(||y.atan2(x).to_degrees()-self.reference_degrees)
+    }
+    fn reconstruct(&self,p:Point,value:f64)->Option<Point>{
+        self.measure(p)?;
+        let len=(p.x-self.origin.x).hypot(p.y-self.origin.y);
+        let(s,c)=(value+self.reference_degrees).to_radians().sin_cos();
+        Some(Point::new(self.origin.x+len*c,self.origin.y+len*s))
+    }
+}
+/// Absolute signed-axis extent, leaving the orthogonal component untouched.
+/// The sign of the raw displacement is preserved by reconstruction.
+pub struct AxisExtentMapping{pub origin:Point,pub axis:Point,pub units_per_value:f64}
+impl AxisExtentMapping{
+    fn components(&self,p:Point)->Option<(Point,f64)>{
+        let length=self.axis.x.hypot(self.axis.y);
+        if !length.is_finite()||length<=0.||!self.units_per_value.is_finite()||self.units_per_value<=0.{return None;}
+        let n=Point::new(self.axis.x/length,self.axis.y/length);
+        let d=(p.x-self.origin.x)*n.x+(p.y-self.origin.y)*n.y;
+        d.is_finite().then_some((n,d))
+    }
+}
+impl PointPropertyMapping for AxisExtentMapping{
+    fn measure(&self,p:Point)->Option<f64>{Some(self.components(p)?.1.abs()/self.units_per_value)}
+    fn reconstruct(&self,p:Point,value:f64)->Option<Point>{
+        let(n,d)=self.components(p)?;
+        if !value.is_finite()||value<=0.||d==0.{return None;}
+        let shift=d.signum()*value*self.units_per_value-d;
+        Some(Point::new(p.x+n.x*shift,p.y+n.y*shift))
+    }
+}
+/// Data passed from a construction provider to the common scalar resolver.
+/// Custom properties can supply the same descriptor and any implementation
+/// of PointPropertyMapping; standard mappings require no custom math.
+pub struct CaptureSnap{pub property:SnapProperty,pub mapping:Box<dyn PointPropertyMapping>}
+impl CaptureSnap{
+    pub fn new(property:SnapProperty,mapping:impl PointPropertyMapping+'static)->Self{Self{property,mapping:Box::new(mapping)}}
+    pub fn apply(&self,p:Point,settings:&Value)->Point{
+        let Some(snap)=self.property.selected(settings)else{return p;};
+        let Some(value)=self.mapping.measure(p).filter(|v|v.is_finite())else{return p;};
+        let target=snap.snap(value);
+        if (target-value).abs()<1e-10{return p;}
+        self.mapping.reconstruct(p,target).filter(|p|p.x.is_finite()&&p.y.is_finite()).unwrap_or(p)
+    }
+    pub fn radial(origin:Point,format:MeasurementFormat)->Self{
+        Self::new(SnapProperty::length(),RadialMapping{origin,units_per_value:format.document_units_per_unit})
+    }
+    pub fn direction(origin:Point,reference_degrees:f64)->Self{
+        Self::new(SnapProperty::angle(),DirectionMapping{origin,reference_degrees})
+    }
+    pub fn extent(origin:Point,axis:Point,format:MeasurementFormat)->Self{
+        Self::new(SnapProperty::length(),AxisExtentMapping{origin,axis,units_per_value:format.document_units_per_unit})
+    }
+}
+/// Common two-point mapping selection. Plugins select the coordinate frame.
+pub fn endpoint_mapping(origin:Point,reference_degrees:f64,settings:&Value,format:MeasurementFormat)->Option<CaptureSnap>{
+    match settings["snap_property"].as_str()?{
+        "angle"=>Some(CaptureSnap::direction(origin,reference_degrees)),
+        "length"=>Some(CaptureSnap::radial(origin,format)),_=>None,
+    }
+}
 pub fn snap_endpoint(origin:Point,end:Point,settings:&Value,format:MeasurementFormat)->Point{
-    let dx=end.x-origin.x;let dy=end.y-origin.y;let length=dx.hypot(dy);
-    if length<=0.||!length.is_finite(){return end;}
-    if let Some(snap)=SnapProperty::angle().selected(settings){
-        let raw=dy.atan2(dx).to_degrees();let angle=snap.snap(raw);
-        if (angle-raw).abs()<1e-10{return end;}
-        let (sin,cos)=angle.to_radians().sin_cos();
-        return Point::new(origin.x+length*cos,origin.y+length*sin);
-    }
-    if let Some(snap)=SnapProperty::length().selected(settings){
-        let scale=format.document_units_per_unit;
-        if scale<=0.||!scale.is_finite(){return end;}
-        let target=snap.snap(length/scale)*scale;
-        if target>0.&&target.is_finite()&&target!=length{
-            return Point::new(origin.x+dx*target/length,origin.y+dy*target/length);
-        }
-    }
-    end
+    endpoint_mapping(origin,0.,settings,format).map_or(end,|m|m.apply(end,settings))
+}
+#[test]
+fn open_capture_mappings_preserve_unconstrained_components(){
+    let s=serde_json::json!({"snap_property":"length","distance_step":5.});
+    let origin=Point::new(10.,20.);
+    let map=CaptureSnap::new(SnapProperty::length(),AxisExtentMapping{origin,axis:Point::new(0.,1.),units_per_value:1.});
+    assert_eq!(map.apply(Point::new(27.,32.),&s),Point::new(27.,30.));
+    assert_eq!(map.apply(Point::new(27.,8.),&s),Point::new(27.,10.));
+    let radial=CaptureSnap::new(SnapProperty::length(),RadialMapping{origin,units_per_value:1.});
+    assert_eq!(radial.apply(Point::new(22.,20.),&s),Point::new(20.,20.));
+    let mut s=serde_json::json!({"snap_property":"angle","angle_step":5.});
+    s["snap_angles"]=serde_json::json!([]);
+    let angle=CaptureSnap::direction(origin,30.);
+    let a=37_f64.to_radians();
+    let result=angle.apply(Point::new(10.+20.*a.cos(),20.+20.*a.sin()),&s);
+    assert!(((result.y-20.).atan2(result.x-10.).to_degrees()-35.).abs()<1e-8);
 }
 #[cfg(test)]
 #[test]
