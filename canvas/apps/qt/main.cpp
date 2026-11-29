@@ -521,6 +521,32 @@ int main(int argc,char **argv) {
                     }
                 }
                 if(!invoke("preset-strategy-0","clicked")||selectionValue("strategy").toString()!="rectangle")return 8;
+                if(visible("quickSettingsPopup")&&!invoke("quickSettingsPopup","close"))return 8;
+                // Real settings panels use the contributed icon assets.
+                for(const auto &entry:std::vector<std::pair<const char*,int>>{
+                    {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",3},
+                    {"phenix.geometry.ellipse-tool",4},{"phenix.geometry.oval-tool",4},
+                    {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",3},
+                    {"phenix.geometry.construct.ellipse",4},{"phenix.geometry.construct.oval",4}}){
+                    canvas->setTool(entry.first);settle();
+                    if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
+                    if(!visible("constructionModeStrip"))return 8;
+                    for(int i=0;i<entry.second;++i){
+                        const auto name=QString("construction-glyph-%1").arg(i).toUtf8();
+                        auto *glyph=findUi(name.constData());
+                        // Image.Ready == 1. Check the actual image-provider
+                        // output rather than just the existence of a button.
+                        if(!glyph||glyph->property("status").toInt()!=1)return 8;
+                    }
+                    if(!capture(QString("qt-methods-")+entry.first))return 8;
+                    if(!invoke("collapseFullSettings","clicked"))return 8;
+                }
+                for(const auto *tool:{"phenix.ink.eraser","phenix.selection.select","phenix.geometry.line-tool"}){
+                    canvas->setTool(tool);settle();
+                    if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
+                    const char *key=QString(tool).contains("eraser")?"full-choice-grid-mode":QString(tool).contains("selection")?"full-choice-grid-strategy":"full-choice-grid-snap_property";
+                    if(!visible(key)||!capture(QString("qt-mode-icons-")+tool)||!invoke("collapseFullSettings","clicked"))return 8;
+                }
             }
         }
         return 0;
