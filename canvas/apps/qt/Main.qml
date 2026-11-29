@@ -673,6 +673,13 @@ ApplicationWindow {
                     glyph: root.dockOpen ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19"
                     onClicked: {root.dockOpen=!root.dockOpen;canvas.setUiPreference("dockOpen",root.dockOpen);root.syncToolSettings()}
                 }
+                IconButton {
+                    objectName: "interactionProfileButton"
+                    label: canvas.constructionMode ? "Construction mode · switch to Normal" : "Normal mode · switch to Construction"
+                    glyph: canvas.constructionMode ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14" : "M 3 17 Q 7 3 13 12 T 21 6"
+                    checked: canvas.constructionMode
+                    onClicked: canvas.constructionMode=!canvas.constructionMode
+                }
                 Item {
                     visible: root.dockOpen
                     implicitWidth:root.touchTarget;implicitHeight:root.touchTarget

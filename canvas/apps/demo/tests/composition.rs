@@ -1100,9 +1100,11 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.undo());assert_eq!(*e.document(),before);
 }
 
-#[test] fn fineliner_defaults_to_guides_and_smooths_freehand(){
+#[test] fn fineliner_construction_defaults_to_guides_and_smooths_freehand(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let t=canvas_ink::FINELINER;
+    assert_eq!(e.parameter_panel(t).unwrap().unwrap().values["follow_guides"],json!(false));
+    e.set_interaction_profile(canvas_core::InteractionProfile::Construction).unwrap();
     let guide="phenix.geometry.construct.circle";
     e.apply_gesture(guide,0,&gesture((100.,100.),(150.,100.))).unwrap();
     let panel=e.parameter_panel(t).unwrap().unwrap();
@@ -1765,7 +1767,7 @@ fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Re
     for (step,raw,expected) in [(5.,27.,25.),(0.1,27.34,27.3),(7.,43.,45.),(0.,43.,45.),(0.,27.,27.)]{
         let mut e=Editor::new(Document::default(),standard())?;
         assert_eq!(e.parameter_panel(tool)?.unwrap().values["angle_step"],json!(5.));
-        e.apply(tool,0,json!({"settings":{"angle_step":step}}))?;
+        e.apply(tool,0,json!({"settings":{"snap_property":"angle","angle_step":step}}))?;
         let a: f64=raw;
         let b=(100.*a.to_radians().cos(),100.*a.to_radians().sin());
         e.apply_gesture(tool,0,&gesture((0.,0.),b))?;
@@ -1776,7 +1778,7 @@ fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Re
         assert!(o.construction.as_ref().is_none_or(|s|s.get("angle_step").is_none()));
     }
     let mut e=Editor::new(Document::default(),standard())?;
-    e.apply(tool,0,json!({"settings":{"angle_step":5.,"snap_angles":[17.],"angle_snap_tolerance":3.}}))?;
+    e.apply(tool,0,json!({"settings":{"snap_property":"angle","angle_step":5.,"snap_angles":[17.],"angle_snap_tolerance":3.}}))?;
     let raw=18_f64.to_radians();
     e.apply_gesture(tool,0,&gesture((0.,0.),(100.*raw.cos(),100.*raw.sin())))?;
     let p:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
@@ -1791,11 +1793,12 @@ fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Re
 }
 
 #[test]
-fn construction_snaps_lock_by_default_and_support_free_mode()->Result<()>{
+fn construction_snaps_can_lock_explicitly_and_support_free_mode()->Result<()>{
     let mut doc=Document::default();
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
     let mut e=Editor::new(doc,standard())?;
     let line="phenix.geometry.line-tool";
+    e.apply(line,0,json!({"settings":{"lock_snaps":true}}))?;
     // Two taps exercise pending capture identity across separate gestures.
     e.apply_gesture(line,0,&gesture((60.,1.),(60.,1.)))?;
     e.apply_gesture(line,0,&gesture((60.,80.),(60.,80.)))?;
@@ -2044,7 +2047,7 @@ fn rotation_defaults_and_exact_guide_alignment()->Result<()>{
     let e=Editor::new(doc,standard())?;
     let tool=canvas_selection::ROTATE;
     let defaults=e.parameter_panel(tool)?.unwrap().values;
-    assert_eq!(defaults["rotation_step"],json!(1.));
+    assert_eq!(defaults["rotation_step"],json!(0.));
     assert_eq!(defaults["rotation_follow_guides"],json!(true));
     let frame=SelectionFrame{bounds:[0.,0.,100.,40.],transform:Transform::default()};
     let a=Point::new(100.,20.);
@@ -2059,5 +2062,29 @@ fn rotation_defaults_and_exact_guide_alignment()->Result<()>{
     let settings=json!({"rotation_follow_guides":false,"rotation_step":0.});
     let free=canvas_core::snapped_rotation(&ctx,frame,a,b,None,&settings)?;
     assert!((free.to_degrees()-32.6).abs()<1e-8);
+    Ok(())
+}
+
+#[test]
+fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result<()>{
+    use canvas_core::InteractionProfile;
+    let mut e=Editor::new(Document::default(),standard())?;
+    let line="phenix.geometry.line-tool";
+    let rotate=canvas_selection::ROTATE;
+    let panel=|editor:&Editor,id|editor.parameter_panel(id).unwrap().unwrap().values;
+    assert_eq!(panel(&e,line)["snap_property"],json!("off"));
+    assert_eq!(panel(&e,line)["lock_snaps"],json!(false));
+    assert_eq!(panel(&e,rotate)["rotation_step"],json!(0.));
+    e.apply(line,0,json!({"settings":{"angle_step":10.}}))?;
+    e.set_interaction_profile(InteractionProfile::Construction)?;
+    assert_eq!(panel(&e,line)["snap_property"],json!("angle"));
+    assert_eq!(panel(&e,line)["angle_step"],json!(10.));
+    assert_eq!(panel(&e,rotate)["rotation_step"],json!(5.));
+    assert_eq!(panel(&e,line)["geometry_snap_distance"],json!(8.));
+    e.set_interaction_profile(InteractionProfile::Normal)?;
+    assert_eq!(panel(&e,line)["snap_property"],json!("off"));
+    assert_eq!(panel(&e,line)["angle_step"],json!(10.));
+    assert_eq!(panel(&e,line)["geometry_snap_distance"],json!(5.));
+    assert_eq!(e.document_revision(),0);
     Ok(())
 }

@@ -149,6 +149,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool constructionMode READ constructionMode WRITE setConstructionMode NOTIFY constructionModeChanged)
     Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
     Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
     Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
@@ -169,6 +170,7 @@ public:
         m_window=window();
         if(m_window)m_window->installEventFilter(this);
         m_fingerDraw=QSettings().value("input/fingerInk",false).toBool();
+        m_constructionMode=QSettings().value("input/constructionMode",false).toBool();
         m_hold.setSingleShot(true);
         m_hold.setInterval(550);
         connect(&m_hold,&QTimer::timeout,this,[this]{
@@ -207,6 +209,16 @@ public:
         QSettings().setValue("input/profile",QJsonDocument(profile).toJson(QJsonDocument::Compact));
         return true;
     }
+    bool constructionMode() const {return m_constructionMode;}
+    void setConstructionMode(bool value){
+        if(value==m_constructionMode)return;
+        cancel();
+        if(m_open&&!canvas_interaction_profile(value)){fail("Finish or cancel the current construction first");return;}
+        m_constructionMode=value;
+        QSettings().setValue("input/constructionMode",value);
+        emit constructionModeChanged();
+        if(m_open){reload();emit toolSettingsChanged();}
+    }
     bool fingerDraw() const { return m_fingerDraw; }
     void setFingerDraw(bool value) { if (m_fingerDraw != value) { cancel(); m_fingerDraw = value; QSettings().setValue("input/fingerInk",value); emit fingerDrawChanged(); } }
     void setTool(const QString &id) {
@@ -236,6 +248,7 @@ public:
                 canvas_view(savedView.toJson(QJsonDocument::Compact).constData());
         }
         canvas_input_precision(m_precision);
+        if(!canvas_interaction_profile(m_constructionMode))return fail("Could not restore interaction mode");
         const auto catalog = object(canvas_tools());
         m_tools = catalog.value("tools").toArray().toVariantList();
         emit toolsChanged();
@@ -1780,6 +1793,7 @@ signals:
     void toolSettingsChanged();
     void errorChanged();
     void fingerDrawChanged();
+    void constructionModeChanged();
     void bindingsChanged();
     void viewScaleChanged();
 protected:
@@ -2996,5 +3010,6 @@ private:
     QJsonObject m_navBase;
     QPointF m_navCenter;
     double m_navSpan=1;
+    bool m_constructionMode=false;
     bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false, m_fingerDraw=false, m_touchDrawing=false;
 };

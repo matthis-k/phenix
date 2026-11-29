@@ -146,18 +146,19 @@ type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(usize,&[Point],Point)->Result<Point>,tangent:impl Fn(usize,Point,Point,Option<&GeometryAnchor>)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
+fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(usize,&[Point],Point)->Result<Point>,tangent:impl Fn(usize,Point,Point,Option<&GeometryAnchor>)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
     let tap=dist(a,b)*ctx.view.scale<=3.;
     let mut feedback=None;
     let mut snap=|p,index,prior:&[Point]|->Result<Point>{
+        if tolerance<=0.{feedback=None;return constraint(index,prior,p);}
         if handles.iter().any(|(i,_)|*i==index){
-            let hit=ctx.snap_match(p,8./ctx.view.scale)?;
+            let hit=ctx.snap_match(p,tolerance)?;
             feedback=hit.as_ref().map(|h|h.hit);
             if let Some(target)=hit.and_then(|h|h.target){anchors.retain(|(i,_)|*i!=index);anchors.push((index,target));}
-        }else{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;}
+        }else{feedback=ctx.snap_hit(p,tolerance)?;}
         if let Some(hit)=feedback{Ok(hit.point)}else{constraint(index,prior,p)}
     };
     let mut start=0;
@@ -176,7 +177,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors
                 Capture::Tangent=>{
                     let index=points.len();
                     let anchor=snap(a,index,&points)?;
-                    let target=ctx.snap_match(a,8./ctx.view.scale)?.and_then(|m|m.target);
+                    let target=if tolerance>0.{ctx.snap_match(a,tolerance)?.and_then(|m|m.target)}else{None};
                     points.push(anchor);
                     points.push(tangent(index,anchor,Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),target.as_ref())?);
                 }
@@ -224,9 +225,33 @@ impl<S:Construction> ConstructionTool<S>{
         }
         Ok(out)
     }
-    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",true).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",false).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn profile(&self,profile:InteractionProfile)->InteractionProfile{
+        // Choosing an explicit reference tool is itself construction intent.
+        if self.0.shows_references(){InteractionProfile::Construction}else{profile}
+    }
+    fn parameters_for(&self,profile:InteractionProfile)->Vec<Parameter>{
+        let profile=self.profile(profile);
+        let mut p=self.parameters();
+        for parameter in &mut p{
+            match parameter.key{
+                "snap_property"=>{
+                    let choices=match &parameter.kind{ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices,_=>continue};
+                    let value=if profile.is_construction()&&choices.iter().any(|(_,v)|v=="angle"){"angle"}else{"off"};
+                    if choices.iter().any(|(_,v)|v==value){parameter.default=json!(value);}
+                }
+                "rotation_step"=>parameter.default=json!(profile.angle_step()),
+                "rotation_guide_angle"=>parameter.default=json!(profile.alignment_angle()),
+                "tangent_snap"=>parameter.default=json!(profile.is_construction()),
+                _=>{}
+            }
+        }
+        p.push(Parameter::number("geometry_snap_distance","Geometry capture distance (px)",profile.snap_distance(),0.,32.,&[0.,3.,5.,8.,12.,20.]).advanced());
+        p
+    }
+    fn settings_for(&self,s:&Value,profile:InteractionProfile)->Result<Value>{resolve_parameters(&self.parameters_for(profile),s.get("style").unwrap_or(&Value::Null))}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
-    fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
+    fn settings(&self,s:&Value)->Result<Value>{self.settings_for(s,InteractionProfile::Normal)}
     fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
     fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
         if self.0.outline_color().is_none(){return Ok(None);}
@@ -236,14 +261,14 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
     fn draft_transform(&self,s:&Value)->Transform{serde_json::from_value(s["draft_transform"].clone()).unwrap_or_default()}
-    fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings(ctx.settings)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
+    fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings_for(ctx.settings,ctx.profile)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Vec<CanvasControl>>{
-        let mut controls=self.0.draft_controls(p,&self.settings(ctx.settings)?,ctx.view);
+        let mut controls=self.0.draft_controls(p,&self.settings_for(ctx.settings,ctx.profile)?,ctx.view);
         for c in &mut controls{c.radius*=ctx.input_precision;c.position=t.apply(c.position);if let ControlTarget::Segment{end}=c.target{c.target=ControlTarget::Segment{end:t.apply(end)};}if let ControlGesture::DragAlong{axis}=c.gesture{c.gesture=ControlGesture::DragAlong{axis:delta(t.apply(Point::new(0.,0.)),t.apply(axis))};}}
         Ok(controls)
     }
     fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if let Some(paths)=self.0.capture_guides(p,&self.settings(ctx.settings)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings)?,ctx.view,out);}
+        if let Some(paths)=self.0.capture_guides(p,&self.settings_for(ctx.settings,ctx.profile)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings)?,ctx.view,out);}
         Ok(())
     }
     fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
@@ -259,7 +284,7 @@ impl<S:Construction> ConstructionTool<S>{
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
         if select{
-            let settings=self.settings(ctx.settings)?;
+            let settings=self.settings_for(ctx.settings,ctx.profile)?;
             let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
             ctx.document.set_construction(id,Value::Object(method))?;
             if settings["lock_snaps"].as_bool().unwrap_or(false){
@@ -360,7 +385,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
-        let Some(mut panel)=ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?else{return Ok(None);};
+        let Some(mut panel)=ParameterPanel::new(self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?else{return Ok(None);};
         let representations=self.0.representations();
         let icons=self.0.representation_icons();
         if !icons.is_empty()&&icons.len()==representations.len(){
@@ -376,7 +401,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         Ok(Some(panel))
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
+        let mut choices=parameter_choices(&self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?;
         if points(ctx)?.is_empty(){
             for &id in ctx.selection{if let Some(o)=editable(ctx,id){if o.type_id==self.0.object().id(){
                 for handle in o.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
@@ -392,7 +417,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let end=offset+capture.arity();
             if points.len()<end{
                 let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
-                    self.0.capture_hint(step,&self.settings(ctx.settings)?).unwrap_or(match capture{
+                    self.0.capture_hint(step,&self.settings_for(ctx.settings,ctx.profile)?).unwrap_or(match capture{
                         Capture::Point=>"Choose point",Capture::Endpoints=>"Drag between two points",Capture::Tangent=>"Drag from anchor in tangent direction"
                     })
                 };
@@ -433,13 +458,15 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            let old=self.settings(ctx.settings)?;
-            let style=update_parameters(&self.parameters(),&old,settings)?;
+            let old=self.settings_for(ctx.settings,ctx.profile)?;
+            let spec=self.parameters_for(ctx.profile);
+            let overrides=update_parameter_overrides(&spec,ctx.settings.get("style").unwrap_or(&Value::Null),settings)?;
+            let style=resolve_parameters(&spec,&overrides)?;
             let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
             if ctx.settings.is_null(){*ctx.settings=json!({});}
             if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");ctx.settings.as_object_mut().unwrap().remove("anchors");}
             if style["lock_snaps"].as_bool()==Some(false){ctx.settings.as_object_mut().unwrap().remove("anchors");}
-            ctx.settings["style"]=style;
+            ctx.settings["style"]=overrides;
             return Ok(());
         }
         if let Some(command)=input.get("construction"){
@@ -503,7 +530,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
             if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.){
-                let pivot=frame.pivot();let angle=snapped_rotation(ctx,frame,a,b,None,&self.settings(ctx.settings)?)?;
+                let pivot=frame.pivot();let angle=snapped_rotation(ctx,frame,a,b,None,&self.settings_for(ctx.settings,ctx.profile)?)?;
                 return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
             }}
             let controls=self.draft_controls(&prior,ctx,t)?;
@@ -513,18 +540,20 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     match (control.gesture,control.target){
                         (ControlGesture::DragAlong{axis},ControlTarget::Segment{end})=>{
                             let shift=Transform::translation(motion);
-                            if let Some((correction,hit))=ctx.snap_segment_along(shift.apply(control.position),shift.apply(end),axis,8./ctx.view.scale)?{
+                            let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+                            if let Some((correction,hit))=ctx.snap_segment_along(shift.apply(control.position),shift.apply(end),axis,tolerance)?{
                                 motion=Point::new(motion.x+correction.x,motion.y+correction.y);snap=Some(hit);
                             }
                         }
                         (ControlGesture::Drag,_)=>{
                             let target=Point::new(anchor.x+motion.x,anchor.y+motion.y);
-                            snap=ctx.snap_hit(target,8./ctx.view.scale)?;
+                            let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+                            snap=if tolerance>0.{ctx.snap_hit(target,tolerance)?}else{None};
                             if let Some(hit)=snap{motion=delta(anchor,hit.point);}
                         }
                         _=>{}
                     }
-                    {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings(ctx.settings)?)?}
+                    {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings_for(ctx.settings,ctx.profile)?)?}
                 }else{prior}
             }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new()}})));
         }
@@ -537,10 +566,11 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }
             }
         }
-        let settings=self.settings(ctx.settings)?;
+        let settings=self.settings_for(ctx.settings,ctx.profile)?;
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
         let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
-        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|index,prior,raw|{
+        let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        let (points,snap,anchors)=collect(tolerance,self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|index,prior,raw|{
             if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(raw);}
             let format=ctx.measurement_format_at(prior.first().copied().unwrap_or(raw),false)?;
             Ok(self.0.capture_mapping(index,prior,&settings,format).map_or(raw,|mapping|mapping.apply(raw,&settings)))
@@ -579,7 +609,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
                 let controls=self.draft_controls(&points,ctx,draft_transform)?;
                 if let Some(frame)=self.rotation_frame(&points,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
-                if controls.is_empty(){self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
+                if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings)?.len()>1{self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
                 if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
             }
         }
@@ -653,13 +683,14 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
 }
 /// Shared rotation settings, used by the rotation tool and any plugin
 /// that offers an oriented frame. Step zero permits free rotation.
-pub fn rotation_parameters()->Vec<Parameter>{
+pub fn rotation_parameters()->Vec<Parameter>{rotation_parameters_for(InteractionProfile::Normal)}
+pub fn rotation_parameters_for(profile:InteractionProfile)->Vec<Parameter>{
     vec![
-        Parameter::number("rotation_step","Rotation step (°)",1.,0.,180.,&[0.,0.1,0.5,1.,5.,10.,15.,45.,90.])
+        Parameter::number("rotation_step","Rotation step (°)",profile.angle_step(),0.,180.,&[0.,0.1,0.5,1.,5.,10.,15.,45.,90.])
             .describe("Snap the absolute frame orientation to the nearest increment. Zero disables increments."),
         Parameter::toggle("rotation_follow_guides","Snap rotation to guides",true)
             .describe("Align a frame edge with nearby geometry before applying the angle increment."),
-        Parameter::number("rotation_guide_angle","Guide capture angle (°)",5.,0.,45.,&[1.,3.,5.,10.,20.]).advanced()
+        Parameter::number("rotation_guide_angle","Guide capture angle (°)",profile.alignment_angle(),0.,45.,&[1.,3.,5.,10.,20.]).advanced()
             .visible_when("rotation_follow_guides",json!(true)),
         Parameter::number("rotation_guide_distance","Guide capture distance (px)",12.,1.,64.,&[4.,8.,12.,20.,32.]).advanced()
             .visible_when("rotation_follow_guides",json!(true)),
@@ -683,7 +714,7 @@ pub fn snapped_rotation(ctx:&ToolRead<'_>,frame:SelectionFrame,a:Point,b:Point,e
     let base=y.atan2(x);
     if settings["rotation_follow_guides"].as_bool().unwrap_or(true){
         let tolerance=settings["rotation_guide_distance"].as_f64().unwrap_or(12.)/ctx.view.scale;
-        let limit=settings["rotation_guide_angle"].as_f64().unwrap_or(5.).to_radians();
+        let limit=settings["rotation_guide_angle"].as_f64().unwrap_or(ctx.profile.alignment_angle()).to_radians();
         let [l,t,r,b]=frame.bounds;
         let cx=(l+r)/2.;let cy=(t+b)/2.;
         let pose=frame.transform.then(Transform::rotation_about(pivot,raw));
@@ -700,7 +731,7 @@ pub fn snapped_rotation(ctx:&ToolRead<'_>,frame:SelectionFrame,a:Point,b:Point,e
         }
         if let Some((correction,_))=best{return Ok(raw+correction);}
     }
-    Ok(quantized_rotation(base,raw,settings["rotation_step"].as_f64().unwrap_or(1.)))
+    Ok(quantized_rotation(base,raw,settings["rotation_step"].as_f64().unwrap_or(ctx.profile.angle_step())))
 }
 #[test]
 fn rotation_quantizes_absolute_orientation(){
@@ -817,7 +848,7 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
         preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
-        let read=ToolRead{spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
+        let read=ToolRead{profile:ctx.profile,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
         if let Some(o)=next.object(edit.id){if let Some(frame)=object_frame(&read,o)?{draw_adjustment(&read,o,frame,&mut p.paths)?;}}
         return Ok(p);
     }

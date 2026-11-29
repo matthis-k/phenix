@@ -157,6 +157,18 @@ pub fn update_parameters(spec:&[Parameter],current:&Value,patch:&Value)->Result<
     for (key,value) in edits{fields.insert(key.clone(),value.clone());}
     resolve_parameters(spec,&merged)
 }
+/// Store only explicitly edited values so switching profile changes defaults
+/// without resetting unrelated user preferences. Validate the entire merge.
+pub fn update_parameter_overrides(spec:&[Parameter],current:&Value,patch:&Value)->Result<Value>{
+    if patch.is_null(){return Ok(json!({}));}
+    let edits=patch.as_object().ok_or("invalid parameter object")?;
+    resolve_parameters(spec,current)?;
+    let mut merged=current.as_object().cloned().unwrap_or_default();
+    for (key,value) in edits{merged.insert(key.clone(),value.clone());}
+    let merged=Value::Object(merged);
+    resolve_parameters(spec,&merged)?;
+    Ok(merged)
+}
 #[derive(Serialize)]
 pub struct ParameterPanel{
     pub parameters:Vec<Parameter>,pub values:Value,

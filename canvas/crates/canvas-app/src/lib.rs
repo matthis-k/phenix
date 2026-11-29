@@ -792,6 +792,13 @@ pub extern "C" fn canvas_screen_extent(width:f64,height:f64)->bool{
     guard(false,||session(|s|{s.editor.set_screen_extent(width,height)?;Ok(true)}))
 }
 #[no_mangle]
+pub extern "C" fn canvas_interaction_profile(construction:bool)->bool{
+    guard(false,||session(|s|{
+        let profile=if construction{canvas_core::InteractionProfile::Construction}else{canvas_core::InteractionProfile::Normal};
+        s.editor.set_interaction_profile(profile)?;s.live=None;Ok(true)
+    }))
+}
+#[no_mangle]
 pub extern "C" fn canvas_input_precision(factor:f64)->bool{
     guard(false,||session(|s|{s.editor.set_input_precision(factor)?;Ok(true)}))
 }

@@ -196,7 +196,23 @@ pub struct RowAction{
 #[derive(Serialize)]
 pub struct TextPrompt{pub key:String,pub initial:String}
 
+/// Interaction intent is runtime presentation state, not document geometry.
+/// New profiles can reuse the same tools and capture mechanisms.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum InteractionProfile {
+    #[default]
+    Normal,
+    Construction,
+}
+impl InteractionProfile {
+    pub fn is_construction(self)->bool{self==Self::Construction}
+    pub fn snap_distance(self)->f64{if self.is_construction(){8.}else{5.}}
+    pub fn angle_step(self)->f64{if self.is_construction(){5.}else{0.}}
+    pub fn alignment_angle(self)->f64{if self.is_construction(){5.}else{2.}}
+}
+
 pub struct ToolContext<'a> {
+    pub profile:InteractionProfile,
     pub input_precision:f64,
     pub screen_extent:[f64;2],
     pub document: &'a mut Document,
@@ -212,10 +228,11 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
+    pub profile:InteractionProfile,
     pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
     pub input_precision:f64,
     pub screen_extent:[f64;2],

@@ -133,7 +133,7 @@ impl Tool for Select {
     fn global_context_menu(&self)->bool{true}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
-        canvas_core::ParameterPanel::new(selection_parameters(false),ctx.settings)
+        canvas_core::ParameterPanel::new(selection_parameters(false,ctx.profile),ctx.settings)
     }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
@@ -156,7 +156,7 @@ impl Tool for Select {
         Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
-        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&selection_parameters(false),settings)?;return Ok(());}
+        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::update_parameter_overrides(&selection_parameters(false,ctx.profile),ctx.settings,settings)?;return Ok(());}
         if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
         if let Some(combine)=Combine::from_settings(ctx.settings){
             let hits=membership_hits(&ctx.read(),&input)?;
@@ -217,7 +217,7 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     Ok(())
 }
-fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
+fn selection_parameters(lasso:bool,profile:canvas_core::InteractionProfile)->Vec<canvas_core::Parameter>{
     use canvas_core::{ChoiceIcon,Parameter};
     let icon=|path,accent|ChoiceIcon{path,accent};
     let rectangle="M 3 4 L 18 4 L 18 19 L 3 19 Z";
@@ -233,7 +233,7 @@ fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
             ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
             ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
     ];
-    parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
+    parameters.extend(canvas_core::rotation_parameters_for(profile).into_iter().map(|p|p.advanced()));
     parameters
 }
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
@@ -307,10 +307,10 @@ impl Tool for Lasso{
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}
     fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(true),c.settings)}
+    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(true,c.profile),c.settings)}
     fn context_menu(&self,c:&ToolRead<'_>,p:Point)->Result<Option<canvas_core::ToolMenu>>{Select.context_menu(c,p)}
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&selection_parameters(true),settings)?;return Ok(());}
+        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::update_parameter_overrides(&selection_parameters(true,c.profile),c.settings,settings)?;return Ok(());}
         Select.apply(c,v)
     }
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
@@ -367,7 +367,7 @@ impl Tool for Rotate {
     }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
-        canvas_core::ParameterPanel::new(canvas_core::rotation_parameters(),ctx.settings)
+        canvas_core::ParameterPanel::new(canvas_core::rotation_parameters_for(ctx.profile),ctx.settings)
     }
     fn label(&self)->&'static str{"Rotate"}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
@@ -375,7 +375,7 @@ impl Tool for Rotate {
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            *ctx.settings=canvas_core::update_parameters(&canvas_core::rotation_parameters(),ctx.settings,settings)?;
+            *ctx.settings=canvas_core::update_parameter_overrides(&canvas_core::rotation_parameters_for(ctx.profile),ctx.settings,settings)?;
             return Ok(());
         }
         let (a,b)=decode(&input)?;
@@ -442,7 +442,7 @@ impl SelectionVariant{
     // These shortcuts have fixed operation and gesture semantics. Do not
     // expose settings that their implementation would silently ignore.
     fn parameters(&self)->Vec<canvas_core::Parameter>{
-        selection_parameters(self.lasso).into_iter().filter(|p|p.key=="contained").collect()
+        selection_parameters(self.lasso,canvas_core::InteractionProfile::Normal).into_iter().filter(|p|p.key=="contained").collect()
     }
 }
 fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{

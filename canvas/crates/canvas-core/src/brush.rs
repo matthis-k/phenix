@@ -60,9 +60,9 @@ pub trait Brush:Send+Sync{
 }
 pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> BrushTool<B>{
-    fn parameters(&self)->Vec<Parameter>{
+    fn parameters(&self,profile:InteractionProfile)->Vec<Parameter>{
         let mut p=self.0.parameters();
-        p.push(Parameter::toggle("follow_guides","Follow construction guides",self.0.follow_guides_by_default()).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
+        p.push(Parameter::toggle("follow_guides","Follow construction guides",(profile.is_construction()&&self.0.follow_guides_by_default())).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
         p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true).advanced().describe("Dragging backward along the same guide shortens the current guided stroke."));
         p.push(Parameter::toggle("angle_radians","Angles in radians",false).advanced().describe("Display guided angles in radians rather than degrees."));
         p.extend(property_snap_parameters(self.0.guide_snap_properties(),"off"));
@@ -77,18 +77,18 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn requires_finger_ink(&self)->bool{true}
     fn uniform_preview_coverage(&self,ctx:&ToolRead<'_>)->usize{
-        let Ok(settings)=resolve_parameters(&self.parameters(),ctx.settings)else{return 0;};
+        let Ok(settings)=resolve_parameters(&self.parameters(ctx.profile),ctx.settings)else{return 0;};
         usize::from(self.0.uniform_coverage(&settings))
     }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(self.0.scenario_methods())}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(self.0.scenarios())}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
-        ParameterPanel::new(self.parameters(),ctx.settings)
+        ParameterPanel::new(self.parameters(ctx.profile),ctx.settings)
     }
     fn parameter_sweep(&self,ctx:&ToolRead<'_>,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
         viewport.validate()?;
-        let parameters=self.parameters();
+        let parameters=self.parameters(ctx.profile);
         let settings=resolve_parameters(&parameters,if values.is_null(){ctx.settings}else{values})?;
         // The preview transport uses an empty property key for a reference
         // sample; real parameter keys select the independent help sweep.
@@ -98,18 +98,18 @@ impl<B:Brush> Tool for BrushTool<B>{
         self.0.parameter_sweep(parameter,&settings,viewport,ctx)
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(),ctx.settings)?}))
+        Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(ctx.profile),ctx.settings)?}))
     }
     fn pointer_hover(&self,ctx:&ToolRead<'_>,sample:PointerSample,out:&mut Vec<Primitive>)->Result<()>{
-        self.0.hover_footprint(sample,&resolve_parameters(&self.parameters(),ctx.settings)?,ctx,out)
+        self.0.hover_footprint(sample,&resolve_parameters(&self.parameters(ctx.profile),ctx.settings)?,ctx,out)
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
+        if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||ctx.profile.is_construction()&&self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
         Ok(())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            *ctx.settings=update_parameters(&self.parameters(),ctx.settings,settings)?;return Ok(());
+            *ctx.settings=update_parameter_overrides(&self.parameters(ctx.profile),ctx.settings,settings)?;return Ok(());
         }
         let provider=self.0.object_type();
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
@@ -188,7 +188,7 @@ fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible
 }
 impl<B:Brush> BrushTool<B>{
     fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<(Vec<PointerSample>,Value)>,Presentation,MeasurementFormat)>{
-        let mut settings=resolve_parameters(&self.parameters(),ctx.settings)?;
+        let mut settings=resolve_parameters(&self.parameters(ctx.profile),ctx.settings)?;
         let mut samples=document_samples(raw,ctx.view)?;let mut details=Presentation::default();
         let radians=settings["angle_radians"].as_bool().unwrap_or(false);
         let mut format=ctx.document.measurement().format(ctx.document.measurement().units_per_mm,radians);
