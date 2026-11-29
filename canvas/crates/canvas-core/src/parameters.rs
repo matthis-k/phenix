@@ -148,6 +148,15 @@ pub fn resolve_parameters(spec:&[Parameter],input:&Value)->Result<Value>{
     }
     Ok(Value::Object(result))
 }
+/// Update selected fields without resetting inactive property profiles.
+pub fn update_parameters(spec:&[Parameter],current:&Value,patch:&Value)->Result<Value>{
+    if patch.is_null(){return resolve_parameters(spec,patch);}
+    let edits=patch.as_object().ok_or("invalid parameter object")?;
+    let mut merged=resolve_parameters(spec,current)?;
+    let fields=merged.as_object_mut().ok_or("invalid resolved parameters")?;
+    for (key,value) in edits{fields.insert(key.clone(),value.clone());}
+    resolve_parameters(spec,&merged)
+}
 #[derive(Serialize)]
 pub struct ParameterPanel{pub parameters:Vec<Parameter>,pub values:Value}
 impl ParameterPanel{
