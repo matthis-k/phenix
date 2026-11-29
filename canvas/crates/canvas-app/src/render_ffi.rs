@@ -229,3 +229,29 @@ pub unsafe extern "C" fn canvas_contact_chunk_view(mesh:*const canvas_render::te
 pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut canvas_render::textured::IndexedMesh){
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
+
+#[cfg(test)]
+mod contact_chunk_tests{
+    use super::*;
+    use canvas_render::textured::Contact;
+    #[test]
+    fn immutable_chunk_views_survive_other_chunk_lifetimes(){
+        let c=Contact{start:[0.,0.],end:[10.,4.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
+        let wire:Vec<_>=c.wire().collect();
+        unsafe{
+            let a=canvas_contact_chunk(wire.as_ptr(),wire.len());
+            let b=canvas_contact_chunk(wire.as_ptr(),wire.len());
+            assert!(!a.is_null()&&!b.is_null());
+            let va=canvas_contact_chunk_view(a);
+            let vb=canvas_contact_chunk_view(b);
+            assert_eq!(va.vertex_count,4);
+            assert_eq!(va.index_count,6);
+            assert_eq!(va.indices,vb.indices);
+            assert_ne!(va.vertices,vb.vertices);
+            canvas_contact_chunk_free(b);
+            assert_eq!(std::slice::from_raw_parts(va.indices,va.index_count),&[0,1,2,2,1,3]);
+            assert_eq!(canvas_contact_chunk_view(a).vertices,va.vertices);
+            canvas_contact_chunk_free(a);
+        }
+    }
+}

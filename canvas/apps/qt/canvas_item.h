@@ -2985,13 +2985,10 @@ private:
                 const auto n=std::min(chunk*stride,size_t(count)-i);
                 auto *handle=canvas_contact_chunk(data+size_t(offset)+i,n);
                 if(!handle)return false;
-                const auto view=canvas_contact_chunk_view(handle);
-                auto mesh=std::make_shared<TexturedContactNode::Mesh>();
-                mesh->vertices.resize(qsizetype(view.vertex_count));
-                mesh->indices.resize(qsizetype(view.index_count));
-                if(view.vertex_count)std::memcpy(mesh->vertices.data(),view.vertices,view.vertex_count*sizeof(CanvasTexturedVertex));
-                if(view.index_count)std::memcpy(mesh->indices.data(),view.indices,view.index_count*sizeof(uint16_t));
-                canvas_contact_chunk_free(handle);
+                // Own the immutable native allocation directly. Retained
+                // previews share it with the render thread; there is no
+                // intermediate QVector allocation or vertex/index copy.
+                std::shared_ptr<const TexturedContactNode::Mesh> mesh(handle,canvas_contact_chunk_free);
                 chunks->meshes.push_back(std::move(mesh));
             }
             out.contact=std::move(chunks);

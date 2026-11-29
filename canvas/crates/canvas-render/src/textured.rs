@@ -85,17 +85,26 @@ pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
 /// needs to know the topology or duplicate vertex attributes.
 pub struct IndexedMesh{
     pub vertices:Vec<Vertex>,
-    pub indices:Vec<u16>,
+    pub indices:&'static [u16],
 }
+const fn chunk_indices()->[u16;Contact::CHUNK*6]{
+    let mut out=[0;Contact::CHUNK*6];
+    let mut i=0;
+    while i<out.len(){
+        out[i]=(i/6*4) as u16+QUAD_INDICES[i%6];
+        i+=1;
+    }
+    out
+}
+// Every chunk is a packed sequence of quads, so the index buffer is a
+// prefix of one immutable table. All adapters can reuse its identity.
+static CHUNK_INDICES:[u16;Contact::CHUNK*6]=chunk_indices();
 pub fn indexed_chunk(contacts:&[Contact])->Option<IndexedMesh>{
     if contacts.len()>Contact::CHUNK{return None;}
-    let mut out=IndexedMesh{vertices:Vec::with_capacity(contacts.len()*4),indices:Vec::with_capacity(contacts.len()*6)};
-    quads(contacts,|q|{
-        let base=out.vertices.len() as u16;
-        out.vertices.extend(q);
-        out.indices.extend(QUAD_INDICES.map(|i|base+i));
-    })?;
-    Some(out)
+    let mut vertices=Vec::with_capacity(contacts.len()*4);
+    quads(contacts,|q|vertices.extend(q))?;
+    let indices=&CHUNK_INDICES[..vertices.len()/4*6];
+    Some(IndexedMesh{vertices,indices})
 }
 // This is a backend-independent affine transform. Project at mesh vertices
 // and let the rasterizer interpolate it, rather than evaluating elliptical
@@ -190,6 +199,8 @@ mod tests{
         let full=indexed_chunk(&[c;Contact::CHUNK]).unwrap();
         assert_eq!(full.vertices.len(),512);
         assert_eq!(full.indices.iter().copied().max(),Some(511));
+        assert_eq!(indexed.indices.as_ptr(),full.indices.as_ptr());
+        assert_eq!(indexed.indices,&full.indices[..indexed.indices.len()]);
         assert!(indexed_chunk(&[c;Contact::CHUNK+1]).is_none());
         assert!(indexed_chunk(&[Contact{axes:[0.,1.,1.,0.],..c}]).is_none());
         assert!(indexed_chunk(&[]).unwrap().indices.is_empty());

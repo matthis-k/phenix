@@ -44,11 +44,9 @@ public:
 // A scene-owned mesh node retains the upload when only its transform changes.
 class TexturedContactNode final : public QSGTransformNode {
 public:
-    struct Mesh{
-        QVector<CanvasTexturedVertex> vertices;
-        QVector<uint16_t> indices;
-        bool isEmpty() const{return indices.isEmpty();}
-    };
+    // Immutable Rust allocation shared across GUI and scene graph
+    // lifetimes. The borrowed view is valid as long as its owner lives.
+    using Mesh=CanvasContactChunk;
     struct Chunks{
         size_t contacts=0;
         std::vector<std::shared_ptr<const Mesh>> meshes;
@@ -70,17 +68,19 @@ public:
             auto *node=m_nodes.back();removeChildNode(node);delete node;m_nodes.pop_back();
         }
         for(size_t i=keep;i<chunks->meshes.size();++i){
-            const auto &mesh=*chunks->meshes[i];
+            const auto mesh=canvas_contact_chunk_view(chunks->meshes[i].get());
             QSGGeometryNode *node=nullptr;
+            bool allocated=true;
             if(i<m_nodes.size()){
                 // The live suffix usually changes on every input frame;
                 // preserve the node/material and resize only when needed.
                 node=m_nodes[i];
-                if(node->geometry()->vertexCount()!=int(mesh.vertices.size())||node->geometry()->indexCount()!=int(mesh.indices.size()))
-                    node->geometry()->allocate(int(mesh.vertices.size()),int(mesh.indices.size()));
+                allocated=node->geometry()->vertexCount()!=int(mesh.vertex_count)||node->geometry()->indexCount()!=int(mesh.index_count);
+                if(allocated)
+                    node->geometry()->allocate(int(mesh.vertex_count),int(mesh.index_count));
             }else{
                 node=new QSGGeometryNode;
-                node->setGeometry(new QSGGeometry(layout,int(mesh.vertices.size()),int(mesh.indices.size()),QSGGeometry::UnsignedShortType));
+                node->setGeometry(new QSGGeometry(layout,int(mesh.vertex_count),int(mesh.index_count),QSGGeometry::UnsignedShortType));
                 node->setFlag(QSGNode::OwnsGeometry);
                 node->setMaterial(new TexturedMeshMaterial);
                 node->setFlag(QSGNode::OwnsMaterial);
@@ -89,10 +89,16 @@ public:
                 node->geometry()->setIndexDataPattern(QSGGeometry::StaticPattern);
                 appendChildNode(node);m_nodes.push_back(node);
             }
-            if(!mesh.vertices.isEmpty())std::memcpy(node->geometry()->vertexData(),mesh.vertices.constData(),size_t(mesh.vertices.size())*sizeof(CanvasTexturedVertex));
-            if(!mesh.indices.isEmpty())std::memcpy(node->geometry()->indexData(),mesh.indices.constData(),size_t(mesh.indices.size())*sizeof(uint16_t));
+            if(mesh.vertex_count)std::memcpy(node->geometry()->vertexData(),mesh.vertices,mesh.vertex_count*sizeof(CanvasTexturedVertex));
             node->geometry()->markVertexDataDirty();
-            node->geometry()->markIndexDataDirty();
+            // Reuse topology when the core returns the same immutable
+            // index view. Never infer topology from brush-specific data.
+            const auto prior=(!allocated&&m_chunks&&i<m_chunks->meshes.size())
+                ?canvas_contact_chunk_view(m_chunks->meshes[i].get()):CanvasContactChunkView{};
+            if(allocated||prior.indices!=mesh.indices||prior.index_count!=mesh.index_count){
+                if(mesh.index_count)std::memcpy(node->geometry()->indexData(),mesh.indices,mesh.index_count*sizeof(uint16_t));
+                node->geometry()->markIndexDataDirty();
+            }
             node->markDirty(QSGNode::DirtyGeometry);
         }
         m_chunks=std::move(chunks);
