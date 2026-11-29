@@ -364,6 +364,16 @@ pub trait Curve: Send + Sync {
         let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
         out.measure(Quantity::Length(self.arc_length(start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
     }
+    /// Tangent vector in document coordinates. Providers can override the
+    /// numerical fallback with their native derivative, including at cusps.
+    fn tangent(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
+        let domain=self.domain();
+        let h=domain.finite_span().map_or(1e-5,|span|span*1e-5);
+        let a=transform.apply(self.point_at(self.constrain_parameter(t-h)));
+        let b=transform.apply(self.point_at(self.constrain_parameter(t+h)));
+        let d=b-a;let len=d.hypot();
+        (len.is_finite()&&len>1e-12).then(||d/len)
+    }
     fn project(&self, query: Point, transform: Transform) -> Option<Projection> {
         sampled_projection(self, query, transform)
     }
@@ -677,6 +687,23 @@ impl ToolRead<'_> {
                 }
         }
         Ok(best)
+    }
+    /// Query tangent directions near a world-space point using the existing
+    /// semantic broad phase. The caller decides which objects are eligible.
+    pub fn nearby_tangents(&self,query:Point,tolerance:f64,eligible:impl Fn(u64)->bool)->Result<Vec<(f64,kurbo::Vec2)>>{
+        if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid tangent query".into());}
+        let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
+        let mut out=vec![];
+        for object in self.semantic_candidates(bounds){
+            if !eligible(object.id){continue;}
+            let Some(g)=self.contributions.objects.get(&object.type_id).and_then(|p|p.0.geometry())else{continue;};
+            for curve in g.curves(object.schema,&object.payload)?{
+                if let Some(hit)=curve.project(query,object.transform).filter(|p|p.distance<=tolerance&&p.parameter.is_finite()){
+                    if let Some(dir)=curve.tangent(hit.parameter,object.transform){out.push((hit.distance,dir));}
+                }
+            }
+        }
+        Ok(out)
     }
     /// Prefer nearby semantic points and crossings over curve interiors.
     /// Work is bounded to the eight closest eligible curve candidates.
