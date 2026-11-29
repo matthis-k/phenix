@@ -48,7 +48,7 @@
 #include <QImageReader>
 #include <QBuffer>
 #include <QClipboard>
-#include <QNativeInterface>
+#include <QCoreApplication>
 #include <QCache>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
@@ -171,11 +171,16 @@ public:
         m_hold.setSingleShot(true);
         m_hold.setInterval(550);
         connect(&m_hold,&QTimer::timeout,this,[this]{
-            if(!m_touchContacts||m_touchBlocked||m_tablet||m_navCount>1||m_holdMoved)return;
+            if((!m_touchContacts&&!m_tablet)||m_touchBlocked||m_navCount>1||m_holdMoved)return;
             // A long press is an alternate invocation of the same context
             // menu as a mouse right click. Do not commit the held gesture.
             const auto pos=m_holdOrigin;
-            if(showContext(pos)){cancel();m_touchBlocked=true;}
+            if(showContext(pos)){
+                const bool pen=m_tablet;
+                cancel();
+                if(pen)m_penHoldConsumed=true;
+                else m_touchBlocked=true;
+            }
         });
         m_frame.setSingleShot(true);
         m_frame.setInterval(16);
@@ -652,6 +657,40 @@ public:
             mouse(QEvent::MouseButtonPress,{30,40},Qt::RightButton,Qt::RightButton);
             ok &= check(!m_drawing,"unbound right button does not draw");
             mouse(QEvent::MouseButtonRelease,{30,40},Qt::RightButton,Qt::NoButton);
+        }else if(name=="capture"){
+            drag({30,40},{90,40});
+            const auto count=m_order.size();
+            const QString capture="phenix.selection.area-capture";
+            setTool(capture);
+            drag({20,20},{100,60});
+            ok &= check(m_order.size()==count,"area capture does not insert document objects");
+            auto request=[&]{
+                return object(canvas_image_capture(capture.toUtf8().constData(),"{\"capture\":\"export\"}")).value("region").toObject();
+            };
+            const auto region=request();
+            const auto image=renderCapture(region);
+            ok &= check(!image.isNull(),"axis-aligned area raster");
+            const auto nonblank=[&](const QImage &r){
+                if(r.isNull())return false;
+                for(int y=0;y<r.height();++y)for(int x=0;x<r.width();++x)if(r.pixelColor(x,y)!=QColor("#faf9f4"))return true;
+                return false;
+            };
+            ok &= check(nonblank(image),"area raster includes committed ink");
+            // UI export requests use the same raster and file writer.
+            ok &= check(action(capture,QVariantMap{{"capture","export"}}),"request export");
+            const auto png=QFileInfo(path).absolutePath()+"/capture-export.png";
+            ok &= check(saveCapturedImage(QUrl::fromLocalFile(png))&&QImage(png)==image,"export PNG matches capture");
+            ok &= check(setParameter(capture,"rotated",true),"select oriented capture");
+            drag({20,20},{100,60});
+            drag({60,90},{60,90});
+            const auto rotated=request();
+            const auto upright=renderCapture(rotated);
+            ok &= check(std::abs(rotated.value("angle").toDouble()-std::atan2(40.,80.))<1e-9&&nonblank(upright),"rotated rectangle produces upright raster");
+            if(!artifactDir.isEmpty()){
+                QDir().mkpath(artifactDir);
+                ok &= image.save(artifactDir+"/capture-rectangle.png")&&upright.save(artifactDir+"/capture-rotated.png");
+            }
+            ok &= check(m_order.size()==count,"capture leaves document unchanged");
         }else if(name=="keyboard"){
             drag({30,40},{90,50});
             keyEvent(Qt::Key_Z,Qt::ControlModifier,true);
@@ -1904,6 +1943,11 @@ protected:
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
+        if(m_penHoldConsumed){
+            if(event->type()==QEvent::TabletRelease)m_penHoldConsumed=false;
+            else if(event->type()==QEvent::TabletPress)m_penHoldConsumed=false;
+            if(event->type()!=QEvent::TabletPress){e->accept();return true;}
+        }
         if (!m_open || (!m_tablet && (!contains(pos)||overInputExclusion(e->position())))) return false;
         if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
             e->accept();return true;
@@ -1926,7 +1970,14 @@ protected:
             m_tablet = true;
             m_pointerDeviceId=e->pointingDevice()->systemId();
             begin(s,route.value("tool").toString(m_tool));
+            // Pen holds invoke only the active tool's local menu; ordinary
+            // ink does not acquire a global context while pausing a stroke.
+            const auto local=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),false));
+            if(!local.value("sections").toArray().isEmpty()){
+                m_holdOrigin=pos;m_holdMoved=false;m_hold.start();
+            }
         } else if (m_tablet && m_drawing) {
+            if(QLineF(pos,m_holdOrigin).length()>8||event->type()==QEvent::TabletRelease){m_holdMoved=true;m_hold.stop();}
             m_input.pen(e); routeInput();
             if(m_drawing) {
                 // A zero-pressure release is no longer a contact sample. It
@@ -2845,7 +2896,7 @@ private:
     QString m_viewPreference;
     QTimer m_frame, m_save, m_hold;
     QPointF m_holdOrigin;
-    bool m_holdMoved=false;
+    bool m_holdMoved=false,m_penHoldConsumed=false;
     int m_navCount=0;
     double m_precision=1.;
     bool m_cull=true;
