@@ -270,7 +270,7 @@ impl Brush for InkBrush{
             Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().describe("How strongly stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
-        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
+        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
         if let Some(t)=self.texture{
             if let Some(h)=t.hardness{
                 values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure."));
@@ -295,6 +295,22 @@ impl Brush for InkBrush{
     }
     fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         render_ink(self.ink(samples,settings)?,out)
+    }
+    fn settings_preview(&self,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
+        let width=settings["width"].as_f64().ok_or("missing preview width")?;
+        let scale=(viewport.height*0.45/width).min(ctx.view.scale);
+        if !scale.is_finite()||scale<=0.{return Err("invalid preview scale".into());}
+        let w=viewport.width/scale;let h=viewport.height/scale;
+        let margin=(width/2.+2./scale).min(w*0.2);
+        let samples=(0..65).map(|i|{
+            let t=i as f64/64.;
+            let x=margin+(w-2.*margin)*t;
+            let y=h*(0.5+0.18*(t*std::f64::consts::TAU).sin())+0.5/scale*(i as f64*2.1).sin();
+            Sample::new(Point::new(x,y),0.3+0.7*(std::f64::consts::PI*t).sin())
+        }).collect::<Vec<_>>();
+        let mut paths=vec![];
+        self.render_samples(&samples,settings,ctx,&mut paths)?;
+        Ok(Some(ParameterSweep{scale,paths}))
     }
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
