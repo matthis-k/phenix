@@ -13,7 +13,7 @@ pan and zoom; tap/rectangle selection, lasso, add/subtract variants,
 rotation, delete and clipboard; line, circle, rectangle, ellipse, oval
 and Bézier, both drawing and invisible construction versions; layers.
 
-Planned, in scope but not implemented: point, infinite line, ray and angle.
+Point construction is in active testing scope. Planned, not implemented: infinite line, ray and angle.
 
 Defer: measurement frame creation, calibration, image/PDF import and table
 creation. Unregistered in the app, retained in the explicit development
