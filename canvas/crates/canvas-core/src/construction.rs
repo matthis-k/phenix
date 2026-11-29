@@ -28,6 +28,10 @@ pub trait Construction: Send + Sync {
     /// Explicit lossless representation alternatives, with plugin-owned labels and settings.
     fn representations(&self)->Vec<(&'static str,Value)>{vec![]}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
+    /// Gesture preferences do not become part of the persisted construction representation.
+    fn capture_parameters(&self)->Vec<Parameter>{vec![]}
+    /// Optional constraint used only when no existing geometry target was acquired.
+    fn constrain_endpoint(&self,_origin:Point,end:Point,_settings:&Value)->Point{end}
     /// Valid capture coordinates for a representation, owned by the shape.
     /// The adapter expands these into every supported capture gesture/device.
     /// None leaves the cells visibly missing rather than inventing geometry.
@@ -72,6 +76,8 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
+    fn capture_parameters(&self)->Vec<Parameter>{self.shape.capture_parameters()}
+    fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value)->Point{self.shape.constrain_endpoint(origin,end,s)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
@@ -131,35 +137,35 @@ type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
+fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(Point,Point)->Point)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
     let tap=dist(a,b)*ctx.view.scale<=3.;
     let mut feedback=None;
-    let mut snap=|p,index|->Result<Point>{
+    let mut snap=|p,index,origin:Option<Point>|->Result<Point>{
         if handles.iter().any(|(i,_)|*i==index){
             let hit=ctx.snap_match(p,8./ctx.view.scale)?;
             feedback=hit.as_ref().map(|h|h.hit);
             if let Some(target)=hit.and_then(|h|h.target){anchors.retain(|(i,_)|*i!=index);anchors.push((index,target));}
         }else{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;}
-        Ok(feedback.map_or(p,|h|h.point))
+        Ok(feedback.map_or_else(||origin.map_or(p,|a|constraint(a,p)),|h|h.point))
     };
     let mut start=0;
     for c in captures{
         let end=start+c.arity();
         if points.len()<end{
             match c{
-                Capture::Point=>{let index=points.len();points.push(snap(b,index)?);},
+                Capture::Point=>{let index=points.len();points.push(snap(b,index,None)?);},
                 Capture::Endpoints=>{
                     let has_start=points.len()>start;
-                    if !has_start{let index=points.len();points.push(snap(a,index)?); }
+                    if !has_start{let index=points.len();points.push(snap(a,index,None)?); }
                     // A tap supplies only the first endpoint; a following tap
                     // or drag supplies the second one.
-                    if has_start||!tap{let index=points.len();points.push(snap(b,index)?); }
+                    if has_start||!tap{let index=points.len();let origin=points[start];points.push(snap(b,index,Some(origin))?); }
                 }
                 Capture::Tangent=>{
-                    let anchor=snap(a,points.len())?;
+                    let anchor=snap(a,points.len(),None)?;
                     points.push(anchor);
                     points.push(Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y));
                 }
@@ -207,7 +213,7 @@ impl<S:Construction> ConstructionTool<S>{
         }
         Ok(out)
     }
-    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",true).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",true).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn settings(&self,s:&Value)->Result<Value>{resolve_parameters(&self.parameters(),s.get("style").unwrap_or(&Value::Null))}
     fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
@@ -510,7 +516,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let settings=self.settings(ctx.settings)?;
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
         let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
-        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx)?;
+        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|a,b|self.0.constrain_endpoint(a,b,&settings))?;
         Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
