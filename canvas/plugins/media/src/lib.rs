@@ -5,6 +5,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::Value;
 pub const TYPE:&str="phenix.media.raster";
 pub const IMPORT:&str="phenix.media.import";
+pub const PDF_IMPORT:&str="phenix.media.import-pdf";
 #[derive(Deserialize,Serialize)]
 struct Raster {asset:u64,rect:[f64;4],source:u64,page:Option<u32>}
 fn decode(schema:u32,p:&Value)->Result<Raster>{
@@ -57,14 +58,14 @@ fn read(path:&str)->Result<Vec<u8>>{
     if data.is_empty() || data.len()>128*1024*1024{return Err("invalid asset size".into());}
     Ok(data)
 }
-pub struct ImportTool;
+pub struct ImportTool{pdf:bool}
 impl Tool for ImportTool {
-    fn id(&self)-> &'static str {IMPORT}
-    fn label(&self)-> &'static str {"Import media"}
+    fn id(&self)-> &'static str {if self.pdf{PDF_IMPORT}else{IMPORT}}
+    fn label(&self)-> &'static str {if self.pdf{"Import PDF"}else{"Import image"}}
     fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 17 L 9 11 L 13 15 L 16 12 L 21 17 M 15 6 L 18 6 L 18 9 L 15 9 Z")}
-    fn file_input(&self)->Option<&'static [&'static str]>{Some(&["image/*","application/pdf"])}
+    fn file_input(&self)->Option<&'static [&'static str]>{Some(if self.pdf{&["application/pdf"]}else{&["image/*"]})}
     fn edit_selection_after_action(&self)->bool{true}
-    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::action("image-import"),canvas_core::ScenarioMethod::action("pdf-import")])}
+    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(vec![canvas_core::ScenarioMethod::action(if self.pdf{"pdf-import"}else{"image-import"})])}
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,ACTION_DEVICES};
         use serde_json::json;
@@ -72,7 +73,7 @@ impl Tool for ImportTool {
         const PDF:&[u8]=include_bytes!("../fixtures/page.pdf");
         let mut out=vec![];
         for device in ACTION_DEVICES{
-            for pdf in [false,true]{
+            for pdf in [self.pdf]{
                 let (method,source,mime,files)=if pdf{
                     ("pdf-import","fixture:page.pdf","application/pdf",vec![("page.pdf",PDF),("pixel.png",PNG)])
                 }else{("image-import","fixture:pixel.png","image/png",vec![("pixel.png",PNG)])};
@@ -99,7 +100,7 @@ impl Tool for ImportTool {
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         let import:Import=serde_json::from_value(input)?;
         if import.previews.is_empty() || import.previews.len()>64 || !import.origin.x.is_finite() || !import.origin.y.is_finite(){return Err("invalid import".into());}
-        if import.mime!="application/pdf" && !import.mime.starts_with("image/"){return Err("unsupported media".into());}
+        if (self.pdf&&import.mime!="application/pdf")||(!self.pdf&&!import.mime.starts_with("image/")){return Err("unsupported media for this tool".into());}
         let source=ctx.document.add_asset(&import.mime,read(&import.source)?)?;
         let is_pdf=import.mime=="application/pdf";
         let layer=if is_pdf{ctx.document.add_background_layer("PDF")?}else{ctx.document.add_layer("Image")?};
@@ -124,7 +125,8 @@ pub struct MediaPlugin;
 impl phenix_plugin::PluginInstance for MediaPlugin{
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
         r.add(ObjectContribution(Box::new(RasterType)))?;
-        r.add(ToolContribution(Box::new(ImportTool)))?;
-        r.add(Workspace::new("phenix.media.workspace","Media / PDF",&[IMPORT]))
+        r.add(ToolContribution(Box::new(ImportTool{pdf:false})))?;
+        r.add(ToolContribution(Box::new(ImportTool{pdf:true})))?;
+        r.add(Workspace::new("phenix.media.workspace","Media / PDF",&[IMPORT,PDF_IMPORT]))
     }
 }
