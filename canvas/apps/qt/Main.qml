@@ -438,20 +438,16 @@ ApplicationWindow {
             }
         }
     }
-    component ChoiceGlyph: Item {
+    // All contributed choice/gesture icons share the same cached asset source.
+    component ChoiceGlyph: Image {
         id:choiceGlyph
         property var presentation:null
         implicitWidth:24;implicitHeight:24
         width:24;height:24
-        ToolGlyph {
-            anchors.centerIn:parent
-            svg:choiceGlyph.presentation?choiceGlyph.presentation.path:""
-        }
-        ToolGlyph {
-            anchors.centerIn:parent
-            svg:choiceGlyph.presentation?(choiceGlyph.presentation.accent||""):""
-            ink:"#287858"
-        }
+        source: presentation && presentation.path ? "image://construction-icons/"+Qt.btoa(JSON.stringify([presentation.path,presentation.accent||""])).split("+").join("-").split("/").join("_").split("=").join("") : ""
+        sourceSize.width:144;sourceSize.height:144
+        cache:true
+        fillMode:Image.PreserveAspectFit
     }
     component IconButton: ToolButton {
         id: iconButton
@@ -2039,12 +2035,11 @@ ApplicationWindow {
                             }
                             contentItem:ColumnLayout {
                                 spacing:2
-                                Image {
+                                ChoiceGlyph {
+                                    objectName:"construction-glyph-"+methodButton.index
                                     Layout.alignment:Qt.AlignHCenter
                                     Layout.preferredWidth:36;Layout.preferredHeight:36
-                                    source:"image://construction-icons/"+Qt.btoa(JSON.stringify([methodButton.modelData.icon.path,methodButton.modelData.icon.accent||""])).split("+").join("-").split("/").join("_").split("=").join("")
-                                    sourceSize.width:144;sourceSize.height:144
-                                    cache:true;fillMode:Image.PreserveAspectFit
+                                    presentation:methodButton.modelData.icon
                                 }
                                 Label {
                                     Layout.fillWidth:true
@@ -2192,7 +2187,7 @@ ApplicationWindow {
                             id:fullChoice
                             objectName:"full-choice-"+parameter.modelData.key
                             Layout.fillWidth:true
-                            visible:parameter.kind.type==="choice" && !root.isToggle(parameter.modelData)
+                            visible:parameter.kind.type==="choice" && !root.isToggle(parameter.modelData) && !parameter.kind.icons
                             text:root.parameterLabel(parameter.modelData,parameter.value)
                             Accessible.name:parameter.modelData.label+": "+text
                             contentItem:RowLayout {
@@ -2202,6 +2197,48 @@ ApplicationWindow {
                             }
                             // The existing parameter popup excludes canvas input across its entire extent.
                             onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,true)
+                        }
+                        GridLayout {
+                            objectName:"full-choice-grid-"+parameter.modelData.key
+                            visible:parameter.kind.type==="choice" && !!parameter.kind.icons
+                            Layout.fillWidth:true
+                            columns:Math.max(1,Math.min((parameter.kind.choices||[]).length,Math.floor(width/76)))
+                            columnSpacing:4;rowSpacing:4
+                            Repeater {
+                                model:parameter.kind.icons?parameter.kind.choices:[]
+                                delegate:ToolButton {
+                                    id:choiceCard
+                                    required property var modelData
+                                    required property int index
+                                    objectName:"full-icon-choice-"+parameter.modelData.key+"-"+index
+                                    Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                                    Layout.preferredHeight:68
+                                    checkable:true
+                                    checked:JSON.stringify(parameter.value)===JSON.stringify(modelData[1])
+                                    Accessible.name:modelData[0]
+                                    ToolTip.visible:hovered;ToolTip.text:modelData[0]
+                                    background:Rectangle {
+                                        radius:8;color:choiceCard.checked?root.uiSelected:"transparent"
+                                        border.color:choiceCard.checked?root.uiPrimary:"#c9ced4"
+                                        border.width:choiceCard.checked?2:1
+                                    }
+                                    contentItem:ColumnLayout {
+                                        spacing:2
+                                        ChoiceGlyph {
+                                            Layout.alignment:Qt.AlignHCenter
+                                            Layout.preferredWidth:32;Layout.preferredHeight:32
+                                            presentation:parameter.kind.icons[choiceCard.index]
+                                        }
+                                        Label {
+                                            Layout.fillWidth:true
+                                            text:choiceCard.modelData[0];horizontalAlignment:Text.AlignHCenter
+                                            wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
+                                            font.pixelSize:11;color:root.uiOnSurface
+                                        }
+                                    }
+                                    onClicked:settings.applyParameter(parameter.modelData.key,modelData[1])
+                                }
+                            }
                         }
                         TextField {
                             id:numberListInput
