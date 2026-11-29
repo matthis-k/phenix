@@ -38,7 +38,8 @@ int main(int argc,char **argv) {
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");
-    const bool shellTest=args.contains("--shell-test");
+    const bool iconTest=args.contains("--icon-test");
+    const bool shellTest=args.contains("--shell-test")||iconTest;
     const bool gallery=args.contains("--plugin-gallery");
     const int scenarioIndex=args.indexOf("--input-scenario");
     const bool scenario=scenarioIndex>=0 && scenarioIndex+1<args.size();
@@ -116,6 +117,39 @@ int main(int argc,char **argv) {
                     return item&&item->property("visible").toBool();
                 };
                 window->resize(1280,800);
+                if(iconTest){
+                    settle();
+                    auto frame=window->grabWindow();
+                    const double scale=double(frame.width())/window->width();
+                    if(frame.isNull()||scale<1.9){
+                        std::fprintf(stderr,"High-DPI icon capture unavailable (scale %.2f)\n",scale);return 8;
+                    }
+                    if(!frame.save(artifacts+"/qt-hidpi-dock.png"))return 8;
+                    auto checkIcon=[&](const char *name,const char *file){
+                        auto *item=qobject_cast<QQuickItem*>(findUi(name));
+                        if(!item||!item->isVisible())return false;
+                        const auto center=item->mapToScene(QPointF(item->width()/2,item->height()/2));
+                        const int side=qRound(28*scale);
+                        QRect rect(qRound(center.x()*scale)-side/2,qRound(center.y()*scale)-side/2,side,side);
+                        if(!frame.rect().contains(rect))return false;
+                        auto crop=frame.copy(rect);
+                        int dark=0,edge=0;
+                        for(int y=0;y<crop.height();++y)for(int x=0;x<crop.width();++x){
+                            const auto color=crop.pixelColor(x,y);
+                            const int gray=qGray(color.rgb());
+                            if(gray<120)++dark;
+                            else if(gray<205)++edge;
+                        }
+                        const bool ok=dark>8&&edge>8&&crop.save(artifacts+"/"+file+".png");
+                        std::fprintf(stderr,"High-DPI icon %s: %s (%dx%d, ink %d, intermediate pixels %d)\n",name,ok?"PASS":"FAIL",side,side,dark,edge);
+                        return ok;
+                    };
+                    if(!checkIcon("dockTool-phenix.ink.pen","qt-hidpi-pen")||
+                       !checkIcon("allToolsButton","qt-hidpi-library-icon")||
+                       !checkIcon("fingerDrawButton","qt-hidpi-touch-icon")||
+                       !invoke("allToolsButton","clicked")||!capture("qt-hidpi-tool-library"))return 8;
+                    return 0;
+                }
                 // Check semantic theme roles, not screenshot-dependent
                 // antialiasing pixels. WCAG relative luminance.
                 auto luminance=[](const QColor &c){

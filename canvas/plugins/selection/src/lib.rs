@@ -243,7 +243,7 @@ impl Tool for Lasso{
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(true))}
     fn label(&self)->&'static str{"Lasso"}
     fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
-    fn icon(&self)->Option<&'static str>{Some("M 5 16 C -1 8 6 2 14 3 C 24 4 24 15 14 17 L 7 17 M 7 17 C 2 22 10 24 10 17")}
+    fn icon(&self)->Option<&'static str>{Some("M 5 16 C 1 10 5 3 13 3 C 20 3 23 8 21 13 C 19 17 12 17 7 17 M 7 17 C 3 21 9 23 10 17")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}

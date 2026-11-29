@@ -205,7 +205,19 @@ ApplicationWindow {
         property color ink: root.uiOnSurface
         implicitWidth: 24; implicitHeight: 24
         width:24; height:24
-        ShapePath { strokeColor: glyphShape.ink; strokeWidth: 1.6; fillColor: "transparent"; capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin; PathSvg { path: glyphShape.svg } }
+        // CurveRenderer provides analytic antialiasing on the GPU, with
+        // the native QPainter fallback on the software scenegraph.
+        // No low-DPI texture or full-window multisampling is needed.
+        preferredRendererType:Shape.CurveRenderer
+        antialiasing:true
+        ShapePath {
+            strokeColor:glyphShape.ink
+            strokeWidth:2
+            fillColor:"transparent"
+            capStyle:ShapePath.RoundCap
+            joinStyle:ShapePath.RoundJoin
+            PathSvg{path:glyphShape.svg}
+        }
     }
     component IconButton: ToolButton {
         id: iconButton
@@ -227,6 +239,8 @@ ApplicationWindow {
                 anchors.right:parent.right;anchors.bottom:parent.bottom
                 anchors.rightMargin:2;anchors.bottomMargin:2
                 width:7;height:7
+                preferredRendererType:Shape.CurveRenderer
+                antialiasing:true
                 ShapePath {
                     strokeWidth:0;strokeColor:"transparent";fillColor:root.uiIndicator
                     startX:7;startY:0
@@ -522,6 +536,8 @@ ApplicationWindow {
                                         Shape {
                                             anchors.fill:parent
                                             anchors.margins:3
+                                            preferredRendererType:Shape.CurveRenderer
+                                            antialiasing:true
                                             ShapePath {
                                                 strokeColor:"transparent";strokeWidth:0
                                                 fillColor:root.uiPrimary
