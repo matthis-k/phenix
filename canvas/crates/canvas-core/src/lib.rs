@@ -129,8 +129,10 @@ impl Document {
         Arc::make_mut(&mut self.layers).iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.name=name; Ok(())
     }
     pub fn add_layer(&mut self, name: impl Into<String>) -> Result<u64> {
+        let name=name.into();
+        if name.trim().is_empty() || name.len()>128 {return Err("invalid layer name".into());}
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.layers).push(Layer { id, name: name.into(), visible: true, locked: false });
+        Arc::make_mut(&mut self.layers).push(Layer { id, name, visible: true, locked: false });
         Ok(id)
     }
     fn allocate(&mut self) -> Result<u64> {
