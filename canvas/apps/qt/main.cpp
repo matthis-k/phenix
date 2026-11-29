@@ -463,6 +463,12 @@ int main(int argc,char **argv) {
                 settle();
                 if(!invoke("fullSettingsToggle","clicked")||!previewReady("full-live-stroke")||
                    !semanticTrack("preview-track-width","width")||!semanticTrack("preview-track-opacity","opacity")||!capture("qt-contextual-graphite-sliders"))return 8;
+                auto *hardnessMarks=findUi("full-marks-hardness");
+                auto *hardnessSlider=findUi("full-slider-hardness");
+                if(!hardnessMarks||!visible("full-marks-hardness")||!hardnessSlider)return 8;
+                if(!hardnessSlider->setProperty("value",.37)||!invoke("full-slider-hardness","moved"))return 8;
+                const auto hardness=canvas->menu("phenix.ink.pencil").value("panel").toMap().value("values").toMap().value("hardness").toDouble();
+                if(std::abs(hardness-.37)>1e-8||!previewReady("full-live-stroke")||!capture("qt-graphite-hardness-markers"))return 8;
                 const auto graphiteValues=canvas->menu("phenix.ink.pencil").value("panel").toMap().value("values");
                 const auto grain=canvas->parameterPreview("phenix.ink.pencil","grain",graphiteValues,192,40).value("source").toString();
                 if(grain.isEmpty()||!grain.startsWith("data:image/png;base64,")||
