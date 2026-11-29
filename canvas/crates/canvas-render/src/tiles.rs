@@ -46,6 +46,7 @@ pub fn complete(offset_x:i64,offset_y:i64,width:i32,height:i32)->Option<Vec<Rast
     let y1=(i64::from(height)-guard-offset_y).div_euclid(side);
     let count=(x1-x0).max(0).checked_mul((y1-y0).max(0))?;
     if count>RETAINED_MAX_TILES as i64{return None;}
+    if count==0{return Some(vec![]);}
     let mut out=Vec::with_capacity(count as usize);
     for y in y0..y1{for x in x0..x1{
         out.push(RasterTile{key_x:x,key_y:y,screen_x:(x*side+offset_x) as f64,screen_y:(y*side+offset_y) as f64});
