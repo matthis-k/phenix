@@ -138,6 +138,14 @@ impl<S:Shape> Construction for Provider<S>{
         Some(out)
     }
     fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Diagonal",serde_json::json!({})),("Base and height",serde_json::json!({"free_orientation":true})),("Four boundaries",serde_json::json!({"boundaries":true}))]}else{vec![]}}
+    fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
+        if !S::oriented(){return vec![];}
+        const RECT:&str="M 3 5 H 21 V 19 H 3 Z";
+        ["M 3 5 L 21 19 M 3 5 h .01 M 21 19 h .01",
+         "M 3 19 H 21 M 12 19 V 5 M 9 8 L 12 5 L 15 8",
+         "M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15"
+        ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:RECT,accent:Some(accent)}).collect()
+    }
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         if S::closed(){vec![]}else{
