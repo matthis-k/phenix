@@ -31,7 +31,7 @@ pub trait Construction: Send + Sync {
     /// Gesture preferences do not become part of the persisted construction representation.
     fn capture_parameters(&self)->Vec<Parameter>{vec![]}
     /// Optional constraint used only when no existing geometry target was acquired.
-    fn constrain_endpoint(&self,_origin:Point,end:Point,_settings:&Value)->Point{end}
+    fn constrain_endpoint(&self,_origin:Point,end:Point,_settings:&Value,_format:MeasurementFormat)->Point{end}
     /// Valid capture coordinates for a representation, owned by the shape.
     /// The adapter expands these into every supported capture gesture/device.
     /// None leaves the cells visibly missing rather than inventing geometry.
@@ -77,7 +77,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn capture_parameters(&self)->Vec<Parameter>{self.shape.capture_parameters()}
-    fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value)->Point{self.shape.constrain_endpoint(origin,end,s)}
+    fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value,format:MeasurementFormat)->Point{self.shape.constrain_endpoint(origin,end,s,format)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
@@ -517,9 +517,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
         let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
         let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|a,b|{
-            let end=self.0.constrain_endpoint(a,b,&settings);
-            let distance=DistanceSnap::from_settings(&settings);
-            if distance.active(){Ok(distance.endpoint(a,end,ctx.measurement_format_at(a,false)?))}else{Ok(end)}
+            if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(b);}
+            Ok(self.0.constrain_endpoint(a,b,&settings,ctx.measurement_format_at(a,false)?))
         })?;
         Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
