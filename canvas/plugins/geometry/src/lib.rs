@@ -59,6 +59,15 @@ impl Construction for CircleType{
         vec![canvas_core::Parameter::choice("circle_method","Construction method",serde_json::json!("radius"),
             self.representations().into_iter().map(|(label,v)|(label,v["circle_method"].clone())).collect())]
     }
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
+        let mut length=canvas_core::SnapProperty::length();
+        length.label="Radius / diameter";
+        canvas_core::property_snap_parameters(vec![length],"off")
+    }
+    fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
+        (index==1&&s["circle_method"]!="three_points").then(||p.first().copied()).flatten()
+            .map(|origin|canvas_core::CaptureSnap::radial(origin,format))
+    }
     fn captures(&self,s:&Value)->&'static [Capture]{
         if s["circle_method"]=="three_points"{&[Capture::Point,Capture::Point,Capture::Point]}else{&[Capture::Endpoints]}
     }
