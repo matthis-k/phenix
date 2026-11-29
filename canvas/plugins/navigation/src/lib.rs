@@ -24,7 +24,12 @@ impl Tool for Pan {
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
         Ok(POINTER_DEVICES.iter().map(|device|ToolScenario{method:"drag".into(),device:(*device).into(),steps:vec![
             scenario_gesture(device,&[Point::new(40.,100.),Point::new(90.,40.)]),
-            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()})
+            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()}),
+            ScenarioStep::Check(|e|{
+                let p=e.view().to_document(Point::new(90.,40.));
+                if (p.x-40.).abs()>1e-8||(p.y-100.).abs()>1e-8{return Err("pan lost its anchor".into());}
+                Ok(())
+            })
         ]}).collect())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
@@ -47,7 +52,13 @@ impl Tool for Zoom {
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture};
         Ok(POINTER_DEVICES.iter().map(|device|ToolScenario{method:"drag".into(),device:(*device).into(),steps:vec![
             scenario_gesture(device,&[Point::new(40.,100.),Point::new(90.,40.)]),
-            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()})
+            ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),view_changed:Some(true),..Default::default()}),
+            ScenarioStep::Check(|e|{
+                let p=e.view().to_document(Point::new(40.,100.));
+                if (p.x-40.).abs()>1e-8||(p.y-100.).abs()>1e-8{return Err("zoom lost its anchor".into());}
+                if e.view().scale<=1.{return Err("upward zoom did not enlarge".into());}
+                Ok(())
+            })
         ]}).collect())
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> { *ctx.view=decode(&input)?; Ok(()) }
