@@ -366,6 +366,9 @@ public:
     }
     double viewScale() const {return m_view.value("scale").toDouble(1.);}
     Q_INVOKABLE QVariantList parameterPreviews(const QVariantList &requests) {
+        return parameterPreviewsImpl(requests,true);
+    }
+    QVariantList parameterPreviewsImpl(const QVariantList &requests,bool parallelRaster) {
         QVariantList results;
         for(qsizetype i=0;i<requests.size();++i)results.append(QVariantMap{});
         if(!m_open||requests.size()>64)return results;
@@ -388,9 +391,25 @@ public:
         if(pending.empty())return results;
         const auto sweeps=object(canvas_parameter_sweeps(json(wire).constData())).value("items").toArray();
         if(size_t(sweeps.size())!=pending.size())return results;
-        for(size_t i=0;i<pending.size();++i){
+        std::vector<QVariantMap> rendered(pending.size());
+        std::vector<QJsonObject> scenes;
+        scenes.reserve(pending.size());
+        bool independent=true;
+        for(const auto &entry:sweeps){
+            const auto sweep=entry.toObject();
+            for(const auto &path:sweep.value("paths").toArray()){
+                const auto primitive=path.toObject();
+                // Dynamic primitives can access host-owned media or text
+                // caches. Keep those batches on the calling thread.
+                if(primitive.contains("label")||primitive.contains("image"))independent=false;
+            }
+            scenes.push_back(sweep);
+        }
+        // Each worker owns its painter, pixels and prepared primitives.
+        // Reuse the existing renderer pool; nested tile work stays serial.
+        canvas_work::rendererWorkers().run(pending.size(),[&](size_t i){
             const auto &job=pending[i];
-            const auto sweep=sweeps.at(qsizetype(i)).toObject();
+            const auto &sweep=scenes[i];
             QVariantMap result;
             const auto scale=sweep.value("scale").toDouble();
             if(sweep.contains("paths")&&scale>0.){
@@ -405,8 +424,12 @@ public:
                     result.insert("scale",scale);
                 }
             }
-            m_parameterPreviews.insert(job.key,new QVariantMap(result));
-            results[job.index]=result;
+            rendered[i]=std::move(result);
+        },parallelRaster&&independent);
+        // Cache and Qt-facing result list are confined to the calling thread.
+        for(size_t i=0;i<pending.size();++i){
+            m_parameterPreviews.insert(pending[i].key,new QVariantMap(rendered[i]));
+            results[pending[i].index]=rendered[i];
         }
         return results;
     }
@@ -846,6 +869,15 @@ public:
             for(int count:{1,10,20}){
                 QVariantList requests;
                 for(int i=0;i<count;++i)requests.append(QVariantMap{{"tool",tool},{"key",keys[i%keys.size()]},{"values",values},{"width",160+i},{"height",36}});
+                m_parameterPreviews.clear();
+                const auto serialReference=parameterPreviewsImpl(requests,false);
+                m_parameterPreviews.clear();
+                const auto parallelReference=parameterPreviewsImpl(requests,true);
+                ok &= serialReference==parallelReference;
+                measure("parameter_previews_serial_raster/"+tool,0,count,11,[&](int){
+                    m_parameterPreviews.clear();
+                    ok &= parameterPreviewsImpl(requests,false)==serialReference;
+                });
                 for(bool cold:{true,false}){
                     m_parameterPreviews.clear();
                     measure((cold?"parameter_previews_cold/":"parameter_previews_warm/")+tool,0,count,11,[&](int){
