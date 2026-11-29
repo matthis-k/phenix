@@ -303,6 +303,12 @@ public:
     }
     Q_INVOKABLE bool importFile(const QString &id,const QUrl &url){
         if(!m_open||url.isEmpty())return false;
+        bool enabled=false;
+        for(const auto &entry:m_tools){
+            const auto tool=entry.toMap();
+            if(tool.value("id").toString()==id&&!tool.value("file_input").toStringList().isEmpty()){enabled=true;break;}
+        }
+        if(!enabled)return fail("Import tool is not enabled");
         QTemporaryDir scratch;
         if(!scratch.isValid())return fail("Cannot create import workspace");
         QFile input(url.isLocalFile()?url.toLocalFile():url.toString());
@@ -799,14 +805,11 @@ public:
             QImage img(64,32,QImage::Format_ARGB32);img.fill(QColor("#4477aa"));
             const auto source=files.filePath("image.png");
             ok &= check(img.save(source),"create image fixture");
-            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(source)) && m_order.size()==1,"native image decode and import");
-            const auto pdfPath=files.filePath("page.pdf");
-            {
-                QPdfWriter writer(pdfPath);QPainter painter(&writer);
-                painter.drawText(100,100,"Canvas PDF scenario");
-            }
-            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(pdfPath)) && m_order.size()==2,"native PDF decode and import");
-            ok &= check(save() && open(QUrl::fromLocalFile(path)) && m_order.size()==2,"import persists after reopen");
+            bool registered=false;
+            for(const auto &entry:m_tools)if(entry.toMap().value("id").toString()=="phenix.media.import")registered=true;
+            ok &= check(!registered,"deferred media import absent from tool catalog");
+            ok &= check(!importFile("phenix.media.import",QUrl::fromLocalFile(source))&&m_order.isEmpty(),"deferred media import cannot create content");
+            ok &= check(!isGesture("phenix.table.create"),"deferred table creation absent");
         }else if(name=="mixed"){
             drag({30,40},{90,50});
             mouse(QEvent::MouseButtonPress,{40,65},Qt::LeftButton,Qt::LeftButton);
@@ -1301,9 +1304,9 @@ public:
         // simulated FPS counter. These timings exclude the GPU/compositor.
         frame();ok &= image.save(artifactDir+"/benchmark-notebook.png");
         // A mixed page, using actual contributed tools rather than synthetic
-        // render primitives. Include brush types, geometry, guides and tables.
+        // render primitives. Include active brush types, geometry and guides.
         if(!open(QUrl::fromLocalFile(path+"-mixed")))return false;
-        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line","phenix.table.create"};
+        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line"};
         int mixed=0;
         for(int count:{120,600}){
             for(;mixed<count;++mixed){
@@ -1329,7 +1332,7 @@ public:
             measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             ok &= full==image;
             measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
-            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser","phenix.table.create"}){
+            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser"}){
                 setTool(tool);
                 measure("mixed_preview/"+tool,count,64,21,[&](int){
                     begin(sample({35,35},.2,0));
