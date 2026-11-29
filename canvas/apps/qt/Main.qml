@@ -2194,6 +2194,28 @@ ApplicationWindow {
                                 }
                             }
                         }
+                        Item {
+                            visible:parameter.kind.type==="number" && (parameter.modelData.marks||[]).length>0
+                            objectName:"full-marks-"+parameter.modelData.key
+                            Layout.fillWidth:true
+                            Layout.preferredHeight:24
+                            Repeater {
+                                model:parameter.modelData.marks||[]
+                                delegate:Item {
+                                    required property var modelData
+                                    readonly property real position:numeric.normalized(Number(modelData[0]))
+                                    x:numeric.leftPadding+5+position*(numeric.availableWidth-10)
+                                    width:0;height:24
+                                    Rectangle {x:-0.5;width:1;height:5;color:root.uiOnSurfaceVariant}
+                                    Label {
+                                        y:6
+                                        x:Math.max(-parent.x,Math.min(-implicitWidth/2,parent.parent.width-parent.x-implicitWidth))
+                                        text:modelData[1]
+                                        font.pixelSize:10;color:root.uiOnSurfaceVariant
+                                    }
+                                }
+                            }
+                        }
                         RowLayout {
                             visible:parameter.kind.type==="range"
                             Layout.fillWidth:true
