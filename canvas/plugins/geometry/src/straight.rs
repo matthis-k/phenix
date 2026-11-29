@@ -137,16 +137,15 @@ impl<S:Shape> Construction for Provider<S>{
         }
         Some(out)
     }
-    fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Diagonal",serde_json::json!({})),("Base and height",serde_json::json!({"free_orientation":true})),("Four boundaries",serde_json::json!({"boundaries":true}))]}else{vec![]}}
+    fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Boundaries",serde_json::json!({"boundaries":true})),("Base and height",serde_json::json!({"free_orientation":true}))]}else{vec![]}}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
         if !S::oriented(){return vec![];}
         const RECT:&str="M 3 5 H 21 V 19 H 3 Z";
-        ["M 3 5 L 21 19 M 3 5 h .01 M 21 19 h .01",
-         "M 3 19 H 21 M 12 19 V 5 M 9 8 L 12 5 L 15 8",
-         "M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15"
+        ["M 3 5 L 21 19 M 3 5 h .01 M 21 19 h .01 M 8 2 H 16 M 8 22 H 16 M 1 9 V 15 M 23 9 V 15",
+         "M 3 19 H 21 M 12 19 V 5 M 9 8 L 12 5 L 15 8"
         ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:RECT,accent:Some(accent)}).collect()
     }
-    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true)]}else{vec![]}}
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         if S::closed(){vec![]}else{
             let mut properties=vec![canvas_core::SnapProperty::angle()];
@@ -158,7 +157,7 @@ impl<S:Shape> Construction for Provider<S>{
         if S::closed(){end}else{canvas_core::snap_endpoint(origin,end,s,format)}
     }
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else if S::oriented(){Some("Drag opposite corners, then adjust bounds or rotate")}else{Some(S::HINT)}}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(30.,35.),Point::new(110.,if S::closed(){65.}else{35.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{if self.captures(s).len()==1{return Ok(ObjectDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?));}
         let axis=Point::new(p[1].x-p[0].x,p[1].y-p[0].y);let frame=Transform::axis_frame(p[0],axis).ok_or("invalid edge")?;
