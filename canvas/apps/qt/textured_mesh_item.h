@@ -63,20 +63,31 @@ public:
         static const QSGGeometry::AttributeSet layout={6,sizeof(CanvasTexturedVertex),attributes};
         size_t keep=0;
         if(m_chunks)while(keep<m_chunks->meshes.size()&&keep<chunks->meshes.size()&&m_chunks->meshes[keep]==chunks->meshes[keep])++keep;
-        while(m_nodes.size()>keep){
+        while(m_nodes.size()>chunks->meshes.size()){
             auto *node=m_nodes.back();removeChildNode(node);delete node;m_nodes.pop_back();
         }
         for(size_t i=keep;i<chunks->meshes.size();++i){
             const auto &mesh=*chunks->meshes[i];
-            auto *node=new QSGGeometryNode;
-            node->setGeometry(new QSGGeometry(layout,int(mesh.size())));
-            node->setFlag(QSGNode::OwnsGeometry);
-            node->setMaterial(new TexturedMeshMaterial);
-            node->setFlag(QSGNode::OwnsMaterial);
-            node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
-            node->geometry()->setVertexDataPattern(QSGGeometry::StaticPattern);
+            QSGGeometryNode *node=nullptr;
+            if(i<m_nodes.size()){
+                // The live suffix usually changes on every input frame;
+                // preserve the node/material and resize only when needed.
+                node=m_nodes[i];
+                if(node->geometry()->vertexCount()!=int(mesh.size()))
+                    node->geometry()->allocate(int(mesh.size()));
+            }else{
+                node=new QSGGeometryNode;
+                node->setGeometry(new QSGGeometry(layout,int(mesh.size())));
+                node->setFlag(QSGNode::OwnsGeometry);
+                node->setMaterial(new TexturedMeshMaterial);
+                node->setFlag(QSGNode::OwnsMaterial);
+                node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
+                node->geometry()->setVertexDataPattern(QSGGeometry::StaticPattern);
+                appendChildNode(node);m_nodes.push_back(node);
+            }
             if(!mesh.isEmpty())std::memcpy(node->geometry()->vertexData(),mesh.constData(),size_t(mesh.size())*sizeof(CanvasTexturedVertex));
-            appendChildNode(node);m_nodes.push_back(node);
+            node->geometry()->markVertexDataDirty();
+            node->markDirty(QSGNode::DirtyGeometry);
         }
         m_chunks=std::move(chunks);
     }

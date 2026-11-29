@@ -214,7 +214,7 @@ public:
         m_graphitePath=path;emit graphitePathChanged();
         qInfo("Graphite stroke path: %s",qPrintable(path));
     }
-    bool gpuTexturesRequested()const{return QSettings().value("render/contactTextures",false).toBool();}
+    bool gpuTexturesRequested()const{return QSettings().value("render/contactTextures",true).toBool();}
     void setGpuTexturesRequested(bool value){
         if(value==gpuTexturesRequested())return;
         QSettings settings;
@@ -1007,7 +1007,7 @@ public:
         };
         QElapsedTimer timer;
         for(int count:{256,1024,4096}){
-            std::vector<double> prepare,frame,commit,growing;
+            std::vector<double> prepare,frame,commit,growing,growingFrames;
             size_t retainedChunkUpdates=0;
             for(int repeat=0;repeat<7;++repeat){
                 const auto pos=[&](int i){
@@ -1037,11 +1037,18 @@ public:
                         const auto match=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
                         if(match!=m_preparedPreview.end()&&!match->contact->meshes.empty()&&prior->meshes.front()==match->contact->meshes.front())++retainedChunkUpdates;
                     }
+                    // Previously this loop prepared packets without drawing
+                    // them. Exercise the retained scene while the trace grows.
+                    if(i%128==0){
+                        timer.restart();const auto image=capture();
+                        if(image.isNull())return false;
+                        if(i>count/2)growingFrames.push_back(timer.nsecsElapsed()/1e6);
+                    }
                 }
             }
             cancel();
             if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
-            report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);
+            report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);report(count,"growing_frame_readback",growingFrames);
         }
         if(expectGpu){
             // New, empty layer underneath existing content. Verify the
@@ -3287,11 +3294,21 @@ private:
         root->setIsRectangular(true);root->setClipRect(boundingRect());
         if(!window()||width()<=0.||height()<=0.)return root;
         auto previous=std::exchange(root->nodes,{});
-        while(auto *n=root->firstChild())root->removeChildNode(n);
+        // Reconcile the ordered scene in place. Detaching every retained
+        // node dirties Qt's batching state even on a one-chunk pen update.
+        QSGNode *last=nullptr;
         auto retain=[&](const QString &key,auto create){
             QSGNode *node=previous.take(key);
             if(!node)node=create();
-            if(node){root->appendChildNode(node);root->nodes.insert(key,node);}
+            if(!node)return node;
+            auto *expected=last?last->nextSibling():root->firstChild();
+            if(node!=expected){
+                if(node->parent()==root)root->removeChildNode(node);
+                if(expected)root->insertChildNodeBefore(node,expected);
+                else root->appendChildNode(node);
+            }
+            last=node;
+            root->nodes.insert(key,node);
             return node;
         };
         const auto previewView=m_preview.value("view").toObject();
@@ -3384,16 +3401,21 @@ private:
         // before that layer's coverage and before every higher layer.
         auto finishLayer=[&](const QString &id){
             if(composedPreviewLayers.contains(id))return;
-            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.layer==id){
-                if(g.contact)mesh("preview",g,g.transform);
+            for(size_t i=0;i<m_preparedPreview.size();++i){
+                const auto &g=m_preparedPreview[i];
+                if(!g.replacement.isEmpty()||g.layer!=id)continue;
+                if(g.contact)mesh("preview:"+id+":"+QString::number(qulonglong(i)),g,g.transform);
                 else if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
             }
             flushCoverage();composedPreviewLayers.insert(id);
         };
         auto drawObject=[&](const QString &k,const PreparedGroup &g){
             if(hidden.contains(k)){
-                for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k)
-                    drawGroupInOrder("replacement:"+k,replacement,replacement.transform,"replacement:"+k+":"+frame);
+                size_t fragment=0;
+                for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k){
+                    const auto fragmentKey="replacement:"+k+":"+QString::number(qulonglong(fragment++));
+                    drawGroupInOrder(fragmentKey,replacement,replacement.transform,fragmentKey+":"+frame);
+                }
                 return;
             }
             const auto replacement=transforms.value(k).toArray();
@@ -3451,7 +3473,7 @@ private:
             run.push_back([this](QPainter *p){for(const auto &g:m_hover.value("groups").toArray())drawGroup(p,g.toObject());});
         }
         flush();
-        for(auto *node:previous)delete node;
+        for(auto *node:previous){root->removeChildNode(node);delete node;}
         return root;
     }
     // The rendering strategy is fixed for the item's lifetime: replacing a

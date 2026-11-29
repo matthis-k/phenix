@@ -18,6 +18,8 @@ lock_landscape() {
 lock_landscape
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "${1:?APK path required}"
+# Verify the first-launch default independently of persisted preferences.
+adb shell pm clear "$pkg"
 adb shell am wait-for-broadcast-idle
 adb logcat -c
 adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
@@ -49,6 +51,7 @@ wait_for_canvas() {
     return 1
 }
 wait_for_canvas
+adb logcat -d | grep -F "Canvas contact renderer: GPU"
 # The emulator may reset the rotation policy while Android boots.
 lock_landscape
 # Give the scenegraph a completed presentation after accessibility is ready.
@@ -187,13 +190,7 @@ tap_accessible "Expand tool settings"
 adb exec-out screencap -p > qt-android-tablet-full-settings.png
 tap_accessible "Collapse to quick settings"
 adb exec-out screencap -p > qt-android-tablet-compact-settings.png
-# Exercise the persistent renderer opt-in in the real Android shell.
-tap_accessible "Notebooks and actions"
-tap_accessible "GPU graphite (preview)"
-adb shell am force-stop "$pkg"
-adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
-wait_for_canvas
-sleep 2
+# Exercise the default accelerated path without enabling a hidden setting.
 adb logcat -d | grep -F "Canvas contact renderer: GPU"
 tap_accessible "All tools"
 # The library opens in the current ink category. Graphite has its own
