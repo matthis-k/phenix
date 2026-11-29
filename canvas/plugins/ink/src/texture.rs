@@ -16,6 +16,8 @@ pub struct Texture{
     pub variation:f64,
     pub seed:u64,
     #[serde(default)] pub tilt_gain:f64,
+    /// Fractional width variation under upright pressure, fading to zero at full tilt.
+    #[serde(default)] pub pressure_width:f64,
     #[serde(default)] pub accumulation:f64,
     /// Optional graded material: 0 = soft, 1 = hard. Ungraded media
     /// have no lead-hardness parameter.
@@ -23,7 +25,7 @@ pub struct Texture{
 }
 impl Texture{
     pub fn validate(self)->Result<()>{
-        if !(0.1..=20.).contains(&self.grain) || !(0. ..=4.).contains(&self.tilt_gain) ||
+        if !(0.1..=20.).contains(&self.grain) || !(0. ..=4.).contains(&self.tilt_gain) || !(0. ..=0.5).contains(&self.pressure_width) ||
            self.hardness.is_some_and(|h|!(0. ..=1.).contains(&h)) ||
            [self.strength,self.coverage,self.base,self.edge,self.variation,self.accumulation].into_iter().any(|v|!(0. ..=1.).contains(&v)){
             return Err("invalid procedural texture".into());
@@ -36,6 +38,17 @@ impl Texture{
     /// optical mass per site. Inspired by Sousa & Buchanan (2000),
     /// doi:10.1111/1467-8659.00386; coefficients are artistic, not calibrated
     /// to commercial grades. Contact geometry and seed remain independent.
+    fn contact_axes(self,width:f64,sample:Sample)->(f64,f64){
+        let tilt=sample.tilt.map_or(0.,|t|t.inclination);
+        let side=tilt.sin().powi(2);
+        let pressure_effect=self.pressure_width*(1.-side);
+        // Width is the upright, fully loaded contact diameter. At full
+        // inclination the footprint is independent of pressure.
+        let base=width*(1.-pressure_effect*(1.-sample.pressure.clamp(0.,1.)));
+        let major=base*(1.+self.tilt_gain*side);
+        let minor=base*(1.+0.25*self.tilt_gain*side);
+        (major,minor)
+    }
     fn transfer(self,pressure:f64)->(f64,f64,f64){
         let p=pressure.clamp(0.,1.);
         if let Some(h)=self.hardness{
@@ -145,19 +158,22 @@ pub fn render(
     let grain=effective_grain(texture,width);
     render_grain(texture,&polyline,color,grain,&style_at,varying,previous,retain,out)
 }
-fn deposits_for(style:DepositStyle,grain:f64,station:usize,input:Station,deposits:&mut Vec<Deposit>){
+fn footprint_width(style:DepositStyle,input:Station)->f64{
+    let (major,minor)=style.texture.contact_axes(style.contact_width,input.sample);
+    input.sample.tilt.and_then(|t|t.azimuth).map_or(major,|a|{
+        // Azimuth is measured in the document plane from +x. Project the
+        // tilted elliptical contact onto the normal of the stroke.
+        let cross=(-input.dy*a.cos()+input.dx*a.sin()).clamp(-1.,1.);
+        (minor*minor+(major*major-minor*minor)*cross*cross).sqrt()
+    })
+}
+fn deposits_for(style:DepositStyle,grain:f64,station:usize,input:Station,chord_width:Option<f64>,deposits:&mut Vec<Deposit>){
     let texture=style.texture;
     let Station{sample,dx,dy}=input;
-        let p=sample.position;let pressure=sample.pressure;
-        let inclination=sample.tilt.map_or(0.,|t|t.inclination.sin());
-        let side=1.+texture.tilt_gain*inclination.powi(2);
-        // Project an elliptical tip contact onto the cross-stroke direction.
-        // When direction is unavailable use an isotropic wider footprint.
-        let projection=sample.tilt.and_then(|t|t.azimuth).map_or(1.,|a|{
-            let cross=(-dy*a.sin()-dx*a.cos()).abs();
-            (1.+(side*side-1.)*cross*cross).sqrt()
-        });
-        let w=style.contact_width*if sample.tilt.and_then(|t|t.azimuth).is_some(){projection}else{side};
+    let p=sample.position;let pressure=sample.pressure;
+    let inclination=sample.tilt.map_or(0.,|t|t.inclination.sin());
+    let side=1.+texture.tilt_gain*inclination.powi(2);
+    let w=chord_width.unwrap_or_else(||footprint_width(style,input));
         let dab=grain.min(w).max(0.001);
         let radius=((w-dab)/2.).max(0.);
         let lanes=((w/grain).ceil() as usize).clamp(1,MAX_LANES*4);
@@ -207,7 +223,13 @@ fn render_grain(
     let mut stations=vec![];
     let mut traveled=0.;
     let mut next=0.;
-    if total==0.{stations.push(Station{sample:*first,dx:1.,dy:0.});}
+    if total==0.{
+        // A stationary contact can include pressure and tilt updates. Use
+        // the strongest contact once rather than dropping later pressure
+        // or depositing material merely because the pen stayed still.
+        let sample=polyline.iter().copied().fold(*first,|best,s|if s.pressure>=best.pressure{s}else{best});
+        stations.push(Station{sample,dx:1.,dy:0.});
+    }
     else{
         for pair in polyline.windows(2){
             let a=pair[0];let b=pair[1];
@@ -245,7 +267,7 @@ fn render_grain(
         let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
         let cache=LocalSequence::update_independent(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
             let mut deposits=vec![];
-            deposits_for(style_at(stations[i].sample),grain,i,stations[i],&mut deposits);
+            deposits_for(style_at(stations[i].sample),grain,i,stations[i],None,&mut deposits);
             Arc::new(deposits)
         });
         let retained_pigment=if texture.accumulation>0.{
@@ -267,21 +289,22 @@ fn render_grain(
             if total==0.{
                 // Integrate bounded parallel chords through the tip. As
                 // with a moving stroke, deposition is spatial, not temporal.
-                let radius=local.contact_width/2.;
-                let rows=(radius*2./(g*0.75)).ceil().clamp(1.,96.) as usize;
-                let angle=station.sample.tilt.and_then(|t|t.azimuth).unwrap_or(0.);
-                let (dy,dx)=angle.sin_cos();
+                let (major,minor)=local.texture.contact_axes(local.contact_width,station.sample);
+                let azimuth=station.sample.tilt.and_then(|t|t.azimuth);
+                let along=major;
+                let across=if azimuth.is_some(){minor}else{major};
+                let rows=(along/(g*0.75)).ceil().clamp(1.,96.) as usize;
+                let (dy,dx)=azimuth.unwrap_or(0.).sin_cos();
                 for row in 0..rows{
                     let u=2.*(row as f64+0.5)/rows as f64-1.;
-                    let offset=u*radius;
+                    let offset=u*along/2.;
                     let mut sample=station.sample;
                     sample.position=Point::new(sample.position.x+dx*offset,sample.position.y+dy*offset);
-                    let mut chord=local;
-                    chord.contact_width*= (1.-u*u).max(0.).sqrt();
-                    deposits_for(chord,g,row,Station{sample,dx,dy},&mut scratch);
+                    let chord=across*(1.-u*u).max(0.).sqrt();
+                    deposits_for(local,g,row,Station{sample,dx,dy},Some(chord),&mut scratch);
                 }
             }else{
-                deposits_for(local,g,i,station,&mut scratch);
+                deposits_for(local,g,i,station,None,&mut scratch);
             }
             for &d in &scratch{
                 if let Some(site)=d.site{let next=combine(pigment.get(&site),d.dab);pigment.insert(site,next);}
@@ -303,7 +326,7 @@ mod tests{
     #[test]
     fn graphite_contact_has_two_dimensional_coverage_and_matches_preview()->Result<()>{
         let sample=Sample::new(Point::new(30.,40.),1.);
-        let texture=Texture{strength:1.,grain:0.4,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:0.,accumulation:1.,hardness:Some(0.)};
+        let texture=Texture{strength:1.,grain:0.4,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:0.,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
         let style=|_:Sample|DepositStyle{texture,width:16.,contact_width:16.,alpha:1.};
         let grain=effective_grain(texture,16.);
         let mut full=vec![];let mut preview=vec![];
@@ -318,6 +341,30 @@ mod tests{
         assert!(points.iter().any(|p|p.x<26.)&&points.iter().any(|p|p.x>34.));
         assert!(points.iter().any(|p|p.y<36.)&&points.iter().any(|p|p.y>44.));
         Ok(())
+    }
+    #[test]
+    fn graphite_contact_geometry_and_transfer_are_independent(){
+        use canvas_core::PenTilt;
+        let texture=Texture{strength:1.,grain:0.3,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)};
+        let sample=|p,angle|{let mut s=Sample::new(Point::new(0.,0.),p);s.tilt=Some(PenTilt{inclination:angle,azimuth:Some(0.)});s};
+        let low=texture.contact_axes(4.,sample(0.,0.));
+        let high=texture.contact_axes(4.,sample(1.,0.));
+        assert!((low.0-3.4).abs()<1e-12);
+        assert_eq!(high,(4.,4.));
+        let side=std::f64::consts::FRAC_PI_2;
+        let a=texture.contact_axes(4.,sample(0.,side));
+        let b=texture.contact_axes(4.,sample(1.,side));
+        assert_eq!(a,b);
+        assert!(a.0>3.*high.0&&a.1>high.1);
+        let mid=texture.contact_axes(4.,sample(0.,side/2.));
+        let mid_high=texture.contact_axes(4.,sample(1.,side/2.));
+        assert!((mid_high.0-mid.0)/mid_high.0<0.15);
+        assert!(texture.transfer(0.9).0>texture.transfer(0.1).0);
+        assert!(texture.transfer(0.9).2>texture.transfer(0.1).2);
+        let style=DepositStyle{texture,width:4.,contact_width:4.,alpha:1.};
+        let s=sample(1.,side);
+        assert!((footprint_width(style,Station{sample:s,dx:1.,dy:0.})-a.1).abs()<1e-12);
+        assert!((footprint_width(style,Station{sample:s,dx:0.,dy:1.})-a.0).abs()<1e-12);
     }
     #[test] fn optical_coverage_saturates(){
         assert_eq!(accumulate(0.,0.2,1.),0.2);
