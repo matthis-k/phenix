@@ -38,7 +38,7 @@ impl Texture{
     /// optical mass per site. Inspired by Sousa & Buchanan (2000),
     /// doi:10.1111/1467-8659.00386; coefficients are artistic, not calibrated
     /// to commercial grades. Contact geometry and seed remain independent.
-    fn contact_axes(self,width:f64,sample:Sample)->(f64,f64){
+    pub(super) fn contact_axes(self,width:f64,sample:Sample)->(f64,f64){
         let tilt=sample.tilt.map_or(0.,|t|t.inclination);
         let side=tilt.sin().powi(2);
         let pressure_effect=self.pressure_width*(1.-side);
@@ -161,9 +161,8 @@ pub fn render(
 fn footprint_width(style:DepositStyle,input:Station)->f64{
     let (major,minor)=style.texture.contact_axes(style.contact_width,input.sample);
     input.sample.tilt.and_then(|t|t.azimuth).map_or(major,|a|{
-        // Azimuth is measured in the document plane from +x. Project the
-        // tilted elliptical contact onto the normal of the stroke.
-        let cross=(-input.dy*a.cos()+input.dx*a.sin()).clamp(-1.,1.);
+        // PenTilt azimuth is clockwise from negative Y.
+        let cross=(-input.dy*a.sin()-input.dx*a.cos()).clamp(-1.,1.);
         (minor*minor+(major*major-minor*minor)*cross*cross).sqrt()
     })
 }
@@ -294,7 +293,7 @@ fn render_grain(
                 let along=major;
                 let across=if azimuth.is_some(){minor}else{major};
                 let rows=(along/(g*0.75)).ceil().clamp(1.,96.) as usize;
-                let (dy,dx)=azimuth.unwrap_or(0.).sin_cos();
+                let (dx,neg_dy)=azimuth.unwrap_or(0.).sin_cos();let dy=-neg_dy;
                 for row in 0..rows{
                     let u=2.*(row as f64+0.5)/rows as f64-1.;
                     let offset=u*along/2.;
@@ -363,8 +362,8 @@ mod tests{
         assert!(texture.transfer(0.9).2>texture.transfer(0.1).2);
         let style=DepositStyle{texture,width:4.,contact_width:4.,alpha:1.};
         let s=sample(1.,side);
-        assert!((footprint_width(style,Station{sample:s,dx:1.,dy:0.})-a.1).abs()<1e-12);
-        assert!((footprint_width(style,Station{sample:s,dx:0.,dy:1.})-a.0).abs()<1e-12);
+        assert!((footprint_width(style,Station{sample:s,dx:1.,dy:0.})-a.0).abs()<1e-12);
+        assert!((footprint_width(style,Station{sample:s,dx:0.,dy:1.})-a.1).abs()<1e-12);
     }
     #[test] fn optical_coverage_saturates(){
         assert_eq!(accumulate(0.,0.2,1.),0.2);
