@@ -90,6 +90,18 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
 
 impl canvas_core::Curve for Circle {
     fn closed(&self)->bool{true}
+    fn traversal_property(&self,id:&str,start:f64,end:f64,t:canvas_core::Transform,format:canvas_core::MeasurementFormat)->Option<f64>{
+        if id=="length"{return Some(self.arc_length(start,end,t)/format.document_units_per_unit);}
+        let [a,b,c,d,_,_]=t.0;let u=a.hypot(b);let v=c.hypot(d);
+        let uniform=u>0.&&(u-v).abs()<=1e-10*u.max(v)&&(a*c+b*d).abs()<=1e-10*u*v;
+        (id=="angle"&&uniform).then_some((end-start).abs()*360.)
+    }
+    fn arc_length(&self,start:f64,end:f64,t:canvas_core::Transform)->f64{
+        let [a,b,c,d,_,_]=t.0;let u=a.hypot(b);let v=c.hypot(d);
+        if u>0.&&(u-v).abs()<=1e-10*u.max(v)&&(a*c+b*d).abs()<=1e-10*u*v{
+            self.radius*u*(end-start).abs()*std::f64::consts::TAU
+        }else{canvas_core::curve_length(self,start,end,t)}
+    }
     fn traversal_details(&self,start:f64,end:f64,t:canvas_core::Transform,view:canvas_core::Viewport,out:&mut canvas_core::Presentation){
         use canvas_core::{Quantity,Curve};
         let at=|u:f64|t.apply(self.point_at(u));let center=t.apply(self.center);let mid=at((start+end)/2.);let radial=Point::new(mid.x-center.x,mid.y-center.y);
