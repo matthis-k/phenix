@@ -27,6 +27,8 @@ pub trait Construction: Send + Sync {
     fn capture_guides(&self,_points:&[Point],_settings:&Value,_view:Viewport)->Option<Vec<Primitive>>{None}
     /// Explicit lossless representation alternatives, with plugin-owned labels and settings.
     fn representations(&self)->Vec<(&'static str,Value)>{vec![]}
+    /// Static vector assets in the same order as representations.
+    fn representation_icons(&self)->Vec<ChoiceIcon>{vec![]}
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
     /// Gesture preferences do not become part of the persisted construction representation.
     fn capture_parameters(&self)->Vec<Parameter>{vec![]}
@@ -75,6 +77,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn edit_draft(&self,p:&[Point],k:&str,d:Point,s:&Value)->Result<Vec<Point>>{self.shape.edit_draft(p,k,d,s)}
     fn capture_guides(&self,p:&[Point],s:&Value,v:Viewport)->Option<Vec<Primitive>>{self.shape.capture_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{self.shape.representations()}
+    fn representation_icons(&self)->Vec<ChoiceIcon>{self.shape.representation_icons()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn capture_parameters(&self)->Vec<Parameter>{self.shape.capture_parameters()}
     fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value,format:MeasurementFormat)->Point{self.shape.constrain_endpoint(origin,end,s,format)}
@@ -349,7 +352,20 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
-        ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))
+        let Some(mut panel)=ParameterPanel::new(self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?else{return Ok(None);};
+        let representations=self.0.representations();
+        let icons=self.0.representation_icons();
+        if !icons.is_empty()&&icons.len()==representations.len(){
+            let spec=self.0.construction_parameters();
+            for ((label,settings),icon) in representations.into_iter().zip(icons){
+                let settings=resolve_parameters(&spec,&settings)?;
+                let selected=spec.iter().all(|p|panel.values[p.key]==settings[p.key]);
+                panel.construction_modes.push(ConstructionMode{label,settings,icon,selected});
+            }
+            // The mode strip replaces the underlying representation controls.
+            // Keep their values and descriptors available to other clients.
+        }
+        Ok(Some(panel))
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         let mut choices=parameter_choices(&self.parameters(),ctx.settings.get("style").unwrap_or(&Value::Null))?;
