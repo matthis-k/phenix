@@ -79,6 +79,18 @@ CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t cou
 enum { CANVAS_RASTER_TILE_SIDE=256, CANVAS_RASTER_TILE_GUTTER=4, CANVAS_RASTER_MAX_TILES=256 };
 typedef struct CanvasRasterTile { int64_t key_x,key_y; double screen_x,screen_y; } CanvasRasterTile;
 size_t canvas_render_raster_tiles(CanvasDamageRect extent,double offset_x,double offset_y,CanvasRasterTile *out,size_t capacity);
+typedef struct CanvasRasterPlan CanvasRasterPlan;
+typedef struct CanvasRasterBatches CanvasRasterBatches;
+typedef struct CanvasRasterWork { CanvasRasterTile tile; size_t member_start,member_count; } CanvasRasterWork;
+typedef struct CanvasRasterBatch { size_t first,count,member_start,member_count; } CanvasRasterBatch;
+typedef struct CanvasRasterPlanView { const CanvasRasterWork *work; size_t count; const size_t *members; size_t member_count; } CanvasRasterPlanView;
+typedef struct CanvasRasterBatchView { const CanvasRasterBatch *work; size_t count; const size_t *members; size_t member_count; } CanvasRasterBatchView;
+CanvasRasterPlan *canvas_raster_plan(CanvasDamageRect extent,double x,double y,const CanvasDamageRect *objects,size_t count);
+CanvasRasterPlanView canvas_raster_plan_view(const CanvasRasterPlan *plan);
+void canvas_raster_plan_free(CanvasRasterPlan *plan);
+CanvasRasterBatches *canvas_raster_batches(const CanvasRasterPlan *plan,const uint8_t *cold,size_t count);
+CanvasRasterBatchView canvas_raster_batches_view(const CanvasRasterBatches *batches);
+void canvas_raster_batches_free(CanvasRasterBatches *batches);
 enum { CANVAS_RETAINED_TILE_SIDE=128 };
 size_t canvas_render_complete_tiles(int64_t x,int64_t y,int32_t w,int32_t h,CanvasRasterTile *out,size_t capacity);
 bool canvas_render_tile_contained(int64_t x,int64_t y,int64_t tx,int64_t ty,int32_t w,int32_t h);

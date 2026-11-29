@@ -28,7 +28,41 @@ pub unsafe extern "C" fn canvas_render_raster_tiles(extent:Rect,offset_x:f64,off
     })
 }
 
-use canvas_render::tiles::{self,CacheKey,RasterTile};
+use canvas_render::tiles::{self,CacheKey,RasterTile,RasterPlan,RasterWork,RasterBatches,RasterBatch};
+#[repr(C)]
+pub struct RasterPlanView{work:*const RasterWork,count:usize,members:*const usize,member_count:usize}
+#[repr(C)]
+pub struct RasterBatchView{work:*const RasterBatch,count:usize,members:*const usize,member_count:usize}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_plan(extent:Rect,x:f64,y:f64,objects:*const Rect,count:usize)->*mut RasterPlan{
+    super::guard(std::ptr::null_mut(),||{
+        let Some(objects)=(unsafe{slice(objects,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(tiles::raster_plan(extent,x,y,objects).map_or(std::ptr::null_mut(),|p|Box::into_raw(Box::new(p))))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_plan_view(plan:*const RasterPlan)->RasterPlanView{
+    unsafe{plan.as_ref()}.map_or(RasterPlanView{work:std::ptr::null(),count:0,members:std::ptr::null(),member_count:0},|p|RasterPlanView{work:p.work.as_ptr(),count:p.work.len(),members:p.members.as_ptr(),member_count:p.members.len()})
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_plan_free(plan:*mut RasterPlan){
+    if !plan.is_null(){drop(unsafe{Box::from_raw(plan)});}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_batches(plan:*const RasterPlan,cold:*const u8,count:usize)->*mut RasterBatches{
+    super::guard(std::ptr::null_mut(),||{
+        let Some((plan,cold))=unsafe{plan.as_ref()}.zip(unsafe{slice(cold,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(tiles::cold_batches(plan,cold).map_or(std::ptr::null_mut(),|p|Box::into_raw(Box::new(p))))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_batches_view(batches:*const RasterBatches)->RasterBatchView{
+    unsafe{batches.as_ref()}.map_or(RasterBatchView{work:std::ptr::null(),count:0,members:std::ptr::null(),member_count:0},|p|RasterBatchView{work:p.work.as_ptr(),count:p.work.len(),members:p.members.as_ptr(),member_count:p.members.len()})
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_raster_batches_free(batches:*mut RasterBatches){
+    if !batches.is_null(){drop(unsafe{Box::from_raw(batches)});}
+}
 /// Native backend resource. Its destructor remains backend-defined; all
 /// lifetime transitions are synchronous on the calling cache-owner thread.
 pub struct NativeTile{value:*mut std::ffi::c_void,release:unsafe extern "C" fn(*mut std::ffi::c_void)}

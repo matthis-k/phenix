@@ -35,6 +35,75 @@ pub fn visible(extent:Rect,offset_x:f64,offset_y:f64)->Option<Vec<RasterTile>>{
     }}
     Some(out)
 }
+/// Ordered paint membership of each visible tile. Bin by object extent,
+/// rather than testing every object against every visible tile.
+#[repr(C)]
+#[derive(Clone,Copy,Debug)]
+pub struct RasterWork{pub tile:RasterTile,pub member_start:usize,pub member_count:usize}
+#[derive(Default)]
+pub struct RasterPlan{pub work:Vec<RasterWork>,pub members:Vec<usize>}
+pub fn raster_plan(extent:Rect,offset_x:f64,offset_y:f64,objects:&[Rect])->Option<RasterPlan>{
+    let tiles=visible(extent,offset_x,offset_y)?;
+    let mut out=RasterPlan::default();
+    if tiles.is_empty(){return Some(out);}
+    if objects.iter().any(|r|!r.valid()){return None;}
+    let x0=tiles[0].key_x;let y0=tiles[0].key_y;
+    let last=tiles.last()?;
+    let cols=(last.key_x-x0+1) as usize;
+    let mut bins=vec![Vec::new();tiles.len()];
+    let side=f64::from(SIDE);let gutter=f64::from(GUTTER);
+    let axis=|lo:f64,hi:f64,offset:f64,first:i64,last:i64|{
+        let a=((lo-offset-gutter)/side).floor().max(first as f64);
+        let b=((hi-offset+gutter)/side).ceil().min((last+1) as f64);
+        (a as i64)..(b as i64)
+    };
+    let mut assignments=0usize;
+    for (i,r) in objects.iter().enumerate(){
+        if r.left==r.right||r.top==r.bottom{continue;}
+        let xs=axis(r.left,r.right,offset_x,x0,last.key_x);
+        let ys=axis(r.top,r.bottom,offset_y,y0,last.key_y);
+        for y in ys{for x in xs.clone(){
+            assignments+=1;
+            if assignments>2_000_000{return None;}
+            bins[(y-y0) as usize*cols+(x-x0) as usize].push(i);
+        }}
+    }
+    for (tile,members) in tiles.into_iter().zip(bins){
+        if members.is_empty(){continue;}
+        out.work.push(RasterWork{tile,member_start:out.members.len(),member_count:members.len()});
+        out.members.extend(members);
+    }
+    Some(out)
+}
+/// Group adjacent cold tiles into bounded horizontal strips. The union of
+/// member indices preserves authoritative paint order. Cached tiles break
+/// a strip so a warm region never needs to be repainted.
+#[repr(C)]
+#[derive(Clone,Copy,Debug)]
+pub struct RasterBatch{pub first:usize,pub count:usize,pub member_start:usize,pub member_count:usize}
+#[derive(Default)]
+pub struct RasterBatches{pub work:Vec<RasterBatch>,pub members:Vec<usize>}
+pub fn cold_batches(plan:&RasterPlan,cold:&[u8])->Option<RasterBatches>{
+    if cold.len()!=plan.work.len(){return None;}
+    let mut out=RasterBatches::default();
+    let mut i=0;
+    while i<plan.work.len(){
+        if cold[i]==0{i+=1;continue;}
+        let first=i;i+=1;
+        while i<plan.work.len()&&i-first<4&&cold[i]!=0{
+            let a=plan.work[i-1].tile;let b=plan.work[i].tile;
+            if a.key_y!=b.key_y||a.key_x+1!=b.key_x{break;}
+            i+=1;
+        }
+        let mut members=std::collections::BTreeSet::new();
+        for tile in &plan.work[first..i]{
+            members.extend(plan.members[tile.member_start..tile.member_start+tile.member_count].iter().copied());
+        }
+        out.work.push(RasterBatch{first,count:i-first,member_start:out.members.len(),member_count:members.len()});
+        out.members.extend(members);
+    }
+    Some(out)
+}
 /// CPU viewport reuse must only capture complete, unclipped tiles.
 pub fn complete(offset_x:i64,offset_y:i64,width:i32,height:i32)->Option<Vec<RasterTile>>{
     if offset_x.unsigned_abs()>1_000_000_000||offset_y.unsigned_abs()>1_000_000_000||width<0||height<0{return None;}
@@ -106,6 +175,41 @@ mod tests{
         assert_eq!(c[0].key_x,-1);
         assert_eq!(c[1].key_x,0);
         assert_eq!(c[1].screen_x,256.);
+    }
+    #[test]fn ordered_membership_matches_exhaustive_and_batches_respect_hits(){
+        let extent=Rect{left:0.,top:0.,right:1280.,bottom:720.};
+        let objects:Vec<_>=(0..300).map(|i|{
+            let x=(i*83%1500) as f64-100.;let y=(i*47%900) as f64-100.;
+            Rect{left:x,top:y,right:x+80.,bottom:y+90.}
+        }).collect();
+        for (ox,oy) in [(0.,0.),(-31.5,123.25),(256.,-256.)]{
+            let p=raster_plan(extent,ox,oy,&objects).unwrap();
+            let tiles=visible(extent,ox,oy).unwrap();
+            let expected:Vec<_>=tiles.into_iter().filter_map(|t|{
+                let members:Vec<_>=objects.iter().enumerate().filter(|(_,r)|
+                    r.left<t.screen_x+260.&&r.right>t.screen_x-4.&&r.top<t.screen_y+260.&&r.bottom>t.screen_y-4.
+                ).map(|(i,_)|i).collect();
+                (!members.is_empty()).then_some((t,members))
+            }).collect();
+            assert_eq!(p.work.len(),expected.len());
+            for (w,(t,ids)) in p.work.iter().zip(expected){
+                assert_eq!(w.tile,t);
+                assert_eq!(&p.members[w.member_start..w.member_start+w.member_count],ids);
+            }
+            let cold:Vec<_>=(0..p.work.len()).map(|i|u8::from(i%5!=2)).collect();
+            let batches=cold_batches(&p,&cold).unwrap();
+            let mut seen=vec![0;p.work.len()];
+            for b in batches.work{
+                assert!((1..=4).contains(&b.count));
+                let tiles=&p.work[b.first..b.first+b.count];
+                let expected:std::collections::BTreeSet<_>=tiles.iter().flat_map(|w|
+                    p.members[w.member_start..w.member_start+w.member_count].iter().copied()).collect();
+                assert_eq!(batches.members[b.member_start..b.member_start+b.member_count],expected.into_iter().collect::<Vec<_>>());
+                for i in b.first..b.first+b.count{seen[i]+=1;assert_eq!(cold[i],1);}
+                assert!(tiles.windows(2).all(|w|w[0].tile.key_y==w[1].tile.key_y&&w[0].tile.key_x+1==w[1].tile.key_x));
+            }
+            assert_eq!(seen,cold);
+        }
     }
     #[test]fn complete_lattice_matches_containment(){
         for tx in (-300..=300).step_by(17){for ty in (-300..=300).step_by(23){

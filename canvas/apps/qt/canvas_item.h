@@ -3374,41 +3374,68 @@ private:
             constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
             const bool largeRun=qint64(extent.width())*extent.height()>=side*side||run.size()>=8;
             if(m_hybridTiles&&!unbounded&&!extent.isEmpty()&&largeRun&&stable.size()==run.size()&&view.isAffine()&&dpr>0.){
-                CanvasRasterTile tiles[CANVAS_RASTER_MAX_TILES];
                 const CanvasDamageRect bounds{double(extent.left()),double(extent.top()),double(extent.x()+extent.width()),double(extent.y()+extent.height())};
-                const auto count=canvas_render_raster_tiles(bounds,view.dx()*dpr,view.dy()*dpr,tiles,CANVAS_RASTER_MAX_TILES);
+                std::vector<CanvasDamageRect> objects;objects.reserve(stable.size());
+                for(const auto &entry:stable){
+                    const auto &r=entry.first;objects.push_back({r.left(),r.top(),r.right(),r.bottom()});
+                }
+                std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> plan(
+                    canvas_raster_plan(bounds,view.dx()*dpr,view.dy()*dpr,objects.data(),objects.size()),canvas_raster_plan_free);
+                const auto work=canvas_raster_plan_view(plan.get());
                 const auto scaleKey=QString::number(view.m11(),'g',17)+"/"+QString::number(dpr,'g',17);
-                tiled=count>0;
-                for(size_t i=0;i<count;++i){
-                    const auto &tile=tiles[i];
-                    const QRectF screen(tile.screen_x,tile.screen_y,side,side);
-                    const auto padded=screen.adjusted(-gutter,-gutter,gutter,gutter);
-                    std::vector<size_t> members;
+                tiled=bool(plan);
+                struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
+                std::vector<TileIdentity> identities;identities.reserve(work.count);
+                std::vector<uint8_t> cold; cold.reserve(work.count);
+                std::vector<QImage> generated(work.count);
+                for(size_t i=0;i<work.count;++i){
+                    const auto &w=work.work[i];const auto &tile=w.tile;
                     QString signature;
-                    for(size_t n=0;n<stable.size();++n)if(stable[n].first.intersects(padded)){
-                        members.push_back(n);
-                        signature+=QString::number(stable[n].second.size())+":"+stable[n].second;
+                    for(size_t n=0;n<w.member_count;++n){
+                        const auto &id=stable[work.members[w.member_start+n]].second;
+                        signature+=QString::number(id.size())+":"+id;
                     }
-                    if(members.empty())continue;
                     const auto scope=("tile:"+index+":"+scaleKey+":"+signature).toStdString();
-                    const canvas_tiles::Key worldKey{tile.key_x,tile.key_y};
                     const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
-                    if(previous.contains(tileKey))++m_hybridTileHits;
-                    auto *node=static_cast<QSGSimpleTextureNode*>(retain(tileKey,[&]()->QSGNode*{
+                    identities.push_back({{tile.key_x,tile.key_y},scope,tileKey});
+                    const auto &identity=identities.back();
+                    cold.push_back(!previous.contains(identity.node)&&!root->tiles.contains(identity.key,identity.scope));
+                }
+                // Paint each cold strip once, then extract guttered tiles.
+                // The core decides membership, batching and ordering;
+                // QPainter only executes the resulting raster work.
+                std::unique_ptr<CanvasRasterBatches,decltype(&canvas_raster_batches_free)> batches(
+                    canvas_raster_batches(plan.get(),cold.data(),cold.size()),canvas_raster_batches_free);
+                const auto batchView=canvas_raster_batches_view(batches.get());
+                auto paintStrip=[&](const CanvasRasterTile &tile,size_t count,const size_t *members,size_t memberCount){
+                    QImage image(int(count)*side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
+                    if(image.isNull())return image;
+                    image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+                    QPainter painter(&image);
+                    painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                    const QTransform tileView(view.m11(),view.m12(),view.m21(),view.m22(),
+                        (gutter-double(tile.key_x)*side)/dpr,(gutter-double(tile.key_y)*side)/dpr);
+                    painter.setWorldTransform(tileView,true);
+                    for(size_t n=0;n<memberCount;++n)run[members[n]](&painter);
+                    painter.end();
+                    return image;
+                };
+                for(size_t i=0;i<batchView.count;++i){
+                    const auto &batch=batchView.work[i];
+                    auto strip=paintStrip(work.work[batch.first].tile,batch.count,batchView.members+batch.member_start,batch.member_count);
+                    if(strip.isNull())continue;
+                    for(size_t n=0;n<batch.count;++n)
+                        generated[batch.first+n]=batch.count==1?strip:strip.copy(int(n)*side,0,side+2*gutter,side+2*gutter);
+                }
+                for(size_t i=0;i<work.count;++i){
+                    const auto &w=work.work[i];const auto &tile=w.tile;const auto &identity=identities[i];
+                    if(previous.contains(identity.node))++m_hybridTileHits;
+                    auto *node=static_cast<QSGSimpleTextureNode*>(retain(identity.node,[&]()->QSGNode*{
                         bool hit=false;
-                        const auto image=root->tiles.acquire(worldKey,scope,[&]()->std::optional<std::pair<QImage,size_t>>{
-                            QImage image(side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
+                        const auto image=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<QImage,size_t>>{
+                            auto image=std::move(generated[i]);
+                            if(image.isNull())image=paintStrip(tile,1,work.members+w.member_start,w.member_count);
                             if(image.isNull())return std::nullopt;
-                            image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
-                            QPainter painter(&image);
-                            painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                            // Rasterize against a fixed document lattice, not
-                            // the moving viewport. Gutters preserve filtering.
-                            const QTransform tileView(view.m11(),view.m12(),view.m21(),view.m22(),
-                                (gutter-double(tile.key_x)*side)/dpr,(gutter-double(tile.key_y)*side)/dpr);
-                            painter.setWorldTransform(tileView,true);
-                            for(auto n:members)run[n](&painter);
-                            painter.end();
                             ++m_hybridTileRasters;
                             const auto bytes=size_t(image.sizeInBytes());
                             return std::make_pair(std::move(image),bytes);
@@ -3423,7 +3450,7 @@ private:
                         return node;
                     }));
                     if(node){
-                        node->setRect(QRectF(screen.x()/dpr,screen.y()/dpr,side/dpr,side/dpr));
+                        node->setRect(QRectF(tile.screen_x/dpr,tile.screen_y/dpr,side/dpr,side/dpr));
                         node->setFiltering(QSGTexture::Linear);
                     }
                 }
