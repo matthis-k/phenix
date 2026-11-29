@@ -90,6 +90,9 @@ pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registra
 pub trait PayloadEditing:Send+Sync{
     fn handles(&self,schema:u32,payload:&Value)->Result<Vec<CanvasControl>>;
     fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
+    /// Optional batch receiver capability. Apply all local attachment points
+    /// together, without relying on the order of single-handle edits.
+    fn apply_geometry_points(&self,_schema:u32,_payload:&Value,_points:&BTreeMap<String,Point>)->Result<Option<Value>>{Ok(None)}
     /// Method-aware local guides; absent method information uses the ordinary editing guides.
     fn method_guides(&self,schema:u32,payload:&Value,_method:Option<&Value>)->Result<Vec<(Point,Point)>>{self.guide_lines(schema,payload)}
     /// Optional local construction lines, visible only during editing.
