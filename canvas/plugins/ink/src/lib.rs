@@ -537,8 +537,8 @@ fn eraser_parameters()->Vec<Parameter>{
     use canvas_core::ChoiceIcon;
     vec![
         Parameter::icon_choices("mode","Erase mode",serde_json::json!("stroke"),vec![
-            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 4 19 L 20 5 M 4 5 L 20 19",accent:None}),
-            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 2 12 H 8 M 16 12 H 22 M 10 7 L 14 17",accent:None}),
+            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 2 17 C 8 4 15 5 22 15",accent:Some("M 8 5 L 16 19 M 16 5 L 8 19")}),
+            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 2 17 Q 5 9 9 9 M 16 9 Q 20 11 22 15",accent:Some("M 9 7 L 16 7 M 9 12 L 16 12 M 12 5 V 14")}),
         ]),
         Parameter::number("radius","Size",10.,1.,100.,&[2.,5.,10.,20.,40.]).logarithmic().slider_style("width").quick("M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3").describe("Eraser radius in screen pixels, independent of zoom."),
         Parameter::toggle("selection_only","Selected objects only",false).quick("M 3 8 V 3 H 8 M 16 3 H 21 V 8 M 21 16 V 21 H 16 M 8 21 H 3 V 16").describe("Do not erase objects outside the current selection. An empty selection erases nothing."),
