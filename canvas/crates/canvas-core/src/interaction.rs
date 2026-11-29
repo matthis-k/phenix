@@ -15,6 +15,12 @@ impl Viewport {
         self.validate()?;
         if !factor.is_finite()||factor<=0.||![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
         let scale=(self.scale*factor).clamp(0.01,100.);
+        // Pure pan and clamped zoom must not round-trip through document
+        // coordinates: retain the exact offset for an unchanged anchor.
+        if scale==self.scale{
+            let next=Self{scale,offset:Point::new(self.offset.x+(to.x-from.x),self.offset.y+(to.y-from.y))};
+            next.validate()?;return Ok(next);
+        }
         let anchor=self.to_document(from);
         let next=Self{scale,offset:Point::new(to.x-anchor.x*scale,to.y-anchor.y*scale)};
         next.validate()?;Ok(next)

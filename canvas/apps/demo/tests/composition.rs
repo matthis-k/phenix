@@ -2237,3 +2237,37 @@ fn eraser_default_is_whole_stroke_and_explicit_partial_survives_profile_changes(
     assert_eq!(e.parameter_panel(tool)?.unwrap().values["mode"],json!("partial"));
     Ok(())
 }
+
+#[test]
+fn navigation_preserves_selection_draft_history_and_preview_commit_agree()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let pen=canvas_ink::TOOL;
+    e.apply_gesture(pen,0,&gesture((20.,20.),(80.,20.)))?;
+    e.apply_gesture("phenix.selection.select",0,&gesture((50.,20.),(50.,20.)))?;
+    let selection=e.selection().clone();
+    let before=e.document().clone();
+    let revision=e.document_revision();
+    e.set_view(canvas_core::Viewport{offset:Point::new(0.123,-0.456),scale:1.789})?;
+    let stationary=gesture((50.,70.),(50.,70.));
+    let original_view=e.view();
+    for tool in ["phenix.navigation.pan","phenix.navigation.zoom"]{
+        assert_eq!(e.preview(tool,&stationary)?.view,original_view);
+        assert!(!e.apply_gesture(tool,0,&stationary)?);
+        assert_eq!(e.view(),original_view);
+        let samples=gesture((40.,100.),(90.,40.));
+        let expected=e.preview(tool,&samples)?.view;
+        e.apply_gesture(tool,0,&samples)?;
+        assert_eq!(e.view(),expected);
+        assert_eq!(e.selection(),&selection);
+        assert_eq!(e.document_revision(),revision);
+        assert_eq!(e.document(),&before);
+    }
+    let tool=canvas_geometry::TOOL;
+    assert!(!e.apply_gesture(tool,0,&gesture((300.,300.),(300.,300.)))?);
+    assert!(e.interaction_status(tool)?.unwrap().pending);
+    e.apply_gesture("phenix.navigation.pan",0,&gesture((100.,100.),(140.,150.)))?;
+    assert!(e.interaction_status(tool)?.unwrap().pending);
+    assert_eq!(e.document_revision(),revision);
+    assert!(e.undo());assert!(e.document().objects().is_empty());
+    Ok(())
+}
