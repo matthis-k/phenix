@@ -78,6 +78,32 @@ ApplicationWindow {
     property var recentColors: []
     // Palette collections are shared; selected colors live only in tool settings.
     property int colorRevision:0
+    property var namedPalettes:[]
+    // Empty name selects the tool's contributed preset palette.
+    property string activePaletteName:""
+    function paletteEntries(parameter) {
+        if(!parameter)return []
+        let palette=namedPalettes.find(p=>p.name===activePaletteName)
+        return palette ? palette.colors.map(c=>[root.hex(c),c]) : (parameter.kind.choices||[])
+    }
+    function savePalettes(palettes,name) {
+        namedPalettes=palettes
+        activePaletteName=name
+        canvas.setUiPreference("namedPalettes",JSON.stringify(palettes))
+        canvas.setUiPreference("activePaletteName",name)
+    }
+    function paletteNameAvailable(name) {
+        return name.trim().length>0 && !namedPalettes.some(p=>p.name===name.trim())
+    }
+    function createPalette(name,colors) {
+        name=name.trim()
+        if(!paletteNameAvailable(name))return false
+        savePalettes(namedPalettes.concat([{name:name,colors:colors.map(c=>Array.from(c))}]),name)
+        return true
+    }
+    function replacePalette(name,colors) {
+        savePalettes(namedPalettes.map(p=>p.name===name?{name:name,colors:colors}:p),activePaletteName)
+    }
     function primaryColorParameter(menu) {
         let parameters=menu && menu.panel ? menu.panel.parameters : []
         return parameters.find(p=>p.kind.type==="color" && p.key==="color")
@@ -103,6 +129,9 @@ ApplicationWindow {
         if (preferencesReady || canvas.tools.length === 0) return
         pins=JSON.parse(String(canvas.uiPreference("pins",JSON.stringify(canvas.defaultPins()))))
         recentColors=JSON.parse(String(canvas.uiPreference("recentColors","[]")))
+        namedPalettes=JSON.parse(String(canvas.uiPreference("namedPalettes","[]")))
+        activePaletteName=String(canvas.uiPreference("activePaletteName",""))
+        if(!namedPalettes.some(p=>p.name===activePaletteName))activePaletteName=""
         variants=JSON.parse(String(canvas.uiPreference("variants","{}")))
         dockOpen=String(canvas.uiPreference("dockOpen",true))==="true"
         expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
@@ -543,7 +572,7 @@ ApplicationWindow {
                             id:swatchGrid
                             columns:root.sideDock?1:4
                             Repeater {
-                                model:root.activeColorParameter?(root.activeColorParameter.kind.choices||[]).slice(0,4):[]
+                                model:root.paletteEntries(root.activeColorParameter).slice(0,4)
                                 delegate:ToolButton {
                                     id:railSwatch
                                     required property var modelData
@@ -1046,7 +1075,7 @@ ApplicationWindow {
             return Number.isFinite(Number(v)) ? String(Number((Number(v)*(parameter.percentage?100:1)).toPrecision(5))) : ""
         }
         modal:false;focus:true;z:35
-        closePolicy:advancedColor.visible?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        closePolicy:advancedColor.visible||paletteManager.visible?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
         x:(fromSettings||fromOptions||root.sideDock)?root.popupX(anchorBox,width,height,true):Math.max(8,Math.min(root.width-width-8,originX))
         y:root.popupY(anchorBox,width,height,fromSettings||fromOptions||root.sideDock)
         width: Math.min(root.width-24,360)
@@ -1059,7 +1088,7 @@ ApplicationWindow {
         }
         // Numeric brush adjustments show a visual sample while the draft
         // moves. Commit only when a preset or Apply is chosen.
-        onClosed: {advancedColor.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
+        onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem: ColumnLayout {
             Rectangle {
@@ -1079,11 +1108,30 @@ ApplicationWindow {
                     opacity:quickPopup.parameter.key==="opacity"?Math.max(0,Math.min(1,quickValue.parsedValue||0)):Number(quickPopup.menuData.panel ? quickPopup.menuData.panel.values.opacity ?? 1 : 1)
                 }
             }
+            RowLayout {
+                visible:quickPopup.kind.type==="color"
+                Layout.fillWidth:true
+                ComboBox {
+                    id:paletteSelector
+                    objectName:"paletteSelector"
+                    Layout.fillWidth:true
+                    model:["Tool presets"].concat(root.namedPalettes.map(p=>p.name))
+                    currentIndex:Math.max(0,root.namedPalettes.findIndex(p=>p.name===root.activePaletteName)+1)
+                    Accessible.name:"Active palette"
+                    onActivated:root.savePalettes(root.namedPalettes,currentIndex===0?"":root.namedPalettes[currentIndex-1].name)
+                }
+                IconButton {
+                    objectName:"managePalettesButton"
+                    label:"Manage palettes"
+                    glyph:"M 12 3 L 12 21 M 3 12 L 21 12 M 5 5 L 19 19 M 5 19 L 19 5"
+                    onClicked:{paletteManager.anchorBox=root.popupRect(quickPopup);paletteManager.open()}
+                }
+            }
             Flow {
                 Layout.fillWidth: true
                 spacing: 4
                 Repeater {
-                    model: quickPopup.kind.choices || []
+                    model: quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):(quickPopup.kind.choices || [])
                     delegate: Button {
                         id:presetButton
                         required property var modelData
@@ -1190,6 +1238,164 @@ ApplicationWindow {
                     enabled: Number.isFinite(quickValue.parsedValue) && quickValue.parsedValue>=quickPopup.kind.min && quickValue.parsedValue<=quickPopup.kind.max
                     onClicked: quickPopup.choose(quickPopup.parameter.integer ? Math.round(quickValue.parsedValue) : quickValue.parsedValue)
                 }
+            }
+        }
+    }
+    Dialog {
+        id:paletteManager
+        objectName:"paletteManager"
+        parent:root.contentItem
+        property rect anchorBox:Qt.rect(0,0,0,0)
+        readonly property var selected:root.namedPalettes.find(p=>p.name===root.activePaletteName)||null
+        property int selectedSwatch:-1
+        function editSwatch(value) {
+            if(!selected || selectedSwatch<0 || selectedSwatch>=selected.colors.length)return
+            let colors=selected.colors.slice()
+            colors[selectedSwatch]=value
+            root.replacePalette(selected.name,colors)
+        }
+        function moveSwatch(delta) {
+            if(!selected || selectedSwatch<0 || selectedSwatch+delta<0 || selectedSwatch+delta>=selected.colors.length)return
+            let colors=selected.colors.slice()
+            let moved=colors.splice(selectedSwatch,1)[0]
+            colors.splice(selectedSwatch+delta,0,moved)
+            selectedSwatch+=delta
+            root.replacePalette(selected.name,colors)
+        }
+        width:Math.min(root.width-24,360)
+        x:root.popupX(anchorBox,width,height,true)
+        y:root.popupY(anchorBox,width,height,true)
+        z:45;modal:true;focus:true
+        title:"Manage palettes"
+        standardButtons:Dialog.Close
+        onOpened:{paletteName.text="";selectedSwatch=-1}
+        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
+        contentItem:ScrollView {
+            implicitHeight:Math.min(paletteBody.implicitHeight,Math.max(100,root.safeHeight-110))
+            contentWidth:availableWidth
+            clip:true
+            ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+            ColumnLayout {
+                id:paletteBody
+                width:paletteManager.availableWidth
+                ComboBox {
+                    Layout.fillWidth:true
+                    model:["Tool presets"].concat(root.namedPalettes.map(p=>p.name))
+                    currentIndex:Math.max(0,root.namedPalettes.findIndex(p=>p.name===root.activePaletteName)+1)
+                    Accessible.name:"Palette to edit"
+                    onActivated:{root.savePalettes(root.namedPalettes,currentIndex===0?"":root.namedPalettes[currentIndex-1].name);paletteManager.selectedSwatch=-1}
+                }
+                TextField {
+                    id:paletteName
+                    objectName:"paletteNameField"
+                    Layout.fillWidth:true
+                    placeholderText:"New palette name"
+                    Accessible.name:"Palette name"
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Button {
+                        objectName:"createPaletteButton"
+                        text:"Create"
+                        enabled:root.paletteNameAvailable(paletteName.text)
+                        onClicked:if(root.createPalette(paletteName.text,[])){paletteName.clear();paletteManager.selectedSwatch=-1}
+                    }
+                    Button {
+                        text:"Duplicate"
+                        enabled:root.paletteNameAvailable(paletteName.text)
+                        onClicked:if(root.createPalette(paletteName.text,root.paletteEntries(quickPopup.parameter).map(c=>c[1]))){paletteName.clear();paletteManager.selectedSwatch=-1}
+                    }
+                    Button {
+                        text:"Rename"
+                        enabled:!!paletteManager.selected && root.paletteNameAvailable(paletteName.text)
+                        onClicked:{
+                            let name=paletteName.text.trim(),old=paletteManager.selected.name
+                            root.savePalettes(root.namedPalettes.map(p=>p.name===old?{name:name,colors:p.colors}:p),name)
+                            paletteName.clear()
+                        }
+                    }
+                }
+                Label {
+                    Layout.fillWidth:true
+                    wrapMode:Text.WordWrap
+                    visible:!paletteManager.selected
+                    text:"Tool presets are contributed by the tool. Duplicate them to edit a custom palette."
+                }
+                Flow {
+                    Layout.fillWidth:true
+                    spacing:4
+                    Repeater {
+                        model:paletteManager.selected?paletteManager.selected.colors:[]
+                        delegate:ToolButton {
+                            required property var modelData
+                            required property int index
+                            width:root.touchTarget;height:root.touchTarget
+                            Accessible.name:root.hex(modelData)
+                            checked:paletteManager.selectedSwatch===index
+                            background:Rectangle {
+                                radius:8;color:root.rgb(modelData)
+                                border.width:paletteManager.selectedSwatch===index?3:1
+                                border.color:root.uiOnSurfaceVariant
+                            }
+                            onClicked:{paletteManager.selectedSwatch=index;swatchHex.text=root.hex(modelData)}
+                        }
+                    }
+                }
+                RowLayout {
+                    visible:!!paletteManager.selected
+                    Layout.fillWidth:true
+                    TextField {
+                        id:swatchHex
+                        Layout.fillWidth:true
+                        placeholderText:"#RRGGBB"
+                        Accessible.name:"Swatch color hex"
+                        text:root.hex(quickPopup.current)
+                        readonly property bool validHex:/^#[0-9a-fA-F]{6}$/.test(text)
+                        function rgbValue(){return [parseInt(text.slice(1,3),16),parseInt(text.slice(3,5),16),parseInt(text.slice(5,7),16)]}
+                    }
+                    Button {
+                        text:"Add"
+                        enabled:swatchHex.validHex
+                        onClicked:root.replacePalette(paletteManager.selected.name,paletteManager.selected.colors.concat([swatchHex.rgbValue()]))
+                    }
+                    Button {
+                        text:"Edit"
+                        enabled:swatchHex.validHex && paletteManager.selectedSwatch>=0
+                        onClicked:paletteManager.editSwatch(swatchHex.rgbValue())
+                    }
+                }
+                RowLayout {
+                    visible:!!paletteManager.selected
+                    Layout.fillWidth:true
+                    Button {text:"←";Accessible.name:"Move swatch earlier";enabled:paletteManager.selectedSwatch>0;onClicked:paletteManager.moveSwatch(-1)}
+                    Button {text:"→";Accessible.name:"Move swatch later";enabled:!!paletteManager.selected && paletteManager.selectedSwatch>=0 && paletteManager.selectedSwatch<paletteManager.selected.colors.length-1;onClicked:paletteManager.moveSwatch(1)}
+                    Button {
+                        text:"Remove swatch"
+                        enabled:paletteManager.selectedSwatch>=0
+                        onClicked:{
+                            let colors=paletteManager.selected.colors.slice()
+                            colors.splice(paletteManager.selectedSwatch,1);paletteManager.selectedSwatch=-1
+                            root.replacePalette(paletteManager.selected.name,colors)
+                        }
+                    }
+                }
+                Button {
+                    visible:!!paletteManager.selected
+                    Layout.fillWidth:true
+                    text:"Delete palette"
+                    onClicked:deletePaletteConfirm.open()
+                }
+            }
+        }
+        Dialog {
+            id:deletePaletteConfirm
+            anchors.centerIn:parent
+            modal:true
+            title:"Delete palette?"
+            standardButtons:Dialog.Cancel|Dialog.Ok
+            onAccepted:{
+                root.savePalettes(root.namedPalettes.filter(p=>p.name!==root.activePaletteName),"")
+                paletteManager.selectedSwatch=-1
             }
         }
     }
