@@ -281,7 +281,7 @@ ApplicationWindow {
         interval:16
         repeat:false
         onTriggered:{
-            let tracks=root.pendingPreviewTracks.filter(t=>t && t.visible && t.previewEnabled && (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number")))
+            let tracks=root.pendingPreviewTracks.filter(t=>t && (t.visible || t.sample) && t.previewEnabled && (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number")))
             root.pendingPreviewTracks=[]
             if(!tracks.length)return
             let result=canvas.parameterPreviews(tracks.map(t=>t.previewRequest()))
@@ -349,7 +349,7 @@ ApplicationWindow {
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
         Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at canvas scale; reference input"
         function schedule(){
-            if(visible && previewEnabled && (sample || (descriptor.kind && descriptor.kind.type==="number")) && toolId)
+            if((visible || sample) && previewEnabled && (sample || (descriptor.kind && descriptor.kind.type==="number")) && toolId)
                 root.requestPreview(previewTrack)
         }
         function previewRequest(){
@@ -368,7 +368,7 @@ ApplicationWindow {
             id:strokeImage
             anchors.centerIn:parent
             width:previewTrack.vertical?previewTrack.height:previewTrack.width
-            height:previewTrack.sample?64:previewTrack.vertical?previewTrack.width:previewTrack.height
+            height:previewTrack.vertical?previewTrack.width:previewTrack.sample?Math.max(48,previewTrack.height):previewTrack.height
             rotation:previewTrack.vertical?-90:0
             source:previewTrack.rendered
             cache:false
@@ -400,7 +400,6 @@ ApplicationWindow {
         property bool vertical:false
         property real fraction:0
         readonly property string style:descriptor.slider_style||""
-        readonly property bool renderedPreview:true
         Item {
             anchors.centerIn:parent
             width:semantic.vertical?semantic.height:semantic.width
@@ -541,7 +540,7 @@ ApplicationWindow {
     }
     function refreshQuick() {
         quickMenu=canvas.tool ? canvas.menu(canvas.tool) : ({})
-        let descriptors=quickMenu.panel?quickMenu.panel.parameters.filter(p=>p.quick && p.kind.type!=="color"):[]
+        let descriptors=quickMenu.panel?quickMenu.panel.parameters.filter(p=>p.quick && (!activeColorParameter || p.key!==activeColorParameter.key)):[]
         if(JSON.stringify(descriptors)!==JSON.stringify(quickParameters))quickParameters=descriptors
     }
     function parameterLabel(p,v) {
@@ -802,6 +801,17 @@ ApplicationWindow {
                         }
                         let remaining=height-used-(used>0?spacing:0)
                         return remaining>=2*root.touchTarget+5?remaining:height
+                    }
+                    PreviewTrack {
+                        objectName:"compact-live-stroke"
+                        sample:true;toolId:canvas.tool;vertical:root.sideDock
+                        width:root.sideDock?root.touchTarget:112
+                        height:root.sideDock?76:root.touchTarget
+                        visible:renderedPreview
+                        // A hidden unsupported sample must still be probed
+                        // when the tool changes, without occupying rail space.
+                        previewEnabled:compactPanel.visible
+                        values:root.quickMenu.panel?root.quickMenu.panel.values:({})
                     }
                     Repeater {
                         model: root.quickParameters
