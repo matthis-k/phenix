@@ -99,6 +99,7 @@ impl InkStyle<'_>{
 }
 #[derive(Clone,PartialEq)]
 struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
+type GpuPolylineCache=canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<Sample>>>;
 struct InkGeometry {
     smoothing:f64,
     pressure_range:[f64;2],
@@ -111,6 +112,7 @@ struct InkGeometry {
     ribbon_history:Option<std::sync::Arc<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>>,
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
+    gpu_polyline:Option<std::sync::Arc<GpuPolylineCache>>,
 }
 impl InkGeometry{
     fn update(ink:&Ink,previous:Option<&Self>)->Self{Self::update_profile(ink,previous,None)}
@@ -136,9 +138,10 @@ impl InkGeometry{
         }else{None};
         let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
         let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
+        let gpu_polyline=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_polyline.clone());
         let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
         let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
-        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history}
+        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline}
     }
 }
 fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
@@ -476,8 +479,8 @@ impl Brush for InkBrush{
         if self.texture.is_none(){return Ok(None);}
         let ink=self.ink(samples,settings)?;
         if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
-        let geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
-        let contacts=contacts_for_geometry(&ink,&geometry)?;
+        let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
+        let contacts=contacts_for_geometry(&ink,&mut geometry,true)?;
         Ok(contacts.map(|contacts|(contacts,Some(canvas_core::PreviewState::new(geometry)))))
     }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
@@ -941,15 +944,34 @@ pub fn textured_contacts(schema:u32,payload:&Value)->Result<Option<Vec<canvas_re
 }
 fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
-    contacts_for_geometry(ink,&InkGeometry::update(ink,None))
+    contacts_for_geometry(ink,&mut InkGeometry::update(ink,None),false)
 }
-fn contacts_for_geometry(ink:&Ink,geometry:&InkGeometry)->Result<Option<Vec<canvas_render::textured::Contact>>>{
+fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let Some(texture)=ink.texture else{return Ok(None);};
     // Until base pigment and non-accumulating blends are supported by the
     // shader, retain the reference renderer for these configurations.
     if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
     let style=InkStyle{ink,profile:None};
-    let polyline=texture::gpu_contact_polyline(geometry.samples.values(),geometry.segments.values(),ink.width,texture);
+    let samples=geometry.samples.values();
+    let segments=geometry.segments.values();
+    // Subdivision is local to each smoothed curve. The same core sequence
+    // mechanism used for ribbon geometry avoids re-evaluating stable curves
+    // on every append. Preserve the exact reference sample order, including
+    // interpolated endpoint metadata, by skipping each piece's first sample.
+    let polyline=if retain{
+        let pieces:Vec<_>=samples.windows(2).zip(segments).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
+        let cache=canvas_core::LocalSequence::update_independent(geometry.gpu_polyline.as_deref(),&pieces,pieces.len(),0,|i|{
+            let p=&pieces[i];
+            std::sync::Arc::new(texture::gpu_contact_polyline(&[p.start,p.end],std::slice::from_ref(&p.command),ink.width,texture))
+        });
+        let mut line=Vec::with_capacity(samples.len());
+        line.push(samples[0]);
+        for piece in cache.values(){line.extend_from_slice(&piece[1..]);}
+        geometry.gpu_polyline=Some(std::sync::Arc::new(cache));
+        line
+    }else{
+        texture::gpu_contact_polyline(samples,segments,ink.width,texture)
+    };
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
         let (x,y)=sample.tilt.and_then(|t|t.azimuth).map_or((1.,0.),|a|(a.sin(),-a.cos()));
@@ -1003,4 +1025,28 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     let single=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
     assert_eq!(single.len(),6);
     assert_eq!(single[0].grain[3],1.);
+}
+
+#[cfg(test)]
+#[test]
+fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
+    let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:GRAPHITE.texture};
+    let mut previous=None;
+    for step in 0..5{
+        let mut geometry=InkGeometry::update(&ink,previous.as_ref());
+        let actual=contacts_for_geometry(&ink,&mut geometry,true)?;
+        assert_eq!(actual,contacts_for_ink(&ink)?);
+        let retained=geometry.gpu_polyline.as_ref().unwrap().retained();
+        if step==1||step==2{assert!(retained>0);}
+        if step==3{assert_eq!(retained,0);}
+        previous=Some(geometry);
+        match step{
+            0=>ink.samples.push(Sample::new(Point::new(128.,-5.),0.8)),
+            1=>ink.samples.truncate(40),
+            2=>ink.width=10.,
+            3=>ink.samples=vec![Sample::new(Point::new(2.,4.),0.7);3],
+            _=>{}
+        }
+    }
+    Ok(())
 }
