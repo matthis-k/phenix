@@ -173,6 +173,38 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(stroke["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
 
+#[test] fn partial_eraser_splits_sparse_stroke_in_place_and_undoes_atomically(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let pen=canvas_ink::TOOL;let erase=canvas_ink::ERASE;
+    e.apply(pen,0,json!({"settings":{"smoothing":0.,"width":4.}})).unwrap();
+    e.apply_gesture(pen,0,&gesture((20.,40.),(120.,40.))).unwrap();
+    e.apply_gesture(pen,0,&gesture((20.,100.),(120.,100.))).unwrap();
+    let before=e.document().clone();
+    let original=before.objects()[0].id;let untouched=before.objects()[1].id;
+    e.apply(erase,0,json!({"settings":{"mode":"partial","radius":10.}})).unwrap();
+    let samples=gesture((70.,20.),(70.,60.));
+    let preview=e.preview(erase,&samples).unwrap();
+    assert_eq!(preview.hidden_objects,std::collections::BTreeSet::from([original]));
+    assert_eq!(preview.groups.len(),1);
+    assert!(e.apply_gesture(erase,0,&samples).unwrap());
+    let objects=e.document().objects();
+    assert_eq!(objects.len(),3);
+    assert_eq!(objects[0].id,original);
+    assert_eq!(objects[2].id,untouched);
+    assert!(objects[0].payload["samples"].as_array().unwrap().last().unwrap()["position"]["x"].as_f64().unwrap()<60.);
+    assert!(objects[1].payload["samples"].as_array().unwrap().first().unwrap()["position"]["x"].as_f64().unwrap()>80.);
+    let after=e.document().clone();
+    assert!(e.undo());assert_eq!(*e.document(),before);
+    assert!(e.redo());assert_eq!(*e.document(),after);
+}
+#[test] fn selected_only_eraser_does_not_erase_without_selection(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,40.),(120.,40.))).unwrap();
+    let before=e.document().clone();
+    e.apply(canvas_ink::ERASE,0,json!({"settings":{"selection_only":true}})).unwrap();
+    assert!(!e.apply_gesture(canvas_ink::ERASE,0,&gesture((70.,20.),(70.,60.))).unwrap());
+    assert_eq!(*e.document(),before);
+}
 #[test] fn eraser_is_ink_only_and_undoable() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
