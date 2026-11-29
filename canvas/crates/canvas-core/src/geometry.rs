@@ -109,6 +109,18 @@ pub fn sampled_projection<C: Curve + ?Sized>(curve:&C,query:Point,transform:Tran
     Some(best)
 }
 
+/// Serializable, plugin-owned coordinate relative to a stable semantic feature.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct FeatureCoordinate {
+    pub feature:String,
+    pub coordinate:Value,
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct GeometryAnchor {
+    pub object_id:u64,
+    pub feature:FeatureCoordinate,
+}
+
 /// Optional capability of a semantic object provider. Curves and anchors use
 /// object-local coordinates; callers can apply the generic object transform.
 pub trait GeometryProvider: Send + Sync {
@@ -117,6 +129,29 @@ pub trait GeometryProvider: Send + Sync {
     fn snap_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn anchors(&self, schema:u32,payload:&Value)->Result<Vec<Point>>;
     fn curves(&self, schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>>;
+    /// Stable semantic names in the order returned by anchors()/curves().
+    /// Empty by default: transient snapping does not imply persistent support.
+    fn anchor_names(&self)->&[&str]{&[]}
+    fn curve_names(&self)->&[&str]{&[]}
+    /// Override capture and evaluation for nonstandard coordinates.
+    fn capture_anchor(&self,_schema:u32,_payload:&Value,index:usize)->Result<Option<FeatureCoordinate>>{
+        Ok(self.anchor_names().get(index).map(|name|FeatureCoordinate{feature:(*name).into(),coordinate:Value::Null}))
+    }
+    fn capture_curve(&self,_schema:u32,_payload:&Value,index:usize,t:f64)->Result<Option<FeatureCoordinate>>{
+        if !t.is_finite()||!(0. ..=1.).contains(&t){return Ok(None);}
+        Ok(self.curve_names().get(index).map(|name|FeatureCoordinate{feature:(*name).into(),coordinate:Value::from(t)}))
+    }
+    /// Evaluate in object-local coordinates. Invalid features never silently
+    /// relocate to a nearby feature.
+    fn evaluate_feature(&self,schema:u32,payload:&Value,feature:&FeatureCoordinate)->Result<Option<Point>>{
+        if feature.coordinate.is_null(){
+            let Some(i)=self.anchor_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
+            return Ok(self.anchors(schema,payload)?.get(i).copied());
+        }
+        let Some(t)=feature.coordinate.as_f64().filter(|t|t.is_finite()&&(0. ..=1.).contains(t))else{return Ok(None);};
+        let Some(i)=self.curve_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
+        Ok(self.curves(schema,payload)?.get(i).map(|curve|curve.point_at(t)))
+    }
 }
 
 /// The returned curve borrows the provider lease; its executable implementation
@@ -137,6 +172,10 @@ impl CurveGuide<'_> {
 pub enum SnapKind{Anchor,Intersection,Curve}
 #[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 pub struct SnapHit{pub point:Point,pub distance:f64,pub kind:SnapKind}
+/// The same spatial winner as transient snapping, plus an optional durable
+/// target. Multi-feature intersections are not captured by this first slice.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct SnapMatch{pub hit:SnapHit,pub target:Option<GeometryAnchor>}
 /// Refine a nearby crossing in the parameters of two contributed curves.
 /// Bounded local solver: parallel/coincident and ill-conditioned crossings
 /// deliberately do not masquerade as exact snap points.
@@ -235,34 +274,59 @@ impl ToolRead<'_> {
     /// Prefer nearby semantic points and crossings over curve interiors.
     /// Work is bounded to the eight closest eligible curve candidates.
     pub fn snap_hit(&self,query:Point,tolerance:f64)->Result<Option<SnapHit>>{
+        Ok(self.snap_query(query,tolerance,false)?.map(|m|m.hit))
+    }
+    pub fn snap_match(&self,query:Point,tolerance:f64)->Result<Option<SnapMatch>>{
+        self.snap_query(query,tolerance,true)
+    }
+    /// Resolve against current geometry independently of visibility and zoom.
+    pub fn resolve_geometry_anchor(&self,target:&GeometryAnchor)->Result<Option<Point>>{
+        let Some(o)=self.document.object(target.object_id)else{return Ok(None);};
+        let Some(g)=self.contributions.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
+        Ok(g.evaluate_feature(o.schema,&o.payload,&target.feature)?
+            .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
+    }
+    fn snap_query(&self,query:Point,tolerance:f64,capture:bool)->Result<Option<SnapMatch>>{
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
-        let mut best:Option<SnapHit>=None;
-        let mut curves:Vec<(CurveGuide<'_>,Projection)>=vec![];
+        let mut best:Option<(SnapHit,Option<(u64,usize)>)>=None;
+        let mut curves:Vec<(CurveGuide<'_>,Projection,usize)>=vec![];
         let radius=tolerance*2.;
         let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
         for object in self.semantic_candidates(bounds){
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str())else{continue;};
                 let Some(geometry)=provider.0.geometry()else{continue;};
-                for anchor in geometry.anchors(object.schema,&object.payload)?{
+                for (index,anchor) in geometry.anchors(object.schema,&object.payload)?.into_iter().enumerate(){
                     let point=object.transform.apply(anchor);let distance=(point.x-query.x).hypot(point.y-query.y);
-                    if distance<=tolerance&&best.is_none_or(|p|distance<p.distance){best=Some(SnapHit{point,distance,kind:SnapKind::Anchor});}
+                    if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance){best=Some((SnapHit{point,distance,kind:SnapKind::Anchor},Some((object.id,index))));}
                 }
-                for curve in geometry.curves(object.schema,&object.payload)?{
+                for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
                     let Some(hit)=curve.project(query,object.transform)else{continue;};
                     if hit.distance<=tolerance*2.{
-                        curves.push((CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider},hit));
+                        curves.push((CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider},hit,index));
                         curves.sort_by(|a,b|a.1.distance.total_cmp(&b.1.distance));curves.truncate(8);
                     }
                 }
         }
         for i in 0..curves.len(){for j in i+1..curves.len(){
-            let(a,x)=&curves[i];let(b,y)=&curves[j];
+            let(a,x,_)=&curves[i];let(b,y,_)=&curves[j];
             if let Some(hit)=crossing(a,b,x.parameter,y.parameter,query,tolerance){
-                if best.is_none_or(|p|hit.distance<p.distance){best=Some(hit);}
+                if best.is_none_or(|(p,_)|hit.distance<p.distance){best=Some((hit,None));}
             }
         }}
-        if best.is_some(){return Ok(best);}
-        Ok(curves.first().filter(|(_,p)|p.distance<=tolerance).map(|(_,p)|SnapHit{point:p.point,distance:p.distance,kind:SnapKind::Curve}))
+        let make_target=|id,index,t:Option<f64>|->Result<Option<GeometryAnchor>>{
+            if !capture{return Ok(None);}
+            let Some(o)=self.document.object(id)else{return Ok(None);};
+            let Some(g)=self.contributions.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
+            let feature=match t{Some(t)=>g.capture_curve(o.schema,&o.payload,index,t)?,None=>g.capture_anchor(o.schema,&o.payload,index)?};
+            Ok(feature.map(|feature|GeometryAnchor{object_id:id,feature}))
+        };
+        if let Some((hit,source))=best{
+            let target=match source{Some((id,index))=>make_target(id,index,None)?,None=>None};
+            return Ok(Some(SnapMatch{hit,target}));
+        }
+        let Some((guide,p,index))=curves.first().filter(|(_,p,_)|p.distance<=tolerance)else{return Ok(None);};
+        let target=make_target(guide.object_id,*index,Some(p.parameter))?;
+        Ok(Some(SnapMatch{hit:SnapHit{point:p.point,distance:p.distance,kind:SnapKind::Curve},target}))
     }
     pub fn snap(&self,query:Point,tolerance:f64)->Result<Point>{
         Ok(self.snap_hit(query,tolerance)?.map_or(query,|hit|hit.point))
