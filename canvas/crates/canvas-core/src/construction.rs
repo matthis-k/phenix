@@ -409,8 +409,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            let style=resolve_parameters(&self.parameters(),settings)?;
             let old=self.settings(ctx.settings)?;
+            let style=update_parameters(&self.parameters(),&old,settings)?;
             let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
             if ctx.settings.is_null(){*ctx.settings=json!({});}
             if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");ctx.settings.as_object_mut().unwrap().remove("anchors");}
