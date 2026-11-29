@@ -1322,3 +1322,62 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     for i in [0,1,4]{assert_eq!(batch[i].as_ref().unwrap(),&e.parameter_sweep(&requests[i].tool,&requests[i].key,&requests[i].values,viewport)?);}
     Ok(())
 }
+
+#[test] fn graphite_hardness_controls_material_transfer_not_grain_size()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.ink.pencil";
+    let settings=|hardness:f64|json!({"settings":{"hardness":hardness,"width":3.5,"grain":0.32,"smoothing":0.,"pressure_opacity":0.,"opacity":1.,"flow":1.,"coverage":1.,"texture_strength":1.}});
+    let samples=|pressure|[canvas_core::PointerSample::new(Point::new(0.,20.),pressure),canvas_core::PointerSample::new(Point::new(500.,20.),pressure)];
+    let metrics=|paths:&[Primitive]|{
+        let mut count=0usize;let mut optical_mass=0.;let mut max_width:f64=0.;
+        for p in paths{
+            let Primitive::Path{commands,stroke:Some(stroke),..}=p else{panic!("expected grain deposits")};
+            let n=commands.len()/2;
+            count+=n;optical_mass+=n as f64*stroke.opacity*stroke.width.powi(2);
+            max_width=max_width.max(stroke.width);
+        }
+        (count,optical_mass,max_width)
+    };
+    let mut matrix=vec![];
+    for hardness in [0.,0.5,1.]{
+        e.apply(tool,0,settings(hardness))?;
+        let mut row=vec![];
+        for pressure in [0.15,0.5,1.]{
+            let input=samples(pressure);
+            let scene=e.preview(tool,&input)?;
+            let m=metrics(&scene.paths);
+            assert!(m.0>0&&m.1>0.&&m.2<=0.32+1e-9);
+            row.push(m);
+        }
+        assert!(row.windows(2).all(|w|w[0].0<=w[1].0&&w[0].1<w[1].1));
+        matrix.push(row);
+    }
+    for p in 0..3{
+        assert!(matrix[0][p].0>matrix[2][p].0);
+        assert!(matrix[0][p].1>matrix[1][p].1&&matrix[1][p].1>matrix[2][p].1);
+    }
+    e.apply(tool,0,settings(0.25))?;
+    let input=samples(0.5);
+    let preview=e.preview(tool,&input)?;
+    assert!(e.apply_gesture(tool,0,&input)?);
+    assert_eq!(e.document().objects()[0].payload["texture"]["hardness"],json!(0.25));
+    let rendered=e.render()?;
+    assert_eq!(preview.paths,rendered.groups[0].1);
+    let reopened=Editor::new(e.document().clone(),standard())?;
+    assert_eq!(rendered.groups,reopened.render()?.groups);
+    let viewport=canvas_core::SweepViewport{width:192.,height:40.};
+    let sweep=e.parameter_sweep(tool,"hardness",&Value::Null,viewport)?.unwrap();
+    let mut soft=0.;let mut hard=0.;
+    let length=viewport.width/sweep.scale;
+    for p in &sweep.paths{if let Primitive::Path{commands,stroke:Some(stroke),..}=p{
+        for c in commands{if let PathCommand::Move(p)=c{
+            let weight=stroke.opacity*stroke.width.powi(2);
+            if (0. ..length*0.25).contains(&p.x){soft+=weight;}
+            if (length*0.75..length).contains(&p.x){hard+=weight;}
+        }}
+    }}
+    assert!(soft>hard&&hard>0.);
+    assert!(e.apply(tool,0,settings(1.1)).is_err());
+    assert!(e.parameter_sweep("phenix.ink.grease-pencil","hardness",&Value::Null,viewport)?.is_none());
+    Ok(())
+}

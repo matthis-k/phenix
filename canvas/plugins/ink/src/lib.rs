@@ -61,6 +61,7 @@ impl InkStyle<'_>{
         t.coverage=self.value("coverage",p,t.coverage);t.base=self.value("base",p,t.base);
         t.edge=self.value("edge",p,t.edge);t.variation=self.value("variation",p,t.variation);
         t.tilt_gain=self.value("tilt_gain",p,t.tilt_gain);t.accumulation=self.value("accumulation",p,t.accumulation);
+        t.hardness=t.hardness.map(|h|self.value("hardness",p,h));
         Some(t)
     }
     fn base(&self,p:Point)->f64{self.texture(p).map_or(1.,Texture::base_factor)}
@@ -232,11 +233,11 @@ pub struct InkBrush{
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 14 L 15 4 Q 17 2 19 4 L 20 5 Q 22 7 20 9 L 10 19 Z M 5 14 L 10 19 M 13 6 L 18 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.35,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
 const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,pressure:false,pressure_opacity:1.,flow:0.9,
-    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.}),..PEN};
+    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.,hardness:Some(0.25)}),..PEN};
 const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
-    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
+    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0,tilt_gain:0.,accumulation:0.,hardness:None}),..PEN};
 const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 15 16 13 18 13 19 C 13 23 21 23 21 19 C 21 18 19 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:true,pressure_opacity:0.8,flow:0.7,
-    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0,tilt_gain:0.,accumulation:0.}),..PEN};
+    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0,tilt_gain:0.,accumulation:0.,hardness:None}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 17 L 12 8 L 18 14 L 9 23 L 3 23 Z M 12 8 L 16 4 Q 17 3 18 4 L 21 7 Q 22 8 21 9 L 18 14 M 3 20 L 6 23",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
 static INK_TYPE:InkType=InkType;
 impl Brush for InkBrush{
@@ -274,6 +275,9 @@ impl Brush for InkBrush{
         ];
         values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]).percent());
         if let Some(t)=self.texture{
+            if let Some(h)=t.hardness{
+                values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent());
+            }
             values.extend([
                 Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent(),
                 Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]),
@@ -298,7 +302,7 @@ impl Brush for InkBrush{
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
         let key=parameter.key;
-        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return Ok(None);}
+        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"|"hardness"){return Ok(None);}
         if key=="smoothing"&&settings["follow_guides"].as_bool().unwrap_or(false){return Ok(None);}
         let width=if key=="width"{parameter.sweep_value(1.).ok_or("invalid width sweep")?}else{settings["width"].as_f64().ok_or("missing width")?};
         let tilt=if key=="tilt_gain"{0.7_f64}else{0.};
@@ -342,7 +346,8 @@ impl InkBrush{
             Some(Texture{strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
                 base:number("base")?,edge:number("edge")?,variation:number("variation")?,
                 seed:first.x.to_bits().rotate_left(17)^first.y.to_bits(),
-                tilt_gain:number("tilt_gain")?,accumulation:number("accumulation")?})
+                tilt_gain:number("tilt_gain")?,accumulation:number("accumulation")?,
+                hardness:self.texture.and_then(|t|t.hardness).map(|_|number("hardness")).transpose()?})
         }else{None};
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,

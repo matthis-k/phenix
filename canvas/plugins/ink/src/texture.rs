@@ -17,10 +17,14 @@ pub struct Texture{
     pub seed:u64,
     #[serde(default)] pub tilt_gain:f64,
     #[serde(default)] pub accumulation:f64,
+    /// Optional graded material: 0 = soft, 1 = hard. Ungraded media
+    /// have no lead-hardness parameter.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub hardness:Option<f64>,
 }
 impl Texture{
     pub fn validate(self)->Result<()>{
         if !(0.1..=20.).contains(&self.grain) || !(0. ..=4.).contains(&self.tilt_gain) ||
+           self.hardness.is_some_and(|h|!(0. ..=1.).contains(&h)) ||
            [self.strength,self.coverage,self.base,self.edge,self.variation,self.accumulation].into_iter().any(|v|!(0. ..=1.).contains(&v)){
             return Err("invalid procedural texture".into());
         }
@@ -28,6 +32,24 @@ impl Texture{
     }
     /// Smooth pigment is independent of grain intensity. Zero means no base.
     pub fn base_factor(self)->f64{self.base}
+    /// Material transfer: contact recruitment, paper-tooth selectivity and
+    /// optical mass per site. Inspired by Sousa & Buchanan (2000),
+    /// doi:10.1111/1467-8659.00386; coefficients are artistic, not calibrated
+    /// to commercial grades. Contact geometry and seed remain independent.
+    fn transfer(self,pressure:f64)->(f64,f64,f64){
+        let p=pressure.clamp(0.,1.);
+        if let Some(h)=self.hardness{
+            // Soft lead deposits readily at light pressure and fills more
+            // paper sites. Hard lead transfers less even at full pressure.
+            let response=p.powf(0.35+1.65*h);
+            let recruitment=0.10+0.90*response.sqrt();
+            let tooth_loss=0.15+0.70*h;
+            let mass=(0.45+0.55*response)*(1.-0.40*h);
+            (recruitment,tooth_loss,mass)
+        }else{
+            (0.10+0.90*p.sqrt(),0.65,1.)
+        }
+    }
 }
 
 const LEVELS:usize=16;
@@ -139,8 +161,9 @@ fn deposits_for(style:DepositStyle,grain:f64,station:usize,input:Station,deposit
         let dab=grain.min(w).max(0.001);
         let radius=((w-dab)/2.).max(0.);
         let lanes=((w/grain).ceil() as usize).clamp(1,MAX_LANES*4);
-        let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
-        let pressure_alpha=style.alpha*texture.strength/side.sqrt();
+        let (recruitment,tooth_loss,mass)=texture.transfer(pressure);
+        let probability=texture.coverage*recruitment;
+        let pressure_alpha=style.alpha*texture.strength*mass/side.sqrt();
         for lane in 0..lanes{
             let seed=texture.seed ^ (station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
             let transverse=2.*((lane as f64+unit(seed))/lanes as f64)-1.;
@@ -153,7 +176,7 @@ fn deposits_for(style:DepositStyle,grain:f64,station:usize,input:Station,deposit
             let cell_x=(q.x/grain).floor() as i64 as u64;
             let cell_y=(q.y/grain).floor() as i64 as u64;
             let tooth=unit(cell_x.wrapping_mul(0x9e3779b97f4a7c15)^cell_y.wrapping_mul(0xd6e8feb86659fd93));
-            let contact=probability*(0.35+0.65*tooth);
+            let contact=probability*((1.-tooth_loss)+tooth_loss*tooth);
             if unit(seed^0xe7037ed1a0b428db)>contact{continue;}
             let edge_factor=1.-texture.edge*transverse.abs();
             let noise=1.-texture.variation*(1.-tooth);
