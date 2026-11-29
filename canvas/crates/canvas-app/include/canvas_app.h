@@ -79,6 +79,22 @@ CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t cou
 enum { CANVAS_RASTER_TILE_SIDE=256, CANVAS_RASTER_TILE_GUTTER=4, CANVAS_RASTER_MAX_TILES=256 };
 typedef struct CanvasRasterTile { int64_t key_x,key_y; double screen_x,screen_y; } CanvasRasterTile;
 size_t canvas_render_raster_tiles(CanvasDamageRect extent,double offset_x,double offset_y,CanvasRasterTile *out,size_t capacity);
+enum { CANVAS_RETAINED_TILE_SIDE=128 };
+size_t canvas_render_complete_tiles(int64_t x,int64_t y,int32_t w,int32_t h,CanvasRasterTile *out,size_t capacity);
+bool canvas_render_tile_contained(int64_t x,int64_t y,int64_t tx,int64_t ty,int32_t w,int32_t h);
+// Thread-confined native resource cache. The core releases each resource
+// via its backend destructor, including rejected insertions.
+typedef struct CanvasTileCache CanvasTileCache;
+typedef struct CanvasNativeTileKey { int64_t x,y; const uint8_t *scope; size_t scope_len; } CanvasNativeTileKey;
+typedef void (*CanvasTileRelease)(void *);
+CanvasTileCache *canvas_tile_cache_new(size_t budget,int32_t side);
+void canvas_tile_cache_free(CanvasTileCache *cache);
+void canvas_tile_cache_clear(CanvasTileCache *cache);
+size_t canvas_tile_cache_bytes(const CanvasTileCache *cache);
+bool canvas_tile_cache_contains(const CanvasTileCache *cache,CanvasNativeTileKey key);
+const void *canvas_tile_cache_get(CanvasTileCache *cache,CanvasNativeTileKey key);
+void canvas_tile_cache_put(CanvasTileCache *cache,CanvasNativeTileKey key,void *value,size_t bytes,CanvasTileRelease release);
+size_t canvas_tile_cache_invalidate(CanvasTileCache *cache,const uint8_t *scope,size_t scope_len,const CanvasDamageRect *damage,size_t count);
 int32_t canvas_render_image_level(int32_t width,int32_t height,double projected_x,double projected_y);
 typedef struct CanvasCoverageVertex { double x,y,alpha; } CanvasCoverageVertex;
 typedef struct CanvasCoverageTriangle {

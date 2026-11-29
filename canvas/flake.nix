@@ -128,8 +128,8 @@
           cargo test --workspace --locked --offline
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o "$TMPDIR/ordered-workers-test"
           timeout 30 "$TMPDIR/ordered-workers-test"
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapps/qt apps/qt/tests/tile_cache_test.cpp -o "$TMPDIR/tile-cache-test"
-          timeout 30 "$TMPDIR/tile-cache-test"
+          # Tile lattice, LRU, damage and native resource lifetime now
+          # run in the renderer and canvas-app Rust workspace tests.
           mkdir -p "$TMPDIR/input-tests"
           javac -d "$TMPDIR/input-tests" apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
           java -cp "$TMPDIR/input-tests" dev.phenix.canvas.InputBindingsTest

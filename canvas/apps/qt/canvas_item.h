@@ -3315,7 +3315,7 @@ private:
         QHash<QString,QSGNode*> nodes;
         // Render-thread-owned. Retain offscreen pixel tiles independently
         // of QSG texture lifetime; visible textures stay in scene nodes.
-        QCache<QString,QImage> tiles{32*1024*1024};
+        canvas_tiles::Cache<QImage> tiles{32u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
     };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
@@ -3388,11 +3388,13 @@ private:
                         signature+=QString::number(stable[n].second.size())+":"+stable[n].second;
                     }
                     if(members.empty())continue;
+                    const auto scope=("tile:"+index+":"+scaleKey+":"+signature).toStdString();
+                    const canvas_tiles::Key worldKey{tile.key_x,tile.key_y};
                     const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
                     if(previous.contains(tileKey))++m_hybridTileHits;
                     auto *node=static_cast<QSGSimpleTextureNode*>(retain(tileKey,[&]()->QSGNode*{
                         QImage image;
-                        if(const auto *cached=root->tiles.object(tileKey)){image=*cached;++m_hybridTileHits;}
+                        if(const auto *cached=root->tiles.get(worldKey,scope)){image=*cached;++m_hybridTileHits;}
                         else{
                             image=QImage(side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
                             if(image.isNull())return nullptr;
@@ -3406,7 +3408,7 @@ private:
                             painter.setWorldTransform(tileView,true);
                             for(auto n:members)run[n](&painter);
                             painter.end();
-                            root->tiles.insert(tileKey,new QImage(image),image.sizeInBytes());
+                            root->tiles.put(worldKey,image,size_t(image.sizeInBytes()),scope);
                             ++m_hybridTileRasters;
                         }
                         auto *texture=window()->createTextureFromImage(image);

@@ -27,6 +27,81 @@ pub unsafe extern "C" fn canvas_render_raster_tiles(extent:Rect,offset_x:f64,off
         Ok(tiles.len())
     })
 }
+
+use canvas_render::tiles::{self,CacheKey,RasterTile};
+/// Native backend resource. Its destructor remains backend-defined; all
+/// lifetime transitions are synchronous on the calling cache-owner thread.
+pub struct NativeTile{value:*mut std::ffi::c_void,release:unsafe extern "C" fn(*mut std::ffi::c_void)}
+impl Drop for NativeTile{fn drop(&mut self){unsafe{(self.release)(self.value);}}}
+type NativeTileCache=tiles::Cache<NativeTile>;
+#[repr(C)]
+#[derive(Clone,Copy)]
+pub struct NativeTileKey{x:i64,y:i64,scope:*const u8,scope_len:usize}
+unsafe fn native_tile_key(key:NativeTileKey)->Option<CacheKey>{
+    Some(CacheKey{x:key.x,y:key.y,scope:unsafe{slice(key.scope,key.scope_len)}?.to_vec()})
+}
+#[no_mangle]
+pub extern "C" fn canvas_tile_cache_new(budget:usize,side:i32)->*mut NativeTileCache{
+    super::guard(std::ptr::null_mut(),||Ok(Box::into_raw(Box::new(tiles::Cache::new(budget,side)))))
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_free(cache:*mut NativeTileCache){
+    if !cache.is_null(){drop(unsafe{Box::from_raw(cache)});}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_clear(cache:*mut NativeTileCache){
+    if let Some(c)=unsafe{cache.as_mut()}{c.clear();}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_bytes(cache:*const NativeTileCache)->usize{
+    unsafe{cache.as_ref()}.map_or(0,|c|c.bytes())
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_contains(cache:*const NativeTileCache,key:NativeTileKey)->bool{
+    super::guard(false,||Ok(unsafe{cache.as_ref()}.zip(unsafe{native_tile_key(key)}).is_some_and(|(c,k)|c.contains(&k))))
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_get(cache:*mut NativeTileCache,key:NativeTileKey)->*const std::ffi::c_void{
+    super::guard(std::ptr::null(),||{
+        let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)})else{return Ok(std::ptr::null());};
+        Ok(c.get(&k).map_or(std::ptr::null(),|v|v.value.cast_const()))
+    })
+}
+/// Takes ownership of value even when the cache declines the insertion.
+/// release must be a nonthrowing native destructor.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_put(cache:*mut NativeTileCache,key:NativeTileKey,value:*mut std::ffi::c_void,bytes:usize,release:unsafe extern "C" fn(*mut std::ffi::c_void)){
+    if value.is_null(){return;}
+    let value=NativeTile{value,release};
+    super::guard((),||{
+        if let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)}){c.put(k,value,bytes);}
+        Ok(())
+    });
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_invalidate(cache:*mut NativeTileCache,scope:*const u8,scope_len:usize,damage:*const Rect,count:usize)->usize{
+    super::guard(0,||{
+        let Some(c)=unsafe{cache.as_mut()}else{return Ok(0);};
+        let Some(scope)=unsafe{slice(scope,scope_len)}else{return Ok(0);};
+        let Some(damage)=unsafe{slice(damage,count)}else{return Ok(0);};
+        Ok(c.invalidate(scope,damage))
+    })
+}
+/// Returns required record count, writing only when capacity is sufficient.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_render_complete_tiles(x:i64,y:i64,w:i32,h:i32,out:*mut RasterTile,capacity:usize)->usize{
+    super::guard(0,||{
+        let Some(tiles)=tiles::complete(x,y,w,h)else{return Ok(0);};
+        if tiles.len()<=capacity&&!tiles.is_empty()&&!out.is_null()&&out.is_aligned(){
+            unsafe{std::ptr::copy_nonoverlapping(tiles.as_ptr(),out,tiles.len());}
+        }
+        Ok(tiles.len())
+    })
+}
+#[no_mangle]
+pub extern "C" fn canvas_render_tile_contained(x:i64,y:i64,tx:i64,ty:i64,w:i32,h:i32)->bool{
+    tiles::contained(x,y,tx,ty,w,h)
+}
 #[no_mangle]
 pub extern "C" fn canvas_render_image_level(width:i32,height:i32,projected_x:f64,projected_y:f64)->i32{
     sampling::image_level(width,height,projected_x,projected_y)
@@ -48,6 +123,30 @@ pub unsafe extern "C" fn canvas_render_coverage(tile:Tile,triangles:*const Trian
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn native_tile_resources_released_on_eviction_replacement_and_drop(){
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        struct Resource(std::sync::Arc<AtomicUsize>);
+        impl Drop for Resource{fn drop(&mut self){self.0.fetch_add(1,Ordering::Relaxed);}}
+        unsafe extern "C" fn release(p:*mut std::ffi::c_void){drop(unsafe{Box::from_raw(p.cast::<Resource>())});}
+        let drops=std::sync::Arc::new(AtomicUsize::new(0));
+        let new=||Box::into_raw(Box::new(Resource(drops.clone()))).cast();
+        let key=|x|NativeTileKey{x,y:0,scope:std::ptr::null(),scope_len:0};
+        unsafe{
+            let c=canvas_tile_cache_new(8,128);
+            canvas_tile_cache_put(c,key(0),new(),4,release);
+            canvas_tile_cache_put(c,key(1),new(),4,release);
+            assert!(!canvas_tile_cache_get(c,key(0)).is_null());
+            canvas_tile_cache_put(c,key(2),new(),4,release);
+            assert!(!canvas_tile_cache_contains(c,key(1)));
+            canvas_tile_cache_put(c,key(0),new(),4,release);
+            canvas_tile_cache_put(c,key(3),new(),9,release);
+            assert_eq!(drops.load(Ordering::Relaxed),3);
+            assert_eq!(canvas_tile_cache_bytes(c),8);
+            canvas_tile_cache_free(c);
+            assert_eq!(drops.load(Ordering::Relaxed),5);
+        }
+    }
     #[test]
     fn native_calls_match_safe_render_api(){
         let rect=Rect{left:1.,top:2.,right:8.,bottom:12.};
