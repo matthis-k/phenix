@@ -1326,7 +1326,7 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
 #[test] fn graphite_hardness_controls_material_transfer_not_grain_size()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let tool="phenix.ink.pencil";
-    let settings=|hardness:f64|json!({"settings":{"hardness":hardness,"width":3.5,"grain":0.32,"smoothing":0.,"pressure_opacity":0.,"opacity":1.,"flow":1.,"coverage":1.,"texture_strength":1.}});
+    let settings=|hardness:f64|json!({"settings":{"hardness":hardness,"width":3.5,"grain":0.32,"smoothing":0.,"pressure_opacity":0.,"opacity":1.,"coverage":1.,"texture_strength":1.}});
     let samples=|pressure|[canvas_core::PointerSample::new(Point::new(0.,20.),pressure),canvas_core::PointerSample::new(Point::new(500.,20.),pressure)];
     let metrics=|paths:&[Primitive]|{
         let mut count=0usize;let mut optical_mass=0.;let mut max_width:f64=0.;

@@ -190,10 +190,11 @@ int main(int argc,char **argv) {
                 if(!invoke("clearToolSearch","clicked")||!visible("toolCategoryScroll")||visible("emptyToolSearch")||
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
-                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!capture("qt-brush-options")||!visible("toolOptionsPopup"))return 8;
-                if(!invoke("option-color","clicked")||!capture("qt-layered-palette")||!visible("toolOptionsPopup")||!visible("quickSettingsPopup"))return 8;
-                if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolOptionsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
-                if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolOptionsPopup"))return 8;
+                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!capture("qt-brush-options")||!visible("toolSettingsPopup")||
+                   !visible("inspectorVariants")||visible("compactSettingsPanel")||visible("dockPaletteSection")||findUi("toolOptionsPopup"))return 8;
+                if(!invoke("full-palette-color","clicked")||!capture("qt-layered-palette")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup"))return 8;
+                if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
+                if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolSettingsPopup"))return 8;
                 auto value=[&](const QString &key){
                     return canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap().value(key);
                 };
@@ -209,9 +210,9 @@ int main(int argc,char **argv) {
                         qPrintable(QString::fromUtf8(payload(expected))),qPrintable(QString::fromUtf8(payload(actual))));
                     return false;
                 };
-                if(!invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolOptionsPopup"))return 8;
+                if(!invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPopup"))return 8;
                 if(!capture("qt-applied-color"))return 8;
-                if(!invoke("moreToolSettings","clicked")||!capture("qt-brush-settings")||!visible("toolOptionsPopup")||!invoke("toolSettingsPopup","close")||!invoke("toolOptionsPopup","close"))return 8;
+                if(!capture("qt-brush-settings")||!invoke("collapseFullSettings","clicked")||visible("toolSettingsPopup"))return 8;
                 if(!invoke("quick-width","clicked")||!capture("qt-quick-size")||!invoke("preset-width-6","clicked")||!checkValue("width",12.))return 8;
                 if(!invoke("quick-opacity","clicked")||!capture("qt-quick-opacity")||!invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5))return 8;
                 if(!canvas->shellParameterStroke()||!capture("qt-adjusted-stroke"))return 8;
@@ -277,7 +278,7 @@ int main(int argc,char **argv) {
                     return ok;
                 };
                 if(!checkSettingsWidth("tablet 1280")||!previewReady("preview-track-width")||
-                   !previewReady("preview-track-opacity")||!previewReady("preview-track-flow")||
+                   !previewReady("preview-track-opacity")||findUi("full-value-flow")||
                    !capture("qt-contextual-ink-sliders"))return 8;
                 auto *widthTrack=findUi("preview-track-width");
                 if(!widthTrack)return 8;
@@ -320,8 +321,7 @@ int main(int argc,char **argv) {
                    !visible("toolSettingsPopup")||!capture("qt-full-color-palette")||
                    !invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPopup"))return 8;
                 if(!capture("qt-full-settings-applied"))return 8;
-                auto *flowLabel=findUi("full-value-flow");
-                if(!flowLabel||flowLabel->property("text").toString()!="100%")return 8;
+                if(findUi("full-value-flow"))return 8;
                 if(!invoke("full-value-opacity","clicked"))return 8;
                 auto *numericValue=findUi("quickNumericValue");
                 if(!numericValue||numericValue->property("text").toString()!="50"||

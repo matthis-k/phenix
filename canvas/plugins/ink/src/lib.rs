@@ -53,7 +53,7 @@ impl InkStyle<'_>{
     }
     fn alpha(&self,(p,pressure):CenterPoint)->f64{
         let response=self.value("pressure_opacity",p,self.ink.pressure_opacity);
-        self.value("opacity",p,self.ink.opacity)*self.value("flow",p,self.ink.flow)*(1.-response+response*(0.06+0.94*pressure))
+        self.value("opacity",p,self.ink.opacity)*self.ink.flow*(1.-response+response*(0.06+0.94*pressure))
     }
     fn texture(&self,p:Point)->Option<Texture>{
         let mut t=self.ink.texture?;
@@ -267,26 +267,25 @@ impl Brush for InkBrush{
     }
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
-            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
-            Parameter::color("color","Color",self.color).quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
-            Parameter::number("opacity","Opacity",self.opacity,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
-            Parameter::number("flow","Flow",self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent(),
-            Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent(),
+            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().describe("Stroke width in document units before pressure or tilt effects.").quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
+            Parameter::color("color","Color",self.color).describe("Pigment color of new strokes.").quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
+            Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
+            Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().describe("How strongly stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
-        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]).percent());
+        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
         if let Some(t)=self.texture{
             if let Some(h)=t.hardness{
-                values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent());
+                values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure."));
             }
             values.extend([
-                Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent(),
-                Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]),
-                Parameter::number("coverage","Coverage",t.coverage,0.,1.,&[0.25,0.5,0.75,1.]).percent(),
-                Parameter::number("base","Smooth base",t.base,0.,if t.base==0.{0.}else{1.},if t.base==0.{&[0.]}else{&[0.,0.25,0.5,0.75,1.]}).percent(),
-                Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]).percent(),
-                Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]).percent(),
-                Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]),
-                Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]).percent(),
+                Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().describe("Intensity of the grain deposits relative to the smooth base."),
+                Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]).describe("Size of individual pigment grains in document units."),
+                Parameter::number("coverage","Coverage",t.coverage,0.,1.,&[0.25,0.5,0.75,1.]).percent().describe("Fraction of available paper contact sites that receive pigment."),
+                Parameter::number("base","Smooth base",t.base,0.,if t.base==0.{0.}else{1.},if t.base==0.{&[0.]}else{&[0.,0.25,0.5,0.75,1.]}).percent().describe("Amount of smooth underlying pigment beneath the textured deposits."),
+                Parameter::number("edge","Edge pigment",t.edge,0.,1.,&[0.,0.5,1.]).percent().describe("Reduces pigment toward the outer edges of the contact footprint."),
+                Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]).percent().describe("Variation of pigment intensity caused by paper tooth."),
+                Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]).describe("How much tilting the stylus widens the shaded contact area."),
+                Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]).percent().describe("How strongly retracing the same area builds up deposited pigment."),
             ]);
         }
         values
@@ -302,7 +301,7 @@ impl Brush for InkBrush{
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
         let key=parameter.key;
-        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"|"hardness"){return Ok(None);}
+        if !matches!(key,"width"|"opacity"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"|"hardness"){return Ok(None);}
         if key=="smoothing"&&settings["follow_guides"].as_bool().unwrap_or(false){return Ok(None);}
         let width=if key=="width"{parameter.sweep_value(1.).ok_or("invalid width sweep")?}else{settings["width"].as_f64().ok_or("missing width")?};
         let tilt=if key=="tilt_gain"{0.7_f64}else{0.};
@@ -350,7 +349,7 @@ impl InkBrush{
                 hardness:self.texture.and_then(|t|t.hardness).map(|_|number("hardness")).transpose()?})
         }else{None};
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
-            opacity:number("opacity")?,flow:number("flow")?,pressure:self.pressure,
+            opacity:number("opacity")?,flow:1.,pressure:self.pressure,
             pressure_opacity:number("pressure_opacity")?,smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
         validate_ink(&ink)?;
         Ok(ink)

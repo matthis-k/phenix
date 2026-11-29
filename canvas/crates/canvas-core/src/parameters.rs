@@ -6,6 +6,8 @@ use serde_json::json;
 #[derive(Clone,Serialize)]
 pub struct Parameter {
     pub key:&'static str,pub label:&'static str,pub default:Value,pub kind:ParameterKind,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub description:Option<&'static str>,
     pub quick:bool,
     pub icon:Option<&'static str>,
     pub logarithmic:bool,
@@ -64,19 +66,20 @@ impl Parameter{
         let mut choices=Vec::with_capacity(options.len());
         let mut icons=Vec::with_capacity(options.len());
         for (label,value,icon) in options{choices.push((label,value));icons.push(icon);}
-        Self{key,label,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false}
+        Self{key,label,description:None,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false}
     }
     pub fn toggle(key:&'static str,label:&'static str,default:bool)->Self{
-        Self{key,label,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}
     }
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
-        Self{key,label,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}
     }
     pub fn color(key:&'static str,label:&'static str,default:[u8;3])->Self{
-        Self{key,label,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,kind:ParameterKind::Color{choices:vec![
+        Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,kind:ParameterKind::Color{choices:vec![
             ("Black",[25,25,25]),("Blue",[39,72,108]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150]),("Yellow",[244,207,45]),("Gray",[90,90,90]),("White",[255,255,255])
         ]}}
     }
+    pub fn describe(mut self,description:&'static str)->Self{self.description=Some(description);self}
     pub fn quick(mut self,icon:&'static str)->Self{self.quick=true;self.icon=Some(icon);self}
     pub fn logarithmic(mut self)->Self{self.logarithmic=true;self}
     pub fn percent(mut self)->Self{self.percentage=true;self}

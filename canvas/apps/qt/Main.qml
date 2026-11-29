@@ -47,11 +47,10 @@ ApplicationWindow {
         // A temporary contextual settings dialog has priority; restore
         // the remembered dock state when it closes.
         if(settings.visible && !settings.dockMode) return
-        if(!wanted || variantMenu.visible){
+        if(!wanted){
             if(settings.dockMode && settings.visible)settings.close()
             return
         }
-        settings.fromOptions=false
         settings.dockMode=true
         settings.toolId=active.id
         settings.menuData=canvas.menu(active.id)
@@ -173,19 +172,23 @@ ApplicationWindow {
         return Math.max(safeMargin,Math.min(root.height-h-safeBottomMargin,y))
     }
     function openToolOptions(t,anchor) {
-        variantMenu.tool=t
-        variantMenu.anchorBox=anchorRect(dock)
-        variantMenu.originX=anchorRect(anchor).x
-        variantMenu.menuData=canvas.menu(t.id)
-        variantMenu.open()
+        if(t.gesture){
+            if(t.menu){
+                setToolExpanded(t.id,true)
+                canvas.activate(t.id)
+                syncToolSettings()
+            } else if(root.related(t).length>1){
+                canvas.activate(t.id)
+                openSettings(t)
+            } else canvas.activate(t.id)
+        } else openSettings(t)
     }
-    function openParameter(id,p,anchor,fromOptions,fromSettings) {
+    function openParameter(id,p,anchor,fromSettings) {
         quickPopup.toolId=id
         quickPopup.parameter=p
         quickPopup.menuData=canvas.menu(id)
-        quickPopup.anchorBox=fromSettings?popupRect(settings):fromOptions?popupRect(variantMenu):anchorRect(dock)
+        quickPopup.anchorBox=fromSettings?popupRect(settings):anchorRect(dock)
         quickPopup.originX=fromSettings?settings.x:anchorRect(anchor).x
-        quickPopup.fromOptions=fromOptions
         quickPopup.fromSettings=!!fromSettings
         quickPopup.open()
     }
@@ -197,7 +200,6 @@ ApplicationWindow {
             recentColors=[Array.from(value)].concat(recentColors.filter(c=>hex(c)!==hex(value))).slice(0,8)
             canvas.setUiPreference("recentColors",JSON.stringify(recentColors))
         }
-        if (variantMenu.opened && variantMenu.tool.id===id) variantMenu.menuData=canvas.menu(id)
         if (settings.opened && settings.toolId===id) settings.menuData=canvas.menu(id)
         if (quickPopup.opened && quickPopup.toolId===id) quickPopup.menuData=canvas.menu(id)
         return true
@@ -290,6 +292,23 @@ ApplicationWindow {
                 tracks[i].previewScale=preview.scale||1
             }
         }
+    }
+    // Plugin-provided semantic help, usable by hover or a touch tap.
+    component ParameterHelp: ToolButton {
+        id:help
+        property string description:""
+        visible:description.length>0
+        Layout.preferredWidth:26;Layout.preferredHeight:26
+        padding:0;text:"?";font.pixelSize:13
+        focusPolicy:Qt.NoFocus
+        Accessible.name:description
+        property bool disclosed:false
+        onClicked:disclosed=!disclosed
+        onHoveredChanged:if(!hovered)disclosed=false
+        ToolTip.visible:visible&&(hovered||disclosed)
+        ToolTip.delay:disclosed?0:350
+        ToolTip.timeout:6000
+        ToolTip.text:description
     }
     component PreviewTrack: Item {
         id:previewTrack
@@ -542,7 +561,7 @@ ApplicationWindow {
         secondaryInputExclusion: root.fullSettings ? settings.background : null
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !variantMenu.opened && !fileMenu.opened && !advancedColor.opened
+        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !fileMenu.opened && !advancedColor.opened
         focus: true
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
         anchors.fill: parent
@@ -666,7 +685,7 @@ ApplicationWindow {
                 GridLayout {
                     id:dockPalette
                     objectName:"dockPaletteSection"
-                    visible:root.dockOpen && root.activeColorParameter!==null
+                    visible:root.dockOpen && !settings.visible && root.activeColorParameter!==null
                     Layout.columnSpan:root.sideDock?1:9
                     Layout.alignment:Qt.AlignLeft
                     columns:root.sideDock?1:2
@@ -760,7 +779,7 @@ ApplicationWindow {
             GridLayout {
                 id:compactPanel
                 objectName:"compactSettingsPanel"
-                visible: root.dockOpen && !root.fullSettings && (root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
+                visible: root.dockOpen && !settings.visible && (root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
                 Layout.alignment:Qt.AlignTop
                 columns:root.sideDock?1:2
                 columnSpacing:2;rowSpacing:2
@@ -1118,98 +1137,6 @@ ApplicationWindow {
             }
         }
     }
-    Popup {
-        id:variantMenu
-        objectName:"toolOptionsPopup"
-        parent:root.contentItem
-        property var tool:({})
-        property var menuData:({})
-        property rect anchorBox:Qt.rect(0,0,0,0)
-        property real originX:0
-        width:Math.min(root.width-24,330)
-        height:Math.min(root.safeHeight,variantBody.implicitHeight+24)
-        x:root.sideDock?root.popupX(anchorBox,width,height,true):Math.max(8,Math.min(root.width-width-8,originX))
-        y:root.popupY(anchorBox,width,height,root.sideDock)
-        z:20
-        modal:false;focus:true
-        closePolicy: quickPopup.visible || settings.visible || advancedColor.visible ? Popup.NoAutoClose : Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        onClosed: { if (quickPopup.fromOptions) quickPopup.close(); if (settings.fromOptions) settings.close(); canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
-        contentItem:ScrollView {
-            clip:true
-            ColumnLayout {
-                id:variantBody;width:variantMenu.availableWidth;spacing:8
-                RowLayout {
-                    Layout.fillWidth:true
-                    ToolGlyph{svg:variantMenu.tool.icon||""}
-                    Label{text:variantMenu.tool.label||"";font.bold:true;Layout.fillWidth:true;elide:Text.ElideRight}
-                    IconButton{glyph:root.pins.includes(variantMenu.tool.id)?"M 8 3 L 16 3 L 15 9 L 19 13 L 5 13 L 9 9 Z M 12 13 L 12 22":"M 12 4 L 12 20 M 4 12 L 20 12";label:root.pins.includes(variantMenu.tool.id)?"Unpin tool":"Pin tool";onClicked:root.togglePin(variantMenu.tool.id)}
-                    IconButton{glyph:"M 6 6 L 18 18 M 18 6 L 6 18";label:"Close tool options";onClicked:variantMenu.close()}
-                }
-                Label {
-                    Layout.fillWidth:true;visible:root.related(variantMenu.tool).length>1
-                    text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
-                }
-                GridLayout {
-                    visible:root.related(variantMenu.tool).length>1
-                    Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
-                    columns:Math.max(1,Math.min(3,Math.floor(variantBody.width/94)))
-                    Repeater {
-                        model:root.related(variantMenu.tool)
-                        delegate:IconButton{
-                            required property var modelData
-                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
-                            Layout.preferredHeight:72
-                            showVariantLabel:true
-                            glyph:modelData.icon||"";label:modelData.label||""
-                            checked:variantMenu.tool.id===modelData.id
-                            toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            onClicked:{
-                                if(modelData.gesture){
-                                    canvas.activate(modelData.id)
-                                    variantMenu.tool=modelData
-                                    variantMenu.menuData=canvas.menu(modelData.id)
-                                } else {variantMenu.close();root.openTool(modelData)}
-                            }
-                        }
-                    }
-                }
-                Rectangle{Layout.fillWidth:true;Layout.preferredHeight:1;color:root.uiOutline;visible:!!variantMenu.menuData.panel}
-                Label {
-                    Layout.fillWidth:true;visible:!!variantMenu.menuData.panel
-                    text:"Quick properties";color:root.uiOnSurfaceVariant;font.pixelSize:12
-                }
-                Flow {
-                    Layout.fillWidth:true;spacing:4
-                    Repeater {
-                        model:variantMenu.menuData.panel ? variantMenu.menuData.panel.parameters.filter(p=>p.quick) : []
-                        delegate:ToolButton {
-                            id:optionParameter
-                            required property var modelData
-                            objectName:"option-"+modelData.key
-                            property var parameterValue:variantMenu.menuData.panel.values[modelData.key]
-                            implicitWidth:Math.min(variantBody.width,Math.max(84,Math.ceil(settingsMetrics.advanceWidth(root.parameterLabel(modelData,parameterValue)))+40));implicitHeight:root.touchTarget
-                            Accessible.name:modelData.label+": "+root.parameterLabel(modelData,parameterValue)
-                            contentItem:RowLayout {
-                                spacing:4
-                                ChoiceGlyph{visible:!!optionParameter.modelData.kind.icons;presentation:root.choiceIcon(optionParameter.modelData,optionParameter.parameterValue)}
-                                ToolGlyph{svg:optionParameter.modelData.icon||"";visible:optionParameter.modelData.kind.type!=="color"&&!optionParameter.modelData.kind.icons}
-                                Rectangle{width:26;height:26;radius:13;visible:optionParameter.modelData.kind.type==="color";color:root.rgb(optionParameter.parameterValue);border.color:"#bcc5cf"}
-                                Label{id:optionText;Layout.fillWidth:true;Layout.minimumWidth:0;visible:optionParameter.modelData.kind.type!=="color";elide:Text.ElideRight;text:root.parameterLabel(optionParameter.modelData,optionParameter.parameterValue)}
-                            }
-                            onClicked:root.openParameter(variantMenu.tool.id,modelData,optionParameter,true)
-                        }
-                    }
-                }
-                Button {
-                    id:moreSettings
-                    objectName:"moreToolSettings"
-                    text:"More settings";visible:!!variantMenu.tool.menu;Layout.fillWidth:true
-                    onClicked:{settings.fromOptions=true;settings.anchorBox=root.popupRect(variantMenu);root.openSettings(variantMenu.tool)}
-                }
-            }
-        }
-    }
     Dialog {
         id: quickPopup
         objectName: "quickSettingsPopup"
@@ -1218,7 +1145,6 @@ ApplicationWindow {
         property string toolId:""
         property var menuData:({})
         property rect anchorBox:Qt.rect(0,0,0,0)
-        property bool fromOptions:false
         property bool fromSettings:false
         property real originX:0
         property var current: menuData.panel && parameter.key ? menuData.panel.values[parameter.key] : null
@@ -1229,8 +1155,8 @@ ApplicationWindow {
         }
         modal:false;focus:true;z:35
         closePolicy:advancedColor.visible||paletteManager.visible?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        x:(fromSettings||fromOptions||root.sideDock)?root.popupX(anchorBox,width,height,true):Math.max(8,Math.min(root.width-width-8,originX))
-        y:root.popupY(anchorBox,width,height,fromSettings||fromOptions||root.sideDock)
+        x:(fromSettings||root.sideDock)?root.popupX(anchorBox,width,height,true):Math.max(8,Math.min(root.width-width-8,originX))
+        y:root.popupY(anchorBox,width,height,fromSettings||root.sideDock)
         width: Math.min(root.width-24,360)
         title: parameter.label || "Quick setting"
         standardButtons: Dialog.Close
@@ -1241,7 +1167,7 @@ ApplicationWindow {
         }
         // Numeric brush adjustments show a visual sample while the draft
         // moves. Commit only when a preset or Apply is chosen.
-        onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
+        onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem:ScrollView {
             implicitHeight:Math.min(quickPopupBody.implicitHeight,Math.max(100,root.safeHeight-110))
@@ -1783,10 +1709,8 @@ ApplicationWindow {
         id: settings
         objectName: "toolSettingsPopup"
         parent:root.contentItem
-        property bool fromOptions:false
         property bool dockMode:false
-        property rect anchorBox:Qt.rect(0,0,0,0)
-        onClosed: {fromOptions=false;dockMode=false;if(variantMenu.opened)variantMenu.contentItem.forceActiveFocus();else canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
+        onClosed: {dockMode=false;canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
         property string toolId
         property var menuData: ({})
         readonly property var descriptorParameters:menuData.panel?(menuData.panel.parameters||[]):[]
@@ -1808,9 +1732,9 @@ ApplicationWindow {
         // implicit height, which is adjusted by Qt's popup positioner.
         function reposition(){
             if(!visible)return
-            let anchor=fromOptions?anchorBox:root.anchorRect(dock)
-            x=root.popupX(anchor,width,height,fromOptions||root.sideDock)
-            y=root.popupY(anchor,width,height,fromOptions||root.sideDock)
+            let anchor=root.anchorRect(dock)
+            x=root.popupX(anchor,width,height,root.sideDock)
+            y=root.popupY(anchor,width,height,root.sideDock)
         }
         onOpened:Qt.callLater(reposition)
         onWidthChanged:Qt.callLater(reposition)
@@ -1853,6 +1777,13 @@ ApplicationWindow {
                 Layout.leftMargin:settings.toolDescriptor.icon?0:12
                 Layout.fillWidth:true
                 elide:Text.ElideRight
+            }
+            IconButton {
+                objectName:"inspectorPin"
+                visible:!!settings.toolDescriptor.id
+                glyph:root.pins.includes(settings.toolId)?"M 8 3 L 16 3 L 15 9 L 19 13 L 5 13 L 9 9 Z M 12 13 L 12 22":"M 12 4 L 12 20 M 4 12 L 20 12"
+                label:root.pins.includes(settings.toolId)?"Unpin tool":"Pin tool"
+                onClicked:root.togglePin(settings.toolId)
             }
             IconButton {
                 objectName:"collapseFullSettings"
@@ -1898,6 +1829,41 @@ ApplicationWindow {
                 id: settingsBody
                 width:settingsScroll.availableWidth
                 spacing:6
+                Label {
+                    visible:root.related(settings.toolDescriptor).length>1
+                    Layout.fillWidth:true
+                    text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
+                }
+                GridLayout {
+                    objectName:"inspectorVariants"
+                    visible:root.related(settings.toolDescriptor).length>1
+                    Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
+                    columns:Math.max(1,Math.min(3,Math.floor(settingsBody.width/82)))
+                    Repeater {
+                        model:root.related(settings.toolDescriptor).length>1?root.related(settings.toolDescriptor):[]
+                        delegate:IconButton{
+                            required property var modelData
+                            objectName:"inspector-variant-"+modelData.id
+                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                            Layout.preferredHeight:64
+                            showVariantLabel:true
+                            glyph:modelData.icon||"";label:modelData.label||""
+                            checked:settings.toolId===modelData.id
+                            toolColor:root.toolColor(modelData.id,root.colorRevision)
+                            onClicked:{
+                                if(modelData.gesture && modelData.menu){
+                                    root.setToolExpanded(modelData.id,true)
+                                    canvas.activate(modelData.id)
+                                    root.syncToolSettings()
+                                }else{
+                                    if(settings.dockMode)root.setToolExpanded(settings.toolId,false)
+                                    settings.close()
+                                    root.openTool(modelData)
+                                }
+                            }
+                        }
+                    }
+                }
                 Repeater {
                     model: settings.menuData.panel ? [] : (settings.menuData.choices || [])
                     delegate: Button {
@@ -1938,13 +1904,17 @@ ApplicationWindow {
                             font.weight:Font.Medium
                             color:root.uiOnSurfaceVariant
                         }
-                        Label {
+                        RowLayout {
                             visible:!root.isToggle(parameter.modelData)
-                            text:parameter.modelData.label
                             Layout.fillWidth:true
-                            wrapMode:Text.WordWrap
-                            font.weight:Font.Medium
-                            color:root.uiOnSurface
+                            Label {
+                                text:parameter.modelData.label
+                                Layout.fillWidth:true
+                                wrapMode:Text.WordWrap
+                                font.weight:Font.Medium
+                                color:root.uiOnSurface
+                            }
+                            ParameterHelp {description:parameter.modelData.description||""}
                         }
                         RowLayout {
                             visible:root.isToggle(parameter.modelData)
@@ -1955,6 +1925,7 @@ ApplicationWindow {
                                 text:parameter.modelData.label
                                 color:root.uiOnSurface
                             }
+                            ParameterHelp {description:parameter.modelData.description||""}
                             Switch {
                                 objectName:"full-toggle-"+parameter.modelData.key
                                 checked:parameter.value===true
@@ -1975,7 +1946,7 @@ ApplicationWindow {
                                 ToolGlyph{svg:"M 7 10 L 12 15 L 17 10"}
                             }
                             // The existing parameter popup excludes canvas input across its entire extent.
-                            onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,false,true)
+                            onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,true)
                         }
                         RowLayout {
                             visible:parameter.kind.type==="number"
@@ -2038,7 +2009,7 @@ ApplicationWindow {
                                 Accessible.name:parameter.modelData.label+": "+text
                                 contentItem:Label{text:fullValue.text;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;color:root.uiOnSurface;font.weight:Font.Medium}
                                 background:Rectangle{radius:8;color:fullValue.down?root.uiSelected:"#eff3f7"}
-                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,false,true)
+                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,true)
                             }
                         }
                         Flow {
@@ -2083,7 +2054,7 @@ ApplicationWindow {
                                 label:"More colors"
                                 focusPolicy:Qt.NoFocus
                                 implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullPalette,false,true)
+                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullPalette,true)
                             }
                         }
                     }

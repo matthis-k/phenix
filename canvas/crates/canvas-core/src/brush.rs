@@ -53,9 +53,9 @@ pub struct BrushTool<B:Brush>(pub B);
 impl<B:Brush> BrushTool<B>{
     fn parameters(&self)->Vec<Parameter>{
         let mut p=self.0.parameters();
-        p.push(Parameter::toggle("follow_guides","Follow construction guides",false));
-        p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true));
-        p.push(Parameter::toggle("angle_radians","Angles in radians",false));
+        p.push(Parameter::toggle("follow_guides","Follow construction guides",false).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
+        p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true).describe("Dragging backward along the same guide shortens the current guided stroke."));
+        p.push(Parameter::toggle("angle_radians","Angles in radians",false).describe("Display guided angles in radians rather than degrees."));
         p
     }
 }
