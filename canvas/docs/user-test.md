@@ -67,3 +67,5 @@ The current architecture deliberately leaves future interactive content and expl
 ## Tool review gates
 
 Technical readiness for owner review is distinct from owner approval. Before requesting a review of an active tool, check that its declared methods have pointer-device scenarios, the committed geometry matches the live preview, cancel/undo and selection behave correctly, and the current CI and visual gallery have passed. For ink and erasing also inspect long-gesture performance; for image import verify the Android picker path; for guides verify a composed construction rather than only individual shapes. Do not mark untested hardware behavior as passed. Review one family at a time: pen/highlighter/fineliner; graphite/eraser; navigation; selection/rotation/clipboard; quick shapes and Bézier; reference tools and composed construction; layers/image import. Deferred contributions remain outside this gate.
+
+Owner decision: whole-stroke erasing is the default in both profiles. Partial stroke erasing remains selectable, and an explicit choice survives profile changes. This is a default decision, not approval of eraser performance.

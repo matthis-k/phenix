@@ -155,32 +155,37 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
     let tap=dist(a,b)*ctx.view.scale<=3.;
     let mut feedback=None;
-    let mut snap=|p,index,prior:&[Point]|->Result<Point>{
-        if tolerance<=0.{feedback=None;return constraint(index,prior,p);}
-        if handles.iter().any(|(i,_)|*i==index){
+    let mut snap=|p,index,prior:&[Point],need_target:bool|->Result<(Point,Option<GeometryAnchor>)>{
+        if tolerance<=0.{feedback=None;return Ok((constraint(index,prior,p)?,None));}
+        let lock=handles.iter().any(|(i,_)|*i==index);
+        let target=if lock||need_target{
             let hit=ctx.snap_match(p,tolerance)?;
             feedback=hit.as_ref().map(|h|h.hit);
-            if let Some(target)=hit.and_then(|h|h.target){anchors.retain(|(i,_)|*i!=index);anchors.push((index,target));}
-        }else{feedback=ctx.snap_hit(p,tolerance)?;}
-        if let Some(hit)=feedback{Ok(hit.point)}else{constraint(index,prior,p)}
+            let target=hit.and_then(|h|h.target);
+            if lock{
+                anchors.retain(|(i,_)|*i!=index);
+                if let Some(target)=&target{anchors.push((index,target.clone()));}
+            }
+            target
+        }else{feedback=ctx.snap_hit(p,tolerance)?;None};
+        Ok((if let Some(hit)=feedback{hit.point}else{constraint(index,prior,p)?},target))
     };
     let mut start=0;
     for c in captures{
         let end=start+c.arity();
         if points.len()<end{
             match c{
-                Capture::Point=>{let index=points.len();let point=snap(b,index,&points)?;points.push(point);},
+                Capture::Point=>{let index=points.len();let (point,_)=snap(b,index,&points,false)?;points.push(point);},
                 Capture::Endpoints=>{
                     let has_start=points.len()>start;
-                    if !has_start{let index=points.len();let point=snap(a,index,&points)?;points.push(point); }
+                    if !has_start{let index=points.len();let (point,_)=snap(a,index,&points,false)?;points.push(point); }
                     // A tap supplies only the first endpoint; a following tap
                     // or drag supplies the second one.
-                    if has_start||!tap{let index=points.len();let point=snap(b,index,&points)?;points.push(point); }
+                    if has_start||!tap{let index=points.len();let (point,_)=snap(b,index,&points,false)?;points.push(point); }
                 }
                 Capture::Tangent=>{
                     let index=points.len();
-                    let anchor=snap(a,index,&points)?;
-                    let target=if tolerance>0.{ctx.snap_match(a,tolerance)?.and_then(|m|m.target)}else{None};
+                    let (anchor,target)=snap(a,index,&points,true)?;
                     points.push(anchor);
                     points.push(tangent(index,anchor,Point::new(anchor.x+b.x-a.x,anchor.y+b.y-a.y),target.as_ref())?);
                 }
@@ -319,6 +324,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if let Some(points)=self.0.scenario_points(&full){
                         if self.0.draft_rotation_bounds(&points,&full).is_some(){rows.push(ScenarioMethod::pointer(format!("{}/rotate-draft",method.id)));}
                     }
+                }else if self.0.captures(&full).len()>1{
+                    for operation in ["cancel-partial","back-and-recapture-partial"]{
+                        rows.push(ScenarioMethod::pointer(format!("{}/{}",method.id,operation)));
+                    }
                 }
             }
             rows.push(method);
@@ -379,6 +388,25 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     }
                     steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
                     steps.push(ScenarioStep::Confirm);
+                }
+                // Non-confirming multi-stage tools (e.g. Bézier and rotated
+                // shapes) must also be reversible before the final gesture.
+                if !self.0.confirm_required(&full)&&captures.len()>1&&modes.iter().all(|m|*m==0){
+                    let first=steps[..2].to_vec();
+                    let pending=ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()});
+                    let cleared=ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(false),..Default::default()});
+                    let mut canceled=first.clone();
+                    canceled.push(pending.clone());
+                    canceled.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Cancel})});
+                    canceled.push(cleared.clone());
+                    cases.push(ToolScenario{method:format!("{}/cancel-partial",method.id),device:device.clone(),steps:canceled});
+                    let mut back=first;
+                    back.push(pending);
+                    back.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Back})});
+                    back.push(cleared);
+                    back.extend(steps[1..].iter().cloned());
+                    back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                    cases.push(ToolScenario{method:format!("{}/back-and-recapture-partial",method.id),device:device.clone(),steps:back});
                 }
                 steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                 cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});

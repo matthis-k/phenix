@@ -103,9 +103,27 @@ impl Construction for CubicType{
         let length=(raw.x-anchor.x).hypot(raw.y-anchor.y);
         Ok(if aligned{Point::new(anchor.x+dir.x*length,anchor.y+dir.y*length)}else{raw})
     }
+    fn capture_guides(&self,points:&[Point],_:&Value,view:canvas_core::Viewport)->Option<Vec<Primitive>>{
+        // Explicit start/end anchors and hollow control points show the
+        // actual cubic definition without suggesting extra ink strokes.
+        let mut out=vec![];
+        let color=Color(70,140,230);
+        let stroke=|commands,width|Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width,opacity:0.9})};
+        for pair in points.chunks_exact(2){
+            let (a,b)=(pair[0],pair[1]);
+            let r=3.5/view.scale;
+            out.push(stroke(vec![PathCommand::Move(a),PathCommand::Line(b)],1./view.scale));
+            out.push(stroke(vec![PathCommand::Move(Point::new(a.x-r,a.y-r)),PathCommand::Line(Point::new(a.x+r,a.y-r)),PathCommand::Line(Point::new(a.x+r,a.y+r)),PathCommand::Line(Point::new(a.x-r,a.y+r)),PathCommand::Close],1.5/view.scale));
+            if (a.x-b.x).hypot(a.y-b.y)>r{
+                let ring=(0..=16).map(|i|{let t=i as f64*std::f64::consts::TAU/16.;let p=Point::new(b.x+r*t.cos(),b.y+r*t.sin());if i==0{PathCommand::Move(p)}else{PathCommand::Line(p)}}).collect();
+                out.push(stroke(ring,1.5/view.scale));
+            }
+        }
+        Some(out)
+    }
     fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(25.,40.),Point::new(50.,15.),Point::new(125.,75.),Point::new(155.,100.)])}
-    fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag start anchor and tangent"}else{"Drag end anchor toward curve"})}
+    fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag from start anchor toward first handle"}else{"Drag from end anchor toward incoming handle · release to create"})}
     fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
         Ok(ObjectDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))
     }

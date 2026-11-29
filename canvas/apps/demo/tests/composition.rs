@@ -2224,3 +2224,16 @@ fn partial_eraser_incremental_preview_retains_unaffected_fragments()->Result<()>
     assert!(e.undo());assert_eq!(e.document().objects().len(),2);
     Ok(())
 }
+
+#[test]
+fn eraser_default_is_whole_stroke_and_explicit_partial_survives_profile_changes()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool=canvas_ink::ERASE;
+    assert_eq!(e.parameter_panel(tool)?.unwrap().values["mode"],json!("stroke"));
+    e.set_interaction_profile(canvas_core::InteractionProfile::Construction)?;
+    assert_eq!(e.parameter_panel(tool)?.unwrap().values["mode"],json!("stroke"));
+    e.apply(tool,0,json!({"settings":{"mode":"partial"}}))?;
+    e.set_interaction_profile(canvas_core::InteractionProfile::Normal)?;
+    assert_eq!(e.parameter_panel(tool)?.unwrap().values["mode"],json!("partial"));
+    Ok(())
+}
