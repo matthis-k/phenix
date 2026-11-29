@@ -503,7 +503,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
             let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
             if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.){
-                let pivot=frame.pivot();let angle=Transform::angle_between(pivot,a,b).unwrap_or(0.);
+                let pivot=frame.pivot();let angle=snapped_rotation(ctx,frame,a,b,None,&self.settings(ctx.settings)?)?;
                 return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
             }}
             let controls=self.draft_controls(&prior,ctx,t)?;
@@ -651,6 +651,65 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
     }
     Ok(bounds.map(|bounds|SelectionFrame{bounds,transform:frame}))
 }
+/// Shared rotation settings, used by the rotation tool and any plugin
+/// that offers an oriented frame. Step zero permits free rotation.
+pub fn rotation_parameters()->Vec<Parameter>{
+    vec![
+        Parameter::number("rotation_step","Rotation step (°)",1.,0.,180.,&[0.,0.1,0.5,1.,5.,10.,15.,45.,90.])
+            .describe("Snap the absolute frame orientation to the nearest increment. Zero disables increments."),
+        Parameter::toggle("rotation_follow_guides","Snap rotation to guides",true)
+            .describe("Align a frame edge with nearby geometry before applying the angle increment."),
+        Parameter::number("rotation_guide_angle","Guide capture angle (°)",5.,0.,45.,&[1.,3.,5.,10.,20.]).advanced()
+            .visible_when("rotation_follow_guides",json!(true)),
+        Parameter::number("rotation_guide_distance","Guide capture distance (px)",12.,1.,64.,&[4.,8.,12.,20.,32.]).advanced()
+            .visible_when("rotation_follow_guides",json!(true)),
+    ]
+}
+/// Absolute frame orientation rather than a rounded relative displacement:
+/// a previously rotated object still reaches exact grid directions.
+pub fn quantized_rotation(base:f64,delta:f64,step:f64)->f64{
+    let value=(base+delta).to_degrees();
+    let snap=ScalarSnap{step,targets:vec![],tolerance:0.,period:Some(360.)};
+    snap.snap(value).to_radians()-base
+}
+/// Resolve an angle using shared geometry. Probe the prospective edge
+/// midpoints and corners, excluding the moving selection itself. Magnetic
+/// alignment takes precedence over quantization and preserves exact tangents.
+pub fn snapped_rotation(ctx:&ToolRead<'_>,frame:SelectionFrame,a:Point,b:Point,exclude:Option<u64>,settings:&Value)->Result<f64>{
+    if dist(a,b)*ctx.view.scale<=3.{return Ok(0.);}
+    let pivot=frame.pivot();
+    let Some(raw)=Transform::angle_between(pivot,a,b)else{return Ok(0.);};
+    let [x,y,u,w,_,_]=frame.transform.0;
+    let base=y.atan2(x);
+    if settings["rotation_follow_guides"].as_bool().unwrap_or(true){
+        let tolerance=settings["rotation_guide_distance"].as_f64().unwrap_or(12.)/ctx.view.scale;
+        let limit=settings["rotation_guide_angle"].as_f64().unwrap_or(5.).to_radians();
+        let [l,t,r,b]=frame.bounds;
+        let cx=(l+r)/2.;let cy=(t+b)/2.;
+        let pose=frame.transform.then(Transform::rotation_about(pivot,raw));
+        let mut best:Option<(f64,f64)>=None;
+        for p in [Point::new(l,t),Point::new(r,t),Point::new(r,b),Point::new(l,b),Point::new(cx,t),Point::new(cx,b),Point::new(l,cy),Point::new(r,cy)]{
+            for (distance,direction) in ctx.nearby_tangents(pose.apply(p),tolerance,|id|Some(id)!=exclude&&!ctx.selection.contains(&id))?{
+                for axis in [base,w.atan2(u)]{
+                    let correction=(direction.y.atan2(direction.x)-axis-raw+std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)-std::f64::consts::FRAC_PI_2;
+                    if correction.abs()<=limit&&best.is_none_or(|(c,d)|correction.abs()<c.abs()||(correction.abs()==c.abs()&&distance<d)){
+                        best=Some((correction,distance));
+                    }
+                }
+            }
+        }
+        if let Some((correction,_))=best{return Ok(raw+correction);}
+    }
+    Ok(quantized_rotation(base,raw,settings["rotation_step"].as_f64().unwrap_or(1.)))
+}
+#[test]
+fn rotation_quantizes_absolute_orientation(){
+    let rad=|n:f64|n.to_radians();
+    for (base,delta,step,expected) in [(0.,17.6,1.,18.),(12.3,5.1,1.,17.),(0.,17.6,5.,20.),(12.3,5.1,0.,17.4),(-10.,-8.2,1.,-18.)]{
+        let out=(rad(base)+quantized_rotation(rad(base),rad(delta),step)).to_degrees();
+        assert!((out-expected).abs()<1e-9,"{out} != {expected}");
+    }
+}
 /// Common group rotation/translation uses one transform about a common pivot.
 pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform)>>{
     if ctx.selection.len()<2{return Ok(None);}
@@ -658,7 +717,7 @@ pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)-
     let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.);
     if !rotating&&!frame.contains(a){return Ok(None);}
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
-        let pivot=frame.pivot();Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.))
+        let pivot=frame.pivot();Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,None,ctx.settings.get("style").unwrap_or(ctx.settings))?)
     }else{Transform::translation(delta(a,b))};
     Ok(Some((frame,change)))
 }
@@ -694,7 +753,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{
-            if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,Transform::angle_between(pivot,a,b).unwrap_or(0.)));}
+            if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,Some(id),ctx.settings.get("style").unwrap_or(ctx.settings))?));}
             return Ok(Some(edit));
         }
         let handles=handle_positions(ctx,o)?;
