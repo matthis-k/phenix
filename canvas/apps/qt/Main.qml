@@ -421,10 +421,10 @@ ApplicationWindow {
                 }
             }
             Rectangle {
-                anchors.centerIn:parent;width:parent.width;height:Math.min(20,parent.height-4)
+                anchors.centerIn:parent;width:parent.width;height:Math.max(0,Math.min(20,parent.height-4))
                 visible:semantic.style==="opacity";color:"#ffffff";clip:true
                 Repeater {
-                    model:Math.ceil(parent.width/6)*4
+                    model:Math.max(0,Math.ceil(parent.width/6))*4
                     Rectangle {required property int index;width:6;height:6;x:(index%Math.ceil(parent.width/6))*6;y:Math.floor(index/Math.ceil(parent.width/6))*6;color:(Math.floor(index/Math.ceil(parent.width/6))+index%Math.ceil(parent.width/6))%2?"#aab0b6":"#eeeeee"}
                 }
                 Rectangle {

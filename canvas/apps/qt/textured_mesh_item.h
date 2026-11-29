@@ -31,7 +31,12 @@ public:
 };
 class TexturedMeshMaterial final : public QSGMaterial {
 public:
-    TexturedMeshMaterial(){setFlag(Blending,true);}
+    TexturedMeshMaterial(){
+        setFlag(Blending,true);
+        // The material interprets vertices and endpoints in the same local
+        // coordinate system. Qt must not pretransform only the positions.
+        setFlag(RequiresFullMatrix,true);
+    }
     QSGMaterialType *type() const override{static QSGMaterialType type;return &type;}
     QSGMaterialShader *createShader(QSGRendererInterface::RenderMode) const override{return new TexturedMeshShader;}
 };

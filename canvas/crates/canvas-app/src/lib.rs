@@ -60,9 +60,9 @@ impl Session {
             let changes=self.editor.last_changes().filter(|c|!reset&&!c.layers_changed&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
             let changed:BTreeSet<_>=if let Some(c)=changes{
                 let ids=c.render_ids();
-                visible.iter().filter(|o|ids.contains(&o.id)||!self.published.contains_key(&o.id)).map(|o|o.id).collect()
+                visible.iter().filter(|o|ids.contains(&o.id)||self.published.get(&o.id).is_none_or(|p|p.layer!=o.layer)).map(|o|o.id).collect()
             }else{
-                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect()
+                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o)||p.layer!=o.layer)).map(|o|o.id).collect()
             };
             let mut portable=changed.clone();
             if self.contact_rendering&&buffer.is_some(){

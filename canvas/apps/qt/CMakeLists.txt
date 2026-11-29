@@ -47,7 +47,11 @@ add_library(canvas_app STATIC IMPORTED GLOBAL)
 set_target_properties(canvas_app PROPERTIES IMPORTED_LOCATION "${RUST_ARCHIVE}")
 add_dependencies(canvas_app canvas_rust)
 qt_add_executable(phenix-canvas main.cpp canvas_item.h construction_icon_provider.h textured_mesh_item.h)
-qt_add_shaders(phenix-canvas "canvas_contact_shaders" PREFIX "/canvas" FILES shaders/contact.vert shaders/contact.frag)
+# Flat contact attributes need modern GLSL, and the Qt Quick renderer
+# expects a batchable vertex shader variant even for custom materials.
+qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
+    GLSL "300 es,330,440" PREFIX "/canvas"
+    FILES shaders/contact.vert shaders/contact.frag)
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
 target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg)

@@ -33,14 +33,15 @@ void main(){
         // full end-cap. Optical mass is proportional to traversed distance.
         dose=0.5*max(0.0,min(len,along+radius)-max(0.0,along-radius));
     }
-    if(dose<=0.0){discard;}
     vec2 cell=paper/max(grain.x,0.0001);
+    // Derivatives must be evaluated before non-uniform discard.
+    float lod=smoothstep(0.35,1.5,max(fwidth(cell.x),fwidth(cell.y)));
+    if(dose<=0.0){discard;}
     float tooth=hash(floor(cell));
     float probability=clamp(transfer.x*(1.0-transfer.y+transfer.y*tooth),0.0,1.0);
     float recruited=step(hash(floor(cell)+vec2(grain.z+19.0,71.0)),probability);
     // At minification, converge to expected coverage rather than aliasing
     // individual grains. At native scale retain actual holes in the pigment.
-    float lod=smoothstep(0.35,1.5,max(fwidth(cell.x),fwidth(cell.y)));
     recruited=mix(recruited,probability,lod);
     float noise=mix(1.0-grain.y*(1.0-tooth),1.0-0.5*grain.y,lod);
     float mass=transfer.z*max(0.0,1.0-transfer.w*edge)*noise*recruited;

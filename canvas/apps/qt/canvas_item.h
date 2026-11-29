@@ -935,10 +935,11 @@ public:
         // Ordinary content after graphite must remain above it, not behind
         // a global GPU overlay. Verify actual visible pixel color.
         setTool(pen);
-        if(!setParameter(pen,"width",20.)||!setParameter(pen,"color",QVariantList{220,30,30})||!setParameter(pen,"pressure",false))return false;
+        if(!setParameter(pen,"width",20.)||!setParameter(pen,"color",QVariantList{220,30,30})||!setParameter(pen,"pressure_range",QVariantList{1.,1.}))return false;
         stroke(pen,{300,80},{300,220});
         const auto mixed=capture();
         auto at=[&](const QImage &im,int x,int y){return im.pixelColor(qBound(0,qRound(x*double(im.width())/width()),im.width()-1),qBound(0,qRound(y*double(im.height())/height()),im.height()-1));};
+        if(mixed.isNull())return false;
         const auto overlap=at(mixed,300,150);
         if(!check(m_order.size()==2&&overlap.red()>overlap.green()+90,"document stacking"))return false;
         // Same-layer highlighter union must remain idempotent.
@@ -946,7 +947,9 @@ public:
         stroke(highlighter,{260,150},{340,150});const auto highlighted=capture();
         stroke(highlighter,{260,150},{340,150});const auto repeated=capture();
         if(!check(m_order.size()==4&&at(highlighted,300,150)==at(repeated,300,150),"highlighter union"))return false;
-        if(!repeated.save(artifactDir+"/contact-"+mode+"-mixed.png"))return false;
+        if(!live.save(artifactDir+"/contact-"+mode+"-live.png")||
+           !committed.save(artifactDir+"/contact-"+mode+"-committed.png")||
+           !repeated.save(artifactDir+"/contact-"+mode+"-mixed.png"))return false;
         undo();undo();undo();
         if(!check(m_order.size()==1&&capture()==committed,"undo restores graphite"))return false;
         redo();if(!check(m_order.size()==2&&capture()==mixed,"redo restores stacking"))return false;
@@ -1023,8 +1026,12 @@ public:
             QStringList keys;
             for(const auto &entry:panel.value("parameters").toList()){
                 const auto descriptor=entry.toMap(),kind=descriptor.value("kind").toMap();
-                if(kind.value("type")=="number"&&kind.value("max").toDouble()>kind.value("min").toDouble())
-                    keys.append(descriptor.value("key").toString());
+                if(kind.value("type")=="number"&&kind.value("max").toDouble()>kind.value("min").toDouble()){
+                    const auto key=descriptor.value("key").toString();
+                    // Numeric settings need not provide a visual sweep.
+                    if(!parameterPreview(tool,key,values,160,36).value("source").toString().isEmpty())
+                        keys.append(key);
+                }
             }
             if(keys.isEmpty())return false;
             for(int count:{1,10,20}){
@@ -2208,8 +2215,26 @@ private:
         // Derive damage from the old and new retained scene. A relative
         // stacking change of surviving objects is deliberately conservative.
         // An append-only update still uses the cheaper append painter.
-        const bool coverageChange=sceneChanged&&(m_uniformCoverage||std::any_of(incoming.begin(),incoming.end(),[](const auto &g){return g.coverageCount>0;}));
-        if(coverageChange)appendOnly=false;
+        // Coverage paths participate in a layer-wide union, but an
+        // ordinary pen edit on a highlighted page does not change that
+        // union. Only invalidate all tiles when coverage itself changes.
+        bool coverageChange=false;
+        if(sceneChanged){
+            const QSet<QString> nextIds=[&]{QSet<QString> result;for(const auto &id:nextOrder)result.insert(key(id));return result;}();
+            for(const auto &id:m_order){
+                const auto k=key(id);const auto old=m_preparedGroups.constFind(k);
+                if(old!=m_preparedGroups.cend()&&old->coverageCount&&!nextIds.contains(k)){coverageChange=true;break;}
+            }
+            for(qsizetype i=0;!coverageChange&&i<groups.size();++i){
+                const auto id=groups.at(i).toObject().value("object");
+                if(id.isNull())continue;
+                const auto old=m_preparedGroups.constFind(key(id));
+                coverageChange=incoming[size_t(i)].coverageCount||(old!=m_preparedGroups.cend()&&old->coverageCount);
+            }
+            // Even a plain appended mark belongs underneath the layer's
+            // highlighter union, so the simple append painter is unsafe.
+            if(m_uniformCoverage||coverageChange)appendOnly=false;
+        }
         bool repair=!coverageChange&&!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
         QRegion damage;
         QSet<QString> changedIds;
@@ -3026,11 +3051,14 @@ private:
         QString layer;bool started=false,previewAdded=false;
         auto draw=[&](const PreparedGroup &g,const QJsonArray &replacement,bool preview){
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
-            if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
+            const bool visible=groupVisible(p,transform,g.hasBounds,g.bounds,dirty);
             for(size_t i=0;i<g.primitives.size();++i){
                 const auto &d=g.primitives[i];
+                // Keep the union's input sequence identical for full and
+                // dirty paints. Removing offscreen members can change Qt's
+                // boolean path simplification and color stacking order.
                 if(i<g.coverageCount&&collectCoverage(d,transform,colors))continue;
-                if(preview)continue; // guide overlays are drawn later
+                if(!visible||preview)continue; // guide overlays are drawn later
                 p->save();p->setWorldTransform(transform,true);paintPrepared(p,d,dirty);p->restore();
             }
         };
