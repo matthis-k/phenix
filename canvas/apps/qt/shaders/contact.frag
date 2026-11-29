@@ -1,10 +1,10 @@
 #version 440
 layout(location=0) in vec2 paper;
-layout(location=1) flat in vec4 endpoints;
-layout(location=2) flat in vec4 axes;
-layout(location=3) flat in vec4 transfer;
-layout(location=4) flat in vec4 grain;
-layout(location=5) flat in vec4 material;
+layout(location=1) flat in vec4 vEndpoints;
+layout(location=2) flat in vec4 vAxes;
+layout(location=3) flat in vec4 vTransfer;
+layout(location=4) flat in vec4 vGrain;
+layout(location=5) flat in vec4 vMaterial;
 layout(location=0) out vec4 fragColor;
 layout(std140,binding=0) uniform buf { mat4 qt_Matrix; float qt_Opacity; } ubuf;
 float hash(vec2 p) {
@@ -21,15 +21,15 @@ float paperNoise(vec2 p){
                mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),t.x),t.y);
 }
 vec2 elliptical(vec2 p) {
-    vec2 u=axes.zw; vec2 v=vec2(-u.y,u.x);
-    return vec2(dot(p,u)/axes.x,dot(p,v)/axes.y);
+    vec2 u=vAxes.zw; vec2 v=vec2(-u.y,u.x);
+    return vec2(dot(p,u)/vAxes.x,dot(p,v)/vAxes.y);
 }
 void main(){
-    vec2 p=elliptical(paper-endpoints.xy);
-    vec2 d=elliptical(endpoints.zw-endpoints.xy);
+    vec2 p=elliptical(paper-vEndpoints.xy);
+    vec2 d=elliptical(vEndpoints.zw-vEndpoints.xy);
     float len=length(d);
     float dose=0.0; float edge=0.0;
-    if(grain.w>0.5){
+    if(vGrain.w>0.5){
         edge=length(p);
         dose=max(0.0,1.0-edge*edge);
     }else if(len>0.000001){
@@ -41,14 +41,14 @@ void main(){
         // full end-cap. Optical mass is proportional to traversed distance.
         dose=0.5*max(0.0,min(len,along+radius)-max(0.0,along-radius));
     }
-    vec2 cell=paper/max(grain.x,0.0001);
+    vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
     float lod=smoothstep(0.35,1.5,max(fwidth(cell.x),fwidth(cell.y)));
     if(dose<=0.0){discard;}
     // Subpixel grain takes the inexpensive average path. This is critical
     // on tablets at ordinary zoom: no hash evaluation per tiny grain.
-    float meanCoverage=clamp(transfer.x*(1.0-0.5*transfer.y),0.0,1.0);
-    float pigment=meanCoverage*(1.0-0.5*grain.y);
+    float meanCoverage=clamp(vTransfer.x*(1.0-0.5*vTransfer.y),0.0,1.0);
+    float pigment=meanCoverage*(1.0-0.5*vGrain.y);
     if(lod<0.999){
         // Two continuous scales make irregular paper valleys, rather than
         // regularly spaced cells. The small scale shares the paper seed,
@@ -59,10 +59,10 @@ void main(){
         float threshold=1.0-meanCoverage;
         float spread=0.16+0.12*lod;
         float recruited=smoothstep(threshold-spread,threshold+spread,relief);
-        float rough=1.0-grain.y*(1.0-relief);
+        float rough=1.0-vGrain.y*(1.0-relief);
         pigment=mix(recruited*rough,pigment,lod);
     }
-    float mass=transfer.z*max(0.0,1.0-transfer.w*edge)*pigment;
-    float alpha=(1.0-exp(-dose*mass*material.a))*ubuf.qt_Opacity;
-    fragColor=vec4(material.rgb*alpha,alpha);
+    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*edge)*pigment;
+    float alpha=(1.0-exp(-dose*mass*vMaterial.a))*ubuf.qt_Opacity;
+    fragColor=vec4(vMaterial.rgb*alpha,alpha);
 }

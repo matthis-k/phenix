@@ -201,6 +201,12 @@ adb shell input swipe "$x1" "$((y2+140))" "$x2" "$((y2+140))" 600
 sleep 2
 check_strokes 2
 adb logcat -d | grep -F "Graphite stroke path: GPU shader"
+# Backend selection alone cannot prove that the shader actually linked.
+# Keep the pixel assertion below and fail explicitly on pipeline errors.
+if adb logcat -d | grep -E 'Failed to link shader program|Failed to build graphics pipeline state|Vertex output name .* does not match fragment input' > qt-contact-shader-errors.log; then
+    cat qt-contact-shader-errors.log
+    exit 1
+fi
 adb exec-out screencap -p > qt-android-gpu-graphite.png
 /usr/bin/python3 - "$x1" "$x2" "$((y2+140))" <<'PY'
 import sys

@@ -100,6 +100,7 @@ impl InkStyle<'_>{
 #[derive(Clone,PartialEq)]
 struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
 type GpuPolylineCache=canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<Sample>>>;
+type GpuContactCache=canvas_core::LocalSequence<Sample,Option<canvas_render::textured::Contact>>;
 struct InkGeometry {
     smoothing:f64,
     pressure_range:[f64;2],
@@ -113,6 +114,8 @@ struct InkGeometry {
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
     gpu_polyline:Option<std::sync::Arc<GpuPolylineCache>>,
+    gpu_contacts:Option<std::sync::Arc<GpuContactCache>>,
+    gpu_color:[u8;3],
 }
 impl InkGeometry{
     fn update(ink:&Ink,previous:Option<&Self>)->Self{Self::update_profile(ink,previous,None)}
@@ -139,9 +142,10 @@ impl InkGeometry{
         let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
         let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
         let gpu_polyline=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_polyline.clone());
+        let gpu_contacts=previous.filter(|p|p.texture_style==texture_style&&p.gpu_color==ink.color).and_then(|p|p.gpu_contacts.clone());
         let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
         let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
-        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline}
+        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_contacts,gpu_color:ink.color}
     }
 }
 fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
@@ -986,12 +990,22 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
             material:[color[0],color[1],color[2],texture.accumulation as f32],
         }
     };
-    let mut contacts=Vec::new();
-    for pair in polyline.windows(2){
-        let a=pair[0];let b=pair[1];
-        if a.position==b.position{continue;}
-        contacts.push(make(a,b,a.interpolate(b,0.5),false));
-    }
+    let pair_contact=|a:Sample,b:Sample|{
+        (a.position!=b.position).then(||make(a,b,a.interpolate(b,0.5),false))
+    };
+    // Contacts depend on two adjacent flattened samples. Retain their
+    // evaluated pressure, tilt and material coefficients as well as curves.
+    // LocalSequence invalidates the left neighbor when a sample changes.
+    let mut contacts:Vec<_>=if retain{
+        let cache=canvas_core::LocalSequence::update_independent(
+            geometry.gpu_contacts.as_deref(),&polyline,polyline.len().saturating_sub(1),1,
+            |i|pair_contact(polyline[i],polyline[i+1]));
+        let contacts=cache.values().iter().copied().flatten().collect();
+        geometry.gpu_contacts=Some(std::sync::Arc::new(cache));
+        contacts
+    }else{
+        polyline.windows(2).filter_map(|pair|pair_contact(pair[0],pair[1])).collect()
+    };
     if contacts.is_empty(){
         let sample=polyline.iter().copied().max_by(|a,b|a.pressure.total_cmp(&b.pressure)).ok_or("empty contact")?;
         contacts.push(make(sample,sample,sample,true));
@@ -1032,19 +1046,22 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
 fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
     let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:GRAPHITE.texture};
     let mut previous=None;
-    for step in 0..5{
+    for step in 0..6{
         let mut geometry=InkGeometry::update(&ink,previous.as_ref());
         let actual=contacts_for_geometry(&ink,&mut geometry,true)?;
         assert_eq!(actual,contacts_for_ink(&ink)?);
         let retained=geometry.gpu_polyline.as_ref().unwrap().retained();
-        if step==1||step==2{assert!(retained>0);}
-        if step==3{assert_eq!(retained,0);}
+        let contact_retained=geometry.gpu_contacts.as_ref().unwrap().retained();
+        if step==1||step==2{assert!(retained>0);assert!(contact_retained>0);}
+        if step==3{assert_eq!(retained,0);assert_eq!(contact_retained,0);}
+        if step==4{assert!(retained>0);assert_eq!(contact_retained,0);}
         previous=Some(geometry);
         match step{
             0=>ink.samples.push(Sample::new(Point::new(128.,-5.),0.8)),
             1=>ink.samples.truncate(40),
             2=>ink.width=10.,
-            3=>ink.samples=vec![Sample::new(Point::new(2.,4.),0.7);3],
+            3=>ink.color=[23,42,99],
+            4=>ink.samples=vec![Sample::new(Point::new(2.,4.),0.7);3],
             _=>{}
         }
     }
