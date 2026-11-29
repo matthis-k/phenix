@@ -41,7 +41,7 @@ pub const ACTIVE_TOOLS:&[&str]=&[
     "phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",canvas_paths::TOOL,
     "phenix.geometry.construct.line","phenix.geometry.construct.circle","phenix.geometry.construct.rectangle",
     "phenix.geometry.construct.ellipse","phenix.geometry.construct.oval","phenix.paths.construct.cubic",
-    canvas_layers::TOOL,
+    canvas_layers::TOOL,canvas_geometry::POINT_TOOL,
 ];
 
 pub fn contributions() -> Result<Contributions> {
