@@ -1641,3 +1641,29 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     assert!(e.undo());
     Ok(())
 }
+
+#[test]
+fn infinite_line_and_ray_are_unbounded_and_clipped_to_the_view()->Result<()>{
+    use canvas_core::{PathCommand,Primitive};
+    let mut e=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+    e.set_screen_extent(320.,200.)?;
+    let line="phenix.geometry.construct.infinite-line";
+    let ray="phenix.geometry.construct.ray";
+    e.apply_gesture(line,0,&gesture((100.,40.),(140.,40.)))?;
+    e.apply_gesture(ray,0,&gesture((100.,120.),(140.,120.)))?;
+    let read=e.read(line);
+    let hit=read.snap_match(Point::new(-1000.,41.),2.)?.unwrap();
+    assert!((hit.hit.point.x+1000.).abs()<1e-8&&(hit.hit.point.y-40.).abs()<1e-8);
+    let target=hit.target.unwrap();
+    assert_eq!(target.feature.feature,"axis");
+    assert!(target.feature.coordinate.as_f64().unwrap()<0.);
+    let hit=read.snap_match(Point::new(1000.,121.),2.)?.unwrap();
+    assert!((hit.hit.point.x-1000.).abs()<1e-8&&(hit.hit.point.y-120.).abs()<1e-8);
+    assert!(read.snap_match(Point::new(-1000.,121.),2.)?.is_none());
+    let paths=e.overlay(line)?;
+    let segment=|a:Point,b:Point|paths.iter().any(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(a),PathCommand::Line(b)]));
+    assert!(segment(Point::new(0.,40.),Point::new(320.,40.)));
+    assert!(segment(Point::new(100.,120.),Point::new(320.,120.)));
+    assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
+    Ok(())
+}
