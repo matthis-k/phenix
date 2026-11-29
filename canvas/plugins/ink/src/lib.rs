@@ -979,7 +979,10 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     let t=GRAPHITE.texture.unwrap();
     let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
     let original=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
-    assert_eq!(original.len(),6);
+    // A pressure ramp requires more than one contact even on a straight
+    // centerline. Every contact still expands to exactly six vertices.
+    assert!(original.len()>6&&original.len()%6==0);
+    assert!(original.last().unwrap().transfer[2]>original[0].transfer[2]);
     samples[1].tilt=Some(canvas_core::PenTilt{inclination:1.,azimuth:Some(0.)});
     samples[0].tilt=samples[1].tilt;
     ink.samples=samples.clone();
