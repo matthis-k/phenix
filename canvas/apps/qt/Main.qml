@@ -1874,8 +1874,10 @@ ApplicationWindow {
         }
         property bool advancedExpanded:false
         onToolIdChanged:advancedExpanded=false
-        readonly property var primaryParameters:descriptorParameters.filter(p=>!p.advanced)
-        readonly property var additionalParameters:descriptorParameters.filter(p=>!!p.advanced)
+        readonly property var constructionModes:menuData.panel?(menuData.panel.construction_modes||[]):[]
+        function isConstructionParameter(p){return constructionModes.length>0&&Object.prototype.hasOwnProperty.call(constructionModes[0].settings,p.key)}
+        readonly property var primaryParameters:descriptorParameters.filter(p=>!p.advanced&&!isConstructionParameter(p))
+        readonly property var additionalParameters:descriptorParameters.filter(p=>!!p.advanced&&!isConstructionParameter(p))
         readonly property var orderedParameters:primaryParameters.concat(additionalParameters)
         readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
         function applyParameter(key, value) {
@@ -2037,6 +2039,57 @@ ApplicationWindow {
                                     root.openTool(modelData)
                                 }
                             }
+                        }
+                    }
+                }
+                Label {
+                    visible:settings.constructionModes.length>0
+                    Layout.fillWidth:true
+                    text:"Construction method"
+                    color:root.uiOnSurfaceVariant
+                    font.pixelSize:12
+                }
+                GridLayout {
+                    objectName:"constructionModeStrip"
+                    visible:settings.constructionModes.length>0
+                    Layout.fillWidth:true
+                    columns:Math.max(1,Math.min(settings.constructionModes.length,Math.floor(settingsBody.width/76)))
+                    columnSpacing:4;rowSpacing:4
+                    Repeater {
+                        model:settings.constructionModes
+                        delegate:ToolButton {
+                            id:methodButton
+                            required property var modelData
+                            required property int index
+                            objectName:"construction-mode-"+index
+                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1;Layout.preferredHeight:72
+                            checkable:true;checked:!!modelData.selected
+                            Accessible.name:modelData.label
+                            ToolTip.visible:hovered;ToolTip.text:modelData.label
+                            background:Rectangle {
+                                radius:8
+                                color:methodButton.checked?root.uiSelected:"transparent"
+                                border.color:methodButton.checked?root.uiPrimary:"#c9ced4"
+                                border.width:methodButton.checked?2:1
+                            }
+                            contentItem:ColumnLayout {
+                                spacing:2
+                                Image {
+                                    Layout.alignment:Qt.AlignHCenter
+                                    Layout.preferredWidth:36;Layout.preferredHeight:36
+                                    source:"image://construction-icons/"+Qt.btoa(JSON.stringify([methodButton.modelData.icon.path,methodButton.modelData.icon.accent||""])).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"")
+                                    sourceSize.width:144;sourceSize.height:144
+                                    cache:true;fillMode:Image.PreserveAspectFit
+                                }
+                                Label {
+                                    Layout.fillWidth:true
+                                    text:methodButton.modelData.label
+                                    horizontalAlignment:Text.AlignHCenter
+                                    wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
+                                    font.pixelSize:10;color:root.uiOnSurface
+                                }
+                            }
+                            onClicked:settings.applyAction({"input":{"settings":modelData.settings}})
                         }
                     }
                 }
