@@ -191,7 +191,7 @@ int main(int argc,char **argv) {
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!capture("qt-brush-options")||!visible("toolSettingsPopup")||
-                   !visible("inspectorVariants")||visible("compactSettingsPanel")||visible("dockPaletteSection")||findUi("toolOptionsPopup"))return 8;
+                   !visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;
                 if(!invoke("full-palette-color","clicked")||!capture("qt-layered-palette")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup"))return 8;
                 if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
                 if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolSettingsPopup"))return 8;
@@ -229,17 +229,26 @@ int main(int argc,char **argv) {
                    !toolButton->property("hasVariants").toBool()){
                     std::fprintf(stderr,"Compact rail exceeds single-column width or variant indicator missing\n");return 8;
                 }
-                auto *palette=qobject_cast<QQuickItem*>(findUi("dockPaletteSection"));
+                auto *palette=qobject_cast<QQuickItem*>(findUi("quickPaletteSection"));
                 auto *colorButton=qobject_cast<QQuickItem*>(findUi("quick-color"));
+                auto *dockItem=qobject_cast<QQuickItem*>(findUi("floatingDock"));
+                const auto isDescendant=[](QQuickItem *child,QQuickItem *parent){
+                    for(auto *item=child;item;item=item->parentItem())if(item==parent)return true;
+                    return false;
+                };
                 if(!palette||!colorButton||!palette->isVisible()||palette->width()>56||
-                   colorButton->mapToScene(QPointF()).y()<=toolButton->mapToScene(QPointF()).y()){
-                    std::fprintf(stderr,"Palette must be a separate section below tools, within the same narrow rail\n");return 8;
+                   !isDescendant(palette,compactRail)||isDescendant(toolButton,compactRail)){
+                    std::fprintf(stderr,"Palette must belong to the tool-specific quick rail, not the main toolbar\n");return 8;
+                }
+                if(!dockItem||std::abs(dockItem->height()-window->property("safeHeight").toDouble())>1.||
+                   std::abs(dockItem->y()-window->property("safeMargin").toDouble())>1.){
+                    std::fprintf(stderr,"Side dock must span the safe viewport height\n");return 8;
                 }
                 if(toolButton->property("toolColorHex").toString()!=colorHex(value("color"))){
                     std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
                 }
-                auto *swatchScroll=qobject_cast<QQuickItem*>(findUi("dockSwatchScroll"));
-                if(!swatchScroll||swatchScroll->height()>3*48+1||
+                auto *swatchScroll=qobject_cast<QQuickItem*>(findUi("quickSwatchScroll"));
+                if(!swatchScroll||swatchScroll->height()>4*48+1||
                    swatchScroll->property("contentHeight").toDouble()<=swatchScroll->height()){
                     std::fprintf(stderr,"Landscape palette must be bounded and expose overflow\n");return 8;
                 }
@@ -416,7 +425,7 @@ int main(int argc,char **argv) {
                 auto selectionValue=[&](const char *key){
                     return canvas->menu("phenix.selection.select").value("panel").toMap().value("values").toMap().value(key);
                 };
-                if(visible("dockPaletteSection")||!visible("quick-strategy")||!visible("quick-operation")||
+                if(visible("quickPaletteSection")||!visible("quick-strategy")||!visible("quick-operation")||
                    !visible("quick-contained")||!capture("qt-selection-new-rectangle"))return 8;
                 if(!invoke("quick-strategy","clicked")||selectionValue("strategy").toString()!="lasso"||
                    !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="add"||

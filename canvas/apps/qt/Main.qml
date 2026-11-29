@@ -586,9 +586,10 @@ ApplicationWindow {
         objectName: "floatingDock"
         z: 5
         x: 8 + Math.max(0,parent.width-width-16)*root.dockX
-        y: root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
+        readonly property bool fullHeight:root.sideDock && root.dockOpen
+        y: fullHeight?root.safeMargin:root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
         width: Math.min(parent.width-16, dockContent.implicitWidth+12)
-        height: dockContent.implicitHeight+12
+        height: fullHeight?root.safeHeight:dockContent.implicitHeight+12
         radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
         GridLayout {
             id: dockContent
@@ -596,9 +597,11 @@ ApplicationWindow {
             columns:root.sideDock?2:1
             columnSpacing:4;rowSpacing:3
             GridLayout {
+                objectName:"mainToolRail"
                 columns:root.sideDock?1:9
                 columnSpacing:2;rowSpacing:2
                 Layout.alignment:Qt.AlignTop
+                Layout.fillHeight:dock.fullHeight
                 IconButton {
                     label: root.dockOpen ? "Collapse tools" : "Expand tools"
                     glyph: root.dockOpen ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19"
@@ -619,7 +622,8 @@ ApplicationWindow {
                             if(!pressed)return
                             let p=mapToItem(root.contentItem,mouse.x,mouse.y)
                             root.dockX=Math.max(0,Math.min(1,(originX+p.x-startX-8)/Math.max(1,root.contentItem.width-dock.width-16)))
-                            root.dockY=Math.max(0,Math.min(1,(originY+p.y-startY-root.safeMargin)/Math.max(1,root.contentItem.height-dock.height-root.safeMargin-root.safeBottomMargin)))
+                            if(!dock.fullHeight)
+                                root.dockY=Math.max(0,Math.min(1,(originY+p.y-startY-root.safeMargin)/Math.max(1,root.contentItem.height-dock.height-root.safeMargin-root.safeBottomMargin)))
                         }
                         onReleased: {canvas.setUiPreference("dockX",root.dockX);canvas.setUiPreference("dockY",root.dockY)}
                     }
@@ -640,7 +644,9 @@ ApplicationWindow {
                 ScrollView {
                     visible: root.dockOpen
                     Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
-                    Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-430-(dockPalette.visible?dockPalette.implicitHeight:0))):root.touchTarget
+                    Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,toolRow.implicitHeight):root.touchTarget
+                    Layout.minimumHeight:root.touchTarget
+                    Layout.fillHeight:dock.fullHeight
                     clip: true
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
                     ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
@@ -682,105 +688,14 @@ ApplicationWindow {
                 }
                 IconButton {visible:root.dockOpen && root.width>=400;label:"Undo";glyph:"M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19";onClicked:{canvas.undo();canvas.forceActiveFocus()}}
                 IconButton {visible:root.dockOpen && root.width>=400;label:"Redo";glyph:"M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19";onClicked:{canvas.redo();canvas.forceActiveFocus()}}
-                GridLayout {
-                    id:dockPalette
-                    objectName:"dockPaletteSection"
-                    visible:root.dockOpen && !settings.visible && root.activeColorParameter!==null
-                    Layout.columnSpan:root.sideDock?1:9
-                    Layout.alignment:Qt.AlignLeft
-                    columns:root.sideDock?1:2
-                    rowSpacing:2;columnSpacing:2
-                    Rectangle {
-                        Layout.columnSpan:root.sideDock?1:2
-                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-28,root.touchTarget*5)
-                        Layout.preferredHeight:1
-                        color:root.uiOutline
-                    }
-                    ToolButton {
-                        id:dockColor
-                        objectName:"quick-color"
-                        Layout.preferredWidth:root.touchTarget;Layout.preferredHeight:root.touchTarget
-                        padding:4;focusPolicy:Qt.NoFocus
-                        Accessible.name:root.activeColorParameter?root.activeColorParameter.label+": "+root.hex(root.activeColor):"Color"
-                        contentItem:Item {
-                            Rectangle {
-                                anchors.horizontalCenter:parent.horizontalCenter;anchors.top:parent.top
-                                anchors.topMargin:1;width:28;height:28;radius:14
-                                color:root.rgb(root.activeColor);border.color:root.uiOnSurfaceVariant
-                            }
-                            Shape {
-                                anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom
-                                width:10;height:6
-                                preferredRendererType:Shape.CurveRenderer
-                                ShapePath {
-                                    strokeColor:root.uiOnSurface;strokeWidth:1.5;fillColor:"transparent"
-                                    startX:0;startY:0
-                                    PathLine{x:5;y:5} PathLine{x:10;y:0}
-                                }
-                            }
-                        }
-                        onClicked:if(root.activeColorParameter)root.openParameter(canvas.tool,root.activeColorParameter,dockColor,false)
-                    }
-                    Flickable {
-                        id:dockSwatchScroll
-                        objectName:"dockSwatchScroll"
-                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
-                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,root.touchTarget*(root.safeHeight>=1000?4:root.safeHeight>=680?3:2)):root.touchTarget
-                        clip:true
-                        contentWidth:swatchGrid.implicitWidth
-                        contentHeight:swatchGrid.implicitHeight
-                        onContentHeightChanged:contentY=Math.min(contentY,Math.max(0,contentHeight-height))
-                        onContentWidthChanged:contentX=Math.min(contentX,Math.max(0,contentWidth-width))
-                        flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
-                        boundsBehavior:Flickable.StopAtBounds
-                        ScrollBar.vertical:ScrollBar {
-                            policy:root.sideDock && dockSwatchScroll.contentHeight>dockSwatchScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
-                            width:4;padding:0
-                        }
-                        ScrollBar.horizontal:ScrollBar {
-                            policy:!root.sideDock && dockSwatchScroll.contentWidth>dockSwatchScroll.width?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                            height:4;padding:0
-                        }
-                        Grid {
-                            id:swatchGrid
-                            columns:root.sideDock?1:Math.max(1,root.paletteEntries(root.activeColorParameter).length)
-                            Repeater {
-                                model:root.paletteEntries(root.activeColorParameter)
-                                delegate:ToolButton {
-                                    id:railSwatch
-                                    required property var modelData
-                                    required property int index
-                                    objectName:"direct-color-"+index
-                                    width:root.touchTarget;height:root.touchTarget;padding:4
-                                    focusPolicy:Qt.NoFocus
-                                    Accessible.name:modelData[0]
-                                    property bool selected:root.hex(modelData[1])===root.hex(root.activeColor)
-                                    Accessible.checkable:true;Accessible.checked:selected
-                                    background:Rectangle {
-                                        anchors.centerIn:parent;width:24;height:24;radius:12
-                                        color:root.rgb(railSwatch.modelData[1])
-                                        border.color:railSwatch.selected?root.uiPrimary:root.uiOnSurfaceVariant
-                                        border.width:railSwatch.selected?2:1
-                                    }
-                                    contentItem:Item {
-                                        ToolGlyph {
-                                            anchors.centerIn:parent;visible:railSwatch.selected
-                                            svg:"M 6 12 L 10 16 L 18 8"
-                                            ink:Number(railSwatch.modelData[1][0])+Number(railSwatch.modelData[1][1])+Number(railSwatch.modelData[1][2])>480?"#182433":"white"
-                                        }
-                                    }
-                                    onClicked:if(root.activeColorParameter)root.applyParameter(canvas.tool,root.activeColorParameter.key,modelData[1])
-                                }
-                            }
-                        }
-                    }
-                }
+
             }
             GridLayout {
                 id:compactPanel
                 objectName:"compactSettingsPanel"
-                visible: root.dockOpen && !settings.visible && (root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
+                visible: root.dockOpen && !settings.visible && (root.activeColorParameter!==null || root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
                 Layout.alignment:Qt.AlignTop
+                Layout.fillHeight:dock.fullHeight
                 columns:root.sideDock?1:2
                 columnSpacing:2;rowSpacing:2
                 Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(root.width-28,quickRow.implicitWidth+48)
@@ -788,13 +703,15 @@ ApplicationWindow {
                 Layout.row:root.sideDock?1:0
                 Layout.column:0
                 Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
-                Layout.preferredHeight:root.sideDock?Math.min(quickRow.implicitHeight,Math.max(0,root.safeHeight-84)):root.touchTarget
+                Layout.preferredHeight:root.sideDock?quickRow.implicitHeight:root.touchTarget
+                Layout.minimumHeight:root.touchTarget
+                Layout.fillHeight:dock.fullHeight
                 clip: true
                 ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
                 ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
                 Grid {
                     id: quickRow
-                    columns:root.sideDock?1:Math.max(1,root.quickParameters.length+root.pendingActions.length)
+                    columns:root.sideDock?1:Math.max(1,root.quickParameters.length+root.pendingActions.length+(root.activeColorParameter?1:0))
                     spacing: 4
                     Repeater {
                         model: root.quickParameters
@@ -897,6 +814,100 @@ ApplicationWindow {
                             }
                         }
                     }
+                GridLayout {
+                    id:quickPalette
+                    objectName:"quickPaletteSection"
+                    visible:root.activeColorParameter!==null
+                    width:root.sideDock?root.touchTarget:implicitWidth
+                    height:implicitHeight
+                    columns:root.sideDock?1:2
+                    rowSpacing:2;columnSpacing:2
+                    Rectangle {
+                        visible:root.sideDock
+                        Layout.columnSpan:root.sideDock?1:2
+                        Layout.preferredWidth:root.touchTarget
+                        Layout.preferredHeight:1
+                        color:root.uiOutline
+                    }
+                    ToolButton {
+                        id:quickColor
+                        objectName:"quick-color"
+                        Layout.preferredWidth:root.touchTarget;Layout.preferredHeight:root.touchTarget
+                        padding:4;focusPolicy:Qt.NoFocus
+                        Accessible.name:root.activeColorParameter?root.activeColorParameter.label+": "+root.hex(root.activeColor):"Color"
+                        contentItem:Item {
+                            Rectangle {
+                                anchors.horizontalCenter:parent.horizontalCenter;anchors.top:parent.top
+                                anchors.topMargin:1;width:28;height:28;radius:14
+                                color:root.rgb(root.activeColor);border.color:root.uiOnSurfaceVariant
+                            }
+                            Shape {
+                                anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom
+                                width:10;height:6
+                                preferredRendererType:Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor:root.uiOnSurface;strokeWidth:1.5;fillColor:"transparent"
+                                    startX:0;startY:0
+                                    PathLine{x:5;y:5} PathLine{x:10;y:0}
+                                }
+                            }
+                        }
+                        onClicked:if(root.activeColorParameter)root.openParameter(canvas.tool,root.activeColorParameter,quickColor,false)
+                    }
+                    Flickable {
+                        id:quickSwatchScroll
+                        objectName:"quickSwatchScroll"
+                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
+                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,root.touchTarget*(root.safeHeight>=1000?6:root.safeHeight>=680?4:3)):root.touchTarget
+                        clip:true
+                        contentWidth:swatchGrid.implicitWidth
+                        contentHeight:swatchGrid.implicitHeight
+                        onContentHeightChanged:contentY=Math.min(contentY,Math.max(0,contentHeight-height))
+                        onContentWidthChanged:contentX=Math.min(contentX,Math.max(0,contentWidth-width))
+                        flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
+                        boundsBehavior:Flickable.StopAtBounds
+                        ScrollBar.vertical:ScrollBar {
+                            policy:root.sideDock && quickSwatchScroll.contentHeight>quickSwatchScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
+                            width:4;padding:0
+                        }
+                        ScrollBar.horizontal:ScrollBar {
+                            policy:!root.sideDock && quickSwatchScroll.contentWidth>quickSwatchScroll.width?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
+                            height:4;padding:0
+                        }
+                        Grid {
+                            id:swatchGrid
+                            columns:root.sideDock?1:Math.max(1,root.paletteEntries(root.activeColorParameter).length)
+                            Repeater {
+                                model:root.paletteEntries(root.activeColorParameter)
+                                delegate:ToolButton {
+                                    id:railSwatch
+                                    required property var modelData
+                                    required property int index
+                                    objectName:"direct-color-"+index
+                                    width:root.touchTarget;height:root.touchTarget;padding:4
+                                    focusPolicy:Qt.NoFocus
+                                    Accessible.name:modelData[0]
+                                    property bool selected:root.hex(modelData[1])===root.hex(root.activeColor)
+                                    Accessible.checkable:true;Accessible.checked:selected
+                                    background:Rectangle {
+                                        anchors.centerIn:parent;width:24;height:24;radius:12
+                                        color:root.rgb(railSwatch.modelData[1])
+                                        border.color:railSwatch.selected?root.uiPrimary:root.uiOnSurfaceVariant
+                                        border.width:railSwatch.selected?2:1
+                                    }
+                                    contentItem:Item {
+                                        ToolGlyph {
+                                            anchors.centerIn:parent;visible:railSwatch.selected
+                                            svg:"M 6 12 L 10 16 L 18 8"
+                                            ink:Number(railSwatch.modelData[1][0])+Number(railSwatch.modelData[1][1])+Number(railSwatch.modelData[1][2])>480?"#182433":"white"
+                                        }
+                                    }
+                                    onClicked:if(root.activeColorParameter)root.applyParameter(canvas.tool,root.activeColorParameter.key,modelData[1])
+                                }
+                            }
+                        }
+                    }
+                }
                     Repeater {
                         model: root.pendingActions
                         delegate: Button {
