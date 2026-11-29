@@ -534,10 +534,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         let inv=self.draft_transform(ctx.settings).inverse().ok_or("invalid draft transform")?;
                         shape.transform=shape.transform.then(inv).then(draft_transform);
                         let mut paths=vec![];
-                        if let Some(reference)=self.0.object().reference_paths(1,&shape.payload)?{
-                            for p in reference{if let Primitive::Path{commands,..}=p{
-                                paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./ctx.view.scale,opacity:0.65})});
-                            }}
+                        if let Some(reference)=reference_world_paths(self.0.object(),1,&shape.payload,shape.transform,ctx.view,ctx.screen_extent,0.65)?{
+                            preview.paths.extend(reference);
                         }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
@@ -725,8 +723,8 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         next.set_transform(edit.id,edit.transform)?;
         reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
-        preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true)?;
-        let read=ToolRead{spatial:None,input_precision:ctx.input_precision,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
+        preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
+        let read=ToolRead{spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
         if let Some(o)=next.object(edit.id){if let Some(frame)=object_frame(&read,o)?{draw_adjustment(&read,o,frame,&mut p.paths)?;}}
         return Ok(p);
     }
@@ -741,9 +739,7 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
     }else{p.object_transforms.insert(o.id,o.transform);}
     // Bounds of edited payload must be computed from the same proposed object.
     if let Some(provider)=provider(ctx,&o){
-        if let Some(paths)=provider.reference_paths(o.schema,&o.payload)?{
-            for path in paths{if let Primitive::Path{commands,..}=path{p.paths.push(stroke(Color(70,140,230),1./ctx.view.scale,commands.iter().map(|c|c.transformed(o.transform)).collect()));}}
-        }
+        if let Some(paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{p.paths.extend(paths);}
     }
     if let Some(frame)=object_frame(ctx,&o)?{draw_adjustment(ctx,&o,frame,&mut p.paths)?;}
     Ok(p)
