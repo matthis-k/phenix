@@ -953,18 +953,18 @@ public:
         undo();undo();undo();
         if(!check(m_order.size()==1&&capture()==committed,"undo restores graphite"))return false;
         redo();if(!check(m_order.size()==2&&capture()==mixed,"redo restores stacking"))return false;
-        if(expectGpu){
+        {
             setTool("phenix.ink.eraser");
             if(!setParameter("phenix.ink.eraser","mode","partial")||!setParameter("phenix.ink.eraser","radius",12.))return false;
             begin(sample({190,100},.9,0));append(sample({190,230},.9,8));preview();m_frame.stop();
-            const auto replacement=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.replacement.isEmpty();});
+            const auto replacement=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[&](const auto &g){return bool(g.contact)==expectGpu&&!g.replacement.isEmpty();});
             const auto partialLive=capture();
-            if(!check(replacement!=m_preparedPreview.end()&&!partialLive.isNull(),"partial erase uses GPU fragments"))return false;
+            if(!check(replacement!=m_preparedPreview.end()&&!partialLive.isNull(),"partial erase uses negotiated fragment material"))return false;
             finish();const auto partialCommit=capture();
             // Exclude cursor feedback at the end of the eraser gesture.
             const QRect contentBand(0,120,partialCommit.width(),60);
             if(!check(m_order.size()==3&&partialLive.copy(contentBand)==partialCommit.copy(contentBand)&&at(partialCommit,300,150)==overlap,"partial erase preview and commit match in stacking order"))return false;
-            if(!partialCommit.save(artifactDir+"/contact-gpu-partial.png"))return false;
+            if(!partialCommit.save(artifactDir+"/contact-"+mode+"-partial.png"))return false;
             undo();if(!check(m_order.size()==2&&capture()==mixed,"partial erase undo"))return false;
             if(!setParameter("phenix.ink.eraser","mode","stroke"))return false;
         }
@@ -1019,6 +1019,26 @@ public:
             cancel();
             if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
             report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);
+        }
+        if(expectGpu){
+            // New, empty layer underneath existing content. Verify the
+            // preview is obscured by upper-layer ink, just like the commit.
+            const QString layers="phenix.layers.manage";
+            if(!action(layers,QVariantMap{{"op","add"},{"name","Upper ink"}}))return false;
+            stroke(pen,{300,260},{300,400});
+            const auto upper=capture();
+            if(upper.isNull())return false;
+            const auto red=at(upper,300,330);
+            if(!check(red.red()>red.green()+90,"upper layer fixture"))return false;
+            if(!action(layers,QVariantMap{{"op","add"},{"name","Empty lower layer"}})||
+               !action(layers,QVariantMap{{"op","reorder"},{"id",2},{"target",0}}))return false;
+            setTool(pencil);
+            begin(sample({60,330},.9,0));append(sample({580,330},.9,8));preview();m_frame.stop();
+            const auto lowerLive=capture();
+            if(!check(!lowerLive.isNull()&&lowerLive!=upper&&at(lowerLive,300,330)==red,"lower empty layer preview ordering"))return false;
+            finish();const auto lowerCommit=capture();
+            if(!check(!lowerCommit.isNull()&&lowerLive==lowerCommit,"lower layer preview matches commit"))return false;
+            if(!lowerCommit.save(artifactDir+"/contact-gpu-layers.png"))return false;
         }
         return true;
     }
@@ -1907,7 +1927,8 @@ public:
         // objects. Combine their bounds with the retained raster automatically.
         const bool stable = hidden.isEmpty() && transforms.isEmpty();
         const bool unionPreview=coveragePreview();
-        if(unionPreview)drawCoverageScene(p,hidden,transforms,nullptr,true);
+        const bool replacements=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return !g.replacement.isEmpty();});
+        if(unionPreview||replacements)drawCoverageScene(p,hidden,transforms,nullptr,true);
         else if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
             if(m_uniformCoverage)drawCoverageScene(p,hidden,transforms);
             else{
@@ -1922,6 +1943,7 @@ public:
             else{for(const auto &g:m_overlay)drawGroup(p,g.toObject());}
         }
         for(const auto &g:m_preparedPreview){
+            if(!g.replacement.isEmpty())continue;
             if(!unionPreview||!g.coverageCount)drawPreparedGroup(p,g);
             else{
                 p->save();p->setWorldTransform(g.transform,true);
@@ -2306,6 +2328,7 @@ private:
         }
         if (reset) {m_groups.clear();m_preparedGroups.clear();}
         m_order = nextOrder;
+        if(scene.contains("layer_order"))m_layerOrder=scene.value("layer_order").toArray();
         const auto liveIds=scene.contains("live_ids")?scene.value("live_ids").toArray():m_liveIds;
         if(reset || liveIds!=m_liveIds){
             QSet<QString> live;
@@ -3147,19 +3170,24 @@ private:
         };
         auto flush=[&]{
             if(!started)return;
-            if(includePreview)for(const auto &g:m_preparedPreview)if(g.coverageCount&&g.layer==layer){draw(g,{},true);previewAdded=true;}
+            if(includePreview)for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount&&g.layer==layer){draw(g,{},true);previewAdded=true;}
             paintCoverage(p,colors);
         };
         for(const auto &id:m_order){
-            const auto k=key(id);if(hidden.contains(k))continue;
+            const auto k=key(id);
             auto g=m_preparedGroups.constFind(k);
             if(g==m_preparedGroups.cend())continue;
             if(!started||g->layer!=layer){flush();layer=g->layer;started=true;}
+            if(hidden.contains(k)){
+                if(includePreview)for(const auto &replacement:m_preparedPreview)
+                    if(replacement.replacement==k)draw(replacement,{},false);
+                continue;
+            }
             draw(g.value(),transforms.value(k).toArray(),false);
         }
         flush();
         if(includePreview&&!previewAdded){
-            for(const auto &g:m_preparedPreview)if(g.coverageCount)draw(g,{},true);
+            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount)draw(g,{},true);
             paintCoverage(p,colors);
         }
     }
@@ -3260,12 +3288,10 @@ private:
         // coverage after all ordinary content in that layer.
         using CoverageInput=std::pair<const PreparedGroup*,QTransform>;
         std::vector<CoverageInput> coverage;
-        QString coverageKey,layer;bool started=false,previewAdded=false;
+        QString coverageKey;
         const bool unionPreview=coveragePreview();
+        QSet<QString> composedPreviewLayers;
         auto flushCoverage=[&]{
-            if(started&&unionPreview)for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount&&g.layer==layer){
-                coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;previewAdded=true;
-            }
             if(coverage.empty())return;
             runKey+="coverage:"+coverageKey;
             run.push_back([this,items=std::move(coverage)](QPainter *p){
@@ -3290,26 +3316,50 @@ private:
                 });
             }
         };
-        for(const auto &id:m_order){
-            const auto k=key(id);
-            const auto it=m_preparedGroups.constFind(k);if(it==m_preparedGroups.cend())continue;
-            const auto &g=it.value();
-            if(!started||layer!=g.layer){flushCoverage();layer=g.layer;started=true;}
+        // Walk authoritative visible layers, including empty layers.
+        // A newly drawn contact belongs at the end of its active layer,
+        // before that layer's coverage and before every higher layer.
+        auto finishLayer=[&](const QString &id){
+            if(composedPreviewLayers.contains(id))return;
+            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.layer==id){
+                if(g.contact)mesh("preview",g,g.transform);
+                else if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
+            }
+            flushCoverage();composedPreviewLayers.insert(id);
+        };
+        auto drawObject=[&](const QString &k,const PreparedGroup &g){
             if(hidden.contains(k)){
                 for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k)
                     drawGroupInOrder("replacement:"+k,replacement,replacement.transform,"replacement:"+k+":"+frame);
-                continue;
+                return;
             }
             const auto replacement=transforms.value(k).toArray();
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
             drawGroupInOrder(k,g,transform,k+QString::fromUtf8(json(replacement)));
+        };
+        qsizetype position=0;
+        for(const auto &layerId:m_layerOrder){
+            const auto current=key(layerId);
+            while(position<m_order.size()){
+                const auto k=key(m_order.at(position));
+                const auto it=m_preparedGroups.constFind(k);
+                if(it==m_preparedGroups.cend()){++position;continue;}
+                if(it->layer!=current)break;
+                drawObject(k,it.value());++position;
+            }
+            finishLayer(current);
         }
-        flushCoverage();
-        if(unionPreview&&!previewAdded){
-            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
-            // No matching committed layer exists.
-            started=false;flushCoverage();
+        // An older/incomplete packet must not drop document content.
+        QString remainingLayer;bool remaining=false;
+        for(;position<m_order.size();++position){
+            const auto k=key(m_order.at(position));const auto it=m_preparedGroups.constFind(k);
+            if(it==m_preparedGroups.cend())continue;
+            if(remaining&&remainingLayer!=it->layer)finishLayer(remainingLayer);
+            remainingLayer=it->layer;remaining=true;drawObject(k,it.value());
         }
+        if(remaining)finishLayer(remainingLayer);
+        for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&(g.contact||g.coverageCount)&&!composedPreviewLayers.contains(g.layer))
+            finishLayer(g.layer);
         flush();
         if(!m_preview.value("replace_overlay").toBool())for(const auto &g:m_preparedOverlay){
             if(g.primitives.empty())continue;
@@ -3318,7 +3368,7 @@ private:
         for(size_t i=0;i<m_preparedPreview.size();++i){
             const auto &g=m_preparedPreview[i];
             if(!g.replacement.isEmpty())continue;
-            if(g.contact){mesh("preview",g,g.transform);continue;}
+            if(g.contact)continue; // already composed within its active layer
             const size_t skip=unionPreview?g.coverageCount:0;
             if(g.primitives.size()<=skip)continue;
             runKey+="preview"+frame;
@@ -3371,7 +3421,7 @@ private:
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
     bool m_uniformCoverage=false;
-    QJsonArray m_order, m_liveIds, m_overlay;
+    QJsonArray m_order, m_liveIds, m_overlay, m_layerOrder;
     std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QString m_viewPreference;

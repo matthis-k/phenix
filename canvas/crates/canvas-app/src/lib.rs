@@ -99,6 +99,7 @@ impl Session {
         if !compact||!unchanged{
             value["order"]=json!(self.published_order);
             value["live_ids"]=json!(self.published_live);
+            value["layer_order"]=json!(self.editor.document().layers().iter().filter(|l|l.visible).map(|l|l.id).collect::<Vec<_>>());
         }
         value["requested_tool"]=json!(requested);
         value["view"]=serde_json::to_value(self.editor.view())?;
