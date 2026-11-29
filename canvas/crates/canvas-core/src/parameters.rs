@@ -19,8 +19,24 @@ pub enum ParameterKind {
     Number{min:f64,max:f64,choices:Vec<f64>},
     Color{choices:Vec<(&'static str,[u8;3])>},
     Choice{choices:Vec<(&'static str,Value)>},
+    /// The same choice semantics, with contributed compact presentation.
+    /// Older clients can still consume the ordinary label/value pairs.
+    #[serde(rename="choice")]
+    IconChoice{choices:Vec<(&'static str,Value)>,icons:Vec<ChoiceIcon>},
+}
+#[derive(Clone,Serialize)]
+pub struct ChoiceIcon{
+    pub path:&'static str,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub accent:Option<&'static str>,
 }
 impl Parameter{
+    pub fn icon_choices(key:&'static str,label:&'static str,default:Value,options:Vec<(&'static str,Value,ChoiceIcon)>)->Self{
+        let mut choices=Vec::with_capacity(options.len());
+        let mut icons=Vec::with_capacity(options.len());
+        for (label,value,icon) in options{choices.push((label,value));icons.push(icon);}
+        Self{key,label,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false}
+    }
     pub fn toggle(key:&'static str,label:&'static str,default:bool)->Self{
         Self{key,label,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}
     }
@@ -40,14 +56,14 @@ impl Parameter{
         match &self.kind{
             ParameterKind::Number{min,max,..}=>v.as_f64().is_some_and(|n|n.is_finite()&&n>=*min&&n<=*max&&(!self.integer||n.fract()==0.)),
             ParameterKind::Color{..}=>serde_json::from_value::<[u8;3]>(v.clone()).is_ok(),
-            ParameterKind::Choice{choices}=>choices.iter().any(|(_,x)|x==v),
+            ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().any(|(_,x)|x==v),
         }
     }
     fn choices(&self)->Vec<(String,Value)>{
         match &self.kind{
             ParameterKind::Number{choices,..}=>choices.iter().map(|n|(n.to_string(),json!(n))).collect(),
             ParameterKind::Color{choices}=>choices.iter().map(|(l,c)|(l.to_string(),json!(c))).collect(),
-            ParameterKind::Choice{choices}=>choices.iter().map(|(l,v)|(l.to_string(),v.clone())).collect(),
+            ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.iter().map(|(l,v)|(l.to_string(),v.clone())).collect(),
         }
     }
 }
@@ -104,5 +120,23 @@ impl OutlineStyle{
                 stroke.color=Color(self.color[0],self.color[1],self.color[2]);stroke.width=self.width;stroke.opacity=self.opacity;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod icon_choice_tests{
+    use super::*;
+    #[test]
+    fn icon_choices_have_ordinary_value_semantics_and_contributed_presentation()->Result<()> {
+        let parameter=Parameter::icon_choices("mode","Mode",json!("new"),vec![
+            ("New",json!("new"),ChoiceIcon{path:"M 0 0 L 1 1",accent:None}),
+            ("Add",json!("add"),ChoiceIcon{path:"M 0 0 L 1 1",accent:Some("M 2 2 L 3 3")})]);
+        let descriptor=serde_json::to_value(&parameter)?;
+        assert_eq!(descriptor["kind"]["type"],"choice");
+        assert_eq!(descriptor["kind"]["choices"][1],json!(["Add","add"]));
+        assert_eq!(descriptor["kind"]["icons"][1]["accent"],"M 2 2 L 3 3");
+        assert_eq!(resolve_parameters(&[parameter.clone()],&json!({"mode":"add"}))?["mode"],"add");
+        assert!(resolve_parameters(&[parameter],&json!({"mode":"unknown"})).is_err());
+        Ok(())
     }
 }
