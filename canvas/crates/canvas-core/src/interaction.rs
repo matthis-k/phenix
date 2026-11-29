@@ -137,6 +137,8 @@ pub trait Tool: Send + Sync {
     fn parameter_sweep(&self,_:&ToolRead<'_>,_key:&str,_values:&Value,_viewport:SweepViewport)->Result<Option<ParameterSweep>>{Ok(None)}
     fn has_menu(&self)->bool {false}
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
+    /// Read-only pointer feedback in document coordinates, including hover tilt.
+    fn pointer_hover(&self,_ctx:&ToolRead<'_>,_sample:PointerSample,_out:&mut Vec<Primitive>)->Result<()>{Ok(())}
     fn interaction_status(&self,_ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(None)}
 }
 /// Optional transient guidance; actions are opaque tool commands.
