@@ -1585,6 +1585,40 @@ fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
 }
 
 #[test]
+fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    for (tool,count) in [
+        ("phenix.geometry.circle-tool",3),("phenix.geometry.construct.circle",3),
+        ("phenix.geometry.rectangle-tool",3),("phenix.geometry.construct.rectangle",3),
+        ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
+        ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
+    ]{
+        let panel=e.parameter_panel(tool)?.unwrap();
+        assert_eq!(panel.construction_modes.len(),count, "{tool}");
+        let mut assets=std::collections::BTreeSet::new();
+        for mode in panel.construction_modes{
+            assert!(!mode.icon.path.is_empty()&&mode.icon.accent.is_some());
+            assert!(assets.insert((mode.icon.path,mode.icon.accent)),"duplicate glyph: {tool}");
+            e.apply(tool,0,json!({"settings":mode.settings}))?;
+            assert_eq!(e.parameter_panel(tool)?.unwrap().construction_modes.iter().filter(|m|m.selected).count(),1);
+        }
+    }
+    for (tool,key,count) in [
+        ("phenix.ink.eraser","mode",2),("phenix.selection.select","strategy",2),
+        ("phenix.selection.select","operation",3),("phenix.selection.select","contained",2),
+        ("phenix.geometry.line-tool","snap_property",3),
+    ]{
+        let panel=e.parameter_panel(tool)?.unwrap();
+        let p=panel.parameters.iter().find(|p|p.key==key).unwrap();
+        let canvas_core::ParameterKind::IconChoice{choices,icons}=&p.kind else{panic!("missing icons: {tool}/{key}");};
+        assert_eq!(choices.len(),count);
+        assert_eq!(icons.len(),count);
+        assert!(icons.iter().all(|icon|!icon.path.is_empty()));
+    }
+    Ok(())
+}
+
+#[test]
 fn circle_construction_modes_share_geometry_and_expose_static_icons()->Result<()>{
     for (method,points) in [
         ("radius",vec![Point::new(100.,100.),Point::new(150.,100.)]),
