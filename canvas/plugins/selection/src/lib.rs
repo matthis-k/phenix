@@ -93,15 +93,38 @@ impl Tool for Select {
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
-    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(false))}
-    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(false))}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        let mut methods=selection_methods(false);
+        methods.push(ScenarioMethod::pointer("membership"));
+        Ok(methods)
+    }
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        let mut cases=selection_scenarios(false);
+        for device in POINTER_DEVICES{
+            for (strategy,lasso) in [("rectangle",false),("lasso",true)]{
+                for (operation,y,expected) in [("new",100.,1),("add",100.,2),("subtract",40.,0)]{
+                    for contained in [false,true]{
+                        let mut points=region(y,lasso);
+                        // Region intersects only half of the stroke when not contained.
+                        if !contained{for p in &mut points{if p.x<65.{p.x=65.;}}}
+                        cases.push(ToolScenario{method:"membership".into(),device:(*device).into(),steps:vec![
+                            seed_stroke(device,40.),seed_stroke(device,100.),select_first(device),
+                            ScenarioStep::Action{tool:None,input:json!({"settings":{"strategy":strategy,"operation":operation,"contained":contained}})},
+                            expectation(2,1),scenario_gesture(device,&points),expectation(2,expected)
+                        ]});
+                    }
+                }
+            }
+        }
+        Ok(cases)
+    }
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
     fn edit_selection_after_action(&self)->bool{true}
     fn global_context_menu(&self)->bool{true}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
-        canvas_core::ParameterPanel::new(selection_parameters(),ctx.settings)
+        canvas_core::ParameterPanel::new(selection_parameters(false),ctx.settings)
     }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
@@ -124,8 +147,13 @@ impl Tool for Select {
         Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
-        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&selection_parameters(),settings)?;return Ok(());}
+        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&selection_parameters(false),settings)?;return Ok(());}
         if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
+        if let Some(combine)=Combine::from_settings(ctx.settings){
+            let hits=membership_hits(&ctx.read(),&input)?;
+            *ctx.selection=combine.apply(ctx.selection,&hits);
+            return Ok(());
+        }
         if let Some(region)=input.get("region"){
             let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
             *ctx.selection=ctx.read().region_hits_mode(&polygon,ctx.settings["contained"].as_bool().unwrap_or(false))?;return Ok(());
@@ -180,14 +208,22 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     Ok(())
 }
-fn selection_parameters()->Vec<canvas_core::Parameter>{
-    vec![canvas_core::Parameter{key:"contained",label:"Select objects",default:json!(false),kind:canvas_core::ParameterKind::Choice{choices:vec![("Touching region",json!(false)),("Entirely inside",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false}]
+fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
+    use canvas_core::{Parameter,ParameterKind};
+    let choice=|key,label,default,choices,icon|Parameter{key,label,default,kind:ParameterKind::Choice{choices},quick:true,icon:Some(icon),logarithmic:false,percentage:false,integer:false};
+    vec![
+        choice("strategy","Selection strategy",json!(if lasso{"lasso"}else{"rectangle"}),vec![("Rectangle",json!("rectangle")),("Lasso",json!("lasso"))],"M 4 4 L 20 4 L 20 20 L 4 20 Z"),
+        choice("operation","Selection operation",json!("new"),vec![("New",json!("new")),("Add",json!("add")),("Subtract",json!("subtract"))],"M 3 5 L 15 5 L 15 17 L 3 17 Z M 14 13 L 22 13 M 18 9 L 18 17"),
+        choice("contained","Object inclusion",json!(false),vec![("Touching",json!(false)),("Contained",json!(true))],"M 3 3 L 17 3 L 17 17 L 3 17 Z M 10 10 L 22 10 L 22 22 L 10 22 Z")
+    ]
 }
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
     if ctx.selection.len()<2{return Ok(false);}
     Ok(canvas_core::group_adjustment(ctx,a,a,false)?.is_some())
 }
-fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,lasso:bool)->Result<Value>{
+fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,default_lasso:bool)->Result<Value>{
+    let lasso=ctx.settings["strategy"].as_str().map(|s|s=="lasso").unwrap_or(default_lasso);
+    if Combine::from_settings(ctx.settings).is_some(){return membership_input(samples,ctx,lasso);}
     let(a,b)=canvas_core::gesture_points(samples,ctx)?;
     let moving=samples.iter().any(|s|{let p=ctx.view.to_document(s.position);(p.x-a.x).hypot(p.y-a.y)*ctx.view.scale>3.});
     if moving&&!group_hit(ctx,a)?{
@@ -205,6 +241,7 @@ fn selection_input(samples:&[PointerSample],ctx:&ToolRead<'_>,lasso:bool)->Resul
 impl GestureTool for Select {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>> {selection_input(samples,ctx,false).map(Some)}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview> {
+        if let Some(combine)=Combine::from_settings(ctx.settings){return membership_preview(ctx,input,combine);}
         let mut preview=GesturePreview::new(ctx.view);
         preview.replace_overlay=true;
         if let Some(region)=input.get("region"){
@@ -248,9 +285,12 @@ impl Tool for Lasso{
     fn object_controls(&self)->bool{true}
     fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}
     fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{Select.parameter_panel(c)}
+    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(true),c.settings)}
     fn context_menu(&self,c:&ToolRead<'_>,p:Point)->Result<Option<canvas_core::ToolMenu>>{Select.context_menu(c,p)}
-    fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{Select.apply(c,v)}
+    fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
+        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&selection_parameters(true),settings)?;return Ok(());}
+        Select.apply(c,v)
+    }
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
         Ok(Some(canvas_core::InteractionStatus{hint:"Draw around objects · drag selection to move · hold for actions".into(),pending:false,cancel:None,back:None,confirm:None}))
@@ -357,6 +397,9 @@ impl GestureTool for Rotate{
 #[derive(Clone,Copy)]
 enum Combine { Add, Toggle, Subtract }
 impl Combine {
+    fn from_settings(settings:&Value)->Option<Self>{
+        match settings["operation"].as_str(){Some("add")=>Some(Self::Add),Some("subtract")=>Some(Self::Subtract),_=>None}
+    }
     fn apply(self,base:&BTreeSet<u64>,hits:&BTreeSet<u64>)->BTreeSet<u64>{
         match self{
             Self::Add=>base.union(hits).copied().collect(),
@@ -366,15 +409,13 @@ impl Combine {
     }
 }
 struct SelectionVariant { id:&'static str,label:&'static str,combine:Combine,lasso:bool }
-impl SelectionVariant {
-    fn hits(&self,c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
-        if let Some(region)=v.get("region"){
-            let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
-            return c.region_hits_mode(&polygon,v["contained"].as_bool().unwrap_or(false));
-        }
-        let at:Point=serde_json::from_value(v["at"].clone())?;
-        Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
+fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
+    if let Some(region)=v.get("region"){
+        let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
+        return c.region_hits_mode(&polygon,v["contained"].as_bool().unwrap_or(false));
     }
+    let at:Point=serde_json::from_value(v["at"].clone())?;
+    Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
 }
 impl Tool for SelectionVariant{
     fn id(&self)->&'static str{self.id}
@@ -396,29 +437,32 @@ impl Tool for SelectionVariant{
     fn icon(&self)->Option<&'static str>{if self.lasso{Lasso.icon()}else{Select.icon()}}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&selection_parameters(),settings)?;return Ok(());}
-        let hits=self.hits(&c.read(),&v)?;
+        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&selection_parameters(self.lasso),settings)?;return Ok(());}
+        let hits=membership_hits(&c.read(),&v)?;
         *c.selection=self.combine.apply(c.selection,&hits);Ok(())
     }
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
     fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{Select.parameter_panel(c)}
+    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(self.lasso),c.settings)}
 }
 impl GestureTool for SelectionVariant{
-    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{
+    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{membership_input(s,c,self.lasso).map(Some)}
+    fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{membership_preview(c,v,self.combine)}
+}
+fn membership_input(s:&[PointerSample],c:&ToolRead<'_>,lasso:bool)->Result<Value>{
         let(a,b)=canvas_core::gesture_points(s,c)?;
         let moving=s.iter().any(|s|{let p=c.view.to_document(s.position);(p.x-a.x).hypot(p.y-a.y)*c.view.scale>3.});
         if moving{
-            let polygon=if self.lasso{canvas_core::document_samples(s,c.view)?.into_iter().map(|s|s.position).collect::<Vec<_>>()}
+            let polygon=if lasso{canvas_core::document_samples(s,c.view)?.into_iter().map(|s|s.position).collect::<Vec<_>>()}
                 else{vec![a,Point::new(b.x,a.y),b,Point::new(a.x,b.y)]};
-            if polygon.len()>=3{return Ok(Some(json!({"region":polygon,"contained":c.settings["contained"].as_bool().unwrap_or(false)})));}
+            if polygon.len()>=3{return Ok(json!({"region":polygon,"contained":c.settings["contained"].as_bool().unwrap_or(false)}));}
         }
-        Ok(Some(json!({"at":a})))
-    }
-    fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{
+        Ok(json!({"at":a}))
+}
+fn membership_preview(c:&ToolRead<'_>,v:&Value,combine:Combine)->Result<GesturePreview>{
         let mut p=GesturePreview::new(c.view);p.replace_overlay=true;
-        let hits=self.hits(c,v)?;
-        for id in self.combine.apply(c.selection,&hits){
+        let hits=membership_hits(c,v)?;
+        for id in combine.apply(c.selection,&hits){
             if let Some(b)=c.bounds(id)?{p.paths.push(outline(b,Point::new(0.,0.),c.view));}
         }
         if let Some(region)=v.get("region"){
@@ -430,7 +474,6 @@ impl GestureTool for SelectionVariant{
             }
         }
         Ok(p)
-    }
 }
 #[cfg(test)]
 mod combination_tests{
