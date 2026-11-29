@@ -847,6 +847,9 @@ public:
             ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(source))&&m_order.size()==1,"image file imports as an editable object");
             ok &= check(!importFile("phenix.media.import-pdf",QUrl::fromLocalFile(source))&&m_order.size()==1,"deferred PDF import cannot create content");
             ok &= check(!isGesture("phenix.media.import-pdf"),"deferred PDF creation absent");
+            setTool("phenix.ink.pen");
+            drag({30,35},{60,45});
+            ok &= check(m_order.size()==2,"can draw after image import");
             ok &= check(!isGesture("phenix.table.create"),"deferred table creation absent");
         }else if(name=="mixed"){
             drag({30,40},{90,50});
