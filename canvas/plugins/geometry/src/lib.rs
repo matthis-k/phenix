@@ -38,18 +38,62 @@ impl ObjectType for CircleType {
     }
 }
 impl Construction for CircleType{
-    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"center")]}
+    fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if s["circle_method"].as_str().is_none_or(|v|v=="radius"){vec![(0,"center")]}else{vec![]}}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Circle"}
     fn icon(&self)->Option<&'static str>{Some("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Endpoints]}
-    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,40.),Point::new(100.,70.)])}
-    fn capture_hint(&self,_:usize,_settings:&Value)->Option<&'static str>{Some("Drag center to radius")}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
-        Ok(ObjectDraft::local(serde_json::to_value(Circle{center:p[0],radius:(p[1].x-p[0].x).hypot(p[1].y-p[0].y)})?))
+    fn representations(&self)->Vec<(&'static str,Value)>{
+        ["radius","diameter","three_points"].into_iter().zip(["Radius","Diameter","Three points"]).map(|(id,label)|(label,serde_json::json!({"circle_method":id}))).collect()
+    }
+    fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
+        const C:&str="M 21 12 A 9 9 0 1 0 3 12 A 9 9 0 1 0 21 12 Z";
+        [ "M 12 12 H 21 M 12 12 h .01 M 21 12 h .01",
+          "M 3 12 H 21 M 3 12 h .01 M 21 12 h .01",
+          "M 12 3 h .01 M 4.2 16.5 h .01 M 19.8 16.5 h .01"
+        ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:C,accent:Some(accent)}).collect()
+    }
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{
+        vec![canvas_core::Parameter::choice("circle_method","Construction method",serde_json::json!("radius"),
+            self.representations().into_iter().map(|(label,v)|(label,v["circle_method"].clone())).collect())]
+    }
+    fn captures(&self,s:&Value)->&'static [Capture]{
+        if s["circle_method"]=="three_points"{&[Capture::Point,Capture::Point,Capture::Point]}else{&[Capture::Endpoints]}
+    }
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{
+        Some(if s["circle_method"]=="three_points"{vec![Point::new(100.,50.),Point::new(150.,100.),Point::new(100.,150.)]}else{vec![Point::new(40.,40.),Point::new(100.,70.)]})
+    }
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{
+        Some(match s["circle_method"].as_str(){
+            Some("diameter")=>"Drag between opposite points",
+            Some("three_points")=>["Choose first circumference point","Choose second circumference point","Choose third circumference point"][step.min(2)],
+            _=>"Drag center to radius",
+        })
+    }
+    fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
+        let a=p[0];let b=p[1];
+        let center=match s["circle_method"].as_str(){
+            Some("diameter")=>Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.),
+            Some("three_points")=>{
+                let c=p[2];let x=b.x-a.x;let y=b.y-a.y;let u=c.x-a.x;let v=c.y-a.y;
+                let d=2.*(x*v-y*u);let q=x*x+y*y;let w=u*u+v*v;
+                if d.abs()<=1e-12*q.max(w){return Err("circle points must not be collinear".into());}
+                Point::new(a.x+(q*v-w*y)/d,a.y+(x*w-u*q)/d)
+            },
+            _=>a,
+        };
+        let radius=if s["circle_method"]=="three_points"{(a.x-center.x).hypot(a.y-center.y)}else{(b.x-center.x).hypot(b.y-center.y)};
+        Ok(ObjectDraft::local(serde_json::to_value(Circle{center,radius})?))
+    }
+    fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{
+        if p.is_empty(){return None;}
+        let mut commands=vec![];
+        let r=2./v.scale;
+        for a in p{commands.extend([PathCommand::Move(Point::new(a.x-r,a.y)),PathCommand::Line(Point::new(a.x+r,a.y)),PathCommand::Move(Point::new(a.x,a.y-r)),PathCommand::Line(Point::new(a.x,a.y+r))]);}
+        if p.len()>=2&&s["circle_method"]!="three_points"{commands.extend([PathCommand::Move(p[0]),PathCommand::Line(p[1])]);}
+        Some(vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/v.scale,opacity:1.})}])
     }
 }
 impl PayloadEditing for CircleType{
