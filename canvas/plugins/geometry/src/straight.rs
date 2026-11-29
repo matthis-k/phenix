@@ -131,6 +131,15 @@ impl<S:Shape> Construction for Provider<S>{
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
 }
 impl<S:Shape> PayloadEditing for Provider<S>{
+    fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
+        let mut e=decode::<S>(s,v)?;
+        for (key,&p) in points{
+            match key.as_str(){"start"=>e.start=p,"end"=>e.end=p,_=>return Err("unknown associative endpoint".into())}
+        }
+        let payload=serde_json::to_value(e)?;
+        decode::<S>(s,&payload)?;
+        Ok(Some(payload))
+    }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let e=decode::<S>(s,v)?;
         Ok(vec![CanvasControl::handle("start",e.start),CanvasControl::handle("end",e.end)])
