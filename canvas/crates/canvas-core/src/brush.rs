@@ -33,6 +33,7 @@ pub trait Brush:Send+Sync{
     /// traversal mapping. An unsupported property leaves tracing unchanged.
     fn guide_snap_properties(&self)->Vec<SnapProperty>{vec![SnapProperty::length(),SnapProperty::angle()]}
     fn object_type(&self)->&dyn ObjectType;
+    fn hover_footprint(&self,_sample:PointerSample,_settings:&Value,_ctx:&ToolRead<'_>,_out:&mut Vec<Primitive>)->Result<()>{Ok(())}
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
     fn scenarios(&self)->Vec<ToolScenario>{vec![]}
@@ -98,6 +99,9 @@ impl<B:Brush> Tool for BrushTool<B>{
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(),ctx.settings)?}))
+    }
+    fn pointer_hover(&self,ctx:&ToolRead<'_>,sample:PointerSample,out:&mut Vec<Primitive>)->Result<()>{
+        self.0.hover_footprint(sample,&resolve_parameters(&self.parameters(),ctx.settings)?,ctx,out)
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
