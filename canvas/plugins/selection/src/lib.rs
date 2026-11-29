@@ -221,7 +221,7 @@ fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
     use canvas_core::{ChoiceIcon,Parameter};
     let icon=|path,accent|ChoiceIcon{path,accent};
     let rectangle="M 3 4 L 18 4 L 18 19 L 3 19 Z";
-    vec![
+    let mut parameters=vec![
         Parameter::icon_choices("strategy","Selection strategy",json!(if lasso{"lasso"}else{"rectangle"}),vec![
             ("Rectangle",json!("rectangle"),icon("M 3 4 L 21 4 L 21 20 L 3 20 Z",None)),
             ("Lasso",json!("lasso"),icon("M 5 16 C 1 10 5 3 13 3 C 20 3 23 8 21 13 C 19 17 12 17 7 17 M 7 17 C 3 21 9 23 10 17",None))]),
@@ -232,7 +232,9 @@ fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
         Parameter::icon_choices("contained","Object inclusion",json!(false),vec![
             ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
             ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
-    ]
+    ];
+    parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
+    parameters
 }
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
     if ctx.selection.len()<2{return Ok(false);}
