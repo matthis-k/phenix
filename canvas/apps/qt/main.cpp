@@ -313,10 +313,24 @@ int main(int argc,char **argv) {
                 }
                 const auto liveSource=[&](const QVariantMap &v){return canvas->parameterPreview("phenix.ink.pen","",v,previewWidth,64).value("source").toString();};
                 if(liveSource(beforeValues).isEmpty()||liveSource(changedValues)==liveSource(beforeValues))return 8;
+                // Inspect the actual renderer output rather than trusting
+                // that a nonempty PNG means the normal ink is continuous.
+                const auto sampleImage=QImage::fromData(QByteArray::fromBase64(liveSource(beforeValues).section(',',1).toLatin1()),"PNG");
+                if(sampleImage.isNull())return 8;
+                for(int x=sampleImage.width()/4;x<sampleImage.width()*3/4;++x){
+                    bool covered=false;
+                    for(int y=0;y<sampleImage.height();++y){
+                        if(qAlpha(sampleImage.pixel(x,y))>16){covered=true;break;}
+                    }
+                    if(!covered){std::fprintf(stderr,"Normal pen reference has an empty column at %d\n",x);return 8;}
+                }
                 auto *opacitySlider=findUi("full-slider-opacity");
                 if(!opacitySlider||!opacitySlider->setProperty("value",(.5-.01)/.99)||!invoke("full-slider-opacity","moved")||!checkValue("opacity",.5)||!previewReady("full-live-stroke"))return 8;
                 if(findUi("full-live-stroke")->property("rendered").toString()==sampleBefore)return 8;
                 if(!opacitySlider->setProperty("value",(.75-.01)/.99)||!invoke("full-slider-opacity","moved")||!checkValue("opacity",.75))return 8;
+                if(!invoke("parameter-help-opacity","clicked")||!previewReady("help-preview-opacity")||
+                   !capture("qt-opacity-visual-help"))return 8;
+                if(!invoke("parameter-help-opacity","clicked"))return 8;
                 auto *fullSwatch=qobject_cast<QQuickItem*>(findUi("full-swatch-color-0"));
                 auto *fullPalette=qobject_cast<QQuickItem*>(findUi("full-palette-color"));
                 if(!fullSwatch||!fullPalette||
