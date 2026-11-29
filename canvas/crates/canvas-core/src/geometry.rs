@@ -70,6 +70,61 @@ fn angular_step_and_priority_targets_are_independent(){
     assert_eq!(snap.angle(43.),43.);
 }
 
+/// Distance quantization in the measurement unit resolved at gesture origin.
+/// The regular grid and explicit priority lengths are independent.
+#[derive(Clone,Debug)]
+pub struct DistanceSnap {
+    pub step:f64,
+    pub targets:Vec<f64>,
+    pub tolerance:f64,
+}
+impl DistanceSnap{
+    pub fn parameters()->Vec<Parameter>{
+        vec![
+            Parameter::number("distance_step","Distance step",0.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.])
+                .describe("Regular length increment in the active measurement unit. Zero disables the distance grid."),
+            Parameter::number_list("snap_distances","Priority distances",&[],0.,1e9,128)
+                .describe("Independent preferred lengths, in the active measurement unit."),
+            Parameter::number("distance_snap_tolerance","Priority distance tolerance",0.5,0.,1e6,&[0.,0.1,0.5,1.,2.,5.])
+                .advanced().describe("Maximum distance from a priority length before the regular grid takes over."),
+        ]
+    }
+    pub fn from_settings(s:&Value)->Self{
+        Self{step:s["distance_step"].as_f64().unwrap_or(0.),
+            targets:s["snap_distances"].as_array().map(|v|v.iter().filter_map(Value::as_f64).collect()).unwrap_or_default(),
+            tolerance:s["distance_snap_tolerance"].as_f64().unwrap_or(0.5)}
+    }
+    pub fn active(&self)->bool{self.step>0.||!self.targets.is_empty()}
+    pub fn length(&self,length:f64,format:MeasurementFormat)->f64{
+        let scale=format.document_units_per_unit;
+        if !self.active()||!length.is_finite()||length<=0.||!scale.is_finite()||scale<=0.{return length;}
+        let n=length/scale;
+        let target=self.targets.iter().copied().filter(|v|v.is_finite()&&*v>=0.)
+            .min_by(|a,b|(a-n).abs().total_cmp(&(b-n).abs()))
+            .filter(|v|(v-n).abs()<=self.tolerance)
+            .unwrap_or_else(||if self.step>0.{(n/self.step).round()*self.step}else{n});
+        let result=target*scale;
+        if result.is_finite(){result}else{length}
+    }
+    pub fn endpoint(&self,origin:Point,end:Point,format:MeasurementFormat)->Point{
+        let dx=end.x-origin.x;let dy=end.y-origin.y;let len=dx.hypot(dy);
+        let target=self.length(len,format);
+        // A short, otherwise valid segment must not collapse to a zero-length shape.
+        if len<=0.||target<=0.||target==len{return end;}
+        Point::new(origin.x+dx*(target/len),origin.y+dy*(target/len))
+    }
+}
+#[cfg(test)]
+#[test]
+fn distance_snap_uses_units_and_independent_targets(){
+    let snap=DistanceSnap{step:5.,targets:vec![12.],tolerance:0.5};
+    let format=MeasurementFormat{document_units_per_unit:2.,..MeasurementFormat::default()};
+    assert_eq!(snap.length(24.4,format),24.);
+    assert_eq!(snap.length(32.,format),30.);
+    let off=DistanceSnap{step:0.,targets:vec![],tolerance:0.5};
+    assert_eq!(off.length(32.,format),32.);
+}
+
 impl Transform {
     /// Composition in application order: first self, then next.
     pub fn then(self,next:Self)->Self {
@@ -301,6 +356,35 @@ impl CurveGuide<'_> {
     pub fn project(&self,query:Point)->Option<Projection> { self.curve.project(query,self.transform) }
     pub fn closed(&self)->bool{self.curve.closed()}
     pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(self.curve.constrain_parameter(t)))}
+    pub fn length(&self,start:f64,end:f64)->f64{curve_length(self.curve.as_ref(),start,end,self.transform)}
+    /// Find the parameter at a requested arc distance in the current direction.
+    /// Bounded curves stop at their domain boundary; closed curves may wrap.
+    pub fn parameter_at_length(&self,start:f64,end:f64,target:f64)->f64{
+        let sign=(end-start).signum();
+        if sign==0.||!target.is_finite(){return end;}
+        if target<=0.{return start;}
+        let domain=self.curve.domain();
+        let mut hi=(end-start).abs();
+        let parameter=|span:f64|if self.closed(){start+sign*span}else{domain.clamp(start+sign*span)};
+        let length=|span:f64|self.length(start,parameter(span));
+        let current=length(hi);
+        if (target-current).abs()<1e-8{return end;}
+        if target>current{
+            for _ in 0..32{
+                let next=hi*2.;
+                if parameter(next)==parameter(hi){return parameter(hi);}
+                hi=next;
+                if length(hi)>=target{break;}
+            }
+            if length(hi)<target{return end;}
+        }
+        let mut lo=0.;
+        for _ in 0..36{
+            let mid=(lo+hi)/2.;
+            if length(mid)<target{lo=mid;}else{hi=mid;}
+        }
+        parameter((lo+hi)/2.)
+    }
     pub fn traversal_details(&self,start:f64,end:f64,view:Viewport,out:&mut Presentation){self.curve.traversal_details(start,end,self.transform,view,out)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
