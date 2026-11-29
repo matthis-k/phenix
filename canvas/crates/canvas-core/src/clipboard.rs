@@ -26,6 +26,7 @@ impl ClipboardFragment{
                 if !l.visible||l.locked{return Err("selection is not editable".into());}
                 let mut o=o.clone();
                 if o.attachment.as_ref().is_some_and(|a|!included.contains(&a.parent)){o.attachment=None;o.layout_base=None;}
+                o.geometry_bindings.retain(|_,a|included.contains(&a.object_id));
                 let b=ctx.bounds(o.id)?.unwrap_or([o.transform.0[4],o.transform.0[5],o.transform.0[4],o.transform.0[5]]);
                 bounds=[bounds[0].min(b[0]),bounds[1].min(b[1]),bounds[2].max(b[2]),bounds[3].max(b[3])];
                 for id in &o.resources{assets.insert(*id,d.asset(*id).ok_or("missing asset")?.clone());}
@@ -63,6 +64,7 @@ impl ClipboardFragment{
             o.resources=source.resources.iter().map(|id|assets[id]).collect();
             o.transform=o.transform.then(translation);
             if let Some(a)=&mut o.attachment{a.parent=ids[&a.parent];}else{roots.insert(o.id);}
+            for a in o.geometry_bindings.values_mut(){a.object_id=*ids.get(&a.object_id).ok_or("missing copied geometry target")?;}
             Arc::make_mut(&mut ctx.document.objects).push(o);
         }
         Ok(roots)
