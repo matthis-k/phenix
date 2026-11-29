@@ -1216,7 +1216,7 @@ fn merged_bounds_support_corner_resize_then_rotation_for_all_three_shapes()->Res
     Ok(())
 }
 #[test]
-fn graphite_hover_uses_tilt_footprint_without_committing_ink()->Result<()>{
+fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let tool=canvas_ink::PENCIL;
     e.apply(tool,0,json!({"settings":{"width":10.}}))?;
@@ -1233,6 +1233,18 @@ fn graphite_hover_uses_tilt_footprint_without_committing_ink()->Result<()>{
         (span(&xs),span(&ys))
     };
     let upright=canvas_core::PointerSample::new(center,0.);
+    for brush in [canvas_ink::TOOL,canvas_ink::FINELINER,canvas_ink::HIGHLIGHT,canvas_ink::PENCIL]{
+        e.apply(brush,0,json!({"settings":{"width":10.}}))?;
+        let extent=bounds(e.hover_sample(brush,upright)?);
+        assert!((extent.0-10.).abs()<1e-6&&(extent.1-10.).abs()<1e-6,"{brush}");
+        e.apply(brush,0,json!({"settings":{"width":20.}}))?;
+        let extent=bounds(e.hover_sample(brush,upright)?);
+        assert!((extent.0-20.).abs()<1e-6&&(extent.1-20.).abs()<1e-6,"{brush}");
+        e.apply(brush,0,json!({"settings":{"width":10.}}))?;
+    }
+    e.apply(canvas_ink::TOOL,0,json!({"settings":{"pressure_range":[0.,0.5]}}))?;
+    let limited=bounds(e.hover_sample(canvas_ink::TOOL,upright)?);
+    assert!((limited.0-5.5).abs()<1e-6);
     let normal=bounds(e.hover_sample(tool,upright)?);
     assert!(normal.0>0.&&(normal.0-normal.1).abs()<1e-6);
     let tilted=canvas_core::PointerSample{tilt:Some(canvas_core::PenTilt{inclination:1.3,azimuth:Some(0.)}),..upright};
