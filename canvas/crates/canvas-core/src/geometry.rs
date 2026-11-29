@@ -219,10 +219,13 @@ pub trait Curve: Send + Sync {
     fn constrain_parameter(&self,t:f64)->f64{
         if self.closed(){t.rem_euclid(1.)}else{self.domain().clamp(t)}
     }
+    /// Providers can supply exact or optimized arc lengths. The numerical
+    /// fallback is shared by presentation and distance snapping.
+    fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{curve_length(self,start,end,t)}
     fn traversal_details(&self,start:f64,end:f64,t:Transform,_view:Viewport,out:&mut Presentation){
         let at=|u:f64|t.apply(self.point_at(self.constrain_parameter(u)));
         let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
-        out.measure(Quantity::Length(curve_length(self,start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
+        out.measure(Quantity::Length(self.arc_length(start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
     }
     fn project(&self, query: Point, transform: Transform) -> Option<Projection> {
         sampled_projection(self, query, transform)
@@ -237,6 +240,11 @@ pub trait Curve: Send + Sync {
 pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
 impl Curve for AffineCurve{
     fn domain(&self)->CurveDomain{self.domain}
+    fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
+        let a=t.apply(self.point_at(self.domain.clamp(start)));
+        let b=t.apply(self.point_at(self.domain.clamp(end)));
+        (b.x-a.x).hypot(b.y-a.y)
+    }
     fn clipped_segment(&self,transform:Transform,bounds:[f64;4])->Option<(Point,Point)>{
         let a=transform.apply(self.origin);let b=transform.apply(self.direction_point);
         let mut lo=self.domain.min;let mut hi=self.domain.max;
@@ -356,7 +364,7 @@ impl CurveGuide<'_> {
     pub fn project(&self,query:Point)->Option<Projection> { self.curve.project(query,self.transform) }
     pub fn closed(&self)->bool{self.curve.closed()}
     pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(self.curve.constrain_parameter(t)))}
-    pub fn length(&self,start:f64,end:f64)->f64{curve_length(self.curve.as_ref(),start,end,self.transform)}
+    pub fn length(&self,start:f64,end:f64)->f64{self.curve.arc_length(start,end,self.transform)}
     /// Find the parameter at a requested arc distance in the current direction.
     /// Bounded curves stop at their domain boundary; closed curves may wrap.
     pub fn parameter_at_length(&self,start:f64,end:f64,target:f64)->f64{
