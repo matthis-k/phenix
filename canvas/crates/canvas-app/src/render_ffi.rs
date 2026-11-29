@@ -206,6 +206,10 @@ pub extern "C" fn canvas_render_tile_contained(x:i64,y:i64,tx:i64,ty:i64,w:i32,h
     tiles::contained(x,y,tx,ty,w,h)
 }
 #[no_mangle]
+pub extern "C" fn canvas_render_interactive_scale(scale:f64,interactive:bool)->f64{
+    canvas_render::lod::resolution(scale,interactive).scale
+}
+#[no_mangle]
 pub extern "C" fn canvas_render_image_level(width:i32,height:i32,projected_x:f64,projected_y:f64)->i32{
     sampling::image_level(width,height,projected_x,projected_y)
 }

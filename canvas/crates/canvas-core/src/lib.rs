@@ -424,30 +424,26 @@ pub struct Contributions {
 // authoritative, and transformed placements can share the same local paths.
 const GEOMETRY_CACHE_BUDGET:usize=32*1024*1024;
 const GEOMETRY_CACHE_ENTRIES:usize=1024;
-struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>,bytes:usize,used:u64}
-#[derive(Default)]
-struct GeometryCache{entries:BTreeMap<u64,CachedGeometry>,bytes:usize,clock:u64}
+struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>}
+struct GeometryCache{storage:canvas_render::cache::Cache<u64,CachedGeometry>}
+impl Default for GeometryCache{
+    fn default()->Self{Self{storage:canvas_render::cache::Cache::new(GEOMETRY_CACHE_BUDGET)}}
+}
 impl GeometryCache{
     fn get(&mut self,o:&Object)->Option<std::sync::Arc<Vec<Primitive>>>{
-        let entry=self.entries.get_mut(&o.id)?;
-        if !entry.object.same_geometry(o){return None;}
-        self.clock=self.clock.saturating_add(1);entry.used=self.clock;
-        Some(entry.paths.clone())
+        let entry=self.storage.get(&o.id)?;
+        entry.object.same_geometry(o).then(||entry.paths.clone())
     }
-    fn remove(&mut self,id:u64){if let Some(e)=self.entries.remove(&id){self.bytes-=e.bytes;}}
+    fn remove(&mut self,id:u64){self.storage.remove(&id);}
     fn insert(&mut self,o:&Object,paths:std::sync::Arc<Vec<Primitive>>){
         self.remove(o.id);
         let bytes=paths.capacity().saturating_mul(std::mem::size_of::<Primitive>()).saturating_add(
             paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),Primitive::Ribbon{sections,..}=>sections.capacity().saturating_mul(std::mem::size_of::<RibbonSection>()),_=>0}).fold(0usize,usize::saturating_add));
-        if bytes>GEOMETRY_CACHE_BUDGET{return;}
-        while self.bytes.saturating_add(bytes)>GEOMETRY_CACHE_BUDGET||self.entries.len()>=GEOMETRY_CACHE_ENTRIES{
-            let Some(id)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(id,_)|*id)else{break;};
-            self.remove(id);
-        }
-        self.clock=self.clock.saturating_add(1);self.bytes+=bytes;
-        self.entries.insert(o.id,CachedGeometry{object:o.clone(),paths,bytes,used:self.clock});
+        // Minimum charge keeps metadata count bounded as before.
+        self.storage.put(o.id,CachedGeometry{object:o.clone(),paths},bytes.max(GEOMETRY_CACHE_BUDGET/GEOMETRY_CACHE_ENTRIES));
     }
 }
+
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
         let mut result = Self::default();

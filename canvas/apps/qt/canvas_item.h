@@ -193,6 +193,12 @@ public:
         m_frame.setSingleShot(true);
         m_frame.setInterval(16);
         connect(&m_frame, &QTimer::timeout, this, &CanvasItem::preview);
+        m_zoomSettle.setSingleShot(true);
+        m_zoomSettle.setInterval(120);
+        connect(&m_zoomSettle,&QTimer::timeout,this,[this]{
+            m_zoomPreview=false;
+            update(); // exact raster resolution after interaction settles
+        });
         m_save.setSingleShot(true);
         m_save.setInterval(350);
         connect(&m_save, &QTimer::timeout, this, [this]{ save(); });
@@ -1101,6 +1107,28 @@ public:
             }
             if(!check(m_hybridTileHits.load()>hits&&m_hybridTileRasters.load()>rasters,"hybrid tile pan retains raster work"))return false;
             report(48,"hybrid_pan_uncached",cold);report(48,"hybrid_pan_tiles",warm);
+            // Several nearby zoom factors share a raster resolution
+            // during interaction; settling returns exact pixels.
+            std::vector<double> exactZoom,interactiveZoom;
+            const auto zoom=[&](int i,bool interactive){
+                return navigate(base,{320,240},{320,240},1.01+0.004*i,interactive);
+            };
+            for(int i=0;i<12;++i){
+                if(!zoom(i,false))return false;
+                timer.restart();const auto image=capture();exactZoom.push_back(timer.nsecsElapsed()/1e6);
+                if(image.isNull())return false;
+            }
+            const auto exactFinal=capture();
+            const auto zoomHits=m_hybridTileHits.load();
+            for(int i=0;i<12;++i){
+                if(!zoom(i,true))return false;
+                timer.restart();const auto image=capture();interactiveZoom.push_back(timer.nsecsElapsed()/1e6);
+                if(image.isNull())return false;
+            }
+            if(!check(m_hybridTileHits.load()>zoomHits,"interactive zoom reuses resolution tiles"))return false;
+            m_zoomSettle.stop();m_zoomPreview=false;update();
+            if(!check(capture()==exactFinal,"interactive zoom settles to exact pixels"))return false;
+            report(48,"hybrid_zoom_exact",exactZoom);report(48,"hybrid_zoom_interactive",interactiveZoom);
         }
         return true;
     }
@@ -2162,12 +2190,18 @@ protected:
             m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
             return;
         }
-        navigate(m_navBase,m_navCenter,center,span/m_navSpan);
+        navigate(m_navBase,m_navCenter,center,span/m_navSpan,true);
     }
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
-    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor){
+    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false){
+        const auto previousScale=viewScale();
         if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
         reload();
+        if(interactive&&m_hybrid&&(viewScale()!=previousScale||m_zoomPreview)){
+            m_zoomPreview=true;m_zoomSettle.start();
+        }else if(!interactive){
+            m_zoomPreview=false;m_zoomSettle.stop();
+        }
         // Coalesce pan/zoom updates rather than writing on every input event.
         if(!m_viewPreference.isEmpty())m_save.start();
         return true;
@@ -2180,14 +2214,14 @@ protected:
             navigate(m_view,pivot,pivot+QPointF(pixels),1.);
         else {
             const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.;
-            navigate(m_view,pivot,pivot,std::pow(1.0015,delta));
+            navigate(m_view,pivot,pivot,std::pow(1.0015,delta),true);
         }
         e->accept();
     }
     bool handleNativeGesture(Qt::NativeGestureType kind,QPointF pivot,double value,QPointF delta) {
         if(!m_open||m_drawing||m_navigating)return false;
         if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
-        if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value);
+        if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value,true);
         if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.);
         return false;
     }
@@ -2467,6 +2501,7 @@ private:
     void begin(const CanvasPointerSample &s,const QString &resolved={}){
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
+        m_zoomPreview=false;m_zoomSettle.stop();
         m_gestureTool = tool;
         m_drawing = true;
         m_samples.clear();
@@ -3374,15 +3409,24 @@ private:
             constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
             const bool largeRun=qint64(extent.width())*extent.height()>=side*side||run.size()>=8;
             if(m_hybridTiles&&!unbounded&&!extent.isEmpty()&&largeRun&&stable.size()==run.size()&&view.isAffine()&&dpr>0.){
-                const CanvasDamageRect bounds{double(extent.left()),double(extent.top()),double(extent.x()+extent.width()),double(extent.y()+extent.height())};
+                // Core chooses a stable physical raster scale during zoom.
+                // Scale the entire screen coordinate system for planning,
+                // then map tile rectangles back for scene presentation.
+                const double rasterScale=canvas_render_interactive_scale(view.m11()*dpr,m_zoomPreview&&!m_drawing);
+                const double ratio=rasterScale/(view.m11()*dpr);
+                const CanvasDamageRect bounds{extent.left()*ratio,extent.top()*ratio,(extent.x()+extent.width())*ratio,(extent.y()+extent.height())*ratio};
                 std::vector<CanvasDamageRect> objects;objects.reserve(stable.size());
                 for(const auto &entry:stable){
-                    const auto &r=entry.first;objects.push_back({r.left(),r.top(),r.right(),r.bottom()});
+                    const auto &r=entry.first;
+                    // Preserve a conservative four-physical-pixel margin
+                    // even when approximate raster scale is smaller.
+                    const double pad=std::max(0.,4.*(1.-ratio));
+                    objects.push_back({r.left()*ratio-pad,r.top()*ratio-pad,r.right()*ratio+pad,r.bottom()*ratio+pad});
                 }
                 std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> plan(
-                    canvas_raster_plan(bounds,view.dx()*dpr,view.dy()*dpr,objects.data(),objects.size()),canvas_raster_plan_free);
+                    canvas_raster_plan(bounds,view.dx()*dpr*ratio,view.dy()*dpr*ratio,objects.data(),objects.size()),canvas_raster_plan_free);
                 const auto work=canvas_raster_plan_view(plan.get());
-                const auto scaleKey=QString::number(view.m11(),'g',17)+"/"+QString::number(dpr,'g',17);
+                const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17);
                 tiled=bool(plan);
                 struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
                 std::vector<TileIdentity> identities;identities.reserve(work.count);
@@ -3413,7 +3457,7 @@ private:
                     image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                     QPainter painter(&image);
                     painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                    const QTransform tileView(view.m11(),view.m12(),view.m21(),view.m22(),
+                    const QTransform tileView(rasterScale/dpr,view.m12()*ratio,view.m21()*ratio,view.m22()*ratio,
                         (gutter-double(tile.key_x)*side)/dpr,(gutter-double(tile.key_y)*side)/dpr);
                     painter.setWorldTransform(tileView,true);
                     for(size_t n=0;n<memberCount;++n)run[members[n]](&painter);
@@ -3450,7 +3494,7 @@ private:
                         return node;
                     }));
                     if(node){
-                        node->setRect(QRectF(tile.screen_x/dpr,tile.screen_y/dpr,side/dpr,side/dpr));
+                        node->setRect(QRectF(tile.screen_x/(dpr*ratio),tile.screen_y/(dpr*ratio),side/(dpr*ratio),side/(dpr*ratio)));
                         node->setFiltering(QSGTexture::Linear);
                     }
                 }
@@ -3650,7 +3694,8 @@ private:
     std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QString m_viewPreference;
-    QTimer m_frame, m_save, m_hold;
+    QTimer m_frame, m_save, m_hold,m_zoomSettle;
+    bool m_zoomPreview=false;
     QPointF m_holdOrigin;
     bool m_holdMoved=false;
     int m_navCount=0;

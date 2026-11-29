@@ -1,0 +1,21 @@
+# Automatic renderer optimization contract
+
+Core owns spatial indexing, conservative damage, resource caches, scheduling, resolution policy and render work planning. Backends own native allocation, drawing, submission and resource release. The document remains authoritative and renderer-independent.
+
+Standard plugin primitives automatically receive compatible optimizations. For unknown bounds, use conservative whole-region work; never assume an object is invisible. For dynamic or nonlocal effects, preserve exact ordered rendering unless the contribution provides sufficient dependency information.
+
+Optional mathematical extensions describe facts, not optimization commands:
+
+| Optional mathematics | Core can derive |
+| --- | --- |
+| Conservative local bounds | Visibility, tile membership, localized damage |
+| Bounds of changed geometry | Incremental invalidation and prefix reuse |
+| Error bound for approximation at a given scale | Adaptive subdivision and level of detail |
+| Analytic contact/coverage evaluation | GPU or CPU brush execution, accumulation |
+| Dependency footprint (including neighboring pixels or objects) | Safe cache reuse, scheduling and invalidation |
+
+Existing ObjectType::paint_bounds and ObjectType::contact_segments are examples of such inputs. Do not add an interface until a concrete shared consumer and conservative fallback are implemented. A plugin should never need to know whether the backend selects a tile cache, a GPU texture, or a CPU image. Custom math must not silently bypass the renderer's paint ordering or resource policies.
+
+Interactive resolution buckets are a core policy; the native adapter chooses exact rendering whenever approximation is inappropriate. Final rendering is exact. The first integration is stable bounded hybrid raster runs, not a change to stored geometry or tool interactions.
+
+Future work: generic deadline-aware work scheduler, native GPU raster production, dependency-scoped invalidation and automatic error-bounded geometry subdivision. Implement and verify these mechanisms in shared code before adding tool-specific mathematics.
