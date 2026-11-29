@@ -258,6 +258,32 @@ impl Brush for InkBrush{
     fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         render_ink(self.ink(samples,settings)?,texture::COMMITTED_DABS,out)
     }
+    fn sweep_stimulus(&self,parameter:&Parameter,settings:&Value)->Option<(Vec<PointerSample>,f64)>{
+        use canvas_core::{SWEEP_WIDTH,SWEEP_HEIGHT,PenTilt};
+        let key=parameter.key;
+        // Nonvisual settings retain ordinary controls. Each supported parameter
+        // uses a repeatable stroke, not a synthetic picture of its magnitude.
+        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return None;}
+        let width=if key=="width"{parameter.sweep_value(1.)?}else{settings["width"].as_f64()?};
+        let scale=(28./width).min(1.);
+        let length=SWEEP_WIDTH/scale;
+        let center=SWEEP_HEIGHT/(2.*scale);
+        let count=65;
+        let samples=(0..count).map(|i|{
+            let t=i as f64/(count-1) as f64;
+            let x=if key=="accumulation" && t>0.5{(2.-2.*t)*length}else if key=="accumulation"{2.*t*length}else{t*length};
+            let y=if key=="smoothing"{center+((i as f64*2.1).sin()*4.+(t*std::f64::consts::TAU).sin()*3.)/scale}else{center};
+            let mut s=PointerSample::new(Point::new(x,y),if key=="pressure_opacity"{0.35}else{0.75});
+            s.time_ms=Some(i as f64*8.);
+            s.tilt=Some(PenTilt{inclination:0.7,azimuth:Some(0.6)});
+            s
+        }).collect();
+        Some((samples,scale))
+    }
+    fn render_sweep_sample(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        // The same deposition and geometry path, with a bounded preview budget.
+        render_ink(self.ink(samples,settings)?,4096,out)
+    }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.ink(samples,settings)?;
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));

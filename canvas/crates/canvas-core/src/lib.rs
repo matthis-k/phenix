@@ -527,6 +527,9 @@ impl Editor {
     pub fn active_layer(&self)->u64 {self.active_layer}
     /// Read-only tool context, also available for host queries and diagnostics.
     pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { spatial:Some(&self.spatial),input_precision:self.input_precision, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
+    pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value)->Result<Option<ParameterSweep>>{
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_sweep(&self.read(id),key,values)
+    }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }

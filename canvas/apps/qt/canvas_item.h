@@ -46,6 +46,8 @@
 #include <QSet>
 #include <QImage>
 #include <QImageReader>
+#include <QBuffer>
+#include <QCache>
 #include <QCryptographicHash>
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
@@ -360,6 +362,41 @@ public:
     }
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
+    }
+    Q_INVOKABLE QString parameterPreview(const QString &id,const QString &key,const QVariant &values) {
+        if(!m_open||id.isEmpty()||key.isEmpty())return {};
+        auto settings=actionValue(values).toObject();
+        auto context=settings;context.remove(key);
+        const auto cacheKey=id+"|"+key+"|"+QString::fromUtf8(json(context));
+        if(auto *cached=m_parameterPreviews.object(cacheKey))return *cached;
+        auto sweep=object(canvas_parameter_sweep(id.toUtf8().constData(),key.toUtf8().constData(),json(settings).constData()));
+        QString source;
+        const auto bands=sweep.value("bands").toArray();
+        const auto w=sweep.value("width").toInt(),h=sweep.value("height").toInt();
+        const auto scale=sweep.value("scale").toDouble();
+        if(!bands.isEmpty()&&w>0&&w<=512&&h>0&&h<=128&&scale>0.){
+            QImage image(w*2,h*2,QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(2.);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            for(const auto &entry:bands){
+                const auto band=entry.toObject();
+                const int left=qRound(w*2*band.value("start").toDouble());
+                const int right=qRound(w*2*band.value("end").toDouble());
+                painter.save();
+                painter.setClipRect(QRectF(left/2.,0,(right-left)/2.,h));
+                painter.scale(scale,scale);
+                for(const auto &path:band.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
+                painter.restore();
+            }
+            painter.end();
+            QByteArray bytes;QBuffer buffer(&bytes);
+            if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG"))
+                source="data:image/png;base64,"+QString::fromLatin1(bytes.toBase64());
+        }
+        m_parameterPreviews.insert(cacheKey,new QString(source));
+        return source;
     }
     Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
         const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
@@ -2644,6 +2681,7 @@ private:
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion;
     QVariantList m_tools;
+    QCache<QString,QString> m_parameterPreviews{64};
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;

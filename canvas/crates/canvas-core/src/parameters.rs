@@ -30,7 +30,26 @@ pub struct ChoiceIcon{
     #[serde(skip_serializing_if="Option::is_none")]
     pub accent:Option<&'static str>,
 }
+/// Renderer-independent, bounded preview of a single numeric parameter.
+pub struct ParameterSweep{
+    pub scale:f64,
+    pub bands:Vec<ParameterSweepBand>,
+}
+pub struct ParameterSweepBand{
+    pub start:f64,pub end:f64,pub value:f64,pub paths:Vec<Primitive>,
+}
+pub const SWEEP_WIDTH:f64=192.;
+pub const SWEEP_HEIGHT:f64=40.;
+pub const SWEEP_STEPS:usize=16;
 impl Parameter{
+    /// Same mapping as the normalized numeric controls, including endpoints.
+    pub fn sweep_value(&self,t:f64)->Option<f64>{
+        let ParameterKind::Number{min,max,..}=&self.kind else{return None;};
+        if !t.is_finite()||max<=min{return None;}
+        let t=t.clamp(0.,1.);
+        let n=if t==0.{*min}else if t==1.{*max}else if self.logarithmic&&*min>0.{min*(max/min).powf(t)}else{min+(max-min)*t};
+        Some(if self.integer{n.round()}else{n})
+    }
     pub fn icon_choices(key:&'static str,label:&'static str,default:Value,options:Vec<(&'static str,Value,ChoiceIcon)>)->Self{
         let mut choices=Vec::with_capacity(options.len());
         let mut icons=Vec::with_capacity(options.len());
