@@ -434,6 +434,14 @@ impl Contributions {
         }
         Ok(result)
     }
+    /// Restrict the resolved application tool surface without removing object
+    /// providers required to open existing documents. The composition owner,
+    /// not core or the renderer, decides which contributions to enable.
+    pub fn restrict_tools(mut self, enabled:impl Fn(&str)->bool)->Self{
+        self.tools.retain(|id,_|enabled(id));
+        self.workspaces.retain(|_,w|w.tools.iter().any(|id|self.tools.contains_key(id)));
+        self
+    }
     pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().map(String::as_str) }
     pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().map(String::as_str) }
     pub fn workspaces(&self) -> impl Iterator<Item = &Workspace> { self.workspaces.values().map(|w| &**w) }
