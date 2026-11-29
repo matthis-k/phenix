@@ -378,19 +378,43 @@ public:
             QImage image(w*2,h*2,QImage::Format_ARGB32_Premultiplied);
             image.setDevicePixelRatio(2.);
             image.fill(Qt::transparent);
-            QPainter painter(&image);
-            painter.setRenderHint(QPainter::Antialiasing);
-            for(const auto &entry:bands){
-                const auto band=entry.toObject();
-                const int left=qRound(w*2*band.value("start").toDouble());
-                const int right=qRound(w*2*band.value("end").toDouble());
-                painter.save();
-                painter.setClipRect(QRectF(left/2.,0,(right-left)/2.,h));
-                painter.scale(scale,scale);
-                for(const auto &path:band.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
-                painter.restore();
+            // Rasterize only adjacent sample neighborhoods, then interpolate
+            // premultiplied pixels. No overlapping ink is deposited a second time.
+            QImage previous, next(image.size(),image.format());
+            next.setDevicePixelRatio(2.);
+            const int count=int(bands.size()), pixels=image.width();
+            auto center=[&](int i){return double(i)*(pixels-1)/std::max(1,count-1);};
+            for(int i=0;i<count;++i){
+                const auto band=bands[i].toObject();
+                const int left=int(std::floor(center(std::max(0,i-1))));
+                const int right=std::min(pixels,int(std::ceil(center(std::min(count-1,i+1))))+1);
+                next.fill(Qt::transparent);
+                {
+                    QPainter painter(&next);
+                    painter.setRenderHint(QPainter::Antialiasing);
+                    painter.setClipRect(QRectF(left/2.,0,(right-left)/2.,h));
+                    painter.scale(scale,scale);
+                    for(const auto &path:band.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
+                }
+                if(i>0){
+                    const int begin=int(std::ceil(center(i-1)));
+                    const int end=std::min(pixels,int(std::ceil(center(i)))+(i==count-1?1:0));
+                    const double span=std::max(1.,center(i)-center(i-1));
+                    for(int y=0;y<image.height();++y){
+                        const auto *a=reinterpret_cast<const QRgb*>(previous.constScanLine(y));
+                        const auto *b=reinterpret_cast<const QRgb*>(next.constScanLine(y));
+                        auto *out=reinterpret_cast<QRgb*>(image.scanLine(y));
+                        for(int x=begin;x<end;++x){
+                            const double t=std::clamp((x-center(i-1))/span,0.,1.);
+                            auto mix=[&](int v,int u){return qRound(v+(u-v)*t);};
+                            out[x]=qRgba(mix(qRed(a[x]),qRed(b[x])),mix(qGreen(a[x]),qGreen(b[x])),mix(qBlue(a[x]),qBlue(b[x])),mix(qAlpha(a[x]),qAlpha(b[x])));
+                        }
+                    }
+                }
+                previous.swap(next);
+                if(next.isNull()){next=QImage(image.size(),image.format());next.setDevicePixelRatio(2.);}
             }
-            painter.end();
+            if(count==1)image=previous;
             QByteArray bytes;QBuffer buffer(&bytes);
             if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG"))
                 source="data:image/png;base64,"+QString::fromLatin1(bytes.toBase64());

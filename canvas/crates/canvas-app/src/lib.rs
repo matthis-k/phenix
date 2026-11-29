@@ -807,8 +807,10 @@ pub unsafe extern "C" fn canvas_parameter_sweep(id:*const c_char,key:*const c_ch
                 // Keep only dabs that can contribute inside this band's clip.
                 // Other paths retain their complete geometry and are clipped by
                 // the renderer, preserving joins, coverage and antialiasing.
-                let left=b.start*canvas_core::SWEEP_WIDTH/sweep.scale;
-                let right=b.end*canvas_core::SWEEP_WIDTH/sweep.scale;
+                // Neighboring sample rasters overlap to permit interpolation.
+                let half=0.5/(sweep.bands.len().saturating_sub(1).max(1) as f64);
+                let left=(b.start-half).max(0.)*canvas_core::SWEEP_WIDTH/sweep.scale;
+                let right=(b.end+half).min(1.)*canvas_core::SWEEP_WIDTH/sweep.scale;
                 let paths:Vec<_>=b.paths.iter().filter_map(|p|{
                     if let Primitive::Path{commands,fill:None,stroke:Some(stroke)}=p{
                         if point_batch(commands,false,true){

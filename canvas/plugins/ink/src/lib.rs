@@ -265,7 +265,10 @@ impl Brush for InkBrush{
         // uses a repeatable stroke, not a synthetic picture of its magnitude.
         if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return None;}
         let width=if key=="width"{parameter.sweep_value(1.)?}else{settings["width"].as_f64()?};
-        let scale=(28./width).min(1.);
+        // Fine textured strokes are difficult to distinguish at UI scale.
+        // Magnify the whole sample, without altering any brush property.
+        let magnification=if self.texture.is_some() && key!="width"{(12./width).clamp(1.,3.)}else{1.};
+        let scale=(28./width).min(magnification);
         let length=SWEEP_WIDTH/scale;
         let center=SWEEP_HEIGHT/(2.*scale);
         let count=65;

@@ -1253,8 +1253,10 @@ ApplicationWindow {
                 }
             }
             Flow {
+                id:presetFlow
                 Layout.fillWidth: true
                 spacing: 4
+                readonly property int choiceColumns:Math.max(1,Math.min(3,(quickPopup.kind.choices||[]).length,Math.floor((width+spacing)/100)))
                 Repeater {
                     model: quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):(quickPopup.kind.choices || [])
                     delegate: Button {
@@ -1265,15 +1267,16 @@ ApplicationWindow {
                         property var optionValue: quickPopup.kind.type==="number" ? modelData : modelData[1]
                         text: quickPopup.kind.type==="color" ? "" : quickPopup.kind.type==="number" ? (quickPopup.parameter.percentage ? Math.round(modelData*100)+"%" : String(modelData)) : modelData[0]
                         Accessible.name:quickPopup.kind.type==="color"?modelData[0]:text
-                        implicitWidth:quickPopup.kind.type==="color"?root.touchTarget:quickPopup.kind.type==="number"?58:Math.min(quickPopupBody.width,Math.max(76,Math.ceil(settingsMetrics.advanceWidth(text))+22))
-                        implicitHeight:quickPopup.kind.icons?68:48
-                        topInset:0;bottomInset:0
-                        padding:4
-                        readonly property bool labelFits:!presetLabel.truncated
+                        width:quickPopup.kind.type==="color"?root.touchTarget:quickPopup.kind.type==="number"?58:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
+                        height:quickPopup.kind.type==="choice"?Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16)):48
+                        implicitWidth:width;implicitHeight:height
+                        topInset:0;bottomInset:0;leftInset:0;rightInset:0
+                        topPadding:0;bottomPadding:0;leftPadding:0;rightPadding:0
+                        readonly property bool labelFits:!presetLabel.truncated && presetLabel.paintedWidth<=presetLabel.width+1 && presetLabel.paintedHeight<=height
                         contentItem:Item {
                             Column {
                                 visible:quickPopup.kind.type!=="color"
-                                width:parent.width
+                                width:Math.max(1,presetButton.width-12)
                                 anchors.centerIn:parent;spacing:4
                                 Rectangle {
                                     anchors.horizontalCenter:parent.horizontalCenter
@@ -1288,11 +1291,11 @@ ApplicationWindow {
                                     anchors.horizontalCenter:parent.horizontalCenter
                                     presentation:quickPopup.kind.icons?quickPopup.kind.icons[presetButton.index]:null
                                 }
-                                Label {
+                                Text {
                                     id:presetLabel
                                     width:parent.width
                                     horizontalAlignment:Text.AlignHCenter
-                                    elide:Text.ElideRight
+                                    wrapMode:Text.WordWrap
                                     text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12
                                 }
                             }
@@ -1810,6 +1813,9 @@ ApplicationWindow {
         // keeps it near a quarter of a wide tablet/desktop canvas, while
         // small screens still have enough space for usable controls.
         readonly property real preferredPanelWidth:root.preferredSettingsWidth(menuData)
+        // Keep the expanded portrait inspector entirely clear of the dock.
+        readonly property real availablePanelHeight:root.sideDock||!dockMode?root.safeHeight:Math.max(
+            0,dock.y-root.safeMargin-6,root.height-root.safeBottomMargin-dock.y-dock.height-6)
         readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-24,340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
         width:Math.min(preferredPanelWidth,maximumPanelWidth)
         padding:12
@@ -1846,7 +1852,7 @@ ApplicationWindow {
             objectName:"fullSettingsScroll"
             // Fit the available height rather than clipping at a fixed
             // 420px, with an always-visible cue whenever scrolling is needed.
-            implicitHeight: Math.min(Math.max(80,root.safeHeight-96),settingsBody.implicitHeight)
+            implicitHeight: Math.min(Math.max(80,settings.availablePanelHeight-96),settingsBody.implicitHeight)
             rightPadding:12
             contentWidth:availableWidth
             ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
