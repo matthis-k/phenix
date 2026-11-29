@@ -63,13 +63,37 @@ impl Projection {
     }
 }
 
-/// Curves have a bounded normalized parameter interval. Providers may override
-/// projection with exact algorithms; the common fallback works after transforms.
+/// A curve parameter has its own mathematical domain, independent of
+/// the viewport. Closed curves retain the normalized unit-period contract.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct CurveDomain{pub min:f64,pub max:f64}
+impl CurveDomain{
+    pub const UNIT:Self=Self{min:0.,max:1.};
+    pub const RAY:Self=Self{min:0.,max:f64::INFINITY};
+    pub const LINE:Self=Self{min:f64::NEG_INFINITY,max:f64::INFINITY};
+    pub fn valid(self)->bool{!self.min.is_nan()&&!self.max.is_nan()&&self.min<self.max}
+    pub fn contains(self,t:f64)->bool{self.valid()&&t.is_finite()&&t>=self.min&&t<=self.max}
+    pub fn clamp(self,t:f64)->f64{t.max(self.min).min(self.max)}
+    fn finite_span(self)->Option<f64>{
+        let span=self.max-self.min;
+        (self.valid()&&span.is_finite()).then_some(span)
+    }
+    fn limit_step(self,step:f64)->f64{
+        self.finite_span().map_or(step,|span|step.clamp(-span*0.2,span*0.2))
+    }
+}
+/// Curves are bounded by default. Unbounded providers must supply exact
+/// projection or another suitable search strategy rather than sampling
+/// an arbitrary finite segment.
 pub trait Curve: Send + Sync {
     fn point_at(&self, t: f64) -> Point;
     fn closed(&self)->bool{false}
+    fn domain(&self)->CurveDomain{CurveDomain::UNIT}
+    fn constrain_parameter(&self,t:f64)->f64{
+        if self.closed(){t.rem_euclid(1.)}else{self.domain().clamp(t)}
+    }
     fn traversal_details(&self,start:f64,end:f64,t:Transform,_view:Viewport,out:&mut Presentation){
-        let at=|u:f64|t.apply(self.point_at(if self.closed(){u.rem_euclid(1.)}else{u.clamp(0.,1.)}));
+        let at=|u:f64|t.apply(self.point_at(self.constrain_parameter(u)));
         let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
         out.measure(Quantity::Length(curve_length(self,start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
     }
@@ -78,8 +102,31 @@ pub trait Curve: Send + Sync {
     }
 }
 
+
+/// Reusable affine geometry, defined by two control points and a parameter
+/// domain. The second point defines t=1, not a mandatory endpoint.
+/// Persistent coordinates remain fractions of the defining vector.
+#[derive(Clone,Copy,Debug)]
+pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
+impl Curve for AffineCurve{
+    fn domain(&self)->CurveDomain{self.domain}
+    fn point_at(&self,t:f64)->Point{
+        Point::new(self.origin.x+(self.direction_point.x-self.origin.x)*t,self.origin.y+(self.direction_point.y-self.origin.y)*t)
+    }
+    fn project(&self,q:Point,transform:Transform)->Option<Projection>{
+        let a=transform.apply(self.origin);
+        let b=transform.apply(self.direction_point);
+        let dx=b.x-a.x;let dy=b.y-a.y;let length=dx.hypot(dy);
+        if !self.domain.valid()||!length.is_finite()||length<=0.{return None;}
+        let u=self.domain.clamp(((q.x-a.x)*(dx/length)+(q.y-a.y)*(dy/length))/length);
+        let point=transform.apply(self.point_at(u));
+        let result=Projection::new(point,q,u);
+        (result.distance.is_finite()&&self.domain.contains(u)).then_some(result)
+    }
+}
+
 pub fn curve_length<C:Curve+?Sized>(curve:&C,start:f64,end:f64,t:Transform)->f64{
-    let at=|u:f64|t.apply(curve.point_at(if curve.closed(){u.rem_euclid(1.)}else{u.clamp(0.,1.)}));
+    let at=|u:f64|t.apply(curve.point_at(curve.constrain_parameter(u)));
     let n=((end-start).abs()*256.).ceil().clamp(8.,4096.) as usize;
     let mut p=at(start);let mut len=0.;for i in 1..=n{let q=at(start+(end-start)*i as f64/n as f64);len+=(q.x-p.x).hypot(q.y-p.y);p=q;}len
 }
@@ -87,17 +134,19 @@ pub fn curve_length<C:Curve+?Sized>(curve:&C,start:f64,end:f64,t:Transform)->f64
 /// Numerical fallback for arbitrary smooth curves. Not an exact CAD solver:
 /// high-frequency or discontinuous curves should provide their own projection.
 pub fn sampled_projection<C: Curve + ?Sized>(curve:&C,query:Point,transform:Transform)->Option<Projection> {
+    let domain=curve.domain();
+    let span=domain.finite_span()?;
     let at=|t:f64| Projection::new(transform.apply(curve.point_at(t)),query,t);
-    let mut best=at(0.);
+    let mut best=at(domain.min);
     let mut index=0;
     if !best.distance.is_finite() { return None; }
     const N:usize=128;
     for i in 1..=N {
-        let candidate=at(i as f64/N as f64);
+        let candidate=at(domain.min+span*i as f64/N as f64);
         if candidate.distance<best.distance { best=candidate; index=i; }
     }
-    let mut lo=index.saturating_sub(1) as f64/N as f64;
-    let mut hi=(index+1).min(N) as f64/N as f64;
+    let mut lo=domain.min+span*index.saturating_sub(1) as f64/N as f64;
+    let mut hi=domain.min+span*(index+1).min(N) as f64/N as f64;
     for _ in 0..32 {
         let a=lo+(hi-lo)/3.;
         let b=hi-(hi-lo)/3.;
@@ -137,9 +186,11 @@ pub trait GeometryProvider: Send + Sync {
     fn capture_anchor(&self,_schema:u32,_payload:&Value,index:usize)->Result<Option<FeatureCoordinate>>{
         Ok(self.anchor_names().get(index).map(|name|FeatureCoordinate{feature:(*name).into(),coordinate:Value::Null}))
     }
-    fn capture_curve(&self,_schema:u32,_payload:&Value,index:usize,t:f64)->Result<Option<FeatureCoordinate>>{
-        if !t.is_finite()||!(0. ..=1.).contains(&t){return Ok(None);}
-        Ok(self.curve_names().get(index).map(|name|FeatureCoordinate{feature:(*name).into(),coordinate:Value::from(t)}))
+    fn capture_curve(&self,schema:u32,payload:&Value,index:usize,t:f64)->Result<Option<FeatureCoordinate>>{
+        let Some(name)=self.curve_names().get(index)else{return Ok(None);};
+        let curves=self.curves(schema,payload)?;
+        if !curves.get(index).is_some_and(|curve|curve.domain().contains(t)){return Ok(None);}
+        Ok(Some(FeatureCoordinate{feature:(*name).into(),coordinate:Value::from(t)}))
     }
     /// Evaluate in object-local coordinates. Invalid features never silently
     /// relocate to a nearby feature.
@@ -148,9 +199,9 @@ pub trait GeometryProvider: Send + Sync {
             let Some(i)=self.anchor_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
             return Ok(self.anchors(schema,payload)?.get(i).copied());
         }
-        let Some(t)=feature.coordinate.as_f64().filter(|t|t.is_finite()&&(0. ..=1.).contains(t))else{return Ok(None);};
+        let Some(t)=feature.coordinate.as_f64().filter(|t|t.is_finite())else{return Ok(None);};
         let Some(i)=self.curve_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
-        Ok(self.curves(schema,payload)?.get(i).map(|curve|curve.point_at(t)))
+        Ok(self.curves(schema,payload)?.get(i).filter(|curve|curve.domain().contains(t)).map(|curve|curve.point_at(t)))
     }
 }
 
@@ -165,7 +216,7 @@ pub struct CurveGuide<'a> {
 impl CurveGuide<'_> {
     pub fn project(&self,query:Point)->Option<Projection> { self.curve.project(query,self.transform) }
     pub fn closed(&self)->bool{self.curve.closed()}
-    pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(if self.closed(){t.rem_euclid(1.)}else{t.clamp(0.,1.)}))}
+    pub fn point_at(&self,t:f64)->Point{self.transform.apply(self.curve.point_at(self.curve.constrain_parameter(t)))}
     pub fn traversal_details(&self,start:f64,end:f64,view:Viewport,out:&mut Presentation){self.curve.traversal_details(start,end,self.transform,view,out)}
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
@@ -192,8 +243,9 @@ fn crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,query:Point,
         }
         let du=(-d.x*y.y+d.y*y.x)/det;let dv=(x.x*d.y-x.y*d.x)/det;
         if !du.is_finite()||!dv.is_finite(){return None;}
-        u+=du.clamp(-0.2,0.2);v+=dv.clamp(-0.2,0.2);
-        if !a.closed(){u=u.clamp(0.,1.);}if !b.closed(){v=v.clamp(0.,1.);}
+        u+=a.curve.domain().limit_step(du);v+=b.curve.domain().limit_step(dv);
+        if !a.closed(){u=a.curve.domain().clamp(u);}if !b.closed(){v=b.curve.domain().clamp(v);}
+        if !u.is_finite()||!v.is_finite(){return None;}
     }
     None
 }
@@ -512,4 +564,33 @@ pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview
     }
     reconcile_geometry_bindings(c,old,&mut next)?;
     preview_geometry_delta(c,old,&next,preview,false)
+}
+
+#[cfg(test)]
+mod curve_domain_tests{
+    use super::*;
+    #[test]
+    fn affine_domains_have_exact_transformed_projection(){
+        let origin=Point::new(10.,20.);let direction_point=Point::new(20.,20.);
+        for (domain,left,right) in [(CurveDomain::UNIT,0.,1.),(CurveDomain::RAY,0.,100.),(CurveDomain::LINE,-100.,100.)]{
+            let curve=AffineCurve{origin,direction_point,domain};
+            let transform=Transform([2.,1.,0.,3.,100.,-40.]);
+            let a=transform.apply(origin);let b=transform.apply(direction_point);
+            for (query_t,expected) in [(-100.,left),(100.,right)]{
+                let q=Point::new(a.x+(b.x-a.x)*query_t-5.,a.y+(b.y-a.y)*query_t+10.);
+                let hit=curve.project(q,transform).unwrap();
+                assert!((hit.parameter-expected).abs()<1e-9);
+                assert_eq!(hit.point,transform.apply(curve.point_at(expected)));
+            }
+        }
+    }
+    #[test]
+    fn unbounded_curve_never_uses_finite_sampling_as_an_implicit_projection(){
+        let c=AffineCurve{origin:Point::new(0.,0.),direction_point:Point::new(1.,0.),domain:CurveDomain::LINE};
+        assert!(sampled_projection(&c,Point::new(50000.,3.),Transform::default()).is_none());
+        let p=c.project(Point::new(-50000.,3.),Transform::default()).unwrap();
+        assert_eq!(p.parameter,-50000.);
+        assert_eq!(p.point,Point::new(-50000.,0.));
+        assert!((curve_length(&c,-100.,100.,Transform::default())-200.).abs()<1e-9);
+    }
 }
