@@ -61,6 +61,7 @@
 #include <QVariant>
 #include <algorithm>
 #include <utility>
+#include <iterator>
 #include <cmath>
 
 namespace canvas_detail {
@@ -2109,7 +2110,7 @@ private:
                 m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
             }
         }
-        m_uniformCoverage=coverageDocument();
+        if(sceneChanged)m_uniformCoverage=coverageDocument();
         if(repair||preserveTiles){
             for(const auto &id:changedIds){
                 if(!newIds.contains(id))continue;
