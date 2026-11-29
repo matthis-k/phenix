@@ -638,8 +638,8 @@ ApplicationWindow {
     FileDialog {
         id: mediaDialog
         property string toolId
-        title: "Import media"
-        nameFilters: ["Images and PDFs (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.pdf)", "All files (*)"]
+        title: toolId === "phenix.media.import-pdf" ? "Import PDF" : "Import image"
+        nameFilters: toolId === "phenix.media.import-pdf" ? ["PDF files (*.pdf)"] : ["Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)", "All files (*)"]
         onAccepted: { canvas.importFile(toolId,selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
     }
