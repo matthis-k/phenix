@@ -302,6 +302,7 @@ ApplicationWindow {
         focusPolicy:Qt.NoFocus
         Accessible.name:description
         property bool disclosed:false
+        hoverEnabled:true
         onClicked:disclosed=!disclosed
         onHoveredChanged:if(!hovered)disclosed=false
         property var descriptor:({})
@@ -335,6 +336,7 @@ ApplicationWindow {
         property var values:({})
         property bool vertical:false
         property bool sample:false
+        property int sampleHeight:64
         property bool previewEnabled:true
         property real fraction:0
         readonly property var contextValues:values||({})
@@ -368,7 +370,7 @@ ApplicationWindow {
             id:strokeImage
             anchors.centerIn:parent
             width:previewTrack.vertical?previewTrack.height:previewTrack.width
-            height:previewTrack.vertical?previewTrack.width:previewTrack.sample?Math.max(48,previewTrack.height):previewTrack.height
+            height:previewTrack.vertical?previewTrack.width:previewTrack.sample?previewTrack.sampleHeight:previewTrack.height
             rotation:previewTrack.vertical?-90:0
             source:previewTrack.rendered
             cache:false
@@ -385,7 +387,7 @@ ApplicationWindow {
             width:previewTrack.vertical?4:parent.width
             height:previewTrack.vertical?parent.height:4
             radius:2;color:root.uiIndicatorTrack
-            visible:!previewTrack.renderedPreview
+            visible:!previewTrack.sample && !previewTrack.renderedPreview
             Rectangle {
                 anchors.left:parent.left;anchors.bottom:parent.bottom
                 width:previewTrack.vertical?parent.width:parent.width*previewTrack.fraction
@@ -804,10 +806,10 @@ ApplicationWindow {
                     }
                     PreviewTrack {
                         objectName:"compact-live-stroke"
-                        sample:true;toolId:canvas.tool;vertical:root.sideDock
+                        sample:true;sampleHeight:root.touchTarget;toolId:canvas.tool;vertical:root.sideDock
                         width:root.sideDock?root.touchTarget:112
                         height:root.sideDock?76:root.touchTarget
-                        visible:renderedPreview
+                        visible:rendered.length>0
                         // A hidden unsupported sample must still be probed
                         // when the tool changes, without occupying rail space.
                         previewEnabled:compactPanel.visible
@@ -1320,7 +1322,7 @@ ApplicationWindow {
             width:quickPopup.availableWidth
             PreviewTrack {
                 objectName:"popup-live-stroke"
-                Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
+                Layout.fillWidth:true;Layout.preferredHeight:rendered.length>0?64:0
                 sample:true;toolId:quickPopup.toolId
                 values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
                 previewEnabled:quickPopup.opened
@@ -1985,7 +1987,7 @@ ApplicationWindow {
                 spacing:6
                 PreviewTrack {
                     objectName:"full-live-stroke"
-                    Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
+                    Layout.fillWidth:true;Layout.preferredHeight:rendered.length>0?64:0
                     sample:true;toolId:settings.toolId
                     values:settings.menuData.panel?settings.menuData.panel.values:({})
                     previewEnabled:settings.opened
