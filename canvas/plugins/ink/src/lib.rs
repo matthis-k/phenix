@@ -88,7 +88,8 @@ impl InkGeometry{
         let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|smooth_at(&ink.samples,i,style.smoothing(ink.samples[i].position)));
         let points=samples.values();
         let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,style.smoothing(points[i].position)));
-        let varying=points.len()>1&&(profile.is_some()||ink.texture.map_or(1.,Texture::base_factor)>0.&&(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
+        let has_base=ink.texture.map_or(1.,Texture::base_factor)>0.||profile.is_some_and(|p|p.parameter.key=="base");
+        let varying=has_base&&points.len()>1&&(profile.is_some()||(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
         let flattened=if varying{
             let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
             let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
@@ -557,6 +558,41 @@ mod incremental_geometry_tests{
                 assert_eq!(actual,full,"{} {n}",brush.id);
                 previous=Some(geometry);
             }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod spatial_profile_tests{
+    use super::*;
+    #[test]
+    fn constant_graphite_profile_matches_normal_pigment_exactly()->Result<()>{
+        let samples=(0..129).map(|i|Sample::new(Point::new(i as f64*0.75,24.),0.75)).collect::<Vec<_>>();
+        let settings=canvas_core::resolve_parameters(&GRAPHITE.parameters(),&Value::Null)?;
+        let ink=GRAPHITE.ink(&samples,&settings)?;
+        let descriptor=Parameter::number("unchanged","Unchanged",1.,1.,1.,&[]);
+        let profile=ParameterProfile{parameter:&descriptor,start:0.,end:96.};
+        let mut ordinary=vec![];render_ink(ink.clone(),&mut ordinary)?;
+        let mut geometry=InkGeometry::update_profile(&ink,None,Some(&profile));
+        let mut actual=vec![];render_profile(&ink,&mut geometry,Some(&profile),false,&mut actual)?;
+        assert!(!ordinary.is_empty());
+        assert_eq!(ordinary,actual);
+        Ok(())
+    }
+    #[test]
+    fn profile_width_and_opacity_are_independent()->Result<()>{
+        let samples=[Sample::new(Point::new(0.,20.),0.75),Sample::new(Point::new(100.,20.),0.75)];
+        let settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        let ink=PEN.ink(&samples,&settings)?;
+        let descriptor=PEN.parameters().into_iter().find(|p|p.key=="width").unwrap();
+        let profile=ParameterProfile{parameter:&descriptor,start:0.,end:100.};
+        let style=InkStyle{ink:&ink,profile:Some(&profile)};
+        for x in [0.,25.,50.,75.,100.]{
+            let point=Point::new(x,20.);
+            let expected=descriptor.sweep_value(x/100.).unwrap();
+            assert!((style.contact_width((point,0.75))-expected*0.775).abs()<1e-9);
+            assert_eq!(style.alpha((point,0.75)),ink.opacity*ink.flow);
         }
         Ok(())
     }

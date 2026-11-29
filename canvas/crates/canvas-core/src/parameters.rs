@@ -47,7 +47,7 @@ pub struct SweepRequest{pub tool:String,pub key:String,pub values:Value,pub view
 pub struct ParameterProfile<'a>{pub parameter:&'a Parameter,pub start:f64,pub end:f64}
 impl ParameterProfile<'_>{
     pub fn value(&self,key:&str,x:f64,constant:f64)->f64{
-        if self.parameter.key!=key{return constant;}
+        if self.parameter.key!=key||!x.is_finite()||!self.start.is_finite()||!self.end.is_finite()||self.end<=self.start{return constant;}
         self.parameter.sweep_value(((x-self.start)/(self.end-self.start)).clamp(0.,1.)).unwrap_or(constant)
     }
 }

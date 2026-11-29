@@ -848,8 +848,8 @@ ApplicationWindow {
                                 orientation:Qt.Vertical
                                 background:PreviewTrack {
                                     objectName:"direct-preview-"+quickEntry.descriptor.key
-                                    x:(directSlider.width-width)/2;y:6
-                                    width:30;height:directSlider.height-12
+                                    x:(directSlider.width-width)/2;y:10
+                                    width:30;height:directSlider.height-20
                                     toolId:canvas.tool
                                     descriptor:quickEntry.descriptor
                                     values:root.quickMenu.panel?root.quickMenu.panel.values:({})
@@ -1375,8 +1375,8 @@ ApplicationWindow {
                 leftPadding:8;rightPadding:8
                 background:PreviewTrack {
                     objectName:"popup-preview-"+quickPopup.parameter.key
-                    x:quickSlider.leftPadding;y:(quickSlider.height-height)/2
-                    width:quickSlider.availableWidth;height:36
+                    x:quickSlider.leftPadding+5;y:(quickSlider.height-height)/2
+                    width:quickSlider.availableWidth-10;height:36
                     toolId:quickPopup.toolId;descriptor:quickPopup.parameter
                     values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
                     previewEnabled:quickPopup.opened && quickSlider.visible
@@ -1996,8 +1996,8 @@ ApplicationWindow {
                                 leftPadding:7;rightPadding:7
                                 background:PreviewTrack {
                                     objectName:"preview-track-"+parameter.modelData.key
-                                    x:numeric.leftPadding;y:(numeric.height-height)/2
-                                    width:numeric.availableWidth;height:36
+                                    x:numeric.leftPadding+5;y:(numeric.height-height)/2
+                                    width:numeric.availableWidth-10;height:36
                                     toolId:settings.toolId;descriptor:parameter.modelData
                                     values:settings.menuData.panel?settings.menuData.panel.values:({})
                                     // Clipped delegates are still "visible" in Qt. Generate only

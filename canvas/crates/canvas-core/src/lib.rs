@@ -539,7 +539,7 @@ impl Editor {
         if workers<=1{return requests.iter().map(run).collect();}
         std::thread::scope(|scope|{
             let jobs:Vec<_>=requests.chunks(requests.len().div_ceil(workers)).map(|chunk|{
-                (chunk.len(),scope.spawn(||chunk.iter().map(run).collect::<Vec<_>>()))
+                (chunk.len(),scope.spawn(move ||chunk.iter().map(run).collect::<Vec<_>>()))
             }).collect();
             jobs.into_iter().flat_map(|(len,job)|job.join().unwrap_or_else(|_|(0..len).map(|_|Err("preview worker panicked".into())).collect())).collect()
         })
