@@ -715,6 +715,7 @@ impl Editor {
             }
         }
         }
+        preview_geometry_transforms(&self.contributions,&self.document,&mut result)?;
         result.view.validate()?;
         Ok(result)
     }
