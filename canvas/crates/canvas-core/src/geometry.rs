@@ -2,12 +2,6 @@
 use super::*;
 use kurbo::{ParamCurve,ParamCurveArclen,ParamCurveNearest};
 
-impl From<Point> for kurbo::Point{
-    fn from(p:Point)->Self{Self::new(p.x,p.y)}
-}
-impl From<kurbo::Point> for Point{
-    fn from(p:kurbo::Point)->Self{Self::new(p.x,p.y)}
-}
 impl From<Transform> for kurbo::Affine{
     fn from(t:Transform)->Self{Self::new(t.0)}
 }
