@@ -11,18 +11,24 @@ fn decode(schema:u32,payload:&Value)->Result<Cubic> {
     if !curve.points.iter().all(|p|p.x.is_finite() && p.y.is_finite()) { return Err("invalid cubic".into()); }
     Ok(curve)
 }
-impl Curve for Cubic {
-    fn point_at(&self,t:f64)->Point {
-        let [a,b,c,d]=self.points; let u=1.-t;
-        Point::new(u*u*u*a.x+3.*u*u*t*b.x+3.*u*t*t*c.x+t*t*t*d.x,u*u*u*a.y+3.*u*u*t*b.y+3.*u*t*t*c.y+t*t*t*d.y)
+impl Cubic {
+    fn math(&self)->canvas_core::KurboCurve<canvas_core::kurbo::CubicBez>{
+        use canvas_core::kurbo::{CubicBez,Point as MathPoint};
+        let [a,b,c,d]=self.points.map(MathPoint::from);
+        canvas_core::KurboCurve(CubicBez::new(a,b,c,d))
     }
+}
+impl Curve for Cubic {
+    fn point_at(&self,t:f64)->Point{self.math().point_at(t)}
+    fn project(&self,q:Point,t:canvas_core::Transform)->Option<canvas_core::Projection>{self.math().project(q,t)}
+    fn arc_length(&self,start:f64,end:f64,t:canvas_core::Transform)->f64{self.math().arc_length(start,end,t)}
 }
 pub struct CubicType;
 impl ObjectType for CubicType {
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let c=decode(s.schema,s.payload)?;let [a,b,d,e]=c.points.map(|p|s.transform.apply(p));
         out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(e,d,"",Point::new(e.y-d.y,d.x-e.x));
-        let at=|t|s.transform.apply(c.point_at(t));let mut len=0.;let mut prev=at(0.);for i in 1..=128{let p=at(i as f64/128.);len+=(p.x-prev.x).hypot(p.y-prev.y);prev=p;}
+        let at=|t|s.transform.apply(c.point_at(t));let len=c.arc_length(0.,1.,s.transform);
         let mid=at(0.5);out.measurement_origin=Some(mid);let before=at(0.49);let after=at(0.51);out.measure(canvas_core::Quantity::Length(len),"L ",mid,Point::new(after.y-before.y,before.x-after.x),14.);Ok(())
     }
     fn id(&self)-> &'static str { TYPE }
