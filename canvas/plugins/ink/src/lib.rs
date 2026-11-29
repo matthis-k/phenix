@@ -16,6 +16,7 @@ pub struct Ink {
     #[serde(default = "opaque")] pub opacity: f64,
     #[serde(default = "yes")] pub pressure: bool,
     #[serde(default)] pub pressure_opacity:f64,
+    #[serde(default)] pub uniform_coverage:bool,
     /// Map raw normalized pressure into the brush's effective pressure range.
     #[serde(default="full_pressure_range")] pub pressure_range:[f64;2],
     #[serde(default = "opaque")] pub flow:f64,
@@ -45,6 +46,9 @@ pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
     fn erasable(&self)->bool{true}
+    fn uniform_coverage(&self,schema:u32,payload:&Value)->bool{
+        schema==1&&payload["uniform_coverage"].as_bool().unwrap_or(false)
+    }
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
         render_ink(decode(schema,payload)?,out)
@@ -257,6 +261,9 @@ impl Brush for InkBrush{
     fn icon(&self)->Option<&'static str>{Some(self.icon)}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
+    fn uniform_coverage(&self,settings:&Value)->bool{
+        self.id==HIGHLIGHT&&settings["uniform_coverage"].as_bool().unwrap_or(true)
+    }
     fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
         let mut methods:Vec<_>=["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect();
         if self.id==HIGHLIGHT{methods.push(canvas_core::ScenarioMethod::pointer("overlapping-strokes"));}
@@ -299,6 +306,11 @@ impl Brush for InkBrush{
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly effective stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
         values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
+        if self.id==HIGHLIGHT{
+            // Highlighters have constant coverage, independently of stylus force.
+            values.retain(|p|!matches!(p.key,"pressure_range"|"pressure_opacity"));
+            values.push(Parameter::toggle("uniform_coverage","Uniform overlap",true).advanced().describe("Keep same-color overlaps at the strongest opacity instead of accumulating darkness. Different colors still mix."));
+        }
         if let Some(t)=self.texture{
             if let Some(h)=t.hardness{
                 values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure."));
@@ -393,7 +405,8 @@ impl InkBrush{
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
             opacity:number("opacity")?,flow:1.,pressure:self.pressure,
             pressure_range:settings.get("pressure_range").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or_else(full_pressure_range),
-            pressure_opacity:number("pressure_opacity")?,smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
+            uniform_coverage:self.uniform_coverage(settings),
+            pressure_opacity:if self.id==HIGHLIGHT{0.}else{number("pressure_opacity")?},smoothing:if settings["follow_guides"].as_bool().unwrap_or(false){0.}else{number("smoothing")?}};
         validate_ink(&ink)?;
         Ok(ink)
     }
