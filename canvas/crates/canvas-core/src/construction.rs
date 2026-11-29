@@ -153,10 +153,10 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors
                 Capture::Point=>{let index=points.len();points.push(snap(b,index)?);},
                 Capture::Endpoints=>{
                     let has_start=points.len()>start;
-                    if !has_start{{let index=points.len();points.push(snap(a,index)?);};}
+                    if !has_start{let index=points.len();points.push(snap(a,index)?); }
                     // A tap supplies only the first endpoint; a following tap
                     // or drag supplies the second one.
-                    if has_start||!tap{{let index=points.len();points.push(snap(b,index)?);};}
+                    if has_start||!tap{let index=points.len();points.push(snap(b,index)?); }
                 }
                 Capture::Tangent=>{
                     let anchor=snap(a,points.len())?;
@@ -389,7 +389,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
             }
         }else if complete{
-            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None}}))?;
+            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:BTreeMap::new()}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
         }else{self.draw_capture_guides(&points,ctx,out)?;}
