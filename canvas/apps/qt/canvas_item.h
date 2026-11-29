@@ -563,6 +563,33 @@ public:
                     std::fprintf(stderr,"Highlighter overlap must preserve opacity and two object identities\n");ok=false;
                 }
             }
+            if(tool=="phenix.ink.pencil"&&row.value("method").toString()=="pigment-buildup"){
+                bool historyOk=m_order.size()==4;
+                for(int pass=0;pass<3;++pass)historyOk=canvas_undo()&&historyOk;
+                reload();
+                QImage single(image.size(),image.format());single.fill(paper);
+                {QPainter painter(&single);paint(&painter);}
+                historyOk=historyOk&&m_order.size()==1;
+                bool darker=false,monotonic=true;
+                for(int y=0;y<image.height();++y){
+                    for(int x=0;x<image.width();++x){
+                        const auto a=single.pixelColor(x,y),b=image.pixelColor(x,y);
+                        darker|=b.red()<a.red();
+                        // Allow one least-significant-bit rounding difference
+                        // in the native premultiplied-alpha implementation.
+                        monotonic&=b.red()<=a.red()+1&&b.green()<=a.green()+1&&b.blue()<=a.blue()+1;
+                        monotonic&=b.red()>=89&&b.green()>=89&&b.blue()>=89;
+                    }
+                }
+                for(int pass=0;pass<3;++pass)historyOk=canvas_redo()&&historyOk;
+                reload();
+                QImage restored(image.size(),image.format());restored.fill(paper);
+                {QPainter painter(&restored);paint(&painter);}
+                if(!historyOk||!darker||!monotonic||restored!=image||m_order.size()!=4){
+                    std::fprintf(stderr,"Graphite buildup must darken toward pigment color and undo/redo exactly\n");ok=false;
+                }
+                if(!single.save(artifactDir+"/"+QString("%1-%2-single.png").arg(tool).arg(index)))ok=false;
+            }
             const auto file=QString("%1-%2.png").arg(tool).arg(index);
             if(!image.save(artifactDir+"/"+file)){ok=false;continue;}
             const auto bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
