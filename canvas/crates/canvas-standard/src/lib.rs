@@ -31,7 +31,7 @@ pub fn contributions() -> Result<Contributions> {
 /// Explicit product acceptance by the product owner. New contributions
 /// default to work in progress; automated tests never grant acceptance.
 /// See docs/user-test.md for the acceptance criteria and current feedback.
-pub const USER_APPROVED_TOOLS:&[&str]=&[canvas_ink::TOOL];
+pub const USER_APPROVED_TOOLS:&[&str]=&[canvas_ink::TOOL,canvas_ink::HIGHLIGHT];
 pub fn tool_readiness(id:&str)->&'static str{
     if USER_APPROVED_TOOLS.contains(&id){"approved"}else{"work_in_progress"}
 }
@@ -39,6 +39,7 @@ pub fn tool_readiness(id:&str)->&'static str{
 #[test]
 fn readiness_requires_explicit_product_acceptance(){
     assert_eq!(tool_readiness(canvas_ink::TOOL),"approved");
+    assert_eq!(tool_readiness(canvas_ink::HIGHLIGHT),"approved");
     assert_eq!(tool_readiness(canvas_ink::PENCIL),"work_in_progress");
     assert_eq!(tool_readiness(canvas_table::TOOL),"work_in_progress");
     assert_eq!(tool_readiness("external.future.tool"),"work_in_progress");

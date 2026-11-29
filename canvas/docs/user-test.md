@@ -13,7 +13,9 @@ Only explicit approval from the product owner counts as viable. CI passing, prot
 | Feature | Product status | Remaining feedback |
 |---|---|---|
 | Ink pen (normal pressure-capable pen) | User-approved viable, 2026-11-29 | Parameter explanations and UX refinement remain |
-| All other ink variants (including fineliner, graphite, grease, watercolor and highlighter) | Work in progress | Material response, pressure and appearance |
+| Highlighter | User-approved viable, 2026-11-29 | Retain existing appearance and interaction |
+| Graphite | Work in progress | Pigment transfer, grain fidelity and GPU rendering performance |
+| All other ink variants (including fineliner, grease and watercolor) | Work in progress | Material response, pressure and appearance |
 | Eraser, navigation, selection, transforms and clipboard | Work in progress | Complete real-device workflow and UX review |
 | Construction guides, geometry and paths | Work in progress | Construction interactions, intersections, adjustment and conversions |
 | Tables | Work in progress | Creation settings, structural edits, alignment and cell interactions |
