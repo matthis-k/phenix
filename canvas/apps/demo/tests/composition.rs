@@ -1545,3 +1545,54 @@ fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
     assert_ne!(o.payload["points"][1],o.payload["points"][2]);
     Ok(())
 }
+
+#[test]
+fn associative_handle_preview_matches_commit_and_preserves_unrelated_objects()->Result<()>{
+    use canvas_core::{Adjustment,GeometryAnchor,FeatureCoordinate,Transform};
+    let mut doc=Document::default();
+    let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
+    let line="phenix.geometry.line";
+    let a=doc.insert(0,line,1,ends(10.,20.,100.,20.))?;
+    let b=doc.insert(0,line,1,ends(70.,20.,70.,100.))?;
+    let unrelated=doc.insert(0,line,1,ends(200.,200.,300.,300.))?;
+    doc.bind_geometry(b,"start",GeometryAnchor{object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.geometry.line-tool";
+    let before=e.document().clone();
+    let edit=Adjustment{id:a,transform:Transform::default(),payload:Some(ends(10.,20.,160.,50.))};
+    let preview=canvas_core::preview_adjustment(&e.read(tool),&edit)?;
+    assert_eq!(e.document(),&before);
+    assert_eq!(preview.hidden_objects,std::collections::BTreeSet::from([a,b]));
+    assert_eq!(preview.groups.len(),2);
+    assert!(!preview.hidden_objects.contains(&unrelated));
+    e.apply(tool,0,json!({"construction":{"kind":"adjust","edit":edit}}))?;
+    let scene=e.render()?;
+    let committed=scene.groups.into_iter().filter(|(_,_,id)|id.is_some_and(|id|id==a||id==b)).map(|(t,p,_)|(t,p)).collect::<Vec<_>>();
+    assert_eq!(preview.groups,committed);
+    assert_eq!(e.document().object(unrelated),before.object(unrelated));
+    Ok(())
+}
+
+#[test]
+fn associative_transform_preview_updates_dependent_geometry()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let line="phenix.geometry.line";
+    let a=doc.insert(0,line,1,json!({"start":{"x":20,"y":40},"end":{"x":140,"y":40}}))?;
+    let b=doc.insert(0,line,1,json!({"start":{"x":100,"y":40},"end":{"x":100,"y":120}}))?;
+    doc.bind_geometry(b,"start",GeometryAnchor{object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.selection.select";
+    let samples=gesture((60.,40.),(70.,60.));
+    let before=e.document().clone();
+    let p=e.preview(tool,&samples)?;
+    assert_eq!(e.document(),&before);
+    assert!(p.object_transforms.contains_key(&a));
+    assert!(p.hidden_objects.contains(&b));
+    assert_eq!(p.groups.len(),1);
+    assert!(e.apply_gesture(tool,0,&samples)?);
+    let scene=e.render()?;
+    let (_,paths,_)=scene.groups.iter().find(|(_,_,id)|*id==Some(b)).unwrap();
+    assert_eq!(&p.groups[0].1,paths);
+    Ok(())
+}
