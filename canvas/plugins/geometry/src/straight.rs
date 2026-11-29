@@ -149,7 +149,9 @@ impl<S:Shape> Construction for Provider<S>{
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         let mut properties=vec![canvas_core::SnapProperty::angle()];
         if S::domain()==canvas_core::CurveDomain::UNIT{properties.push(canvas_core::SnapProperty::length());}
-        canvas_core::property_snap_parameters(properties,if S::closed(){"off"}else{"angle"})
+        let mut parameters=canvas_core::property_snap_parameters(properties,if S::closed(){"off"}else{"angle"});
+        if S::oriented(){parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));}
+        parameters
     }
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
         if S::closed()&&s["free_orientation"]!=true{return None;}
