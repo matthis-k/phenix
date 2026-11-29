@@ -29,6 +29,9 @@ pub trait Brush:Send+Sync{
     fn uniform_coverage(&self,_settings:&Value)->bool{false}
     /// Default guide-following preference, independently selected by each brush.
     fn follow_guides_by_default(&self)->bool{false}
+    /// Open property catalog; the selected guide supplies the matching
+    /// traversal mapping. An unsupported property leaves tracing unchanged.
+    fn guide_snap_properties(&self)->Vec<SnapProperty>{vec![SnapProperty::length(),SnapProperty::angle()]}
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
@@ -61,7 +64,7 @@ impl<B:Brush> BrushTool<B>{
         p.push(Parameter::toggle("follow_guides","Follow construction guides",self.0.follow_guides_by_default()).describe("Snap the stroke to nearby construction guides instead of freely drawing."));
         p.push(Parameter::toggle("reversible_guides","Retrace to shorten guided strokes",true).advanced().describe("Dragging backward along the same guide shortens the current guided stroke."));
         p.push(Parameter::toggle("angle_radians","Angles in radians",false).advanced().describe("Display guided angles in radians rather than degrees."));
-        p.extend(property_snap_parameters(vec![SnapProperty::length(),SnapProperty::angle()],"off"));
+        p.extend(property_snap_parameters(self.0.guide_snap_properties(),"off"));
         p
     }
 }
@@ -110,7 +113,7 @@ impl<B:Brush> Tool for BrushTool<B>{
 }
 /// Parameter-domain tracking, independent of brush payloads or rendering.
 /// The stack contains only the retained path, not the discarded retrace.
-fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible:bool,settings:&Value,format:MeasurementFormat)->Result<(Vec<PointerSample>,f64,f64)>{
+fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible:bool,settings:&Value,properties:&[SnapProperty],format:MeasurementFormat)->Result<(Vec<PointerSample>,f64,f64)>{
     let first=guide.project(samples[0].position).ok_or("curve projection failed")?;
     let mut last_t=first.parameter;let origin=last_t;let mut direction=0.;
     let mut stack=vec![(origin,PointerSample{position:first.point,..samples[0]})];
@@ -149,7 +152,7 @@ fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible
     // In reversible tracing the retained stack represents one directed
     // interval. Quantize its length, not its curve parameter or chord.
     let property=settings["snap_property"].as_str().unwrap_or("off");
-    let snap=[SnapProperty::length(),SnapProperty::angle()].into_iter().find_map(|p|p.selected(settings));
+    let snap=properties.iter().find_map(|p|p.selected(settings));
     if let Some((snap,value))=snap.zip(guide.traversal_property(property,origin,end,format)).filter(|_|reversible&&(end-origin).abs()>1e-9){
         let target=snap.snap(value);
         let t=guide.parameter_at_property(property,origin,end,target,format);
@@ -191,7 +194,7 @@ impl<B:Brush> BrushTool<B>{
                 let moved=samples.len()>1;
                 let origin=guide.project(samples[0].position).ok_or("curve projection failed")?.point;
                 format=ctx.measurement_format_at(origin,radians)?;
-                let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible,&settings,format)?;
+                let (projected,start,end)=trace(&guide,&samples,ctx.view,reversible,&settings,&self.0.guide_snap_properties(),format)?;
                 samples=projected;
                 if reversible&&(end-start).abs()<=1e-8&&moved{return Ok((None,details,format));}
                 if reversible&&(end-start).abs()>1e-8{guide.traversal_details(start,end,ctx.view,&mut details);}
