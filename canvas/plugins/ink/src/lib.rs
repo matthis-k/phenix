@@ -374,14 +374,14 @@ impl Brush for InkBrush{
         Ok(serde_json::to_value(self.ink(samples,settings)?)?)
     }
     fn hover_footprint(&self,mut sample:PointerSample,settings:&Value,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if self.id!=PENCIL{return Ok(());}
-        // Hover pressure is zero; preview the nominal contact at light
-        // pressure. Side shading is effectively independent of pressure.
-        sample.pressure=0.2;
+        // Non-contact pressure is normally zero and does not predict
+        // the next stroke. Show the maximum configured contact footprint.
+        sample.pressure=1.;
         let ink=self.ink(&[sample],settings)?;
-        let Some(texture)=ink.texture else{return Ok(());};
         sample.pressure=map_pressure(sample.pressure,ink.pressure_range);
-        let (major,minor)=texture.contact_axes(ink.width,sample);
+        let style=InkStyle{ink:&ink,profile:None};
+        let width=style.contact_width((sample.position,sample.pressure));
+        let (major,minor)=ink.texture.map_or((width,width),|texture|texture.contact_axes(width,sample));
         let azimuth=sample.tilt.and_then(|t|t.azimuth);
         let minor=if azimuth.is_some(){minor}else{major};
         let a=azimuth.unwrap_or(0.);
