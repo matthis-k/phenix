@@ -268,10 +268,8 @@ ApplicationWindow {
             PathSvg{path:glyphShape.svg}
         }
     }
-    // A parameter sweep is a read-only tool preview. The renderer is shared
-    // with the document; QML only lays out and rotates the rasterized track.
-    // Dependent previews use committed values; thumbs and numeric labels
-    // update locally during dragging without regenerating the other tracks.
+    // A single live reference stroke and optional help sweeps use the
+    // document renderer. Slider tracks are purely semantic illustrations.
     // Coalesce independent visible tracks into one read-only Rust batch.
     property var pendingPreviewTracks:[]
     function requestPreview(track){
@@ -283,7 +281,7 @@ ApplicationWindow {
         interval:16
         repeat:false
         onTriggered:{
-            let tracks=root.pendingPreviewTracks.filter(t=>t && t.visible && t.previewEnabled && t.descriptor.kind && t.descriptor.kind.type==="number")
+            let tracks=root.pendingPreviewTracks.filter(t=>t && t.visible && t.previewEnabled && (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number")))
             root.pendingPreviewTracks=[]
             if(!tracks.length)return
             let result=canvas.parameterPreviews(tracks.map(t=>t.previewRequest()))
@@ -306,10 +304,29 @@ ApplicationWindow {
         property bool disclosed:false
         onClicked:disclosed=!disclosed
         onHoveredChanged:if(!hovered)disclosed=false
-        ToolTip.visible:visible&&(hovered||disclosed)
-        ToolTip.delay:disclosed?0:350
-        ToolTip.timeout:6000
-        ToolTip.text:description
+        property var descriptor:({})
+        property var values:({})
+        property string toolId:""
+        objectName:"parameter-help-"+(descriptor.key||"")
+        ToolTip {
+            id:helpTip
+            visible:help.visible&&(help.hovered||help.disclosed)
+            delay:help.disclosed?0:350
+            timeout:6000
+            width:240
+            contentItem:ColumnLayout {
+                Label {Layout.fillWidth:true;text:help.description;wrapMode:Text.WordWrap;color:root.uiOnSurface}
+                PreviewTrack {
+                    objectName:"help-preview-"+(help.descriptor.key||"")
+                    Layout.fillWidth:true;Layout.preferredHeight:44
+                    visible:help.descriptor.kind && help.descriptor.kind.type==="number"
+                    toolId:help.toolId;descriptor:help.descriptor;values:help.values
+                    previewEnabled:helpTip.visible
+                }
+                Label {visible:help.descriptor.kind && help.descriptor.kind.type==="number";text:"Minimum → maximum";font.pixelSize:11;color:root.uiOnSurfaceVariant}
+            }
+            background:Rectangle{radius:8;color:root.uiSurface;border.color:root.uiOutline}
+        }
     }
     component PreviewTrack: Item {
         id:previewTrack
@@ -317,12 +334,13 @@ ApplicationWindow {
         property var descriptor:({})
         property var values:({})
         property bool vertical:false
+        property bool sample:false
         property bool previewEnabled:true
         property real fraction:0
         readonly property var contextValues:values||({})
         readonly property string signature:{
             let v=Object.assign({},contextValues)
-            delete v[descriptor.key]
+            if(!sample)delete v[descriptor.key]
             return toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)+"|"+canvas.viewScale+"|"+JSON.stringify(v)
         }
         property string rendered:""
@@ -331,11 +349,11 @@ ApplicationWindow {
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
         Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at canvas scale; reference input"
         function schedule(){
-            if(visible && previewEnabled && descriptor.kind && descriptor.kind.type==="number" && toolId)
+            if(visible && previewEnabled && (sample || (descriptor.kind && descriptor.kind.type==="number")) && toolId)
                 root.requestPreview(previewTrack)
         }
         function previewRequest(){
-            return {tool:toolId,key:descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
+            return {tool:toolId,key:sample?"":descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
         }
         onSignatureChanged:schedule()
         onVisibleChanged:schedule()
@@ -350,7 +368,7 @@ ApplicationWindow {
             id:strokeImage
             anchors.centerIn:parent
             width:previewTrack.vertical?previewTrack.height:previewTrack.width
-            height:previewTrack.vertical?previewTrack.width:previewTrack.height
+            height:previewTrack.sample?64:previewTrack.vertical?previewTrack.width:previewTrack.height
             rotation:previewTrack.vertical?-90:0
             source:previewTrack.rendered
             cache:false
@@ -373,6 +391,48 @@ ApplicationWindow {
                 width:previewTrack.vertical?parent.width:parent.width*previewTrack.fraction
                 height:previewTrack.vertical?parent.height*previewTrack.fraction:parent.height
                 radius:2;color:root.uiPrimary
+            }
+        }
+    }
+    component SemanticTrack: Item {
+        id:semantic
+        property var descriptor:({})
+        property bool vertical:false
+        property real fraction:0
+        readonly property string style:descriptor.slider_style||""
+        readonly property bool renderedPreview:true
+        Item {
+            anchors.centerIn:parent
+            width:semantic.vertical?semantic.height:semantic.width
+            height:semantic.vertical?semantic.width:semantic.height
+            rotation:semantic.vertical?-90:0
+            Rectangle {
+                anchors.centerIn:parent;width:parent.width;height:4;radius:2
+                color:root.uiIndicatorTrack;visible:semantic.style===""
+                Rectangle {width:parent.width*semantic.fraction;height:parent.height;radius:2;color:root.uiPrimary}
+            }
+            Shape {
+                anchors.fill:parent;visible:semantic.style==="width"
+                ShapePath {
+                    fillColor:root.uiOnSurface;strokeColor:"transparent"
+                    PathSvg {path:"M 0 "+(semantic.vertical?semantic.width:semantic.height)/2+" L "+(semantic.vertical?semantic.height:semantic.width)+" 4 L "+(semantic.vertical?semantic.height:semantic.width)+" "+((semantic.vertical?semantic.width:semantic.height)-4)+" Z"}
+                }
+            }
+            Rectangle {
+                anchors.centerIn:parent;width:parent.width;height:Math.min(20,parent.height-4)
+                visible:semantic.style==="opacity";color:"#ffffff";clip:true
+                Repeater {
+                    model:Math.ceil(parent.width/6)*4
+                    Rectangle {required property int index;width:6;height:6;x:(index%Math.ceil(parent.width/6))*6;y:Math.floor(index/Math.ceil(parent.width/6))*6;color:(Math.floor(index/Math.ceil(parent.width/6))+index%Math.ceil(parent.width/6))%2?"#aab0b6":"#eeeeee"}
+                }
+                Rectangle {
+                    anchors.fill:parent
+                    gradient:Gradient {
+                        orientation:Gradient.Horizontal
+                        GradientStop{position:0;color:"transparent"}
+                        GradientStop{position:1;color:root.uiOnSurface}
+                    }
+                }
             }
         }
     }
@@ -469,7 +529,7 @@ ApplicationWindow {
         ToolTip.delay:600
     }
     property var quickMenu: ({})
-    property var quickParameters: quickMenu.panel ? quickMenu.panel.parameters.filter(p => p.quick && (!activeColorParameter || p.key!==activeColorParameter.key)) : []
+    property var quickParameters: []
     property var pendingActions: {
         let result=[]
         if (canvas.interaction.pending && quickMenu.rows_panel)
@@ -481,6 +541,8 @@ ApplicationWindow {
     }
     function refreshQuick() {
         quickMenu=canvas.tool ? canvas.menu(canvas.tool) : ({})
+        let descriptors=quickMenu.panel?quickMenu.panel.parameters.filter(p=>p.quick && p.kind.type!=="color"):[]
+        if(JSON.stringify(descriptors)!==JSON.stringify(quickParameters))quickParameters=descriptors
     }
     function parameterLabel(p,v) {
         if (p.kind.type==="choice") {
@@ -803,15 +865,12 @@ ApplicationWindow {
                                 padding:0
                                 focusPolicy:Qt.NoFocus
                                 orientation:Qt.Vertical
-                                background:PreviewTrack {
+                                background:SemanticTrack {
                                     objectName:"direct-preview-"+quickEntry.descriptor.key
                                     x:(directSlider.width-width)/2;y:10
                                     width:30;height:directSlider.height-20
-                                    toolId:canvas.tool
                                     descriptor:quickEntry.descriptor
-                                    values:root.quickMenu.panel?root.quickMenu.panel.values:({})
                                     vertical:true;fraction:directSlider.position
-                                    previewEnabled:directSlider.visible
                                 }
                                 handle:Rectangle {
                                     x:(directSlider.width-width)/2
@@ -835,7 +894,7 @@ ApplicationWindow {
                                 }
                                 value:normalized(current)
                                 function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
-                                onMoved:if(!pressed)commitValue()
+                                onMoved:commitValue()
                                 onPressedChanged:if(!pressed){
                                     if(Math.abs(actual(value)-current)>0.00001)commitValue()
                                 }
@@ -1233,13 +1292,12 @@ ApplicationWindow {
         width: Math.min(root.width-24,360)
         title: parameter.label || "Quick setting"
         standardButtons: Dialog.Close
-        // A dismissed draft must never become the next popup's initial value.
+        // Unsubmitted numeric text is a draft; slider changes apply live.
         onOpened: if(kind.type==="number"){
             quickValue.text=formatNumber(current)
             quickSlider.value=quickSlider.fromValue(Number(current)||0)
         }
-        // Numeric brush adjustments show a visual sample while the draft
-        // moves. Commit only when a preset or Apply is chosen.
+        // Numeric sliders apply immediately; typed text still requires validation.
         onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem:ScrollView {
@@ -1250,6 +1308,13 @@ ApplicationWindow {
             ColumnLayout {
             id:quickPopupBody
             width:quickPopup.availableWidth
+            PreviewTrack {
+                objectName:"popup-live-stroke"
+                Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
+                sample:true;toolId:quickPopup.toolId
+                values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
+                previewEnabled:quickPopup.opened
+            }
             RowLayout {
                 visible:quickPopup.kind.type==="color"
                 Layout.fillWidth:true
@@ -1364,13 +1429,11 @@ ApplicationWindow {
                 visible: quickPopup.kind.type==="number"
                 Layout.fillWidth:true;Layout.preferredHeight:48
                 leftPadding:8;rightPadding:8
-                background:PreviewTrack {
+                background:SemanticTrack {
                     objectName:"popup-preview-"+quickPopup.parameter.key
                     x:quickSlider.leftPadding+5;y:(quickSlider.height-height)/2
                     width:quickSlider.availableWidth-10;height:36
-                    toolId:quickPopup.toolId;descriptor:quickPopup.parameter
-                    values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
-                    previewEnabled:quickPopup.opened && quickSlider.visible
+                    descriptor:quickPopup.parameter
                     fraction:quickSlider.position
                 }
                 handle:Rectangle {
@@ -1393,7 +1456,11 @@ ApplicationWindow {
                     return hi===lo ? 0 : quickPopup.parameter.logarithmic && lo>0 ? Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo) : (v-lo)/(hi-lo)
                 }
                 value: fromValue(Number(quickPopup.current)||0)
-                onMoved: quickValue.text=quickPopup.formatNumber(toValue(value))
+                onMoved: {
+                    let next=toValue(value)
+                    quickValue.text=quickPopup.formatNumber(next)
+                    root.applyParameter(quickPopup.toolId,quickPopup.parameter.key,next)
+                }
             }
             RowLayout {
                 visible: quickPopup.kind.type==="number"
@@ -1786,7 +1853,11 @@ ApplicationWindow {
         onClosed: {dockMode=false;canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
         property string toolId
         property var menuData: ({})
-        readonly property var descriptorParameters:menuData.panel?(menuData.panel.parameters||[]):[]
+        property var descriptorParameters:[]
+        onMenuDataChanged:{
+            let next=menuData.panel?(menuData.panel.parameters||[]):[]
+            if(JSON.stringify(next)!==JSON.stringify(descriptorParameters))descriptorParameters=next
+        }
         readonly property var primaryParameters:descriptorParameters.filter(p=>!!p.quick)
         readonly property var additionalParameters:descriptorParameters.filter(p=>!p.quick)
         readonly property var orderedParameters:primaryParameters.concat(additionalParameters)
@@ -1902,6 +1973,13 @@ ApplicationWindow {
                 id: settingsBody
                 width:settingsScroll.availableWidth
                 spacing:6
+                PreviewTrack {
+                    objectName:"full-live-stroke"
+                    Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
+                    sample:true;toolId:settings.toolId
+                    values:settings.menuData.panel?settings.menuData.panel.values:({})
+                    previewEnabled:settings.opened
+                }
                 Label {
                     objectName:"inspectorReadiness"
                     visible:settings.toolDescriptor.readiness!=="approved"
@@ -1996,7 +2074,7 @@ ApplicationWindow {
                                 font.weight:Font.Medium
                                 color:root.uiOnSurface
                             }
-                            ParameterHelp {description:parameter.modelData.description||""}
+                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.menuData.panel?settings.menuData.panel.values:({})}
                         }
                         RowLayout {
                             visible:root.isToggle(parameter.modelData)
@@ -2007,7 +2085,7 @@ ApplicationWindow {
                                 text:parameter.modelData.label
                                 color:root.uiOnSurface
                             }
-                            ParameterHelp {description:parameter.modelData.description||""}
+                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.menuData.panel?settings.menuData.panel.values:({})}
                             Switch {
                                 objectName:"full-toggle-"+parameter.modelData.key
                                 checked:parameter.value===true
@@ -2039,17 +2117,11 @@ ApplicationWindow {
                                 Layout.fillWidth:true
                                 Layout.minimumWidth:60;Layout.preferredHeight:48
                                 leftPadding:7;rightPadding:7
-                                background:PreviewTrack {
+                                background:SemanticTrack {
                                     objectName:"preview-track-"+parameter.modelData.key
                                     x:numeric.leftPadding+5;y:(numeric.height-height)/2
                                     width:numeric.availableWidth-10;height:36
-                                    toolId:settings.toolId;descriptor:parameter.modelData
-                                    values:settings.menuData.panel?settings.menuData.panel.values:({})
-                                    // Clipped delegates are still "visible" in Qt. Generate only
-                                    // tracks near the current inspector viewport.
-                                    previewEnabled:settings.opened && numeric.visible && numeric.enabled
-                                        && parameter.y+parameter.height>=settingsScroll.contentItem.contentY-48
-                                        && parameter.y<=settingsScroll.contentItem.contentY+settingsScroll.availableHeight+48
+                                    descriptor:parameter.modelData
                                     fraction:numeric.position
                                 }
                                 handle:Rectangle {
@@ -2075,7 +2147,7 @@ ApplicationWindow {
                                 enabled:hi>lo
                                 value:normalized(Number(parameter.value)||0)
                                 function commitValue(){settings.applyParameter(parameter.modelData.key,actual(value))}
-                                onMoved:if(!pressed)commitValue()
+                                onMoved:commitValue()
                                 onPressedChanged:if(!pressed){
                                     if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
                                 }
