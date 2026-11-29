@@ -22,6 +22,17 @@ fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
     canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true),
 ]}
+fn capture_mapping(index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
+    if !free(s){return None;}
+    let a=*p.first()?;
+    match index{
+        1=>canvas_core::endpoint_mapping(a,0.,s,format),
+        2 if s["snap_property"]=="length"=>{
+            let b=*p.get(1)?;let center=if diameter(s){mid(a,b)}else{a};
+            Some(canvas_core::CaptureSnap::extent(center,Point::new(a.y-b.y,b.x-a.x),format))
+        },_=>None
+    }
+}
 fn axis_draft(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<ObjectDraft>{
     let axis=Point::new(tip.x-center.x,tip.y-center.y);
     let transform=Transform::axis_frame(center,axis).ok_or("invalid axis")?;
@@ -113,6 +124,12 @@ impl Construction for EllipseType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
+        canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off")
+    }
+    fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
+        capture_mapping(index,p,s,format)
+    }
     fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{axis_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{representations()}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
@@ -226,6 +243,12 @@ impl Construction for OvalType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
+        canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off")
+    }
+    fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
+        capture_mapping(index,p,s,format)
+    }
     fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{axis_guides(p,s,v)}
     fn representations(&self)->Vec<(&'static str,Value)>{representations()}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
