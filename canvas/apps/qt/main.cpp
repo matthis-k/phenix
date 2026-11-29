@@ -197,6 +197,11 @@ int main(int argc,char **argv) {
                 auto value=[&](const QString &key){
                     return canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap().value(key);
                 };
+                auto colorHex=[](const QVariant &value){
+                    const auto rgb=value.toList();
+                    return rgb.size()==3?QColor(rgb[0].toInt(),rgb[1].toInt(),rgb[2].toInt()).name():QString();
+                };
+                const auto initialHighlighterColor=canvas->menu("phenix.ink.highlighter").value("panel").toMap().value("values").toMap().value("color");
                 auto checkValue=[&](const char *key,const QVariant &expected){
                     const auto actual=value(key);
                     if(actual==expected)return true;
@@ -229,7 +234,7 @@ int main(int argc,char **argv) {
                    colorButton->mapToScene(QPointF()).y()<=toolButton->mapToScene(QPointF()).y()){
                     std::fprintf(stderr,"Palette must be a separate section below tools, within the same narrow rail\n");return 8;
                 }
-                if(toolButton->property("toolColor").toList()!=value("color").toList()){
+                if(toolButton->property("toolColorHex").toString()!=colorHex(value("color"))){
                     std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
                 }
                 if(!capture("qt-tablet-semantic-rail")||!capture("qt-tablet-dock-palette"))return 8;
@@ -316,17 +321,20 @@ int main(int argc,char **argv) {
                 // The shared dock palette is a reference into each tool's own settings.
                 const auto penColor=value("color");
                 const auto highlighterColor=canvas->menu("phenix.ink.highlighter").value("panel").toMap().value("values").toMap().value("color");
+                if(highlighterColor!=initialHighlighterColor){
+                    std::fprintf(stderr,"Editing the pen must not change highlighter color\n");return 8;
+                }
                 // Different tools remember independent settings density.
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
                 if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPopup")||
                    !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact"))return 8;
-                if(window->property("activeColor").toList()!=highlighterColor.toList()||
+                if(window->property("activeColorHex").toString()!=colorHex(highlighterColor)||
                    !invoke("direct-color-1","clicked")||!checkValue("color",penColor)||
                    !capture("qt-tablet-highlighter-palette"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 settle();
-                if(window->property("activeColor").toList()!=penColor.toList()||!checkValue("color",penColor))return 8;
+                if(window->property("activeColorHex").toString()!=colorHex(penColor)||!checkValue("color",penColor))return 8;
                 settle();
                 if(!visible("toolSettingsPopup")||visible("compactSettingsPanel")||
                    !capture("qt-tablet-pen-restored-full"))return 8;
