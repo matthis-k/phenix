@@ -16,6 +16,21 @@ lock_landscape() {
     adb shell wm user-rotation lock 1
 }
 lock_landscape
+# Android can reset its orientation on activity recreation. Verify the
+# actual physical framebuffer before using landscape touch coordinates.
+wait_landscape_frame() {
+    local path="$1" attempt
+    for attempt in {1..15}; do
+        adb exec-out screencap -p > "$path"
+        if python3 -c 'import struct,sys; f=open(sys.argv[1],"rb"); h=f.read(24); sys.exit(0 if len(h)==24 and struct.unpack(">II",h[16:24])==(1920,1200) else 1)' "$path"; then
+            return 0
+        fi
+        lock_landscape
+        sleep 1
+    done
+    echo "Expected 1920x1200 landscape framebuffer: $path"
+    return 1
+}
 adb shell settings put secure immersive_mode_confirmations confirmed
 adb install "${1:?APK path required}"
 # Verify the first-launch default independently of persisted preferences.
@@ -57,14 +72,7 @@ lock_landscape
 # Give the scenegraph a completed presentation after accessibility is ready.
 sleep 2
 # Wait for the real rotated framebuffer, not merely an active window.
-for attempt in {1..15}; do
-    adb exec-out screencap -p > qt-android-start.png
-    if python3 -c 'import struct,sys; f=open(sys.argv[1],"rb"); h=f.read(24); sys.exit(0 if len(h)==24 and struct.unpack(">II",h[16:24])==(1920,1200) else 1)' qt-android-start.png; then
-        break
-    fi
-    lock_landscape
-    sleep 1
-done
+wait_landscape_frame qt-android-start.png
 adb shell wm user-rotation
 adb shell wm size
 python3 - <<'PY'
@@ -164,7 +172,8 @@ adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
 wait_for_canvas
 sleep 2
 check_strokes 1
-adb exec-out screencap -p > qt-android-reopened.png
+lock_landscape
+wait_landscape_frame qt-android-reopened.png
 # Capture the actual Android settings panel through native accessibility
 # and touch events, not the desktop shell or a synthesized image.
 tap_accessible() {
@@ -196,7 +205,7 @@ tap_accessible "All tools"
 # The library opens in the current ink category. Graphite has its own
 # accessible tile, independent of whether it is pinned in the dock.
 tap_accessible "Graphite"
-adb exec-out screencap -p > qt-android-gpu-before.png
+wait_landscape_frame qt-android-gpu-before.png
 adb shell input swipe "$x1" "$((y2+140))" "$x2" "$((y2+140))" 600
 sleep 2
 check_strokes 2
@@ -213,6 +222,8 @@ import sys
 from PIL import Image
 a,b=[Image.open(p).convert("RGB") for p in ("qt-android-gpu-before.png","qt-android-gpu-graphite.png")]
 x1,x2,y=map(int,sys.argv[1:])
+assert a.size==b.size==(1920,1200), ("Unexpected graphite framebuffer dimensions",a.size,b.size)
+assert 0<=x1<x2<a.width and 0<=y-12<=y+12<a.height, ("Graphite test coordinates outside framebuffer",x1,x2,y)
 changed=sum(sum(b.getpixel((x,j)))<sum(a.getpixel((x,j)))-12 for x in range(x1+24,x2-24) for j in range(y-12,y+13))
 assert changed>30, ("No visible graphite pigment from GPU path",changed)
 PY
