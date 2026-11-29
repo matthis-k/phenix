@@ -2,6 +2,7 @@ use canvas_core::{Brush,BrushTool,Parameter,PointerSample,ToolRead,Color, Object
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod texture;
+mod erase;
 use texture::Texture;
 
 pub const TYPE: &str = "phenix.ink.stroke";
@@ -531,20 +532,49 @@ mod tests {
 
 pub const HIGHLIGHT:&str="phenix.ink.highlighter";
 pub const ERASE:&str="phenix.ink.eraser";
-fn erased_excluding(ctx:&canvas_core::ToolRead<'_>,points:&[Point],excluded:&std::collections::BTreeSet<u64>)->Result<std::collections::BTreeSet<u64>>{
-    let hits=ctx.hits_along_excluding(points,10./ctx.view.scale,excluded)?;
-    Ok(hits.into_iter().filter(|id|ctx.erasable(*id)).collect())
+use std::collections::{BTreeMap,BTreeSet};
+fn eraser_parameters()->Vec<Parameter>{
+    use canvas_core::ChoiceIcon;
+    vec![
+        Parameter::icon_choices("mode","Erase mode",serde_json::json!("stroke"),vec![
+            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 4 19 L 20 5 M 4 5 L 20 19",accent:None}),
+            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 2 12 H 8 M 16 12 H 22 M 10 7 L 14 17",accent:None}),
+        ]),
+        Parameter::number("radius","Size",10.,1.,100.,&[2.,5.,10.,20.,40.]).logarithmic().slider_style("width").quick("M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3").describe("Eraser radius in screen pixels, independent of zoom."),
+        Parameter::toggle("selection_only","Selected objects only",false).quick("M 3 8 V 3 H 8 M 16 3 H 21 V 8 M 21 16 V 21 H 16 M 8 21 H 3 V 16").describe("Do not erase objects outside the current selection. An empty selection erases nothing."),
+    ]
 }
+fn erase_settings(ctx:&ToolRead<'_>)->Result<Value>{canvas_core::resolve_parameters(&eraser_parameters(),ctx.settings)}
+fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
+    ctx.document.editable_object(id).is_some()&&ctx.erasable(id)&&(!settings["selection_only"].as_bool().unwrap_or(false)||ctx.selection.contains(&id))
+}
+type Fragments=BTreeMap<u64,std::sync::Arc<Vec<Ink>>>;
+#[derive(Clone,Default)]
+struct EraseState{fragments:Fragments}
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss","retrace-multiple"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
         let mut out=vec![];
         for device in POINTER_DEVICES{
+            out.push(ToolScenario{method:"partial-crossing".into(),device:(*device).into(),steps:vec![
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(130.,40.)])},
+                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial"}})},
+                scenario_gesture(device,&[Point::new(80.,10.),Point::new(80.,70.)]),
+                ScenarioStep::Expect(ScenarioExpectation{objects:Some(2),object_type:Some(TYPE.into()),..Default::default()})
+            ]});
+            out.push(ToolScenario{method:"selected-only".into(),device:(*device).into(),steps:vec![
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,100.),Point::new(100.,100.)])},
+                ScenarioStep::Gesture{tool:Some("phenix.selection.select".into()),samples:scenario_samples(device,&[Point::new(65.,40.)])},
+                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"selection_only":true}})},
+                scenario_gesture(device,&[Point::new(65.,15.),Point::new(65.,125.)]),
+                ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),..Default::default()})
+            ]});
             out.push(ToolScenario{method:"retrace-multiple".into(),device:(*device).into(),steps:vec![
                 ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
                 ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,100.),Point::new(100.,100.)])},
@@ -565,51 +595,104 @@ impl Tool for Eraser {
     fn label(&self)-> &'static str { "Erase" }
     fn icon(&self)->Option<&'static str>{Some("M 4 13 L 13 4 Q 15 2 17 4 L 21 8 Q 23 10 21 12 L 12 21 H 9 L 4 16 Q 2.5 14.5 4 13 Z M 8 9 L 17 18 M 12 21 H 22")}
     fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
+        canvas_core::ParameterPanel::new(eraser_parameters(),ctx.settings)
+    }
+    fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
+        Ok(Some(canvas_core::ToolMenu{title:"Eraser settings".into(),choices:canvas_core::parameter_choices(&eraser_parameters(),ctx.settings)?}))
+    }
     fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
-        let ids:std::collections::BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
-        if ids.iter().any(|id|!ctx.read().erasable(*id)){return Err("object not erasable".into());}
-        ctx.document.remove_many(&ids)
+        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&eraser_parameters(),settings)?;return Ok(());}
+        let settings=erase_settings(&ctx.read())?;
+        let ids:BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
+        if ids.iter().any(|id|!may_erase(&ctx.read(),*id,&settings)){return Err("object not erasable".into());}
+        if let Some(value)=input.get("fragments"){
+            let fragments:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
+            if settings["mode"]!="partial"||fragments.keys().copied().collect::<BTreeSet<_>>()!=ids{return Err("invalid partial erase".into());}
+            for (id,pieces) in fragments{
+                if ctx.document.object(id).is_none_or(|o|o.type_id!=TYPE){return Err("unsupported partial erase object".into());}
+                for payload in &pieces{INK_TYPE.validate(1,payload)?;}
+                let selected=ctx.selection.contains(&id);
+                let new_ids=ctx.document.replace_fragments(id,pieces)?;
+                if selected{ctx.selection.extend(new_ids);}
+            }
+            Ok(())
+        }else{ctx.document.remove_many(&ids)}
     }
 }
-fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<(Option<Point>,std::collections::BTreeSet<u64>)>{
+fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<(Option<Point>,BTreeSet<u64>,EraseState)>{
+    let settings=erase_settings(ctx)?;
+    let partial=settings["mode"]=="partial";
+    let radius=settings["radius"].as_f64().ok_or("invalid eraser size")?/ctx.view.scale;
     let previous=previous.filter(|p|p.sample_count>0&&p.sample_count<=samples.len());
     let start=previous.map_or(0,|p|p.sample_count-1);
     let points:Vec<_>=samples[start..].iter().map(|s|ctx.view.to_document(s.position)).collect();
-    let mut hidden=previous.map_or_else(std::collections::BTreeSet::new,|p|p.hidden_objects.clone());
+    let mut hidden=previous.map_or_else(BTreeSet::new,|p|p.hidden_objects.clone());
+    let mut state=previous.and_then(|p|p.state.as_ref()).and_then(|p|p.get::<EraseState>()).cloned().unwrap_or_default();
     if previous.is_none_or(|p|p.sample_count<samples.len()){
-        let hits=erased_excluding(ctx,&points,&hidden)?;
-        hidden.extend(hits);
+        let exclude=BTreeSet::new();
+        let hits=ctx.hits_along_excluding(&points,radius,if partial{&exclude}else{&hidden})?;
+        for id in hits{
+            if !may_erase(ctx,id,&settings){continue;}
+            if !partial{hidden.insert(id);continue;}
+            let Some(o)=ctx.document.object(id).filter(|o|o.type_id==TYPE)else{continue;};
+            if o.attachment.is_some()||!o.geometry_bindings.is_empty(){continue;}
+            let old=state.fragments.get(&id).cloned().unwrap_or(std::sync::Arc::new(vec![decode(o.schema,&o.payload)?]));
+            let mut pieces=vec![];let mut changed=false;
+            for ink in old.iter(){
+                if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next);changed=true;}
+                else{pieces.push(ink.clone());}
+            }
+            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));}
+        }
     }
-    Ok((points.last().copied(),hidden))
+    Ok((points.last().copied(),hidden,state))
+}
+fn fragment_values(state:&EraseState)->Result<BTreeMap<u64,Vec<Value>>>{
+    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(serde_json::to_value).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
 }
 impl canvas_core::GestureTool for Eraser {
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
-        self.commit_input(samples,ctx,None)
-    }
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{self.commit_input(samples,ctx,None)}
     fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>)->Result<Option<Value>>{
-        let (last,ids)=eraser_hits(ctx,samples,previous)?;
-        Ok(Some(serde_json::json!({"ids":ids,"last":last})))
+        let (last,ids,state)=eraser_hits(ctx,samples,previous)?;
+        if ids.is_empty(){return Ok(None);}
+        let mut input=serde_json::json!({"ids":ids,"last":last});
+        if erase_settings(ctx)?["mode"]=="partial"{input["fragments"]=serde_json::to_value(fragment_values(&state)?)?;}
+        Ok(Some(input))
     }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
-        let (last,hidden)=eraser_hits(ctx,samples,previous)?;
-        eraser_preview(ctx,last,hidden)
+        let (last,hidden,state)=eraser_hits(ctx,samples,previous)?;
+        eraser_preview(ctx,last,hidden,state)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview>{
-        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?)
+        let mut state=EraseState::default();
+        if let Some(value)=input.get("fragments"){
+            let pieces:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
+            for (id,values) in pieces{state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v)).collect::<Result<Vec<_>>>()?));}
+        }
+        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state)
     }
 }
-fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:std::collections::BTreeSet<u64>)->Result<canvas_core::GesturePreview>{
-        let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
-        if let Some(last)=last {
-            let radius=10./ctx.view.scale;
-            let commands=(0..=24).map(|n| {
-                let theta=n as f64/24.*std::f64::consts::TAU;
-                let q=Point::new(last.x+radius*theta.cos(),last.y+radius*theta.sin());
-                if n==0 {PathCommand::Move(q)} else {PathCommand::Line(q)}
-            }).collect();
-            p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
-        }
-        Ok(p)
+fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,state:EraseState)->Result<canvas_core::GesturePreview>{
+    let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
+    for (id,pieces) in &state.fragments{
+        let Some(o)=ctx.document.object(*id)else{continue;};
+        let mut paths=vec![];
+        for piece in pieces.iter(){render_ink(piece.clone(),&mut paths)?;}
+        p.groups.push((o.transform,paths));
+    }
+    p.state=Some(canvas_core::PreviewState::new(state));
+    if let Some(last)=last {
+        let radius=erase_settings(ctx)?["radius"].as_f64().ok_or("invalid eraser size")?/ctx.view.scale;
+        let commands=(0..=24).map(|n| {
+            let theta=n as f64/24.*std::f64::consts::TAU;
+            let q=Point::new(last.x+radius*theta.cos(),last.y+radius*theta.sin());
+            if n==0 {PathCommand::Move(q)} else {PathCommand::Line(q)}
+        }).collect();
+        p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
+    }
+    Ok(p)
 }
 
 #[cfg(test)]
