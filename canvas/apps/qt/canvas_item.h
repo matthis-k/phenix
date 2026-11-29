@@ -1549,11 +1549,24 @@ public:
             m_reusePan=false;
             measure("mixed_pan_full_redraw_1080p",count,0,31,panFrame);
             const auto referencePan=image.copy();
+            // Validate the entire sequence, not only its final frame.
+            std::vector<QImage> panReferences;
+            for(int i=0;i<31;++i){panFrame(i);panReferences.push_back(image.copy());}
             m_reusePan=true;
             ok &= benchCheck(bool(navigate(base,{0,0},{0,0},1.)),"navigate(base,{0,0},{0,0},1.)",__LINE__);frame();
             const auto panReuses=m_panReuses;
             measure("mixed_pan_and_paint_1080p",count,0,31,panFrame);
-            ok &= benchCheck(bool(m_panReuses>panReuses && referencePan==image),"m_panReuses>panReuses && referencePan==image",__LINE__);
+            ok &= benchCheck(bool(m_panReuses>panReuses),"m_panReuses>panReuses",__LINE__);
+            ok &= benchCheck(bool(referencePan==image),"referencePan==image",__LINE__);
+            for(int i=0;i<31;++i){
+                panFrame(i);
+                if(image!=panReferences[size_t(i)]){
+                    std::fprintf(stderr,"pan pixel mismatch objects=%d frame=%d\n",count,i);
+                    image.save(artifactDir+"/pan-actual.png");
+                    panReferences[size_t(i)].save(artifactDir+"/pan-reference.png");
+                    ok=false;break;
+                }
+            }
             ok &= benchCheck(bool(navigate(base,{0,0},{0,0},1.)),"navigate(base,{0,0},{0,0},1.)",__LINE__);
             // Alternating exact zoom views: use identical anchor/scale and
             // compare the retained view with a fresh raster at every scale.
@@ -2537,7 +2550,30 @@ private:
             if(right<w)std::memset(dest+size_t(right)*4,0,size_t(w-right)*4);
         }
         const QRect viewport(0,0,w,h);
-        dirty=QRegion(viewport).subtracted(QRegion(viewport.translated(dx,dy)));
+        const QRect retained=viewport.intersected(viewport.translated(dx,dy));
+        dirty=QRegion(viewport).subtracted(QRegion(retained));
+        // Qt's antialiased path rasterizer clips against its device extent.
+        // A stroke cut by the former viewport can differ from an unclipped
+        // stroke after translation. Repaint the complete bounds of objects
+        // intersecting either viewport boundary. Merely painting the new
+        // strips leaves a seam in retained pixels.
+        const auto oldViewport=viewport.translated(dx,dy);
+        for(const auto &id:m_order){
+            QRectF bounds;
+            if(!committedBounds(key(id),next,bounds)){
+                dirty=QRegion(viewport);break;
+            }
+            const QRect extent=bounds.toAlignedRect();
+            if(!extent.intersects(viewport))continue;
+            if((extent.intersects(oldViewport)&&!oldViewport.contains(extent))||!viewport.contains(extent))
+                dirty+=extent.intersected(viewport);
+        }
+        // Clear all expanded damage, including retained pixels, before
+        // recompositing translucent marks.
+        for(const QRect &rect:dirty){
+            for(int row=rect.top();row<=rect.bottom();++row)
+                std::memset(bits+qsizetype(row)*stride+qsizetype(rect.left())*4,0,size_t(rect.width())*4);
+        }
         m_cacheTransform=next;
         ++m_panReuses;
         return true;

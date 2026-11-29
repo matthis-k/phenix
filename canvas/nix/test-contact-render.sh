@@ -21,6 +21,11 @@ for mode in probe cpu gpu; do
     xvfb-run -a -s '-screen 0 1280x800x24' timeout 240 "$exe" "${args[@]}" > "$out/$mode.log" 2>&1 || status=1
     cat "$out/$mode.log"
 done
+# Retain timing rows in ordinary logs as well as artifacts and summaries.
+for file in "$out"/contact-*-performance.tsv; do
+    [[ -f "$file" ]] || continue
+    cat "$file"
+done
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         echo '### Swept-contact scene benchmarks (Mesa software OpenGL)'
