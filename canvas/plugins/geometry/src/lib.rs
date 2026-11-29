@@ -34,6 +34,7 @@ impl ObjectType for CircleType {
     }
 }
 impl Construction for CircleType{
+    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"center")]}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Circle"}
@@ -48,6 +49,11 @@ impl Construction for CircleType{
     }
 }
 impl PayloadEditing for CircleType{
+    fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
+        let mut c=decode(s,v)?;
+        for (key,&p) in points{if key=="center"{c.center=p;}else{return Err("unknown circle attachment".into());}}
+        Ok(Some(serde_json::to_value(c)?))
+    }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;
         Ok(vec![CanvasControl::handle("radius",Point::new(c.center.x+c.radius,c.center.y))])
