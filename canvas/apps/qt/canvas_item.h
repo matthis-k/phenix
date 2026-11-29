@@ -16,6 +16,7 @@
 #include <QGuiApplication>
 #include <QPainter>
 #include <QPainterPath>
+#include <QMap>
 #include <QRegion>
 #include <cstring>
 #include <QMouseEvent>
@@ -1675,17 +1676,29 @@ public:
         // The preview protocol already identifies hidden and transformed
         // objects. Combine their bounds with the retained raster automatically.
         const bool stable = hidden.isEmpty() && transforms.isEmpty();
-        if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
+        const bool unionPreview=coveragePreview();
+        if(unionPreview)drawCoverageScene(p,hidden,transforms,nullptr,true);
+        else if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
+            if(m_uniformCoverage)drawCoverageScene(p,hidden,transforms);
+            else{
             for (const auto &id : m_order) {
                 const auto k = key(id);
                 if (!hidden.contains(k)) drawCommitted(p,k,transforms.value(k).toArray());
+            }
             }
         }
         if(!m_preview.value("replace_overlay").toBool()){
             if(m_numericScene||m_prepare){for(const auto &g:m_preparedOverlay)drawPreparedGroup(p,g);}
             else{for(const auto &g:m_overlay)drawGroup(p,g.toObject());}
         }
-        for(const auto &g:m_preparedPreview)drawPreparedGroup(p,g);
+        for(const auto &g:m_preparedPreview){
+            if(!unionPreview||!g.coverageCount)drawPreparedGroup(p,g);
+            else{
+                p->save();p->setWorldTransform(g.transform,true);
+                for(size_t i=g.coverageCount;i<g.primitives.size();++i)paintPrepared(p,g.primitives[i]);
+                p->restore();
+            }
+        }
         if (!m_drawing) for (const auto &g : m_hover.value("groups").toArray()) drawGroup(p, g.toObject());
         p->restore();
     }
@@ -2005,13 +2018,15 @@ private:
         // Derive damage from the old and new retained scene. A relative
         // stacking change of surviving objects is deliberately conservative.
         // An append-only update still uses the cheaper append painter.
-        bool repair=!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
+        const bool coverageChange=sceneChanged&&(m_uniformCoverage||std::any_of(incoming.begin(),incoming.end(),[](const auto &g){return g.coverageCount>0;}));
+        if(coverageChange)appendOnly=false;
+        bool repair=!coverageChange&&!appendOnly&&!reset&&m_repairCommitted&&!m_cache.isNull()&&m_cachedCount==m_order.size();
         QRegion damage;
         QSet<QString> changedIds;
         // Classify once for both the active viewport and offscreen tiles.
         // Relative stacking changes conservatively invalidate all retained
         // pixels; insertion, deletion and replacement share local bounds.
-        bool preserveTiles=sceneChanged&&!reset&&m_tileAnchorValid&&m_worldTiles.bytes()>0;
+        bool preserveTiles=!coverageChange&&sceneChanged&&!reset&&m_tileAnchorValid&&m_worldTiles.bytes()>0;
         std::vector<canvas_tiles::Damage> tileDamage;
         QSet<QString> newIds;
         if(repair||preserveTiles){
@@ -2060,6 +2075,7 @@ private:
                 m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
             }
         }
+        m_uniformCoverage=coverageDocument();
         if(repair||preserveTiles){
             for(const auto &id:changedIds){
                 if(!newIds.contains(id))continue;
@@ -2255,7 +2271,8 @@ private:
         backing.setRenderHint(QPainter::Antialiasing);
         backing.setRenderHint(QPainter::SmoothPixmapTransform);
         backing.setWorldTransform(m_cacheTransform);
-        for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&damage);
+        if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&damage);
+        else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&damage);
     }
     bool shiftRaster(const QTransform &next,QRegion &dirty) {
         if(!m_reusePan||m_cache.isNull()||m_cachedCount!=m_order.size()||
@@ -2333,7 +2350,8 @@ private:
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
             backing.setClipRegion(localDamage);
             backing.setWorldTransform(device*QTransform::fromTranslate(-box.x(),-box.y()));
-            for(const auto &id:m_order){
+            if(m_uniformCoverage)drawCoverageScene(&backing,hidden,transforms,&localDamage);
+            else for(const auto &id:m_order){
                 const auto k=key(id);
                 if(!hidden.contains(k))drawCommitted(&backing,k,transforms.value(k).toArray(),&localDamage);
             }
@@ -2434,7 +2452,8 @@ private:
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
             backing.setClipRegion(dirty);
             backing.setWorldTransform(transform);
-            for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
+            if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&dirty);
+            else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
         }
         if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
             retainView();
@@ -2451,7 +2470,8 @@ private:
                 backing.setRenderHint(QPainter::Antialiasing);
                 backing.setRenderHint(QPainter::SmoothPixmapTransform);
                 backing.setClipRegion(missing);backing.setWorldTransform(transform);
-                for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&missing);
+                if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&missing);
+                else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&missing);
                 m_cachedCount=m_order.size();
             }
         }
@@ -2460,7 +2480,8 @@ private:
             backing.setRenderHint(QPainter::Antialiasing);
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
             backing.setWorldTransform(transform);
-            for (qsizetype i=m_cachedCount;i<m_order.size();++i)
+            if(m_uniformCoverage)drawCoverageScene(&backing);
+            else for (qsizetype i=m_cachedCount;i<m_order.size();++i)
                 drawCommitted(&backing,key(m_order.at(i)));
             m_cachedCount=m_order.size();
         }
@@ -2488,6 +2509,8 @@ private:
         QTransform transform;
         QRectF bounds;
         bool hasBounds=false;
+        QString layer;
+        size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
     };
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
@@ -2556,6 +2579,8 @@ private:
     static PreparedGroup prepareGroup(const QJsonObject &g,const PreparedGroup *prior=nullptr,const QJsonObject &wire={},bool live=false){
         PreparedGroup group;
         group.transform=canvas_detail::decodeTransform(g.value("transform").toArray());
+        group.layer=key(g.value("layer"));
+        group.coverageCount=size_t(std::max<qint64>(0,g.value("coverage_count").toInteger()));
         const auto b=g.value("bounds").toArray();
         if(b.size()==4){
             group.hasBounds=true;
@@ -2575,6 +2600,8 @@ private:
     // Rust packet is released. Native rendering never parses per-vertex JSON.
     static bool prepareTypedGroup(const QJsonObject &wire,const PreparedGroup *prior,const double *data,size_t size,PreparedGroup &out,bool live=true){
         out.transform=canvas_detail::decodeTransform(wire.value("transform").toArray());
+        out.layer=key(wire.value("layer"));
+        out.coverageCount=size_t(std::max<qint64>(0,wire.value("coverage_count").toInteger()));
         const auto b=wire.value("bounds").toArray();
         if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
         const auto paths=wire.value("paths").toArray();
@@ -2674,7 +2701,7 @@ private:
         }
         p->drawPoints(d.points);
     }
-    static void paintPath(QPainter *p,const PreparedPrimitive &d){
+    static const QPainterPath &preparedPath(const PreparedPrimitive &d){
         if(!d.pathReady){
             const auto view=canvas_render_geometry_view(d.geometry.get());
             const size_t length=view.count/7;
@@ -2694,8 +2721,9 @@ private:
             for(size_t i=stable;i<length;++i)append(i);
             d.pathReady=true;
         }
-        p->drawPath(d.path);
+        return d.path;
     }
+    static void paintPath(QPainter *p,const PreparedPrimitive &d){p->drawPath(preparedPath(d));}
     void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
         p->save();
         p->setPen(d.pen);p->setBrush(d.brush);
@@ -2724,6 +2752,95 @@ private:
         const auto b=g.value("bounds").toArray();
         if(b.size()==4&&!groupVisible(p,transform,true,QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble())),dirty))return;
         drawPreparedGroup(p,prepareGroup(g),replacement,dirty);
+    }
+    // Coverage is a rendering policy, not a brush identity. Combine shapes
+    // in document space, by color and opacity, before drawing each color.
+    // Normal content retains its order; annotation coverage is composited
+    // above ordinary content of the same layer.
+    struct CoverageColor {
+        QRgb rgb;
+        QMap<int,QPainterPath> byAlpha;
+    };
+    static void addCoveragePath(QPainterPath &combined,const QPainterPath &shape){
+        if(shape.isEmpty())return;
+        if(combined.isEmpty())combined=shape;
+        else if(combined.boundingRect().intersects(shape.boundingRect()))combined=combined.united(shape);
+        else{combined.setFillRule(Qt::WindingFill);combined.addPath(shape);}
+    }
+    bool collectCoverage(const PreparedPrimitive &d,const QTransform &transform,std::vector<CoverageColor> &colors){
+        if(d.pen.style()==Qt::NoPen||d.brush.style()!=Qt::NoBrush)return false;
+        QPainterPath shape;
+        if(d.kind==PreparedPrimitive::Kind::Path){
+            QPainterPathStroker stroker;
+            stroker.setWidth(d.pen.widthF());stroker.setCapStyle(d.pen.capStyle());stroker.setJoinStyle(d.pen.joinStyle());
+            shape=stroker.createStroke(preparedPath(d));
+        }else if(d.kind==PreparedPrimitive::Kind::Points){
+            const auto view=canvas_render_geometry_view(d.geometry.get());
+            const double radius=d.pen.widthF()/2.;
+            for(size_t i=0;i+1<view.count;i+=2){
+                QPainterPath dot;dot.addEllipse(QPointF(view.values[i],view.values[i+1]),radius,radius);
+                addCoveragePath(shape,dot);
+            }
+        }else return false;
+        const auto color=d.pen.color();
+        const auto rgb=color.rgb();
+        auto found=std::find_if(colors.begin(),colors.end(),[&](const auto &entry){return entry.rgb==rgb;});
+        if(found==colors.end()){colors.push_back({rgb,{}});found=std::prev(colors.end());}
+        addCoveragePath(found->byAlpha[color.alpha()],transform.map(shape));
+        return true;
+    }
+    static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors){
+        p->save();p->setPen(Qt::NoPen);
+        for(auto &entry:colors){
+            QPainterPath stronger;
+            for(auto it=entry.byAlpha.constEnd();it!=entry.byAlpha.constBegin();){
+                --it;
+                const auto &shape=it.value();
+                const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
+                QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
+                p->fillPath(visible,color);
+                addCoveragePath(stronger,shape);
+            }
+        }
+        p->restore();colors.clear();
+    }
+    bool coveragePreview()const{
+        return std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.coverageCount>0;});
+    }
+    bool coverageDocument()const{
+        for(const auto &id:m_order){auto g=m_preparedGroups.constFind(key(id));if(g!=m_preparedGroups.cend()&&g->coverageCount)return true;}
+        return false;
+    }
+    void drawCoverageScene(QPainter *p,const QSet<QString> &hidden={},const QJsonObject &transforms={},const QRegion *dirty=nullptr,bool includePreview=false){
+        std::vector<CoverageColor> colors;
+        QString layer;bool started=false,previewAdded=false;
+        auto draw=[&](const PreparedGroup &g,const QJsonArray &replacement,bool preview){
+            const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
+            if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
+            for(size_t i=0;i<g.primitives.size();++i){
+                const auto &d=g.primitives[i];
+                if(i<g.coverageCount&&collectCoverage(d,transform,colors))continue;
+                if(preview)continue; // guide overlays are drawn later
+                p->save();p->setWorldTransform(transform,true);paintPrepared(p,d,dirty);p->restore();
+            }
+        };
+        auto flush=[&]{
+            if(!started)return;
+            if(includePreview)for(const auto &g:m_preparedPreview)if(g.coverageCount&&g.layer==layer){draw(g,{},true);previewAdded=true;}
+            paintCoverage(p,colors);
+        };
+        for(const auto &id:m_order){
+            const auto k=key(id);if(hidden.contains(k))continue;
+            auto g=m_preparedGroups.constFind(k);
+            if(g==m_preparedGroups.cend())continue;
+            if(!started||g->layer!=layer){flush();layer=g->layer;started=true;}
+            draw(g.value(),transforms.value(k).toArray(),false);
+        }
+        flush();
+        if(includePreview&&!previewAdded){
+            for(const auto &g:m_preparedPreview)if(g.coverageCount)draw(g,{},true);
+            paintCoverage(p,colors);
+        }
     }
     void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         if(m_prepare||m_numericScene){
@@ -2792,6 +2909,7 @@ private:
     quint64 m_viewReuses=0;
     QTransform m_cacheTransform;
     qsizetype m_cachedCount=0;
+    bool m_uniformCoverage=false;
     QJsonArray m_order, m_liveIds, m_overlay;
     std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
