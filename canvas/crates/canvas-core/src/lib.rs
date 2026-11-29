@@ -7,9 +7,8 @@ use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, path::Path};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Point { pub x: f64, pub y: f64 }
-impl Point { pub fn new(x: f64, y: f64) -> Self { Self { x, y } } }
+/// Native mathematical geometry, including its Serde representation.
+pub use kurbo::Point;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform(pub [f64; 6]);
