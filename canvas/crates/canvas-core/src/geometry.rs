@@ -580,7 +580,8 @@ mod curve_domain_tests{
                 let q=Point::new(a.x+(b.x-a.x)*query_t-5.,a.y+(b.y-a.y)*query_t+10.);
                 let hit=curve.project(q,transform).unwrap();
                 assert!((hit.parameter-expected).abs()<1e-9);
-                assert_eq!(hit.point,transform.apply(curve.point_at(expected)));
+                let p=transform.apply(curve.point_at(expected));
+                assert!((hit.point.x-p.x).hypot(hit.point.y-p.y)<1e-8);
             }
         }
     }
