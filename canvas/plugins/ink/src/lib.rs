@@ -281,7 +281,10 @@ impl Brush for InkBrush{
             Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().slider_style("width").describe("Stroke width in document units before pressure or tilt effects.").quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
             Parameter::color("color","Color",self.color).describe("Pigment color of new strokes.").quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
             Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().slider_style("opacity").describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
-            Parameter::range("pressure_range","Pressure effect range",[0.,1.],0.,1.).percent().describe("Map the full physical pressure range into these two effective pressure endpoints. Equal endpoints give constant pressure."),
+            {
+                let range=Parameter::range("pressure_range","Pressure effect range",[0.,1.],0.,1.).percent().describe("Map physical pressure into these effective endpoints. Equal endpoints give constant pressure. Affects only pressure-driven brush properties.");
+                if self.pressure||self.pressure_opacity>0.||self.texture.is_some(){range}else{range.advanced()}
+            },
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly effective stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
         values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
@@ -320,7 +323,7 @@ impl Brush for InkBrush{
             let t=i as f64/64.;
             let x=margin+(w-2.*margin)*t;
             let y=h*(0.5+0.18*(t*std::f64::consts::TAU).sin())+0.5/scale*(i as f64*2.1).sin();
-            Sample::new(Point::new(x,y),0.3+0.7*(std::f64::consts::PI*t).sin())
+            Sample::new(Point::new(x,y),(std::f64::consts::PI*t).sin().clamp(0.,1.))
         }).collect::<Vec<_>>();
         let mut paths=vec![];
         self.render_samples(&samples,settings,ctx,&mut paths)?;
@@ -551,8 +554,14 @@ mod typed_preview_tests{
         settings["pressure_range"]=serde_json::json!([0.5,0.5]);
         let ink=PEN.ink(&samples,&settings)?;
         assert_eq!(ink.samples,samples.to_vec());
-        let next=InkGeometry::update(&ink,Some(&previous));
+        let mut next=InkGeometry::update(&ink,Some(&previous));
         assert!(next.samples.values().iter().all(|s|s.pressure==0.5));
+        let mut actual=vec![];render_geometry(&ink,&mut next,true,&mut actual)?;
+        let mut expected=vec![];render_ink(ink.clone(),&mut expected)?;
+        assert_eq!(actual,expected);
+        let mut before=vec![];render_ink(original.clone(),&mut before)?;
+        assert_ne!(actual,before);
+        assert_eq!(settings["smoothing"],serde_json::json!(0.75));
         let mut stored=serde_json::to_value(&original)?;
         stored.as_object_mut().unwrap().remove("pressure_range");
         assert_eq!(decode(1,&stored)?.pressure_range,[0.,1.]);
