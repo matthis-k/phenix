@@ -953,6 +953,21 @@ public:
         undo();undo();undo();
         if(!check(m_order.size()==1&&capture()==committed,"undo restores graphite"))return false;
         redo();if(!check(m_order.size()==2&&capture()==mixed,"redo restores stacking"))return false;
+        if(expectGpu){
+            setTool("phenix.ink.eraser");
+            if(!setParameter("phenix.ink.eraser","mode","partial")||!setParameter("phenix.ink.eraser","radius",12.))return false;
+            begin(sample({190,100},.9,0));append(sample({190,230},.9,8));preview();m_frame.stop();
+            const auto replacement=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.replacement.isEmpty();});
+            const auto partialLive=capture();
+            if(!check(replacement!=m_preparedPreview.end()&&!partialLive.isNull(),"partial erase uses GPU fragments"))return false;
+            finish();const auto partialCommit=capture();
+            // Exclude cursor feedback at the end of the eraser gesture.
+            const QRect contentBand(0,120,partialCommit.width(),60);
+            if(!check(m_order.size()==3&&partialLive.copy(contentBand)==partialCommit.copy(contentBand)&&at(partialCommit,300,150)==overlap,"partial erase preview and commit match in stacking order"))return false;
+            if(!partialCommit.save(artifactDir+"/contact-gpu-partial.png"))return false;
+            undo();if(!check(m_order.size()==2&&capture()==mixed,"partial erase undo"))return false;
+            if(!setParameter("phenix.ink.eraser","mode","stroke"))return false;
+        }
         undo();setTool("phenix.ink.eraser");
         stroke("phenix.ink.eraser",{100,120},{100,180});
         if(!check(m_order.isEmpty()&&capture()==blank,"whole stroke erase"))return false;
@@ -992,11 +1007,12 @@ public:
             for(int i=1;i<=count;++i){
                 append(sample({40.+(i%500),280.+20.*std::sin(i*.03)},.6,i*4));
                 if(i%32==0){
-                    auto prior=m_preparedPreview.empty()?nullptr:m_preparedPreview.front().contact;
+                    const auto previous=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
+                    auto prior=previous==m_preparedPreview.end()?nullptr:previous->contact;
                     timer.start();preview();m_frame.stop();if(i>count/2)growing.push_back(timer.nsecsElapsed()/1e6);
                     if(expectGpu&&prior&&!prior->meshes.empty()&&!m_preparedPreview.empty()){
-                        const auto next=m_preparedPreview.front().contact;
-                        if(next&&!next->meshes.empty()&&prior->meshes.front()==next->meshes.front())++retainedChunkUpdates;
+                        const auto match=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
+                        if(match!=m_preparedPreview.end()&&!match->contact->meshes.empty()&&prior->meshes.front()==match->contact->meshes.front())++retainedChunkUpdates;
                     }
                 }
             }
@@ -2734,6 +2750,7 @@ private:
         QRectF bounds;
         bool hasBounds=false;
         QString layer;
+        QString replacement;
         size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
         std::shared_ptr<const TexturedContactNode::Chunks> contact;
@@ -2826,6 +2843,7 @@ private:
     static bool prepareTypedGroup(const QJsonObject &wire,const PreparedGroup *prior,const double *data,size_t size,PreparedGroup &out,bool live=true){
         out.transform=canvas_detail::decodeTransform(wire.value("transform").toArray());
         out.layer=key(wire.value("layer"));
+        if(!wire.value("replacement").isUndefined()&&!wire.value("replacement").isNull())out.replacement=key(wire.value("replacement"));
         out.coverageCount=size_t(std::max<qint64>(0,wire.value("coverage_count").toInteger()));
         const auto b=wire.value("bounds").toArray();
         if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
@@ -2918,9 +2936,17 @@ private:
         const auto groups=next.value("groups").toArray();
         prepared.reserve(groups.size());
         for(qsizetype i=0;i<groups.size();++i){
-            const auto *prior=reuse&&size_t(i)<m_preparedPreview.size()?&m_preparedPreview[size_t(i)]:nullptr;
+            const auto wire=groups.at(i).toObject();
+            const PreparedGroup *prior=nullptr;
+            if(reuse){
+                if(wire.contains("contacts")){
+                    const auto source=wire.contains("replacement")?key(wire.value("replacement")):QString();
+                    const auto match=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[&](const auto &g){return g.contact&&g.replacement==source;});
+                    if(match!=m_preparedPreview.end())prior=&*match;
+                }else if(size_t(i)<m_preparedPreview.size()&&!m_preparedPreview[size_t(i)].contact)prior=&m_preparedPreview[size_t(i)];
+            }
             PreparedGroup group;
-            if(!prepareTypedGroup(groups.at(i).toObject(),prior,data,size,group))return false;
+            if(!prepareTypedGroup(wire,prior,data,size,group))return false;
             prepared.push_back(std::move(group));
         }
         m_preparedPreview=std::move(prepared);
@@ -3201,7 +3227,7 @@ private:
         QString coverageKey,layer;bool started=false,previewAdded=false;
         const bool unionPreview=coveragePreview();
         auto flushCoverage=[&]{
-            if(started&&unionPreview)for(const auto &g:m_preparedPreview)if(g.coverageCount&&g.layer==layer){
+            if(started&&unionPreview)for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount&&g.layer==layer){
                 coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;previewAdded=true;
             }
             if(coverage.empty())return;
@@ -3216,15 +3242,8 @@ private:
             });
             coverage.clear();coverageKey.clear();
         };
-        for(const auto &id:m_order){
-            const auto k=key(id);if(hidden.contains(k))continue;
-            const auto it=m_preparedGroups.constFind(k);if(it==m_preparedGroups.cend())continue;
-            const auto &g=it.value();
-            if(!started||layer!=g.layer){flushCoverage();layer=g.layer;started=true;}
-            const auto replacement=transforms.value(k).toArray();
-            const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
-            const auto signature=k+QString::fromUtf8(json(replacement));
-            if(g.contact){mesh(k,g,transform);continue;}
+        auto drawGroupInOrder=[&](const QString &nodeKey,const PreparedGroup &g,const QTransform &transform,const QString &signature){
+            if(g.contact){mesh(nodeKey,g,transform);return;}
             if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";}
             if(g.primitives.size()>g.coverageCount){
                 runKey+=signature+";";
@@ -3234,10 +3253,24 @@ private:
                     p->restore();
                 });
             }
+        };
+        for(const auto &id:m_order){
+            const auto k=key(id);
+            const auto it=m_preparedGroups.constFind(k);if(it==m_preparedGroups.cend())continue;
+            const auto &g=it.value();
+            if(!started||layer!=g.layer){flushCoverage();layer=g.layer;started=true;}
+            if(hidden.contains(k)){
+                for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k)
+                    drawGroupInOrder("replacement:"+k,replacement,replacement.transform,"replacement:"+k+":"+frame);
+                continue;
+            }
+            const auto replacement=transforms.value(k).toArray();
+            const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
+            drawGroupInOrder(k,g,transform,k+QString::fromUtf8(json(replacement)));
         }
         flushCoverage();
         if(unionPreview&&!previewAdded){
-            for(const auto &g:m_preparedPreview)if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
+            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
             // No matching committed layer exists.
             started=false;flushCoverage();
         }
@@ -3248,7 +3281,8 @@ private:
         }
         for(size_t i=0;i<m_preparedPreview.size();++i){
             const auto &g=m_preparedPreview[i];
-            if(g.contact){mesh("preview:"+QString::number(i),g,g.transform);continue;}
+            if(!g.replacement.isEmpty())continue;
+            if(g.contact){mesh("preview",g,g.transform);continue;}
             const size_t skip=unionPreview?g.coverageCount:0;
             if(g.primitives.size()<=skip)continue;
             runKey+="preview"+frame;

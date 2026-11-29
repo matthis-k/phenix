@@ -752,10 +752,10 @@ impl Editor {
         let Some(input) = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)? else{return Ok(false);};
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
-    pub fn contact_preview(&self,id:&str,samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Contact>,GesturePreview)>>{
+    pub fn contact_preview(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
         let (a,_)=gesture_points(samples,&self.read(id))?;
         if self.control_at(id,a)?.is_some(){return Ok(None);}
-        self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples)
+        self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples,previous)
     }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
     pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{

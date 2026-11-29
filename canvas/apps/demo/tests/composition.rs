@@ -2271,3 +2271,28 @@ fn navigation_preserves_selection_draft_history_and_preview_commit_agree()->Resu
     assert!(e.undo());assert!(e.document().objects().is_empty());
     Ok(())
 }
+
+#[test]
+fn accelerated_partial_erase_reuses_fragment_material_and_matches_commit()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let pencil=canvas_ink::PENCIL;
+    let eraser=canvas_ink::ERASE;
+    e.apply(pencil,0,json!({"settings":{"width":14.,"smoothing":0.}}))?;
+    e.apply_gesture(pencil,0,&gesture((20.,70.),(220.,70.)))?;
+    let id=e.document().objects()[0].id;
+    e.apply(eraser,0,json!({"settings":{"mode":"partial","radius":10.}}))?;
+    let samples=gesture((120.,30.),(120.,110.));
+    let preview=e.contact_preview(eraser,&samples,None)?.unwrap();
+    assert!(preview.hidden_objects.contains(&id));
+    assert_eq!(preview.contact_groups.len(),1);
+    assert_eq!(preview.contact_groups[0].source,Some(id));
+    assert!(preview.groups.is_empty());
+    let retained=e.contact_preview(eraser,&samples,Some(&preview.history(samples.len())))?.unwrap();
+    assert_eq!(retained.contact_groups[0].contacts,preview.contact_groups[0].contacts);
+    e.apply_gesture_incremental(eraser,0,&samples,Some(&retained.history(samples.len())))?;
+    assert_eq!(e.document().objects().len(),2);
+    let mut expected=vec![];
+    for o in e.document().objects(){expected.extend(e.contributions().contact_segments(o)?.unwrap());}
+    assert_eq!(expected,preview.contact_groups[0].contacts);
+    Ok(())
+}

@@ -17,7 +17,7 @@ struct Session {
     contact_rendering:bool,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>,contacts:Option<Vec<canvas_render::textured::Contact>>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>,contacts:BTreeMap<Option<u64>,Vec<canvas_render::textured::Contact>>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -532,26 +532,38 @@ fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usi
 fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         session(|s| {
             if start==0{
-                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None,contacts:None});
+                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None,contacts:BTreeMap::new()});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
             if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
-            if start!=live.samples.len(){live.history=None;live.wire=None;live.contacts=None;}
+            if start!=live.samples.len(){live.history=None;live.wire=None;live.contacts.clear();}
             live.samples.truncate(start);live.samples.extend(samples);
-            let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples)?}else{None};
-            let (mesh,preview)=match alternate{
-                Some((mesh,p))=>(Some(mesh),p),
-                None=>(None,s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?),
+            let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
+            let preview=match alternate{
+                Some(p)=>p,
+                None=>s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?,
             };
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let scene=Scene{groups,unavailable:vec![]};
             let mut value=scene_wire_with(&scene,if compact{live.wire.as_ref()}else{None},buffer);
-            if let Some(contacts)=mesh{
-                value["groups"].as_array_mut().ok_or("missing preview groups")?.insert(0,contact_group(Transform::default(),&contacts,None,if compact{live.contacts.as_deref()}else{None},buffer));
-                live.contacts=compact.then_some(contacts);
-            }else{live.contacts=None;}
+            // Portable groups remain at the same indices as their
+            // retained wire scene. Alternate contact groups have source IDs
+            // and their own independent delta history.
+            if let Some(groups)=value["groups"].as_array_mut(){
+                for (index,source) in &preview.replacement_sources{
+                    if let Some(group)=groups.get_mut(*index){
+                        group["replacement"]=json!(source);
+                        if let Some(o)=s.editor.document().object(*source){
+                            group["layer"]=json!(o.layer);
+                            if s.editor.contributions().uniform_coverage(o){
+                                group["coverage_count"]=json!(group["paths"].as_array().map_or(0,Vec::len));
+                            }
+                        }
+                    }
+                }
+            }
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
@@ -564,6 +576,17 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
                     group["layer"]=json!(ctx.active_layer);
                 }
             }
+            let mut next_contacts=BTreeMap::new();
+            for group in preview.contact_groups{
+                let mut packet=contact_group(group.transform,&group.contacts,None,if compact{live.contacts.get(&group.source).map(Vec::as_slice)}else{None},buffer);
+                if let Some(source)=group.source{
+                    packet["replacement"]=json!(source);
+                    if let Some(o)=s.editor.document().object(source){packet["layer"]=json!(o.layer);}
+                }else{packet["layer"]=json!(ctx.active_layer);}
+                value["groups"].as_array_mut().ok_or("missing preview groups")?.push(packet);
+                if compact{next_contacts.insert(group.source,group.contacts);}
+            }
+            live.contacts=next_contacts;
             live.wire=compact.then_some(scene);
             Ok(value)
         })

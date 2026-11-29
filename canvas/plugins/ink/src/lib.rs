@@ -588,7 +588,7 @@ fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
 }
 type Fragments=BTreeMap<u64,std::sync::Arc<Vec<Ink>>>;
 #[derive(Clone,Default)]
-struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>}
+struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>,contacts:BTreeMap<u64,std::sync::Arc<Vec<canvas_render::textured::Contact>>>}
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
@@ -692,7 +692,7 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
                 if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next);changed=true;}
                 else{pieces.push(ink.clone());}
             }
-            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);}
+            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);state.contacts.remove(&id);}
         }
     }
     Ok((points.last().copied(),hidden,state))
@@ -709,9 +709,13 @@ impl canvas_core::GestureTool for Eraser {
         if erase_settings(ctx)?["mode"]=="partial"{input["fragments"]=serde_json::to_value(fragment_values(&state)?)?;}
         Ok(Some(input))
     }
+    fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<Option<canvas_core::GesturePreview>>{
+        let (last,hidden,state)=eraser_hits(ctx,samples,previous)?;
+        Ok(Some(eraser_preview(ctx,last,hidden,state,true)?))
+    }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
         let (last,hidden,state)=eraser_hits(ctx,samples,previous)?;
-        eraser_preview(ctx,last,hidden,state)
+        eraser_preview(ctx,last,hidden,state,false)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview>{
         let mut state=EraseState::default();
@@ -719,13 +723,28 @@ impl canvas_core::GestureTool for Eraser {
             let pieces:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
             for (id,values) in pieces{state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v)).collect::<Result<Vec<_>>>()?));}
         }
-        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state)
+        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state,false)
     }
 }
-fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut state:EraseState)->Result<canvas_core::GesturePreview>{
+fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut state:EraseState,accelerated:bool)->Result<canvas_core::GesturePreview>{
     let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
     for (id,pieces) in &state.fragments{
         let Some(o)=ctx.document.object(*id)else{continue;};
+        // All fragments share the original material. Use the same
+        // negotiated representation as the committed object and keep its
+        // layer/stack position. Empty fragment lists need no geometry.
+        if pieces.is_empty(){continue;}
+        if accelerated&&o.outline.is_none()&&pieces.iter().all(|ink|ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.)){
+            if !state.contacts.contains_key(id){
+                let mut contacts=vec![];
+                for ink in pieces.iter(){
+                    contacts.extend(contacts_for_ink(ink)?.ok_or("unsupported fragment material")?);
+                }
+                state.contacts.insert(*id,std::sync::Arc::new(contacts));
+            }
+            p.contact_groups.push(canvas_core::ContactPreviewGroup{source:Some(*id),transform:o.transform,contacts:state.contacts[id].as_ref().clone()});
+            continue;
+        }
         if !state.rendered.contains_key(id){
             let mut paths=vec![];
             for piece in pieces.iter(){render_ink(piece.clone(),&mut paths)?;}
@@ -733,6 +752,7 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
         }
         // The preview transport still owns its group vector; reuse the
         // expensive brush tessellation for every unchanged erased object.
+        p.replacement_sources.insert(p.groups.len(),*id);
         p.groups.push((o.transform,state.rendered[id].as_ref().clone()));
     }
     p.state=Some(canvas_core::PreviewState::new(state));
@@ -909,13 +929,15 @@ mod spatial_profile_tests{
  /// Pigment behavior stays in the plugin; mesh generation is renderer-neutral.
  /// No CPU pigment sites or draw calls are generated here.
 pub fn textured_contacts(schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{
-    let ink=decode(schema,payload)?;
+    contacts_for_ink(&decode(schema,payload)?)
+}
+fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let Some(texture)=ink.texture else{return Ok(None);};
     // Until base pigment and non-accumulating blends are supported by the
     // shader, retain the reference renderer for these configurations.
     if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
-    let style=InkStyle{ink:&ink,profile:None};
-    let geometry=InkGeometry::update(&ink,None);
+    let style=InkStyle{ink,profile:None};
+    let geometry=InkGeometry::update(ink,None);
     let polyline=texture::contact_polyline(geometry.samples.values(),geometry.segments.values().iter().cloned());
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);

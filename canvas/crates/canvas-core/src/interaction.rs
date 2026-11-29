@@ -94,9 +94,15 @@ impl PointerSample{
         }
     }
 }
-pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
+pub struct ContactPreviewGroup{
+    /// Replacements retain the original object's place in the scene.
+    pub source:Option<u64>,
+    pub transform:Transform,
+    pub contacts:Vec<canvas_render::textured::Contact>,
+}
+pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
+    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new() } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -164,7 +170,7 @@ impl GesturePreview{
     pub fn history(&self,sample_count:usize)->PreviewHistory{PreviewHistory{sample_count,hidden_objects:self.hidden_objects.clone(),state:self.state.clone()}}
 }
 pub trait GestureTool: Send + Sync {
-    fn contact_preview(&self,_ctx:&ToolRead<'_>,_samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Contact>,GesturePreview)>>{Ok(None)}
+    fn contact_preview(&self,_ctx:&ToolRead<'_>,_samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{Ok(None)}
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
     }
