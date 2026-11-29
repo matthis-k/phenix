@@ -223,7 +223,16 @@ int main(int argc,char **argv) {
                    !toolButton->property("hasVariants").toBool()){
                     std::fprintf(stderr,"Compact rail exceeds single-column width or variant indicator missing\n");return 8;
                 }
-                if(!capture("qt-tablet-semantic-rail"))return 8;
+                auto *palette=qobject_cast<QQuickItem*>(findUi("dockPaletteSection"));
+                auto *colorButton=qobject_cast<QQuickItem*>(findUi("quick-color"));
+                if(!palette||!colorButton||!palette->isVisible()||palette->width()>56||
+                   colorButton->mapToScene(QPointF()).y()<=toolButton->mapToScene(QPointF()).y()){
+                    std::fprintf(stderr,"Palette must be a separate section below tools, within the same narrow rail\n");return 8;
+                }
+                if(toolButton->property("toolColor").toList()!=value("color").toList()){
+                    std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
+                }
+                if(!capture("qt-tablet-semantic-rail")||!capture("qt-tablet-dock-palette"))return 8;
                 auto *direct=findUi("direct-opacity");
                 if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
                 if(!invoke("direct-color-2","clicked")||!checkValue("color",QVariantList{185,45,45}))return 8;
@@ -304,12 +313,20 @@ int main(int argc,char **argv) {
                 if(!checkSettingsWidth("tablet 900")||!capture("qt-tablet-full-settings-bounded"))return 8;
                 window->resize(1280,800);
                 settle();
+                // The shared dock palette is a reference into each tool's own settings.
+                const auto penColor=value("color");
+                const auto highlighterColor=canvas->menu("phenix.ink.highlighter").value("panel").toMap().value("values").toMap().value("color");
                 // Different tools remember independent settings density.
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
                 if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPopup")||
                    !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact"))return 8;
+                if(window->property("activeColor").toList()!=highlighterColor.toList()||
+                   !invoke("direct-color-1","clicked")||!checkValue("color",penColor)||
+                   !capture("qt-tablet-highlighter-palette"))return 8;
                 canvas->setTool("phenix.ink.pen");
+                settle();
+                if(window->property("activeColor").toList()!=penColor.toList()||!checkValue("color",penColor))return 8;
                 settle();
                 if(!visible("toolSettingsPopup")||visible("compactSettingsPanel")||
                    !capture("qt-tablet-pen-restored-full"))return 8;
@@ -331,6 +348,13 @@ int main(int argc,char **argv) {
                 if(!capture("qt-tablet-portrait-shell"))return 8;
                 if(!invoke("fullSettingsToggle","clicked")||!checkSettingsWidth("portrait tablet 800")||
                    !capture("qt-tablet-portrait-full-settings")||!invoke("collapseFullSettings","clicked"))return 8;
+                // Creating a palette must not set a tool color.
+                if(!invoke("quick-color","clicked")||!invoke("managePalettesButton","clicked")||!visible("paletteManager"))return 8;
+                auto *name=findUi("paletteNameField");
+                if(!name||!name->setProperty("text","CI palette")||!invoke("createPaletteButton","clicked")||
+                   window->property("activePaletteName").toString()!="CI palette"||!checkValue("color",penColor)||
+                   !capture("qt-palette-manager")||!invoke("paletteManager","close")||
+                   !invoke("quickSettingsPopup","close"))return 8;
             }
         }
         return 0;
