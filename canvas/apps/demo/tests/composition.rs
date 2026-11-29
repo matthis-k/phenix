@@ -1612,3 +1612,32 @@ fn deferred_tools_are_unregistered_but_existing_tables_open()->Result<()>{
     assert_eq!(app.document(),&original);
     Ok(())
 }
+
+#[test]
+fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
+    let mut e=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+    let point=canvas_geometry::POINT_TOOL;
+    e.apply_gesture(point,0,&gesture((40.,40.),(40.,40.)))?;
+    let id=e.document().objects()[0].id;
+    assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
+    assert!(!e.overlay(point)?.is_empty());
+    assert_eq!(e.read(point).snap_match(Point::new(43.,42.),5.)?.unwrap().hit.kind,canvas_core::SnapKind::Anchor);
+    e.apply_gesture(point,0,&gesture((40.,40.),(40.,40.)))?;
+    assert_eq!(e.document().objects().len(),1);
+    assert!(e.selection().contains(&id));
+    let bezier=canvas_paths::TOOL;
+    e.apply_gesture(bezier,0,&gesture((41.,40.),(70.,60.)))?;
+    e.apply_gesture(bezier,0,&gesture((150.,90.),(120.,110.)))?;
+    let b=e.document().objects().last().unwrap().id;
+    assert_eq!(e.document().object(b).unwrap().geometry_bindings["start"].object_id,id);
+    e.apply(point,0,json!({"construction":{"kind":"select","id":id}}))?;
+    let samples=gesture((40.,40.),(55.,65.));
+    assert!(e.preview(point,&samples)?.hidden_objects.contains(&b));
+    e.apply_gesture(point,0,&samples)?;
+    let curve=e.document().object(b).unwrap();
+    let p:Point=serde_json::from_value(curve.payload["points"][0].clone())?;
+    let p=curve.transform.apply(p);
+    assert!((p.x-55.).abs()<1e-8&&(p.y-65.).abs()<1e-8);
+    assert!(e.undo());
+    Ok(())
+}
