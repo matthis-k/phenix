@@ -750,6 +750,10 @@ pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f6
     })
 }
 #[no_mangle]
+pub extern "C" fn canvas_screen_extent(width:f64,height:f64)->bool{
+    guard(false,||session(|s|{s.editor.set_screen_extent(width,height)?;Ok(true)}))
+}
+#[no_mangle]
 pub extern "C" fn canvas_input_precision(factor:f64)->bool{
     guard(false,||session(|s|{s.editor.set_input_precision(factor)?;Ok(true)}))
 }
