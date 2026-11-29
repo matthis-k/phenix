@@ -71,6 +71,14 @@ impl Construction for AngleType{
     fn tool_id(&self)->&'static str{ANGLE_TOOL}
     fn label(&self)->&'static str{"Angle"}
     fn icon(&self)->Option<&'static str>{Some("M 21 20 L 3 20 L 16 5 M 9 20 Q 10 15 7 15")}
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
+        canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"angle")
+    }
+    fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
+        let origin=*p.first()?;
+        let reference=if index==2{let arm=*p.get(1)?;(arm.y-origin.y).atan2(arm.x-origin.x).to_degrees()}else{0.};
+        if index==1||index==2{canvas_core::endpoint_mapping(origin,reference,s,format)}else{None}
+    }
     fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn capture_hint(&self,step:usize,_:&Value)->Option<&'static str>{Some(if step==0{"Drag vertex to first arm"}else{"Choose second arm"})}
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,100.),Point::new(120.,100.),Point::new(80.,35.)])}
