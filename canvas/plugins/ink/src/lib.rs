@@ -251,7 +251,7 @@ pub struct InkBrush{
     texture:Option<Texture>,
 }
 const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 14 L 15 4 Q 17 2 19 4 L 20 5 Q 22 7 20 9 L 10 19 Z M 5 14 L 10 19 M 13 6 L 18 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.75,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
-const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,smoothing:0.35,pressure:false,..PEN};
+const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
 const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,smoothing:0.35,pressure:false,pressure_opacity:1.,flow:0.9,
     texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.,hardness:Some(0.25)}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 17 L 12 8 L 18 14 L 9 23 L 3 23 Z M 12 8 L 16 4 Q 17 3 18 4 L 21 7 Q 22 8 21 9 L 18 14 M 3 20 L 6 23",width:16.,color:[244,207,45],opacity:0.32,smoothing:0.35,pressure:false,..PEN};
@@ -262,6 +262,7 @@ impl Brush for InkBrush{
     fn icon(&self)->Option<&'static str>{Some(self.icon)}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
+    fn follow_guides_by_default(&self)->bool{self.id==FINELINER}
     fn uniform_coverage(&self,settings:&Value)->bool{
         self.id==HIGHLIGHT&&settings["uniform_coverage"].as_bool().unwrap_or(true)
     }
@@ -350,14 +351,20 @@ impl Brush for InkBrush{
             Sample::new(Point::new(x,y),(std::f64::consts::PI*t).sin().clamp(0.,1.))
         }).collect::<Vec<_>>();
         let mut paths=vec![];
-        self.render_samples(&samples,settings,ctx,&mut paths)?;
+        // The reference stroke has no captured guide, just like freehand
+        // input beginning outside the snap radius.
+        let mut settings=settings.clone();
+        settings["follow_guides"]=Value::Bool(false);
+        self.render_samples(&samples,&settings,ctx,&mut paths)?;
         Ok(Some(ParameterSweep{scale,paths}))
     }
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
         let key=parameter.key;
         if !matches!(key,"width"|"opacity"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"|"hardness"){return Ok(None);}
-        if key=="smoothing"&&settings["follow_guides"].as_bool().unwrap_or(false){return Ok(None);}
+        // The help sample is freehand even when guide following is enabled.
+        let mut sample_settings=settings.clone();
+        sample_settings["follow_guides"]=Value::Bool(false);
         let width=if key=="width"{parameter.sweep_value(1.).ok_or("invalid width sweep")?}else{settings["width"].as_f64().ok_or("missing width")?};
         let tilt=if key=="tilt_gain"{0.7_f64}else{0.};
         let tilt_gain=if key=="tilt_gain"{parameter.sweep_value(1.).unwrap_or(0.)}else{settings["tilt_gain"].as_f64().unwrap_or(0.)};
@@ -377,7 +384,7 @@ impl Brush for InkBrush{
             if tilt>0.{s.tilt=Some(PenTilt{inclination:tilt,azimuth:Some(0.6)});}
             s
         }).collect::<Vec<_>>();
-        let ink=self.ink(&samples,settings)?;
+        let ink=self.ink(&samples,&sample_settings)?;
         let profile=ParameterProfile{parameter,start:0.,end:length};
         let mut geometry=InkGeometry::update_profile(&ink,None,Some(&profile));
         let mut paths=vec![];
