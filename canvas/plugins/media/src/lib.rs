@@ -103,7 +103,9 @@ impl Tool for ImportTool {
         if (self.pdf&&import.mime!="application/pdf")||(!self.pdf&&!import.mime.starts_with("image/")){return Err("unsupported media for this tool".into());}
         let source=ctx.document.add_asset(&import.mime,read(&import.source)?)?;
         let is_pdf=import.mime=="application/pdf";
-        let layer=if is_pdf{ctx.document.add_background_layer("PDF")?}else{ctx.document.add_layer("Image")?};
+        // Media must not obscure subsequent ink on the current drawing layer.
+        // Both media types start below ordinary content; images remain editable.
+        let layer=ctx.document.add_background_layer(if is_pdf{"PDF"}else{"Image"})?;
         ctx.selection.clear();
         let origin=ctx.view.to_document(import.origin);
         let mut y=origin.y;
