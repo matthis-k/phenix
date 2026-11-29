@@ -265,9 +265,9 @@ impl Brush for InkBrush{
     }
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
-            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().describe("Stroke width in document units before pressure or tilt effects.").quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
+            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().slider_style("width").describe("Stroke width in document units before pressure or tilt effects.").quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
             Parameter::color("color","Color",self.color).describe("Pigment color of new strokes.").quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
-            Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
+            Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().slider_style("opacity").describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().describe("How strongly stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
         values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
