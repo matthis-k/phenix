@@ -281,10 +281,7 @@ impl ToolRead<'_> {
     }
     /// Resolve against current geometry independently of visibility and zoom.
     pub fn resolve_geometry_anchor(&self,target:&GeometryAnchor)->Result<Option<Point>>{
-        let Some(o)=self.document.object(target.object_id)else{return Ok(None);};
-        let Some(g)=self.contributions.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
-        Ok(g.evaluate_feature(o.schema,&o.payload,&target.feature)?
-            .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
+        resolve_anchor(self.contributions,self.document,target)
     }
     fn snap_query(&self,query:Point,tolerance:f64,capture:bool)->Result<Option<SnapMatch>>{
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
@@ -331,4 +328,128 @@ impl ToolRead<'_> {
     pub fn snap(&self,query:Point,tolerance:f64)->Result<Point>{
         Ok(self.snap_hit(query,tolerance)?.map_or(query,|hit|hit.point))
     }
+}
+
+/// Resolve a plugin-defined anchor against a particular document snapshot.
+fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<Option<Point>>{
+    let Some(o)=d.object(target.object_id)else{return Ok(None);};
+    let Some(g)=c.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
+    Ok(g.evaluate_feature(o.schema,&o.payload,&target.feature)?
+        .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
+}
+
+impl Document {
+    /// Establish or replace a directional binding. Semantic capability and
+    /// payload validity are checked during editor transaction reconciliation.
+    pub fn bind_geometry(&mut self,receiver:u64,handle:&str,target:GeometryAnchor)->Result<()>{
+        let i=self.editable_position(receiver)?;
+        if handle.is_empty()||target.feature.feature.is_empty(){return Err("invalid geometry binding".into());}
+        if self.object(target.object_id).is_none(){return Err("missing geometry target".into());}
+        let old=self.objects.clone();
+        Arc::make_mut(&mut self.objects)[i].geometry_bindings.insert(handle.into(),target);
+        if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
+        Ok(())
+    }
+    /// Detach while preserving the last materialized geometry.
+    pub fn unbind_geometry(&mut self,receiver:u64,handle:&str)->Result<bool>{
+        let i=self.editable_position(receiver)?;
+        Ok(Arc::make_mut(&mut self.objects)[i].geometry_bindings.remove(handle).is_some())
+    }
+    pub(crate) fn prune_geometry_bindings(&mut self){
+        if !self.objects.iter().any(|o|!o.geometry_bindings.is_empty()){return;}
+        let ids:BTreeSet<_>=self.objects.iter().map(|o|o.id).collect();
+        for o in Arc::make_mut(&mut self.objects).iter_mut(){
+            o.geometry_bindings.retain(|_,a|ids.contains(&a.object_id));
+        }
+    }
+}
+
+/// Shape-independent object dependency graph. Repeated edges to different
+/// handles are deduplicated; no recursive stack or shape-specific dispatch.
+#[derive(Default)]
+struct GeometryDependencies{
+    incoming:BTreeMap<u64,BTreeSet<u64>>,
+    outgoing:BTreeMap<u64,BTreeSet<u64>>,
+}
+impl GeometryDependencies{
+    fn from_document(d:&Document)->Result<Self>{
+        let mut graph=Self::default();
+        for o in d.objects().iter().filter(|o|!o.geometry_bindings.is_empty()){
+            // Container layout and associative placement need explicit joint
+            // semantics; do not let two mechanisms fight over a placement.
+            if o.attachment.is_some(){return Err("geometry-bound receiver cannot be a layout child".into());}
+            for (handle,a) in &o.geometry_bindings{
+                if handle.is_empty()||a.feature.feature.is_empty()||d.object(a.object_id).is_none(){
+                    return Err("invalid geometry binding".into());
+                }
+                graph.incoming.entry(o.id).or_default().insert(a.object_id);
+                graph.outgoing.entry(a.object_id).or_default().insert(o.id);
+            }
+        }
+        Ok(graph)
+    }
+    fn order(&self,affected:&BTreeSet<u64>)->Result<Vec<u64>>{
+        let mut indegree:BTreeMap<_,_>=affected.iter().map(|&id|(id,self.incoming.get(&id).map_or(0,|parents|parents.intersection(affected).count()))).collect();
+        let mut ready:BTreeSet<_>=indegree.iter().filter_map(|(&id,&n)|(n==0).then_some(id)).collect();
+        let mut order=Vec::with_capacity(affected.len());
+        while let Some(id)=ready.pop_first(){
+            order.push(id);
+            if let Some(children)=self.outgoing.get(&id){
+                for child in children{
+                    if let Some(n)=indegree.get_mut(child){*n-=1;if *n==0{ready.insert(*child);}}
+                }
+            }
+        }
+        if order.len()!=affected.len(){return Err("cyclic geometry bindings".into());}
+        Ok(order)
+    }
+    fn affected(&self,mut dirty:BTreeSet<u64>)->BTreeSet<u64>{
+        let mut pending:Vec<_>=dirty.iter().copied().collect();
+        while let Some(id)=pending.pop(){
+            if let Some(children)=self.outgoing.get(&id){
+                for &child in children{if dirty.insert(child){pending.push(child);}}
+            }
+        }
+        dirty
+    }
+}
+pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
+    if !d.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
+    let graph=GeometryDependencies::from_document(d)?;
+    let nodes=graph.incoming.keys().chain(graph.outgoing.keys()).copied().collect();
+    graph.order(&nodes)?;
+    Ok(())
+}
+/// Apply each affected receiver once, after all affected parents. The
+/// enclosing editor snapshot transaction owns rollback, history and rendering.
+pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&mut Document)->Result<()>{
+    if !next.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
+    let graph=GeometryDependencies::from_document(next)?;
+    let nodes:BTreeSet<_>=graph.incoming.keys().chain(graph.outgoing.keys()).copied().collect();
+    let dirty=nodes.iter().filter_map(|&id|{
+        let after=next.object(id)?;
+        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings);
+        changed.then_some(id)
+    }).collect();
+    for id in graph.order(&graph.affected(dirty))?{
+        let Some(o)=next.object(id)else{continue;};
+        if o.geometry_bindings.is_empty(){continue;}
+        let mut points=BTreeMap::new();
+        let inverse=o.transform.inverse().ok_or("invalid geometry receiver transform")?;
+        for (handle,target) in &o.geometry_bindings{
+            let world=resolve_anchor(c,next,target)?.ok_or("unresolved geometry binding")?;
+            let local=inverse.apply(world);
+            if !local.x.is_finite()||!local.y.is_finite(){return Err("invalid local attachment position".into());}
+            points.insert(handle.clone(),local);
+        }
+        let provider=c.objects.get(&o.type_id).ok_or("missing geometry receiver provider")?;
+        let editing=provider.0.editing().ok_or("geometry receiver does not support editing")?;
+        let payload=editing.apply_geometry_points(o.schema,&o.payload,&points)?.ok_or("geometry receiver does not support associative handles")?;
+        provider.0.validate(o.schema,&payload)?;
+        if payload!=*o.payload{
+            let i=next.object_position(id).ok_or("missing geometry receiver")?;
+            Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
+        }
+    }
+    Ok(())
 }
