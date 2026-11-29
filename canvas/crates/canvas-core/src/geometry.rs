@@ -615,6 +615,36 @@ impl SnapHit{
     }
 }
 impl ToolRead<'_> {
+    /// Align a moving semantic handle along its permitted world-space axis.
+    /// A nearby anchor may share the axial coordinate without coinciding
+    /// with the handle. The caller validates that the edited shape really
+    /// reaches the projected position before drawing any feedback.
+    pub fn snap_axis_alignment(&self,query:Point,axis:Point,tolerance:f64,exclude:&BTreeSet<u64>)->Result<Option<(Point,Point)>>{
+        let len=axis.x.hypot(axis.y);
+        if !len.is_finite()||len<=0.||!tolerance.is_finite()||tolerance<=0.||!query.x.is_finite()||!query.y.is_finite(){return Ok(None);}
+        let n=Point::new(axis.x/len,axis.y/len);
+        let reach=64./self.view.scale;
+        let radius=reach+tolerance;
+        let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
+        let mut best:Option<(f64,f64,u64,Point,Point)>=None;
+        for o in self.semantic_candidates(bounds){
+            if exclude.contains(&o.id){continue;}
+            let Some(g)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
+            for local in g.anchors(o.schema,&o.payload)?{
+                let anchor=o.transform.apply(local);
+                let d=Point::new(anchor.x-query.x,anchor.y-query.y);
+                let shift=d.x*n.x+d.y*n.y;
+                let gap=(d.x*n.y-d.y*n.x).abs();
+                if shift.abs()>tolerance||gap>reach||!shift.is_finite()||!gap.is_finite(){continue;}
+                let projected=Point::new(query.x+n.x*shift,query.y+n.y*shift);
+                let key=(shift.abs(),gap,o.id);
+                if best.as_ref().is_none_or(|(a,b,id,_,_)|key<( *a,*b,*id)){
+                    best=Some((key.0,key.1,key.2,projected,anchor));
+                }
+            }
+        }
+        Ok(best.map(|(_,_,_,projected,anchor)|(projected,anchor)))
+    }
     /// Align a translated segment to a semantic anchor without leaving its axis.
     pub fn snap_segment_along(&self,a:Point,b:Point,axis:Point,tolerance:f64)->Result<Option<(Point,SnapHit)>>{
         let len=axis.x.hypot(axis.y);if !len.is_finite()||len<=0.||!tolerance.is_finite()||tolerance<0.{return Ok(None);}

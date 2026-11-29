@@ -572,7 +572,7 @@ fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
 }
 type Fragments=BTreeMap<u64,std::sync::Arc<Vec<Ink>>>;
 #[derive(Clone,Default)]
-struct EraseState{fragments:Fragments}
+struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>}
 pub struct Eraser;
 impl Tool for Eraser {
     fn id(&self)-> &'static str { ERASE }
@@ -666,7 +666,7 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
                 if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next);changed=true;}
                 else{pieces.push(ink.clone());}
             }
-            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));}
+            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);}
         }
     }
     Ok((points.last().copied(),hidden,state))
@@ -696,13 +696,18 @@ impl canvas_core::GestureTool for Eraser {
         eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state)
     }
 }
-fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,state:EraseState)->Result<canvas_core::GesturePreview>{
+fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut state:EraseState)->Result<canvas_core::GesturePreview>{
     let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
     for (id,pieces) in &state.fragments{
         let Some(o)=ctx.document.object(*id)else{continue;};
-        let mut paths=vec![];
-        for piece in pieces.iter(){render_ink(piece.clone(),&mut paths)?;}
-        p.groups.push((o.transform,paths));
+        if !state.rendered.contains_key(id){
+            let mut paths=vec![];
+            for piece in pieces.iter(){render_ink(piece.clone(),&mut paths)?;}
+            state.rendered.insert(*id,std::sync::Arc::new(paths));
+        }
+        // The preview transport still owns its group vector; reuse the
+        // expensive brush tessellation for every unchanged erased object.
+        p.groups.push((o.transform,state.rendered[id].as_ref().clone()));
     }
     p.state=Some(canvas_core::PreviewState::new(state));
     if let Some(last)=last {

@@ -817,15 +817,33 @@ pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opti
                 // the target; invalid or unattainable snaps fall back to raw.
                 let distance=ctx.settings["style"]["geometry_snap_distance"].as_f64()
                     .or_else(||ctx.settings["alignment_distance"].as_f64()).unwrap_or(ctx.profile.snap_distance());
-                if distance>0.&&matches!(h.gesture,ControlGesture::Drag)&&matches!(h.target,ControlTarget::Point)&&!o.geometry_bindings.contains_key(&h.key){
-                    let world=o.transform.apply(local);
-                    let exclude=BTreeSet::from([id]);
-                    if let Some(hit)=ctx.snap_hit_excluding(world,distance/ctx.view.scale,&exclude)?{
-                        if let Ok(proposed)=editing.edit(o.schema,&o.payload,&h.key,inverse.apply(hit.point)){
-                            if p.validate(o.schema,&proposed).is_ok(){
-                                let resolved=editing.handles(o.schema,&proposed)?.into_iter().find(|control|control.key==h.key);
-                                if resolved.is_some_and(|control|dist(o.transform.apply(control.position),hit.point)<=1e-6/ctx.view.scale){
-                                    payload=proposed;feedback.snap=Some(hit);
+                if distance>0.&&matches!(h.target,ControlTarget::Point)&&!o.geometry_bindings.contains_key(&h.key){
+                    // Evaluate the real unconstrained handle location first:
+                    // semantic edits may clamp or otherwise project the pointer.
+                    let raw_handle=editing.handles(o.schema,&payload)?.into_iter().find(|control|control.key==h.key);
+                    if let Some(raw_handle)=raw_handle{
+                        let world=o.transform.apply(raw_handle.position);
+                        let exclude=BTreeSet::from([id]);
+                        let tolerance=distance/ctx.view.scale;
+                        let candidate=match h.gesture{
+                            ControlGesture::Drag=>ctx.snap_hit_excluding(world,tolerance,&exclude)?.map(|hit|(hit.point,hit.point,Some(hit))),
+                            ControlGesture::DragAlong{axis}=>{
+                                let axis=delta(o.transform.apply(Point::new(0.,0.)),o.transform.apply(axis));
+                                ctx.snap_axis_alignment(world,axis,tolerance,&exclude)?.map(|(projected,reference)|(projected,reference,None))
+                            }
+                            _=>None
+                        };
+                        if let Some((target,reference,hit))=candidate{
+                            if let Ok(proposed)=editing.edit(o.schema,&o.payload,&h.key,inverse.apply(target)){
+                                if p.validate(o.schema,&proposed).is_ok(){
+                                    let resolved=editing.handles(o.schema,&proposed)?.into_iter().find(|control|control.key==h.key);
+                                    if resolved.is_some_and(|control|dist(o.transform.apply(control.position),target)<=1e-6/ctx.view.scale){
+                                        payload=proposed;feedback.snap=hit;
+                                        if hit.is_none(){
+                                            if dist(target,reference)>1e-6/ctx.view.scale{feedback.guides.push((target,reference));}
+                                            else{feedback.snap=Some(SnapHit{point:target,distance:dist(world,target),kind:SnapKind::Anchor});}
+                                        }
+                                    }
                                 }
                             }
                         }

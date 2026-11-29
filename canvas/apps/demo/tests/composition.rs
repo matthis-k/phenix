@@ -194,7 +194,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(objects[0].payload["samples"].as_array().unwrap().last().unwrap()["position"]["x"].as_f64().unwrap()<60.);
     assert!(objects[1].payload["samples"].as_array().unwrap().first().unwrap()["position"]["x"].as_f64().unwrap()>80.);
     let after=e.document().clone();
-    assert!(e.undo());assert_eq!(*e.document(),before);
+    // Undo restores content and stable IDs but must not rewind the allocator.
+    assert!(e.undo());assert_eq!(e.document().objects(),before.objects());
+    assert_eq!(e.document().layers(),before.layers());
     assert!(e.redo());assert_eq!(*e.document(),after);
 }
 #[test] fn selected_only_eraser_does_not_erase_without_selection(){
@@ -343,7 +345,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(100.,100.))).unwrap());
     assert!(e.document().objects().is_empty());
     let end=gesture((130.,140.),(130.,140.));
-    assert!(!e.preview(tool,&end).unwrap().paths.is_empty());
+    let preview=e.preview(tool,&end).unwrap();
+    assert!(preview.groups.iter().any(|(_,paths)|!paths.is_empty()));
     assert!(e.apply_gesture(tool,0,&end).unwrap());
     assert_eq!(*e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.}));
     assert!(e.undo());assert!(!e.undo());
@@ -2168,6 +2171,30 @@ fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Re
         e.apply(tool,0,json!({"settings":quick_mode.settings}))?;
         assert!(e.apply_gesture(tool,0,&gesture((300.,300.),(400.,360.)))?);
         assert_eq!(e.document().objects().len(),2);
+    }
+    Ok(())
+}
+
+#[test]
+fn rounded_shape_axis_alignment_changes_one_dimension_and_reports_projection()->Result<()>{
+    for tool in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool"]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(200.,160.)))?);
+        let id=e.document().objects()[0].id;
+        e.apply("phenix.geometry.construct.point",0,json!({"x":229.,"y":150.}))?;
+        assert!(e.selection().contains(&id));
+        let a=Point::new(200.,130.);let b=Point::new(226.,137.);
+        let (edit,feedback)=canvas_core::adjustment_with_feedback(&e.read(tool),a,b,None)?.unwrap();
+        assert!(edit.payload.is_some());
+        assert_eq!(feedback.guides,vec![(Point::new(229.,130.),Point::new(229.,150.))]);
+        let expected=edit.payload.unwrap();
+        let before=e.read(tool).bounds(id)?.unwrap();
+        assert!(e.apply_gesture(tool,0,&gesture((a.x,a.y),(b.x,b.y)))?);
+        assert_eq!(*e.document().object(id).unwrap().payload,expected);
+        let after=e.read(tool).bounds(id)?.unwrap();
+        assert!((after[2]-before[2]-29.).abs()<1e-6);
+        assert!((after[1]-before[1]).abs()<1e-6&&(after[3]-before[3]).abs()<1e-6);
+        assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
     }
     Ok(())
 }

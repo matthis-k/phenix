@@ -209,6 +209,13 @@ impl CanvasControl{
     pub fn handle(key:impl Into<String>,position:Point)->Self{
         Self{key:key.into(),position,target:ControlTarget::Point,radius:6.,icon:vec![],gesture:ControlGesture::Drag,selected:false}
     }
+    /// A semantic handle constrained to a local axis. Plugins declare the
+    /// axis; the shared interaction resolver handles pointer projection and snapping.
+    pub fn axis_handle(key:impl Into<String>,position:Point,axis:Point)->Self{
+        let mut handle=Self::handle(key,position);
+        handle.gesture=ControlGesture::DragAlong{axis};
+        handle
+    }
     /// Resolve input in object-local coordinates, except screen-relative position controls.
     pub fn command(&self,transform:Transform,anchor:Point,a:Point,b:Point,view:Viewport)->Option<Point>{
         let moving=(a.x-b.x).hypot(a.y-b.y)*view.scale>3.;

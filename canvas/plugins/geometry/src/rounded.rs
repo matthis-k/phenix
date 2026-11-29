@@ -156,7 +156,8 @@ impl Construction for EllipseType{
 }
 impl PayloadEditing for EllipseType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
-        let e=ellipse(s,v)?;Ok(vec![CanvasControl::handle("first",e.at(1.,0.)),CanvasControl::handle("second",e.at(0.,1.))])
+        let e=ellipse(s,v)?;
+        Ok(vec![CanvasControl::axis_handle("first",e.at(1.,0.),e.axis),CanvasControl::axis_handle("second",e.at(0.,1.),Point::new(-e.axis.y,e.axis.x))])
     }
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let Some(m)=method else{return self.guide_lines(s,v);};
@@ -283,7 +284,8 @@ impl Construction for OvalType{
 impl PayloadEditing for OvalType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let o=stadium(s,v)?;
-        Ok(vec![CanvasControl::handle("length",o.at(o.half+o.r,0.)),CanvasControl::handle("width",o.at(0.,o.r))])
+        let axis=if o.vertical{Point::new(0.,1.)}else{Point::new(1.,0.)};
+        Ok(vec![CanvasControl::axis_handle("length",o.at(o.half+o.r,0.),axis),CanvasControl::axis_handle("width",o.at(0.,o.r),Point::new(-axis.y,axis.x))])
     }
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let Some(m)=method else{return self.guide_lines(s,v);};
