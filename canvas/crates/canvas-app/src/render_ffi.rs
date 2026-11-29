@@ -81,9 +81,9 @@ pub unsafe extern "C" fn canvas_tile_cache_put(cache:*mut NativeTileCache,key:Na
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_invalidate(cache:*mut NativeTileCache,scope:*const u8,scope_len:usize,damage:*const Rect,count:usize)->usize{
     super::guard(0,||{
-        let Some(c)=unsafe{cache.as_mut()}else{return Ok(0);};
-        let Some(scope)=unsafe{slice(scope,scope_len)}else{return Ok(0);};
-        let Some(damage)=unsafe{slice(damage,count)}else{return Ok(0);};
+        let Some(c)=(unsafe{cache.as_mut()})else{return Ok(0);};
+        let Some(scope)=(unsafe{slice(scope,scope_len)})else{return Ok(0);};
+        let Some(damage)=(unsafe{slice(damage,count)})else{return Ok(0);};
         Ok(c.invalidate(scope,damage))
     })
 }
