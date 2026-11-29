@@ -19,6 +19,7 @@ trait Shape:Send+Sync+'static{
     fn closed()->bool;
     fn valid(e:Ends)->bool;
     fn oriented()->bool{false}
+    fn domain()->canvas_core::CurveDomain{canvas_core::CurveDomain::UNIT}
 }
 struct Line;
 impl Shape for Line{
@@ -30,6 +31,32 @@ impl Shape for Line{
     fn vertices(e:Ends)->Vec<Point>{vec![e.start,e.end]}
     fn closed()->bool{false}
     fn valid(e:Ends)->bool{e.start!=e.end}
+}
+pub const INFINITE_LINE_TOOL:&str="phenix.geometry.construct.infinite-line";
+pub const RAY_TOOL:&str="phenix.geometry.construct.ray";
+struct InfiniteLine;
+impl Shape for InfiniteLine{
+    const TYPE:&'static str="phenix.geometry.infinite-line";
+    const TOOL:&'static str=INFINITE_LINE_TOOL;
+    const LABEL:&'static str="Infinite line";
+    const HINT:&'static str="Drag between two defining points";
+    const ICON:&'static str="M 2 22 L 22 2 M 2 16 L 2 22 L 8 22 M 16 2 L 22 2 L 22 8";
+    fn vertices(e:Ends)->Vec<Point>{vec![e.start,e.end]}
+    fn closed()->bool{false}
+    fn valid(e:Ends)->bool{e.start!=e.end}
+    fn domain()->canvas_core::CurveDomain{canvas_core::CurveDomain::LINE}
+}
+struct Ray;
+impl Shape for Ray{
+    const TYPE:&'static str="phenix.geometry.ray";
+    const TOOL:&'static str=RAY_TOOL;
+    const LABEL:&'static str="Ray";
+    const HINT:&'static str="Drag from origin in the ray direction";
+    const ICON:&'static str="M 4 20 L 22 2 M 16 2 L 22 2 L 22 8";
+    fn vertices(e:Ends)->Vec<Point>{vec![e.start,e.end]}
+    fn closed()->bool{false}
+    fn valid(e:Ends)->bool{e.start!=e.end}
+    fn domain()->canvas_core::CurveDomain{canvas_core::CurveDomain::RAY}
 }
 struct Rectangle;
 impl Shape for Rectangle{
@@ -51,8 +78,8 @@ fn decode<S:Shape>(schema:u32,value:&Value)->Result<Ends>{
     if ![e.start.x,e.start.y,e.end.x,e.end.y].iter().all(|v|v.is_finite()) || !S::valid(e){return Err("invalid shape".into());}
     Ok(e)
 }
-fn edge(a:Point,b:Point)->canvas_core::AffineCurve{
-    canvas_core::AffineCurve{origin:a,direction_point:b,domain:canvas_core::CurveDomain::UNIT}
+fn edge<S:Shape>(a:Point,b:Point)->canvas_core::AffineCurve{
+    canvas_core::AffineCurve{origin:a,direction_point:b,domain:S::domain()}
 }
 struct Provider<S:Shape>(PhantomData<S>);
 impl<S:Shape> ObjectType for Provider<S>{
@@ -77,15 +104,15 @@ impl<S:Shape> ObjectType for Provider<S>{
 }
 impl<S:Shape> GeometryProvider for Provider<S>{
     fn anchor_names(&self)->&[&str]{if S::closed(){&["start","corner-x","end","corner-y"]}else{&["start","end"]}}
-    fn curve_names(&self)->&[&str]{if S::closed(){&["edge-start-x","edge-x-end","edge-end-y","edge-y-start"]}else{&["segment"]}}
+    fn curve_names(&self)->&[&str]{if S::closed(){&["edge-start-x","edge-x-end","edge-end-y","edge-y-start"]}else if S::domain()==canvas_core::CurveDomain::UNIT{&["segment"]}else{&["axis"]}}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
-        let e=decode::<S>(s,p)?;Ok(Some([e.start.x.min(e.end.x),e.start.y.min(e.end.y),e.start.x.max(e.end.x),e.start.y.max(e.end.y)]))
+        let e=decode::<S>(s,p)?;if S::domain()!=canvas_core::CurveDomain::UNIT{return Ok(None);}Ok(Some([e.start.x.min(e.end.x),e.start.y.min(e.end.y),e.start.x.max(e.end.x),e.start.y.max(e.end.y)]))
     }
     fn anchors(&self,schema:u32,p:&Value)->Result<Vec<Point>>{Ok(S::vertices(decode::<S>(schema,p)?))}
     fn curves(&self,schema:u32,p:&Value)->Result<Vec<Box<dyn Curve>>>{
         let points=S::vertices(decode::<S>(schema,p)?);
-        let mut curves:Vec<Box<dyn Curve>>=points.windows(2).map(|w|Box::new(edge(w[0],w[1])) as Box<dyn Curve>).collect();
-        if S::closed(){curves.push(Box::new(edge(*points.last().unwrap(),points[0])));}
+        let mut curves:Vec<Box<dyn Curve>>=points.windows(2).map(|w|Box::new(edge::<S>(w[0],w[1])) as Box<dyn Curve>).collect();
+        if S::closed(){curves.push(Box::new(edge::<S>(*points.last().unwrap(),points[0])));}
         Ok(curves)
     }
 }
@@ -163,5 +190,7 @@ fn register_shape<S:Shape>(r:&mut phenix_plugin::Registrar)->std::result::Result
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     register_shape::<Line>(r)?;register_shape::<Rectangle>(r)?;
     canvas_core::register_reference(r,||Provider::<Line>(PhantomData),"phenix.geometry.guide.line","phenix.geometry.construct.line","Construct line")?;
-    canvas_core::register_reference(r,||Provider::<Rectangle>(PhantomData),"phenix.geometry.guide.rectangle","phenix.geometry.construct.rectangle","Construct rectangle")
+    canvas_core::register_reference(r,||Provider::<Rectangle>(PhantomData),"phenix.geometry.guide.rectangle","phenix.geometry.construct.rectangle","Construct rectangle")?;
+    canvas_core::register_reference(r,||Provider::<InfiniteLine>(PhantomData),"phenix.geometry.guide.infinite-line",INFINITE_LINE_TOOL,"Infinite line")?;
+    canvas_core::register_reference(r,||Provider::<Ray>(PhantomData),"phenix.geometry.guide.ray",RAY_TOOL,"Ray")
 }
