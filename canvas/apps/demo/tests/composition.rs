@@ -1557,6 +1557,34 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
 }
 
 #[test]
+fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
+    let line="phenix.geometry.line-tool";
+    let mut e=Editor::new(Document::default(),standard())?;
+    assert_eq!(e.parameter_panel(line)?.unwrap().values["distance_step"],json!(0.));
+    e.apply(line,0,json!({"settings":{"distance_step":5.,"snap_distances":[23.],"distance_snap_tolerance":1.}}))?;
+    e.apply_gesture(line,0,&gesture((0.,0.),(23.7,0.)))?;
+    let end:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
+    assert!((end.x-23.).abs()<1e-8);
+    assert!(end.y.abs()<1e-8);
+
+    let mut e=Editor::new(Document::default(),standard())?;
+    e.apply_gesture("phenix.geometry.construct.circle",0,&gesture((100.,100.),(150.,100.)))?;
+    let t=canvas_ink::FINELINER;
+    e.apply(t,0,json!({"settings":{"follow_guides":true,"distance_step":5.}}))?;
+    let a=30_f64.to_radians();
+    e.apply_gesture(t,0,&gesture((150.,100.),(100.+50.*a.cos(),100.+50.*a.sin())))?;
+    let stroke=e.document().objects().last().unwrap();
+    let samples=stroke.payload["samples"].as_array().unwrap();
+    let end:Point=serde_json::from_value(samples.last().unwrap()["position"].clone())?;
+    assert!(((end.y-100.).atan2(end.x-100.)*50.-25.).abs()<0.01);
+    for sample in samples{
+        let p:Point=serde_json::from_value(sample["position"].clone())?;
+        assert!(((p.x-100.).hypot(p.y-100.)-50.).abs()<1e-6);
+    }
+    Ok(())
+}
+
+#[test]
 fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Result<()>{
     let tool="phenix.geometry.line-tool";
     for (step,raw,expected) in [(5.,27.,25.),(0.1,27.34,27.3),(7.,43.,45.),(0.,43.,45.),(0.,27.,27.)]{
