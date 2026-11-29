@@ -194,6 +194,7 @@ pub struct TextPrompt{pub key:String,pub initial:String}
 
 pub struct ToolContext<'a> {
     pub input_precision:f64,
+    pub screen_extent:[f64;2],
     pub document: &'a mut Document,
     pub layer: u64,
     pub view: &'a mut Viewport,
@@ -207,12 +208,13 @@ pub struct ToolContext<'a> {
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { spatial:None,input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
     pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
     pub input_precision:f64,
+    pub screen_extent:[f64;2],
     pub document: &'a Document,
     pub view: Viewport,
     pub selection: &'a BTreeSet<u64>,
