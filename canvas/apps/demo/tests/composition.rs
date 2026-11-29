@@ -1,7 +1,7 @@
 use canvas_core::{Color, Contributions, Document, Editor, ObjectType, PathCommand, Point, Primitive, Result, Tool};
 use serde_json::{json, Value};
 fn standard() -> Contributions {
-    canvas_standard::contributions().unwrap()
+    canvas_standard::development_contributions().unwrap()
 }
 fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
 #[test] fn core_has_no_tools_or_objects() {
@@ -1594,5 +1594,21 @@ fn associative_transform_preview_updates_dependent_geometry()->Result<()>{
     let scene=e.render()?;
     let (_,paths,_)=scene.groups.iter().find(|(_,_,id)|*id==Some(b)).unwrap();
     assert_eq!(&p.groups[0].1,paths);
+    Ok(())
+}
+
+#[test]
+fn deferred_tools_are_unregistered_but_existing_tables_open()->Result<()>{
+    let mut author=Editor::new(Document::default(),canvas_standard::development_contributions()?)?;
+    author.apply_gesture("phenix.table.create",0,&gesture((20.,20.),(180.,120.)))?;
+    let original=author.document().clone();
+    let mut app=Editor::new(original.clone(),canvas_standard::contributions()?)?;
+    assert_eq!(app.document(),&original);
+    assert_eq!(app.render()?.groups,author.render()?.groups);
+    for id in ["phenix.table.create","phenix.media.import","phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate"]{
+        assert!(!app.contributions().tool_ids().any(|tool|tool==id));
+        assert!(app.apply(id,0,Value::Null).is_err());
+    }
+    assert_eq!(app.document(),&original);
     Ok(())
 }
