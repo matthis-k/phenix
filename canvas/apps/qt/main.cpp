@@ -259,7 +259,12 @@ int main(int argc,char **argv) {
                     if(track&&track->property("renderedPreview").toBool())return true;
                     std::fprintf(stderr,"Brush parameter track missing actual rendered preview: %s\n",name);return false;
                 };
-                if(!previewReady("direct-preview-width")||!previewReady("direct-preview-opacity"))return 8;
+                if(!previewReady("compact-live-stroke"))return 8;
+                auto semanticTrack=[&](const char *name,const char *style){
+                    auto *track=findUi(name);
+                    return track&&track->property("style").toString()==style;
+                };
+                if(!semanticTrack("direct-preview-width","width")||!semanticTrack("direct-preview-opacity","opacity"))return 8;
                 if(!capture("qt-tablet-semantic-rail")||!capture("qt-tablet-dock-palette"))return 8;
                 auto *direct=findUi("direct-opacity");
                 if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
@@ -287,12 +292,12 @@ int main(int argc,char **argv) {
                         label,ok?"PASS":"FAIL",window->width(),w,preferred,maximum);
                     return ok;
                 };
-                if(!checkSettingsWidth("tablet 1280")||!previewReady("preview-track-width")||
-                   !previewReady("preview-track-opacity")||findUi("full-value-flow")||
+                if(!checkSettingsWidth("tablet 1280")||!previewReady("full-live-stroke")||
+                   !semanticTrack("preview-track-width","width")||!semanticTrack("preview-track-opacity","opacity")||findUi("full-value-flow")||
                    !capture("qt-contextual-ink-sliders"))return 8;
                 auto *widthTrack=findUi("preview-track-width");
                 if(!widthTrack)return 8;
-                const QString widthBefore=widthTrack->property("rendered").toString();
+                const QString sampleBefore=findUi("full-live-stroke")->property("rendered").toString();
                 const auto beforeValues=canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap();
                 auto changedValues=beforeValues;changedValues.insert("opacity",.2);
                 const auto previewWidth=qRound(widthTrack->property("width").toDouble());
@@ -301,11 +306,17 @@ int main(int argc,char **argv) {
                 const auto widthActual=previewSource(beforeValues);
                 const auto widthOther=previewSource(changedValues);
                 changedValues=beforeValues;changedValues.insert("width",18.);
-                if(widthActual.isEmpty()||widthActual!=widthBefore||widthOther.isEmpty()||widthOther==widthActual||
+                if(widthActual.isEmpty()||sampleBefore.isEmpty()||widthOther.isEmpty()||widthOther==widthActual||
                    previewSource(changedValues)!=widthActual||
                    !checkValue("opacity",.75)){
                     std::fprintf(stderr,"Context-dependent preview cache or non-mutating settings invariant failed\n");return 8;
                 }
+                const auto liveSource=[&](const QVariantMap &v){return canvas->parameterPreview("phenix.ink.pen","",v,previewWidth,64).value("source").toString();};
+                if(liveSource(beforeValues).isEmpty()||liveSource(changedValues)==liveSource(beforeValues))return 8;
+                auto *opacitySlider=findUi("full-slider-opacity");
+                if(!opacitySlider||!opacitySlider->setProperty("value",(.5-.01)/.99)||!invoke("full-slider-opacity","moved")||!checkValue("opacity",.5)||!previewReady("full-live-stroke"))return 8;
+                if(findUi("full-live-stroke")->property("rendered").toString()==sampleBefore)return 8;
+                if(!opacitySlider->setProperty("value",(.75-.01)/.99)||!invoke("full-slider-opacity","moved")||!checkValue("opacity",.75))return 8;
                 auto *fullSwatch=qobject_cast<QQuickItem*>(findUi("full-swatch-color-0"));
                 auto *fullPalette=qobject_cast<QQuickItem*>(findUi("full-palette-color"));
                 if(!fullSwatch||!fullPalette||
@@ -418,8 +429,8 @@ int main(int argc,char **argv) {
                 // Textured brushes use their actual deposition model in previews.
                 canvas->setTool("phenix.ink.pencil");
                 settle();
-                if(!invoke("fullSettingsToggle","clicked")||!previewReady("preview-track-width")||
-                   !previewReady("preview-track-opacity")||!capture("qt-contextual-graphite-sliders"))return 8;
+                if(!invoke("fullSettingsToggle","clicked")||!previewReady("full-live-stroke")||
+                   !semanticTrack("preview-track-width","width")||!semanticTrack("preview-track-opacity","opacity")||!capture("qt-contextual-graphite-sliders"))return 8;
                 const auto graphiteValues=canvas->menu("phenix.ink.pencil").value("panel").toMap().value("values");
                 const auto grain=canvas->parameterPreview("phenix.ink.pencil","grain",graphiteValues,192,40).value("source").toString();
                 if(grain.isEmpty()||!grain.startsWith("data:image/png;base64,")||
