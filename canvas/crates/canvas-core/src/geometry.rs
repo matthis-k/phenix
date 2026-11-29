@@ -251,6 +251,25 @@ impl ToolRead<'_> {
         }
         Ok(())
     }
+    /// Pick an editable reference of the requested type, including anchors
+    /// with no curve representation.
+    pub fn nearest_reference(&self,type_id:&str,query:Point,tolerance:f64)->Result<Option<u64>>{
+        if !query.x.is_finite()||!query.y.is_finite()||!tolerance.is_finite()||tolerance<0.{return Err("invalid reference query".into());}
+        let mut best:Option<(f64,u64)>=None;
+        let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
+        for o in self.semantic_candidates(bounds){
+            if o.type_id!=type_id||self.document.editable_object(o.id).is_none(){continue;}
+            let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+            let Some(geometry)=provider.0.geometry()else{continue;};
+            let curves=geometry.curves(o.schema,&o.payload)?;
+            for distance in geometry.anchors(o.schema,&o.payload)?.into_iter().map(|p|{
+                let p=o.transform.apply(p);(p.x-query.x).hypot(p.y-query.y)
+            }).chain(curves.iter().filter_map(|c|c.project(query,o.transform).map(|p|p.distance))){
+                if distance<=tolerance&&best.is_none_or(|(d,id)|distance<d||(distance==d&&o.id<id)){best=Some((distance,o.id));}
+            }
+        }
+        Ok(best.map(|(_,id)|id))
+    }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
