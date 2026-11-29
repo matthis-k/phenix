@@ -751,7 +751,8 @@ mod tests {
         let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;
         let samples = [PointerSample::new(Point::new(10., 20.),0.4), PointerSample::new(Point::new(30., 40.),0.8)];
         for id in [canvas_ink::TOOL, canvas_geometry::TOOL] {
-            assert!(!s.editor.preview(id,&samples)?.paths.is_empty());
+            let preview=s.editor.preview(id,&samples)?;
+            assert!(!preview.paths.is_empty()||preview.groups.iter().any(|(_,paths)|!paths.is_empty()));
             s.commit(id, &samples)?;
         }
         assert_eq!(s.editor.document().objects().len(), 2);

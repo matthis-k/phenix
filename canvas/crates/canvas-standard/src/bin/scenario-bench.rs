@@ -185,7 +185,11 @@ fn parameter_preview_bench(out:&mut impl Write,repeats:usize)->Result<()>{
     let e=Editor::new(Document::default(),canvas_standard::contributions()?)?;
     for tool in ["phenix.ink.pen","phenix.ink.pencil"]{
         let panel=e.parameter_panel(tool)?.ok_or("missing brush panel")?;
-        let keys:Vec<_>=panel.parameters.iter().filter(|p|matches!(&p.kind,ParameterKind::Number{min,max,..} if max>min)).map(|p|p.key).collect();
+        let mut keys=Vec::new();
+        for p in &panel.parameters{
+            if matches!(&p.kind,ParameterKind::Number{min,max,..} if max>min)&&e.parameter_sweep(tool,p.key,&panel.values,SweepViewport{width:160.,height:36.})?.is_some(){keys.push(p.key);}
+        }
+        if keys.is_empty(){return Err(format!("no supported numeric preview tracks for {tool}").into());}
         for count in [1usize,10,20]{
             let requests:Vec<_>=(0..count).map(|i|SweepRequest{tool:tool.into(),key:keys[i%keys.len()].into(),values:panel.values.clone(),viewport:SweepViewport{width:160.+i as f64,height:36.}}).collect();
             let mut sequential=vec![];let mut parallel=vec![];

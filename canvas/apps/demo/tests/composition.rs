@@ -273,8 +273,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 #[test] fn straight_shapes_are_cross_plugin_guides(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply_gesture("phenix.geometry.line-tool",0,&gesture((0.,0.),(100.,0.))).unwrap();
-    assert!(!e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
-    e.apply("phenix.geometry.rectangle-tool",0,json!({"construction":{"kind":"confirm"}})).unwrap();
+    assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,3.),(80.,-5.))).unwrap();
     assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
@@ -1177,6 +1176,7 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     for (i,tool) in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.rectangle-tool"].into_iter().enumerate(){
         let x=100.+200.*i as f64;
+        e.apply(tool,0,json!({"settings":{"boundaries":true}})).unwrap();
         assert!(!e.apply_gesture(tool,0,&gesture((x,100.),(x+80.,160.))).unwrap());
         assert_eq!(e.document().objects().len(),i);
         e.apply(tool,0,json!({"construction":{"kind":"confirm"}})).unwrap();
@@ -1204,6 +1204,7 @@ fn merged_bounds_support_corner_resize_then_rotation_for_all_three_shapes()->Res
     for tool in ["phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",
         "phenix.geometry.construct.rectangle","phenix.geometry.construct.ellipse","phenix.geometry.construct.oval"]{
         let mut e=Editor::new(Document::default(),standard())?;
+        e.apply(tool,0,json!({"settings":{"boundaries":true}}))?;
         assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(200.,180.)))?);
         assert!(e.interaction_status(tool)?.unwrap().confirm.is_some());
         assert!(!e.apply_gesture(tool,0,&gesture((200.,180.),(230.,210.)))?);
@@ -1652,9 +1653,9 @@ fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     for (tool,count) in [
         ("phenix.geometry.circle-tool",3),("phenix.geometry.construct.circle",3),
-        ("phenix.geometry.rectangle-tool",2),("phenix.geometry.construct.rectangle",2),
-        ("phenix.geometry.ellipse-tool",3),("phenix.geometry.construct.ellipse",3),
-        ("phenix.geometry.oval-tool",3),("phenix.geometry.construct.oval",3),
+        ("phenix.geometry.rectangle-tool",3),("phenix.geometry.construct.rectangle",3),
+        ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
+        ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
     ]{
         let panel=e.parameter_panel(tool)?.unwrap();
         assert_eq!(panel.construction_modes.len(),count, "{tool}");
@@ -2136,5 +2137,37 @@ fn resize_snaps_to_other_geometry_and_preview_reports_actual_target()->Result<()
     let endpoint:Point=serde_json::from_value(e.document().object(id).unwrap().payload["end"].clone())?;
     assert_eq!(endpoint,Point::new(100.,40.));
     assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
+    Ok(())
+}
+
+#[test]
+fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Result<()>{
+    use canvas_core::InteractionProfile;
+    for tool in ["phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool"]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        let drag=gesture((100.,100.),(200.,160.));
+        assert_eq!(e.parameter_panel(tool)?.unwrap().values["boundaries"],json!(false));
+        assert!(e.apply_gesture(tool,0,&drag)?);
+        assert!(!e.interaction_status(tool)?.unwrap().pending);
+        let quick=e.document().objects()[0].clone();
+        assert_eq!(quick.construction.as_ref().unwrap()["boundaries"],json!(false));
+        assert!(e.undo());
+        e.set_interaction_profile(InteractionProfile::Construction)?;
+        assert_eq!(e.parameter_panel(tool)?.unwrap().values["boundaries"],json!(true));
+        assert!(!e.apply_gesture(tool,0,&drag)?);
+        assert!(e.interaction_status(tool)?.unwrap().pending);
+        assert!(e.set_interaction_profile(InteractionProfile::Normal).is_err());
+        let confirm=e.interaction_status(tool)?.unwrap().confirm.unwrap();
+        e.apply(tool,0,confirm)?;
+        let precise=&e.document().objects()[0];
+        assert_eq!(precise.payload,quick.payload);
+        assert_eq!(precise.transform,quick.transform);
+        assert_eq!(precise.construction.as_ref().unwrap()["boundaries"],json!(true));
+        // Explicit method selection overrides profile without changing its identity.
+        let quick_mode=e.parameter_panel(tool)?.unwrap().construction_modes.into_iter().find(|m|m.label=="Quick diagonal").unwrap();
+        e.apply(tool,0,json!({"settings":quick_mode.settings}))?;
+        assert!(e.apply_gesture(tool,0,&gesture((300.,300.),(400.,360.)))?);
+        assert_eq!(e.document().objects().len(),2);
+    }
     Ok(())
 }

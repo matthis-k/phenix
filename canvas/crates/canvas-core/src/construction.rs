@@ -207,7 +207,7 @@ impl<S:Construction> ConstructionTool<S>{
         let mut out=vec![];
         for (label,settings) in methods{
             let settings=resolve_parameters(&self.0.construction_parameters(),&settings)?;
-            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
             let captures=self.0.captures(&full);
             let mut combinations=vec![Vec::new()];
             for capture in captures{
@@ -228,7 +228,7 @@ impl<S:Construction> ConstructionTool<S>{
         }
         Ok(out)
     }
-    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty(){p.push(Parameter::toggle("lock_snaps","Lock snaps",false).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty()||self.0.representations().iter().any(|(_,method)|!self.0.attachment_handles(method).is_empty()){p.push(Parameter::toggle("lock_snaps","Lock snaps",false).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn profile(&self,profile:InteractionProfile)->InteractionProfile{
         // Choosing an explicit reference tool is itself construction intent.
         if self.0.shows_references(){InteractionProfile::Construction}else{profile}
@@ -255,15 +255,14 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn settings_for(&self,s:&Value,profile:InteractionProfile)->Result<Value>{resolve_parameters(&self.parameters_for(profile),s.get("style").unwrap_or(&Value::Null))}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
-    fn settings(&self,s:&Value)->Result<Value>{self.settings_for(s,InteractionProfile::Normal)}
-    fn captures(&self,s:&Value)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings(s)?))}
-    fn outline(&self,settings:&Value)->Result<Option<OutlineStyle>>{
+    fn captures(&self,s:&Value,profile:InteractionProfile)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings_for(s,profile)?))}
+    fn outline(&self,settings:&Value,profile:InteractionProfile)->Result<Option<OutlineStyle>>{
         if self.0.outline_color().is_none(){return Ok(None);}
         // Resolve the complete tool schema; outline decoding ignores the
         // construction-specific keys rather than treating them as invalid.
-        Ok(Some(serde_json::from_value(self.settings(settings)?)?))
+        Ok(Some(serde_json::from_value(self.settings_for(settings,profile)?)?))
     }
-    fn needs_confirm(&self,s:&Value)->Result<bool>{Ok(self.0.confirm_required(&self.settings(s)?))}
+    fn needs_confirm(&self,s:&Value,profile:InteractionProfile)->Result<bool>{Ok(self.0.confirm_required(&self.settings_for(s,profile)?))}
     fn draft_transform(&self,s:&Value)->Transform{serde_json::from_value(s["draft_transform"].clone()).unwrap_or_default()}
     fn rotation_frame(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Option<SelectionFrame>>{Ok(self.0.draft_rotation_bounds(p,&self.settings_for(ctx.settings,ctx.profile)?).map(|bounds|SelectionFrame{bounds,transform:t}))}
     fn draft_controls(&self,p:&[Point],ctx:&ToolRead<'_>,t:Transform)->Result<Vec<CanvasControl>>{
@@ -272,12 +271,12 @@ impl<S:Construction> ConstructionTool<S>{
         Ok(controls)
     }
     fn draw_capture_guides(&self,p:&[Point],ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if let Some(paths)=self.0.capture_guides(p,&self.settings_for(ctx.settings,ctx.profile)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings)?,ctx.view,out);}
+        if let Some(paths)=self.0.capture_guides(p,&self.settings_for(ctx.settings,ctx.profile)?,ctx.view){out.extend(paths);}else{guides(p,self.captures(ctx.settings,ctx.profile)?,ctx.view,out);}
         Ok(())
     }
-    fn count(&self,s:&Value)->Result<usize>{Ok(self.captures(s)?.iter().map(|c|c.arity()).sum())}
-    fn shape(&self,points:&[Point],s:&Value)->Result<ObjectDraft>{
-        let mut shape=self.0.build(points,&self.settings(s)?)?;
+    fn count(&self,s:&Value,profile:InteractionProfile)->Result<usize>{Ok(self.captures(s,profile)?.iter().map(|c|c.arity()).sum())}
+    fn shape(&self,points:&[Point],s:&Value,profile:InteractionProfile)->Result<ObjectDraft>{
+        let mut shape=self.0.build(points,&self.settings_for(s,profile)?)?;
         shape.transform=shape.transform.then(self.draft_transform(s));
         self.0.object().validate(1,&shape.payload)?;
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
@@ -297,7 +296,7 @@ impl<S:Construction> ConstructionTool<S>{
                 }
             }
         }
-        if let Some(style)=self.outline(ctx.settings)?{ctx.document.set_outline(id,style)?;}
+        if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
         if select{ctx.selection.clear();ctx.selection.insert(id);}
         Ok(())
@@ -313,7 +312,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         let mut rows=vec![];
         for (method,settings,modes) in self.scenario_variants()?{
             if modes.iter().all(|m|*m==0){
-                let full=resolve_parameters(&self.parameters(),&settings)?;
+                let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
                 if self.0.confirm_required(&full){
                     for operation in ["cancel-draft","back-and-recapture"]{rows.push(ScenarioMethod::pointer(format!("{}/{}",method.id,operation)));}
                     // Providers explicitly expose rotatable pre-commit drafts.
@@ -329,7 +328,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
         let mut cases=vec![];
         for (method,settings,modes) in self.scenario_variants()?{
-            let full=resolve_parameters(&self.parameters(),&settings)?;
+            let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
             let Some(points)=self.0.scenario_points(&full)else{continue;};
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
@@ -417,7 +416,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
         let points=points(ctx)?;
         let mut offset=0;
-        for (step,capture) in self.captures(ctx.settings)?.iter().enumerate(){
+        for (step,capture) in self.captures(ctx.settings,ctx.profile)?.iter().enumerate(){
             let end=offset+capture.arity();
             if points.len()<end{
                 let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
@@ -432,13 +431,13 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             }
             offset=end;
         }
-        if !points.is_empty()&&self.needs_confirm(ctx.settings)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings).ok().map(|_|json!({"construction":Command::Confirm}))}));}
+        if !points.is_empty()&&self.needs_confirm(ctx.settings,ctx.profile)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings,ctx.profile).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
-        let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
+        let complete=!points.is_empty()&&points.len()==self.count(ctx.settings,ctx.profile)?&&self.needs_confirm(ctx.settings,ctx.profile)?;
         if self.profile(ctx.profile).is_construction()&&!complete{ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
@@ -486,15 +485,15 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     ctx.document.set_construction(id,method)
                 }
                 Command::RotateDraft{transform}=>{
-                    let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
+                    let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
-                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings)?||p.len()!=self.count(ctx.settings)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors)}
+                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors)}
                 Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
-                    for capture in self.captures(ctx.settings)?{
+                    for capture in self.captures(ctx.settings,ctx.profile)?{
                         let end=offset+capture.arity();
                         if prior.len()<=end{prior.truncate(offset);break;}
                         offset=end;
@@ -516,8 +515,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     apply_adjustment(ctx,&edit)
                 }
                 Command::Capture{points,anchors,..}=>{
-                    if points.len()>self.count(ctx.settings)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
-                    if points.len()==self.count(ctx.settings)?&&!self.needs_confirm(ctx.settings)?{let shape=self.shape(&points,ctx.settings)?;self.insert(ctx,shape,true,anchors)}
+                    if points.len()>self.count(ctx.settings,ctx.profile)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
+                    if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,anchors)}
                     else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.selection.clear();Ok(())}
                 }
             }
@@ -531,7 +530,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
 impl<S:Construction> GestureTool for ConstructionTool<S>{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
         let prior=points(ctx)?;
-        if prior.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?{
+        if prior.len()==self.count(ctx.settings,ctx.profile)?&&self.needs_confirm(ctx.settings,ctx.profile)?{
             let(a,b)=gesture_points(samples,ctx)?;let t=self.draft_transform(ctx.settings);
             if let Some(frame)=self.rotation_frame(&prior,ctx,t)?{if dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.){
                 let pivot=frame.pivot();let angle=snapped_rotation(ctx,frame,a,b,None,&self.settings_for(ctx.settings,ctx.profile)?)?;
@@ -574,7 +573,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
         let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
         let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
-        let (points,snap,anchors)=collect(tolerance,self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|index,prior,raw|{
+        let (points,snap,anchors)=collect(tolerance,self.captures(ctx.settings,ctx.profile)?,prior,anchors,&handles,samples,ctx,|index,prior,raw|{
             if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(raw);}
             let format=ctx.measurement_format_at(prior.first().copied().unwrap_or(raw),false)?;
             Ok(self.0.capture_mapping(index,prior,&settings,format).map_or(raw,|mapping|mapping.apply(raw,&settings)))
@@ -596,25 +595,25 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             },
             Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points,snap,..}=>{
-                if points.len()==self.count(ctx.settings)?{
+                if points.len()==self.count(ctx.settings,ctx.profile)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
-                    if let Ok(mut shape)=self.shape(&points,ctx.settings){
+                    if let Ok(mut shape)=self.shape(&points,ctx.settings,ctx.profile){
                         let inv=self.draft_transform(ctx.settings).inverse().ok_or("invalid draft transform")?;
                         shape.transform=shape.transform.then(inv).then(draft_transform);
                         let mut paths=vec![];
                         if let Some(reference)=reference_world_paths(self.0.object(),1,&shape.payload,shape.transform,ctx.view,ctx.screen_extent,0.65)?{
                             preview.paths.extend(reference);
                         }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
-                        if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
+                        if let Some(style)=self.outline(ctx.settings,ctx.profile)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
-                        if self.profile(ctx.profile).is_construction()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
+                        if self.profile(ctx.profile).is_construction()||self.needs_confirm(ctx.settings,ctx.profile)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
                     }
                 }
                 if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
                 let controls=self.draft_controls(&points,ctx,draft_transform)?;
                 if let Some(frame)=self.rotation_frame(&points,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
-                if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings)?.len()>1{self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
+                if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings,ctx.profile)?.len()>1{self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
                 if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
             }
         }

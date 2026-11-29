@@ -10,9 +10,10 @@ const OVAL:&str="phenix.geometry.oval";
 fn mid(a:Point,b:Point)->Point{Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.)}
 fn free(s:&Value)->bool{s["free_orientation"].as_bool().unwrap_or(false)}
 fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
-fn representations()->Vec<(&'static str,Value)>{vec![("Boundaries",serde_json::json!({"boundaries":true})),("Radius and width",serde_json::json!({"free_orientation":true})),("Diameter and width",serde_json::json!({"free_orientation":true,"diameter":true}))]}
+fn representations()->Vec<(&'static str,Value)>{vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":true})),("Radius and width",serde_json::json!({"free_orientation":true,"diameter":false,"boundaries":true})),("Diameter and width",serde_json::json!({"free_orientation":true,"diameter":true,"boundaries":true}))]}
 fn representation_icons(path:&'static str)->Vec<canvas_core::ChoiceIcon>{
-    ["M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01 M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15",
+    ["M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01",
+     "M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01 M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15",
      "M 12 12 H 22 M 12 12 V 5 M 12 12 h .01 M 22 12 h .01 M 12 5 h .01",
      "M 2 12 H 22 M 12 12 V 5 M 2 12 h .01 M 22 12 h .01 M 12 5 h .01"
     ].into_iter().map(|accent|canvas_core::ChoiceIcon{path,accent:Some(accent)}).collect()
@@ -124,6 +125,9 @@ impl Construction for EllipseType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
+        if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){p.default=serde_json::json!(profile.is_construction());}
+    }
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
         parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
@@ -137,7 +141,7 @@ impl Construction for EllipseType{
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag opposite corners, then adjust bounds or rotate"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"}}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
@@ -245,6 +249,9 @@ impl Construction for OvalType{
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<canvas_core::CanvasControl>{if self.confirm_required(s){crate::boundaries::controls(p,v)}else{vec![]}}
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
+    fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
+        if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){p.default=serde_json::json!(profile.is_construction());}
+    }
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
         parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
@@ -258,7 +265,7 @@ impl Construction for OvalType{
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
     fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){"Drag opposite corners, then adjust bounds or rotate"}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"}}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
 
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
