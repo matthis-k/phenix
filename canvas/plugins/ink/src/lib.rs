@@ -220,8 +220,6 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
 }
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
-pub const GREASE_PENCIL:&str="phenix.ink.grease-pencil";
-pub const WATERCOLOR_PENCIL:&str="phenix.ink.watercolor-pencil";
 /// Presets are ordinary brush values. External brushes can instead supply
 /// another ObjectType and any build/render algorithm they need.
 #[derive(Clone,Copy)]
@@ -234,10 +232,6 @@ const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 14 L 15 4 Q
 const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
 const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,pressure:false,pressure_opacity:1.,flow:0.9,
     texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,accumulation:1.,hardness:Some(0.25)}),..PEN};
-const GREASE:InkBrush=InkBrush{id:GREASE_PENCIL,label:"Grease pencil",icon:"M 3 20 L 5 12 L 14 3 L 21 10 L 12 19 Z M 5 12 L 12 19 M 11 6 L 18 13 M 8 9 L 15 16",width:7.,color:[42,42,42],opacity:0.95,pressure:true,pressure_opacity:0.35,flow:0.95,
-    texture:Some(Texture{strength:0.8,grain:0.8,coverage:0.95,base:0.65,edge:0.15,variation:0.35,seed:0,tilt_gain:0.,accumulation:0.,hardness:None}),..PEN};
-const WATERCOLOR:InkBrush=InkBrush{id:WATERCOLOR_PENCIL,label:"Watercolor pencil",icon:"M 3 17 L 5 12 L 14 3 L 18 7 L 9 16 Z M 5 12 L 9 16 M 17 13 C 15 16 13 18 13 19 C 13 23 21 23 21 19 C 21 18 19 16 17 13 Z",width:9.,color:[45,105,165],opacity:0.7,pressure:true,pressure_opacity:0.8,flow:0.7,
-    texture:Some(Texture{strength:0.9,grain:1.2,coverage:0.8,base:0.28,edge:0.65,variation:0.75,seed:0,tilt_gain:0.,accumulation:0.,hardness:None}),..PEN};
 const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 17 L 12 8 L 18 14 L 9 23 L 3 23 Z M 12 8 L 16 4 Q 17 3 18 4 L 21 7 Q 22 8 21 9 L 18 14 M 3 20 L 6 23",width:16.,color:[244,207,45],opacity:0.32,pressure:false,..PEN};
 static INK_TYPE:InkType=InkType;
 impl Brush for InkBrush{
@@ -359,10 +353,9 @@ pub struct InkPlugin;
 impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
-        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
+        for brush in [PEN,FINE,GRAPHITE,MARKER]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
         into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
-        into.add(canvas_core::Workspace::new("phenix.ink.art", "Art", &[PENCIL,GREASE_PENCIL,WATERCOLOR_PENCIL,TOOL,ERASE]))?;
         Ok(())
     }
 }
@@ -506,7 +499,7 @@ mod typed_preview_tests{
     fn direct_ink_render_matches_serialized_render_for_every_brush()->Result<()>{
         use canvas_core::{scenario_samples,resolve_parameters};
         let points:Vec<_>=(0..256).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.03).sin()*12.)).collect();
-        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{
+        for brush in [PEN,FINE,GRAPHITE,MARKER]{
             for device in ["mouse","pen"]{
                 let samples=scenario_samples(device,&points);
                 let settings=resolve_parameters(&brush.parameters(),&Value::Null)?;
@@ -550,7 +543,7 @@ mod incremental_geometry_tests{
     fn incremental_geometry_matches_full_for_all_brushes()->Result<()>{
         use canvas_core::{scenario_samples,resolve_parameters};
         let points:Vec<_>=(0..128).map(|n|Point::new(n as f64*0.8,40.+(n as f64*0.1).sin()*12.)).collect();
-        for brush in [PEN,FINE,GRAPHITE,GREASE,WATERCOLOR,MARKER]{
+        for brush in [PEN,FINE,GRAPHITE,MARKER]{
             let samples=scenario_samples("pen",&points);
             let settings=resolve_parameters(&brush.parameters(),&Value::Null)?;
             let mut previous=None;
