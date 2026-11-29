@@ -1965,7 +1965,7 @@ protected:
                 if(event->type()!=QEvent::TabletRelease||s.pressure>0.)append(s);
                 if (event->type() == QEvent::TabletRelease) finish();
             }
-        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { inputPrecision(1.); m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool)); }
+        } else if (event->type() == QEvent::TabletMove && !m_drawing && !m_navigating) { inputPrecision(1.); m_input.pen(e); hover(pos,routeInput().value("tool").toString(m_tool),&s); }
         else return false;
         e->accept();
         return true;
@@ -2285,12 +2285,12 @@ private:
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
     }
-    void hover(QPointF pos,const QString &resolved={}) {
+    void hover(QPointF pos,const QString &resolved={},const CanvasPointerSample *sample=nullptr) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
             const auto tool=isGesture(resolved)?resolved:m_tool;
             canvas_damage::FrameDamage damage;
             transientDamage(damage,m_hover);
-            m_hover = object(canvas_hover(tool.toUtf8().constData(), pos.x(), pos.y()));
+            m_hover = object(sample?canvas_hover_sample(tool.toUtf8().constData(),sample):canvas_hover(tool.toUtf8().constData(),pos.x(),pos.y()));
             transientDamage(damage,m_hover);
             presentDamage(damage);
         }
