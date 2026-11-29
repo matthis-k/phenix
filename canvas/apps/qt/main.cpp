@@ -524,10 +524,10 @@ int main(int argc,char **argv) {
                 if(visible("quickSettingsPopup")&&!invoke("quickSettingsPopup","close"))return 8;
                 // Real settings panels use the contributed icon assets.
                 for(const auto &entry:std::vector<std::pair<const char*,int>>{
-                    {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",3},
-                    {"phenix.geometry.ellipse-tool",4},{"phenix.geometry.oval-tool",4},
-                    {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",3},
-                    {"phenix.geometry.construct.ellipse",4},{"phenix.geometry.construct.oval",4}}){
+                    {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",2},
+                    {"phenix.geometry.ellipse-tool",3},{"phenix.geometry.oval-tool",3},
+                    {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",2},
+                    {"phenix.geometry.construct.ellipse",3},{"phenix.geometry.construct.oval",3}}){
                     canvas->setTool(entry.first);settle();
                     if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
                     if(!visible("constructionModeStrip"))return 8;
