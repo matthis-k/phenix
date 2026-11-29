@@ -230,7 +230,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let _=std::fs::remove_file(&file);
     std::fs::write(&source,b"%PDF-test-original").unwrap();std::fs::write(&preview,b"test-raster-preview").unwrap();
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    e.apply("phenix.media.import",0,json!({"source":source,"mime":"application/pdf","origin":{"x":0.,"y":0.},"previews":[{"path":preview,"width":100.,"height":200.,"page":0}]})).unwrap();
+    e.apply("phenix.media.import-pdf",0,json!({"source":source,"mime":"application/pdf","origin":{"x":0.,"y":0.},"previews":[{"path":preview,"width":100.,"height":200.,"page":0}]})).unwrap();
     e.apply_gesture("phenix.ink.pen",0,&gesture((10.,10.),(40.,40.))).unwrap();
     let media=&e.document().objects()[0];
     let assets=media.resources.clone();
@@ -1939,7 +1939,7 @@ fn deferred_tools_are_unregistered_but_existing_tables_open()->Result<()>{
     let mut app=Editor::new(original.clone(),canvas_standard::contributions()?)?;
     assert_eq!(app.document(),&original);
     assert_eq!(app.render()?.groups,author.render()?.groups);
-    for id in ["phenix.table.create","phenix.media.import","phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate"]{
+    for id in ["phenix.table.create","phenix.media.import-pdf","phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate"]{
         assert!(!app.contributions().tool_ids().any(|tool|tool==id));
         assert!(app.apply(id,0,Value::Null).is_err());
     }
