@@ -363,6 +363,25 @@ int main(int argc,char **argv) {
                    window->property("activePaletteName").toString()!="CI palette"||!checkValue("color",penColor)||
                    !capture("qt-palette-manager")||!invoke("paletteManager","close")||
                    !invoke("quickSettingsPopup","close"))return 8;
+                // Selection quick settings are independent, contributed icon choices.
+                canvas->setTool("phenix.selection.select");
+                settle();
+                auto selectionValue=[&](const char *key){
+                    return canvas->menu("phenix.selection.select").value("panel").toMap().value("values").toMap().value(key);
+                };
+                if(visible("dockPaletteSection")||!visible("quick-strategy")||!visible("quick-operation")||
+                   !visible("quick-contained")||!capture("qt-selection-new-rectangle"))return 8;
+                if(!invoke("quick-strategy","clicked")||selectionValue("strategy").toString()!="lasso"||
+                   !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="add"||
+                   !invoke("quick-contained","clicked")||!selectionValue("contained").toBool()||
+                   !capture("qt-selection-add-contained-lasso"))return 8;
+                if(!invoke("quick-operation","clicked")||selectionValue("operation").toString()!="subtract"||
+                   selectionValue("strategy").toString()!="lasso"||!selectionValue("contained").toBool()||
+                   !capture("qt-selection-subtract-lasso")||
+                   !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="new")return 8;
+                if(!invoke("quick-strategy","pressAndHold")||!visible("quickSettingsPopup")||
+                   !capture("qt-selection-strategy-choices")||!invoke("preset-strategy-0","clicked")||
+                   selectionValue("strategy").toString()!="rectangle")return 8;
             }
         }
         return 0;
