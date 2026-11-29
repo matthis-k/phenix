@@ -389,9 +389,9 @@ public:
             const auto request=actionValue(requests[i]).toObject();
             const auto id=request.value("tool").toString(),key=request.value("key").toString();
             const auto w=request.value("width").toInt(),h=request.value("height").toInt();
-            if(id.isEmpty()||key.isEmpty()||w<8||w>1024||h<8||h>256)continue;
+            if(id.isEmpty()||w<8||w>1024||h<8||h>256)continue;
             const auto settings=request.value("values").toObject();
-            auto context=settings;context.remove(key);
+            auto context=settings;if(!key.isEmpty())context.remove(key);
             const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
             if(auto *cached=m_parameterPreviews.object(cacheKey)){results[i]=*cached;continue;}
             pending.push_back({i,cacheKey,w,h});
