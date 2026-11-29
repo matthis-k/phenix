@@ -783,11 +783,6 @@ pub unsafe extern "C" fn canvas_context_menu(id:*const c_char,x:f64,y:f64,global
     result_string(||{let id=unsafe{string(id)}?;session(|s|Ok(serde_json::to_value(s.editor.routed_context_menu(&id,canvas_core::Point::new(x,y),global)?)?))})
 }
 #[no_mangle]
-pub unsafe extern "C" fn canvas_image_capture(id:*const c_char,input:*const c_char)->*mut c_char{
-    result_string(||{let id=unsafe{string(id)}?;let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|Ok(serde_json::to_value(s.editor.image_capture(&id,&input)?)?))})
-}
-#[no_mangle]
 pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;

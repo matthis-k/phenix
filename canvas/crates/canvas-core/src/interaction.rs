@@ -128,9 +128,6 @@ pub trait Tool: Send + Sync {
     fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
     /// Opt in to context lookup outside this tool's active gesture.
     fn global_context_menu(&self)->bool{false}
-    /// Optional host-side raster capture command, independent of tool identity.
-    /// The document is read-only; the host chooses the native output service.
-    fn image_capture(&self,_ctx:&ToolRead<'_>,_input:&Value)->Result<Option<ImageCapture>>{Ok(None)}
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -178,31 +175,6 @@ pub struct RoutedMenu{pub sections:Vec<ContextSection>}
 pub struct ContextSection{pub tool:String,pub menu:ToolMenu}
 #[derive(Serialize)]
 pub struct MenuChoice {pub label:String,pub input:Value}
-/// Oriented document rectangle. The host maps its two orthogonal axes
-/// directly to the output image's horizontal and vertical axes.
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
-pub struct CaptureRegion{pub origin:Point,pub width:f64,pub height:f64,pub angle:f64}
-impl CaptureRegion{
-    pub fn validate(self)->Result<()>{
-        if ![self.origin.x,self.origin.y,self.width,self.height,self.angle].iter().all(|v|v.is_finite())||self.width<=0.||self.height<=0.{return Err("invalid capture rectangle".into());}
-        Ok(())
-    }
-    pub fn corners(self)->[Point;4]{
-        let (sin,cos)=self.angle.sin_cos();
-        let o=self.origin;let u=Point::new(self.width*cos,self.width*sin);let v=Point::new(-self.height*sin,self.height*cos);
-        [o,Point::new(o.x+u.x,o.y+u.y),Point::new(o.x+u.x+v.x,o.y+u.y+v.y),Point::new(o.x+v.x,o.y+v.y)]
-    }
-    pub fn contains(self,p:Point)->bool{
-        let (sin,cos)=self.angle.sin_cos();let x=p.x-self.origin.x;let y=p.y-self.origin.y;
-        let u=x*cos+y*sin;let v=-x*sin+y*cos;
-        u>=0.&&u<=self.width&&v>=0.&&v<=self.height
-    }
-}
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq,Eq)]
-#[serde(rename_all="snake_case")]
-pub enum CaptureDestination{Clipboard,Export}
-#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
-pub struct ImageCapture{pub region:CaptureRegion,pub destination:CaptureDestination}
 /// Generic row-based action panel; no semantic layer IDs or operations in host.
 #[derive(Serialize)]
 pub struct RowPanel{pub title:String,pub actions:Vec<RowAction>,pub rows:Vec<ActionRow>,pub reorder:Option<RowReorder>}

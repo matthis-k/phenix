@@ -267,8 +267,8 @@ ApplicationWindow {
     }
     // A parameter sweep is a read-only tool preview. The renderer is shared
     // with the document; QML only lays out and rotates the rasterized track.
-    // Slider thumbs and numeric labels remain live; dependent tracks read
-    // committed settings only, never a transient drag value.
+    // Dependent previews use committed values; thumbs and numeric labels
+    // update locally during dragging without regenerating the other tracks.
     // Coalesce independent visible tracks into one read-only Rust batch.
     property var pendingPreviewTracks:[]
     function requestPreview(track){
@@ -542,11 +542,9 @@ ApplicationWindow {
         secondaryInputExclusion: root.fullSettings ? settings.background : null
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !captureDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !variantMenu.opened && !fileMenu.opened && !advancedColor.opened
+        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !variantMenu.opened && !fileMenu.opened && !advancedColor.opened
         focus: true
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
-        onCaptureExportRequested: captureDialog.open()
-        onCaptureCopied: captureNotice.open()
         anchors.fill: parent
     }
     FileDialog {
@@ -554,23 +552,6 @@ ApplicationWindow {
         nameFilters: ["Canvas documents (*.canvas)"]
         onAccepted: { canvas.open(selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
-    }
-    FileDialog {
-        id:captureDialog
-        title:"Export area as PNG"
-        fileMode:FileDialog.SaveFile
-        nameFilters:["PNG image (*.png)"]
-        defaultSuffix:"png"
-        onAccepted:{canvas.saveCapturedImage(selectedFile);canvas.forceActiveFocus()}
-        onRejected:{canvas.discardCapturedImage();canvas.forceActiveFocus()}
-    }
-    Popup {
-        id:captureNotice
-        anchors.centerIn:parent
-        padding:14
-        closePolicy:Popup.NoAutoClose
-        contentItem:Label{text:"Image copied to clipboard";color:root.uiOnSurface}
-        Timer{interval:1400;running:captureNotice.opened;onTriggered:captureNotice.close()}
     }
     FileDialog {
         id: mediaDialog

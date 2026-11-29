@@ -36,7 +36,7 @@ run_case() {
 run_case renderer --smoke-test
 run_case shell --shell-test
 QT_SCALE_FACTOR=2 run_case icons-hidpi --icon-test
-for kind in mouse keyboard pen touch trackpad mixed media parity capture; do
+for kind in mouse keyboard pen touch trackpad mixed media parity; do
     run_case "$kind" --input-scenario "$kind"
 done
 run_case benchmark --benchmark
