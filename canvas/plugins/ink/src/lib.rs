@@ -938,7 +938,7 @@ fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contac
     if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
     let style=InkStyle{ink,profile:None};
     let geometry=InkGeometry::update(ink,None);
-    let polyline=texture::contact_polyline(geometry.samples.values(),geometry.segments.values().iter().cloned());
+    let polyline=texture::gpu_contact_polyline(geometry.samples.values(),geometry.segments.values(),ink.width,texture);
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
         let (x,y)=sample.tilt.and_then(|t|t.azimuth).map_or((1.,0.),|a|(a.sin(),-a.cos()));

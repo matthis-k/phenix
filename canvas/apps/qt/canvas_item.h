@@ -963,8 +963,11 @@ public:
             finish();const auto partialCommit=capture();
             // Exclude cursor feedback at the end of the eraser gesture.
             const QRect contentBand(0,120,partialCommit.width(),60);
-            if(!check(m_order.size()==3&&partialLive.copy(contentBand)==partialCommit.copy(contentBand)&&at(partialCommit,300,150)==overlap,"partial erase preview and commit match in stacking order"))return false;
-            if(!partialCommit.save(artifactDir+"/contact-"+mode+"-partial.png"))return false;
+            if(!partialLive.save(artifactDir+"/contact-"+mode+"-partial-live.png")||
+               !partialCommit.save(artifactDir+"/contact-"+mode+"-partial.png"))return false;
+            if(!check(m_order.size()==3,"partial erase creates two fragments")||
+               !check(at(partialCommit,300,150)==overlap,"partial erase preserves stacking")||
+               !check(partialLive.copy(contentBand)==partialCommit.copy(contentBand),"partial erase preview and commit match"))return false;
             undo();if(!check(m_order.size()==2&&capture()==mixed,"partial erase undo"))return false;
             if(!setParameter("phenix.ink.eraser","mode","stroke"))return false;
         }
@@ -1030,8 +1033,10 @@ public:
             if(upper.isNull())return false;
             const auto red=at(upper,300,330);
             if(!check(red.red()>red.green()+90,"upper layer fixture"))return false;
-            if(!action(layers,QVariantMap{{"op","add"},{"name","Empty lower layer"}})||
-               !action(layers,QVariantMap{{"op","reorder"},{"id",2},{"target",0}}))return false;
+            if(!action(layers,QVariantMap{{"op","add"},{"name","Empty lower layer"}}))return false;
+            if(m_layerOrder.size()!=3)return false;
+            const auto lowerId=m_layerOrder.last().toVariant(),bottomId=m_layerOrder.first().toVariant();
+            if(!check(action(layers,QVariantMap{{"op","reorder"},{"id",lowerId},{"target",bottomId}}),"reorder empty layer"))return false;
             setTool(pencil);
             begin(sample({60,330},.9,0));append(sample({580,330},.9,8));preview();m_frame.stop();
             const auto lowerLive=capture();
@@ -1928,7 +1933,23 @@ public:
         const bool stable = hidden.isEmpty() && transforms.isEmpty();
         const bool unionPreview=coveragePreview();
         const bool replacements=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return !g.replacement.isEmpty();});
-        if(unionPreview||replacements)drawCoverageScene(p,hidden,transforms,nullptr,true);
+        if(unionPreview||replacements){
+            // Match the committed renderer's transparent intermediate.
+            // Drawing translucent fragments directly onto opaque paper
+            // changes integer source-over rounding.
+            const QSize size(p->device()->width(),p->device()->height());
+            QImage intermediate(size,QImage::Format_ARGB32_Premultiplied);
+            if(!intermediate.isNull()){
+                intermediate.fill(Qt::transparent);
+                QPainter backing(&intermediate);
+                backing.setRenderHint(QPainter::Antialiasing);
+                backing.setRenderHint(QPainter::SmoothPixmapTransform);
+                backing.setWorldTransform(p->deviceTransform());
+                drawCoverageScene(&backing,hidden,transforms,nullptr,true);
+                backing.end();
+                blitDevice(p,intermediate,QPoint(0,0));
+            }else drawCoverageScene(p,hidden,transforms,nullptr,true);
+        }
         else if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
             if(m_uniformCoverage)drawCoverageScene(p,hidden,transforms);
             else{

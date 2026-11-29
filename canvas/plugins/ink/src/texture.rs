@@ -163,6 +163,73 @@ pub(super) fn contact_polyline(samples:&[Sample],segments:impl Iterator<Item=Pat
     }
     polyline
 }
+/// Flatten only as far as required by the contact footprint and changes
+/// in pressure/tilt. Fixed eight-way subdivision of already dense pointer
+/// data increases overdraw and transport without improving the curve.
+/// Keep the CPU reference sampler unchanged.
+pub(super) fn gpu_contact_polyline(samples:&[Sample],segments:&[PathCommand],width:f64,texture:Texture)->Vec<Sample>{
+    use canvas_core::kurbo::{CubicBez,ParamCurve};
+    let mut polyline=Vec::with_capacity(samples.len());
+    if let Some(first)=samples.first(){polyline.push(*first);}
+    let tolerance=(width*0.015).clamp(0.015,0.20);
+    for (i,command) in segments.iter().enumerate(){
+        let a=samples[i];let b=samples[i+1];
+        let pressure_steps=((a.pressure-b.pressure).abs()/0.04).ceil() as usize;
+        // Tilt interpolation is cheap compared with shading eight
+        // overlapping contact quads. A sharp tilt change gets finer steps.
+        let tilt_steps=match (a.tilt,b.tilt){
+            (Some(x),Some(y))=>{
+                let angle=match (x.azimuth,y.azimuth){
+                    (Some(u),Some(v))=>((u-v+std::f64::consts::PI).rem_euclid(std::f64::consts::TAU)-std::f64::consts::PI).abs(),
+                    _=>0.,
+                };
+                ((x.inclination-y.inclination).abs().max(angle)/0.10).ceil() as usize
+            },
+            _=>1,
+        };
+        let material_steps=pressure_steps.max(if texture.tilt_gain>0.{tilt_steps}else{1}).clamp(1,32);
+        let curve=match command{
+            PathCommand::Cubic(c,d,e)=>Some(CubicBez::new(a.position,*c,*d,*e)),
+            _=>None,
+        };
+        // Control polygon excess detects curvature even in a collinear
+        // reversal. Kurbo evaluates the curve; no parallel geometry library.
+        let curve_steps=curve.as_ref().map_or(1,|c|{
+            let chord=c.p0.distance(c.p3);
+            let control=c.p0.distance(c.p1)+c.p1.distance(c.p2)+c.p2.distance(c.p3);
+            let deviation=(control-chord).max(0.);
+            // Midpoint deviation catches curved arcs with small length excess.
+            let mid=c.eval(0.5).distance(c.p0.lerp(c.p3,0.5));
+            ((deviation.max(mid)/tolerance).sqrt().ceil() as usize).clamp(1,32)
+        });
+        let steps=curve_steps.max(material_steps);
+        for j in 1..=steps{
+            let t=j as f64/steps as f64;
+            let sample=a.interpolate(b,t);
+            polyline.push(Sample{position:curve.as_ref().map_or(sample.position,|c|c.eval(t)),..sample});
+        }
+    }
+    polyline
+}
+#[cfg(test)]
+#[test]
+fn dense_straight_contact_does_not_require_eightfold_subdivision(){
+    let samples:Vec<_>=(0..=256).map(|i|Sample::new(Point::new(i as f64*0.5,0.),0.6)).collect();
+    let segments:Vec<_>=samples.windows(2).map(|pair|{
+        let a=pair[0].position;let b=pair[1].position;
+        PathCommand::Cubic(a.lerp(b,1./3.),a.lerp(b,2./3.),b)
+    }).collect();
+    let texture=crate::GRAPHITE.texture.unwrap();
+    let flat=gpu_contact_polyline(&samples,&segments,3.5,texture);
+    assert_eq!(flat,samples);
+    let sharp=[Sample::new(Point::new(0.,0.),0.1),Sample::new(Point::new(100.,0.),0.9)];
+    let curve=[PathCommand::Cubic(Point::new(0.,100.),Point::new(100.,100.),sharp[1].position)];
+    let curved=gpu_contact_polyline(&sharp,&curve,3.5,texture);
+    assert!(curved.len()>2&&curved.iter().any(|s|s.position.y>50.));
+    assert_eq!(curved.first().unwrap().position,sharp[0].position);
+    assert_eq!(curved.last().unwrap().position,sharp[1].position);
+}
+
 fn footprint_width(style:DepositStyle,input:Station)->f64{
     let (major,minor)=style.texture.contact_axes(style.contact_width,input.sample);
     input.sample.tilt.and_then(|t|t.azimuth).map_or(major,|a|{
