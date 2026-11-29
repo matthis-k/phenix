@@ -141,13 +141,13 @@ impl<S:Shape> Construction for Provider<S>{
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         if S::closed(){vec![]}else{
-            let mut p=canvas_core::AngularSnap::parameters();
-            if S::domain()==canvas_core::CurveDomain::UNIT{p.extend(canvas_core::DistanceSnap::parameters());}
-            p
+            let mut properties=vec![canvas_core::SnapProperty::angle()];
+            if S::domain()==canvas_core::CurveDomain::UNIT{properties.push(canvas_core::SnapProperty::length());}
+            canvas_core::property_snap_parameters(properties,"angle")
         }
     }
-    fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value)->Point{
-        if S::closed(){end}else{canvas_core::AngularSnap::from_settings(s).endpoint(origin,end)}
+    fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value,format:canvas_core::MeasurementFormat)->Point{
+        if S::closed(){end}else{canvas_core::snap_endpoint(origin,end,s,format)}
     }
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else{Some(S::HINT)}}
