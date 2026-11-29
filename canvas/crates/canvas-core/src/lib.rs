@@ -313,6 +313,11 @@ pub trait ObjectType: Send + Sync {
     fn id(&self) -> &'static str;
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
+    /// Optional renderer-neutral swept-contact material. Backends explicitly
+    /// negotiate its use; ordinary rendering remains the portable fallback.
+    fn contact_mesh(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{Ok(None)}
+    /// Conservative local broad-phase extent, independent of paint expansion.
+    fn paint_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
     /// Object-specific semantic details for either a draft or committed payload.
     fn present(&self,_subject:PresentationSubject<'_>,_out:&mut Presentation)->Result<()>{Ok(())}
@@ -486,6 +491,10 @@ impl Contributions {
     pub fn uniform_coverage(&self,o:&Object)->bool{
         self.objects.get(&o.type_id).is_some_and(|p|p.0.uniform_coverage(o.schema,&o.payload))
     }
+    pub fn contact_mesh(&self,o:&Object)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+        if o.outline.is_some(){return Ok(None);}
+        match self.objects.get(&o.type_id){Some(p)=>p.0.contact_mesh(o.schema,&o.payload),None=>Ok(None)}
+    }
     fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
         if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
         let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
@@ -503,8 +512,14 @@ impl Contributions {
         if let Some((_,bounds))=self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).filter(|(p,_)|p.same_render(o)){
             return Ok(*bounds);
         }
-        let Some(paths)=self.object_paths(o)?else{return Ok(None);};
-        let bounds=interaction::conservative_bounds(&paths,o.transform);
+        let local=if o.outline.is_none(){match self.objects.get(&o.type_id){Some(p)=>p.0.paint_bounds(o.schema,&o.payload)?,None=>None}}else{None};
+        let bounds=if let Some([l,t,r,b])=local{
+            let corners=[Point::new(l,t),Point::new(r,t),Point::new(l,b),Point::new(r,b)].map(|p|o.transform.apply(p));
+            Some(corners.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]))
+        }else{
+            let Some(paths)=self.object_paths(o)?else{return Ok(None);};
+            interaction::conservative_bounds(&paths,o.transform)
+        };
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(bounds)
     }
@@ -736,6 +751,11 @@ impl Editor {
         }
         let Some(input) = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)? else{return Ok(false);};
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
+    }
+    pub fn contact_preview(&self,id:&str,samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Vertex>,GesturePreview)>>{
+        let (a,_)=gesture_points(samples,&self.read(id))?;
+        if self.control_at(id,a)?.is_some(){return Ok(None);}
+        self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples)
     }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
     pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{

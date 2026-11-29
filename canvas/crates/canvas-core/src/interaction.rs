@@ -164,6 +164,7 @@ impl GesturePreview{
     pub fn history(&self,sample_count:usize)->PreviewHistory{PreviewHistory{sample_count,hidden_objects:self.hidden_objects.clone(),state:self.state.clone()}}
 }
 pub trait GestureTool: Send + Sync {
+    fn contact_preview(&self,_ctx:&ToolRead<'_>,_samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Vertex>,GesturePreview)>>{Ok(None)}
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
     }

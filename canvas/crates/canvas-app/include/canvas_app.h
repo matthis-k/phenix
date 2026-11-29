@@ -8,6 +8,8 @@ extern "C" {
 #endif
 // Returned strings belong to Rust; release them with canvas_free_string.
 bool canvas_open(const char *path);
+// Negotiate an alternate contact mesh in typed scene and preview packets.
+bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);
 // Test-only replay, using the ordinary session and renderer.
 char *canvas_scenario_catalog(void);

@@ -10,3 +10,4 @@ serde_json.workspace = true
 rusqlite.workspace = true
 phenix-plugin.workspace = true
 kurbo.workspace = true
+canvas-render.workspace = true

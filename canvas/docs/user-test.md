@@ -87,3 +87,5 @@ undo/redo, benchmark CPU and GPU end-to-end, and compare real-device
 appearance. The CPU renderer remains the fallback/reference.
 Research: Ciallo (SIGGRAPH 2024, DOI 10.1145/3641519.3657418);
 Graphite GPU brush engine discussion #4195; Qt 6 QSGMaterialShader/qsb.
+
+The opt-in `PHENIX_CANVAS_GPU_TEXTURES=1` candidate now negotiates alternate contact geometry for actual document deltas and brush previews. The hybrid scene graph retains GPU meshes in stacking order and interleaves transparent raster runs for portable primitives, including same-layer highlighter coverage. Software/default rendering remains unchanged. Partial eraser replacement previews and exact hit-testing still use the CPU reference; parity and performance require CI/device verification before enabling by default.

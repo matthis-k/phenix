@@ -5,6 +5,12 @@
 #include "tile_cache.h"
 #include "frame_damage.h"
 #include "input_adapter.h"
+#include "textured_mesh_item.h"
+#include <QSGClipNode>
+#include <QSGSimpleRectNode>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#include <functional>
 #include <QFocusEvent>
 #include <QNativeGestureEvent>
 #include <QSettings>
@@ -234,6 +240,7 @@ public:
         if(m_open && !save()) return false;
         const auto path=QFileInfo(url.toLocalFile()).absoluteFilePath();
         if (!canvas_open(path.toUtf8().constData())) return fail("Could not open notebook");
+        if(!canvas_contact_rendering(m_hybrid))return fail("Could not configure renderer");
         m_save.stop();
         m_open = true;
         // View state is a local presentation preference, not a document
@@ -1796,6 +1803,10 @@ signals:
     void bindingsChanged();
     void viewScaleChanged();
 protected:
+    QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
+        if(!m_hybrid)return QQuickPaintedItem::updatePaintNode(old,data);
+        return updateHybridScene(old);
+    }
     void geometryChange(const QRectF &now,const QRectF &old) override {
         QQuickPaintedItem::geometryChange(now,old);
         if(now.size()!=old.size()&&m_open)QTimer::singleShot(0,this,[this]{reload();});
@@ -2084,7 +2095,7 @@ private:
         for(const auto &value:scene.value("groups").toArray()){
             if(!value.toObject().value("object").isNull()){sceneChanged=true;break;}
         }
-        if(sceneChanged)m_viewCache.clear();
+        if(sceneChanged){m_viewCache.clear();++m_hybridSerial;}
         // Append-only scene deltas can extend the existing raster. Any
         // reordering, deletion or change to an existing object invalidates it.
         bool appendOnly = !reset && nextOrder.size() >= m_order.size();
@@ -2260,7 +2271,7 @@ private:
         }
     }
     void presentDamage(const canvas_damage::FrameDamage &damage){
-        if(!m_partialFrames){update();return;}
+        if(m_hybrid||!m_partialFrames){update();return;}
         const auto rect=damage.pixels(width(),height());
         if(rect.full){update();return;}
         if(rect.width>0&&rect.height>0){
@@ -2596,6 +2607,7 @@ private:
         QString layer;
         size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
+        std::shared_ptr<const TexturedContactNode::Mesh> contact;
     };
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
         const auto stroke=d.value("stroke").toObject();
@@ -2688,6 +2700,25 @@ private:
         out.coverageCount=size_t(std::max<qint64>(0,wire.value("coverage_count").toInteger()));
         const auto b=wire.value("bounds").toArray();
         if(b.size()==4){out.hasBounds=true;out.bounds=QRectF(QPointF(b[0].toDouble(),b[1].toDouble()),QPointF(b[2].toDouble(),b[3].toDouble()));}
+        if(wire.contains("contact_mesh")){
+            const auto span=wire.value("contact_mesh").toObject();
+            const auto offset=span.value("offset").toInteger(-1),count=span.value("count").toInteger(-1);
+            constexpr size_t stride=22;
+            if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||
+                size_t(count)/stride>size_t(std::numeric_limits<int>::max())||(count&&!data))return false;
+            auto mesh=std::make_shared<TexturedContactNode::Mesh>();
+            mesh->resize(qsizetype(size_t(count)/stride));
+            for(qsizetype i=0;i<mesh->size();++i){
+                float values[stride];
+                for(size_t j=0;j<stride;++j){
+                    values[j]=float(data[size_t(offset)+size_t(i)*stride+j]);
+                    if(!std::isfinite(values[j]))return false;
+                }
+                static_assert(sizeof(CanvasTexturedVertex)==sizeof(values));
+                std::memcpy(&(*mesh)[i],values,sizeof(values));
+            }
+            out.contact=std::move(mesh);
+        }
         const auto paths=wire.value("paths").toArray();
         out.primitives.reserve(paths.size());
         for(qsizetype i=0;i<paths.size();++i){
@@ -2961,6 +2992,137 @@ private:
             canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()),true,dirty);
         }
     }
+    // Experimental mixed scene path: ordered GPU contact nodes with
+    // transparent QPainter runs for the existing portable vocabulary.
+    // Retained runs are reused during brush motion and untouched mesh nodes
+    // never re-upload merely because a viewport or selection changed.
+    struct HybridRoot : QSGClipNode { QHash<QString,QSGNode*> nodes; };
+    QSGNode *updateHybridScene(QSGNode *old){
+        auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
+        root->setIsRectangular(true);root->setClipRect(boundingRect());
+        if(!window()||width()<=0.||height()<=0.)return root;
+        auto previous=std::exchange(root->nodes,{});
+        while(auto *n=root->firstChild())root->removeChildNode(n);
+        auto retain=[&](const QString &key,auto create){
+            QSGNode *node=previous.take(key);
+            if(!node)node=create();
+            if(node){root->appendChildNode(node);root->nodes.insert(key,node);}
+            return node;
+        };
+        const auto previewView=m_preview.value("view").toObject();
+        const auto view=viewTransform(previewView.isEmpty()?m_view:previewView);
+        const double dpr=window()->devicePixelRatio();
+        const QSize pixels(qCeil(width()*dpr),qCeil(height()*dpr));
+        const auto viewKey=QString::number(m_hybridSerial)+"/"+QString::fromUtf8(json(previewView.isEmpty()?m_view:previewView))+"/"+QString::number(pixels.width())+"x"+QString::number(pixels.height());
+        auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
+        paper->setRect(boundingRect());paper->setColor(fillColor());
+        using Paint=std::function<void(QPainter*)>;
+        std::vector<Paint> run;
+        QString runKey;
+        int runIndex=0;
+        auto flush=[&]{
+            if(run.empty())return;
+            const auto key="raster:"+QString::number(runIndex++)+":"+viewKey+":"+runKey;
+            retain(key,[&]()->QSGNode*{
+                QImage image(pixels,QImage::Format_ARGB32_Premultiplied);
+                if(image.isNull())return nullptr;
+                image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+                QPainter painter(&image);
+                painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
+                painter.setWorldTransform(view,true);
+                for(auto &paint:run)paint(&painter);
+                painter.end();
+                auto *texture=window()->createTextureFromImage(image);
+                if(!texture)return nullptr;
+                auto *node=new QSGSimpleTextureNode;
+                node->setTexture(texture);node->setOwnsTexture(true);
+                node->setRect(boundingRect());node->setFiltering(QSGTexture::Linear);
+                return node;
+            });
+            run.clear();runKey.clear();
+        };
+        auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
+            flush();
+            auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
+            node->sync(g.contact,transform*view);
+        };
+        QSet<QString> hidden;
+        for(const auto &id:m_preview.value("hidden_objects").toArray())hidden.insert(key(id));
+        const auto transforms=m_preview.value("object_transforms").toObject();
+        const auto frame=QString::number(++m_hybridFrame);
+        // Preserve the existing highlighter policy: union same-layer
+        // coverage after all ordinary content in that layer.
+        using CoverageInput=std::pair<const PreparedGroup*,QTransform>;
+        std::vector<CoverageInput> coverage;
+        QString coverageKey,layer;bool started=false,previewAdded=false;
+        const bool unionPreview=coveragePreview();
+        auto flushCoverage=[&]{
+            if(started&&unionPreview)for(const auto &g:m_preparedPreview)if(g.coverageCount&&g.layer==layer){
+                coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;previewAdded=true;
+            }
+            if(coverage.empty())return;
+            runKey+="coverage:"+coverageKey;
+            run.push_back([this,items=std::move(coverage)](QPainter *p){
+                std::vector<CoverageColor> colors;
+                for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
+                    if(!collectCoverage(g->primitives[i],t,colors)){
+                        p->save();p->setWorldTransform(t,true);paintPrepared(p,g->primitives[i]);p->restore();
+                    }
+                paintCoverage(p,colors);
+            });
+            coverage.clear();coverageKey.clear();
+        };
+        for(const auto &id:m_order){
+            const auto k=key(id);if(hidden.contains(k))continue;
+            const auto it=m_preparedGroups.constFind(k);if(it==m_preparedGroups.cend())continue;
+            const auto &g=it.value();
+            if(!started||layer!=g.layer){flushCoverage();layer=g.layer;started=true;}
+            const auto replacement=transforms.value(k).toArray();
+            const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
+            const auto signature=k+QString::fromUtf8(json(replacement));
+            if(g.contact){mesh(k,g,transform);continue;}
+            if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";}
+            if(g.primitives.size()>g.coverageCount){
+                runKey+=signature+";";
+                run.push_back([this,g=&g,transform](QPainter *p){
+                    p->save();p->setWorldTransform(transform,true);
+                    for(size_t i=g->coverageCount;i<g->primitives.size();++i)paintPrepared(p,g->primitives[i]);
+                    p->restore();
+                });
+            }
+        }
+        flushCoverage();
+        if(unionPreview&&!previewAdded){
+            for(const auto &g:m_preparedPreview)if(g.coverageCount){coverage.push_back({&g,g.transform});coverageKey+="preview"+frame;}
+            // No matching committed layer exists.
+            started=false;flushCoverage();
+        }
+        flush();
+        if(!m_preview.value("replace_overlay").toBool())for(const auto &g:m_preparedOverlay){
+            runKey+="overlay"+frame;run.push_back([this,g=&g](QPainter *p){drawPreparedGroup(p,*g);});
+        }
+        for(size_t i=0;i<m_preparedPreview.size();++i){
+            const auto &g=m_preparedPreview[i];
+            if(g.contact){mesh("preview:"+QString::number(i),g,g.transform);continue;}
+            const size_t skip=unionPreview?g.coverageCount:0;
+            if(g.primitives.size()<=skip)continue;
+            runKey+="preview"+frame;
+            run.push_back([this,g=&g,skip](QPainter *p){
+                p->save();p->setWorldTransform(g->transform,true);
+                for(size_t n=skip;n<g->primitives.size();++n)paintPrepared(p,g->primitives[n]);
+                p->restore();
+            });
+        }
+        if(!m_drawing&&!m_hover.value("groups").toArray().isEmpty()){
+            runKey+="hover"+frame;
+            run.push_back([this](QPainter *p){for(const auto &g:m_hover.value("groups").toArray())drawGroup(p,g.toObject());});
+        }
+        flush();
+        for(auto *node:previous)delete node;
+        return root;
+    }
+    const bool m_hybrid=qEnvironmentVariableIntValue("PHENIX_CANVAS_GPU_TEXTURES")==1&&qEnvironmentVariable("QT_QUICK_BACKEND")!="software"&&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
+    quint64 m_hybridSerial=0,m_hybridFrame=0;
     InputAdapter m_input;
     QJsonArray m_profile;
     bool m_profileLoaded=false;

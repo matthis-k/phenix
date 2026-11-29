@@ -208,6 +208,15 @@ impl<B:Brush> BrushTool<B>{
     }
 }
 impl<B:Brush> GestureTool for BrushTool<B>{
+    fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample])->Result<Option<(Vec<canvas_render::textured::Vertex>,GesturePreview)>>{
+        let (input,details,format)=self.prepare(samples,ctx)?;
+        let Some((samples,settings))=input else{return Ok(None);};
+        let payload=self.0.build(&samples,&settings,ctx)?;
+        let Some(mesh)=self.0.object_type().contact_mesh(1,&payload)?else{return Ok(None);};
+        let mut preview=GesturePreview::new(ctx.view);
+        details.emit(ctx.view,format,&mut preview.paths);
+        Ok(Some((mesh,preview)))
+    }
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
         let Some((samples,settings))=self.prepare(samples,ctx)?.0 else{return Ok(None);};
         let payload=self.0.build(&samples,&settings,ctx)?;

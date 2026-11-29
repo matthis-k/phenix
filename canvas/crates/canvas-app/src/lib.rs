@@ -14,6 +14,7 @@ struct Session {
     published_order:Vec<u64>,
     published_live:Vec<u64>,
     live:Option<LivePreview>,
+    contact_rendering:bool,
 }
 
 struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>}
@@ -24,7 +25,7 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,contact_rendering:false,
             file,
         })
     }
@@ -50,6 +51,7 @@ impl Session {
         let unchanged=!reset&&self.published_revision==Some(revision);
         if reset{self.published.clear();self.published_revision=None;}
         let mut scene=Scene::default();
+        let mut contacts=Vec::new();
         if !unchanged{
             let visible:Vec<_>=self.editor.visible_objects().collect();
             let order:Vec<_>=visible.iter().map(|o|o.id).collect();
@@ -62,7 +64,15 @@ impl Session {
             }else{
                 visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect()
             };
-            scene=self.editor.render_subset(&changed)?;
+            let mut portable=changed.clone();
+            if self.contact_rendering&&buffer.is_some(){
+                for o in visible.iter().filter(|o|changed.contains(&o.id)){
+                    if let Some(mesh)=self.editor.contributions().contact_mesh(o)?{
+                        portable.remove(&o.id);contacts.push((o.transform,mesh,Some(o.id)));
+                    }
+                }
+            }
+            scene=self.editor.render_subset(&portable)?;
             let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
             // A hidden object is not synchronized. Drop its published identity
             // so a later visibility change always sends its current geometry.
@@ -82,6 +92,9 @@ impl Session {
         }
         scene.groups.push((Transform::default(),overlay?,None));
         let mut value=scene_wire_with(&scene,None,buffer);
+        if let Some(groups)=value["groups"].as_array_mut(){
+            groups.extend(contacts.into_iter().map(|(t,m,id)|contact_group(t,&m,id,buffer)));
+        }
         attach_coverage_policy(&self.editor,&mut value);
         if !compact||!unchanged{
             value["order"]=json!(self.published_order);
@@ -229,6 +242,21 @@ fn numeric_sequence(buffer:&mut Option<Vec<f64>>,values:impl Iterator<Item=f64>)
         let offset=buffer.len();buffer.extend(values);
         json!({"offset":offset,"count":buffer.len()-offset})
     }else{json!(values.collect::<Vec<_>>())}
+}
+fn contact_group(t:Transform,mesh:&[canvas_render::textured::Vertex],id:Option<u64>,buffer:&mut Option<Vec<f64>>)->Value{
+    let bounds=mesh.iter().map(|v|[v.position[0] as f64,v.position[1] as f64,v.position[0] as f64,v.position[1] as f64])
+        .reduce(|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]);
+    let data=numeric_sequence(buffer,mesh.iter().flat_map(|v|v.position.into_iter().chain(v.endpoints).chain(v.axes).chain(v.transfer).chain(v.grain).chain(v.material).map(f64::from)));
+    json!({"transform":t.0,"object":id,"paths":[],"bounds":bounds,"contact_mesh":data})
+}
+#[no_mangle]
+pub extern "C" fn canvas_contact_rendering(enabled:bool)->bool{
+    guard(false,||session(|s|{
+        if s.contact_rendering!=enabled{
+            s.contact_rendering=enabled;s.published.clear();s.published_revision=None;s.live=None;
+        }
+        Ok(true)
+    }))
 }
 fn command_sequence(buffer:&mut Option<Vec<f64>>,commands:&[PathCommand])->Value{
     if buffer.is_none(){return Value::Array(commands.iter().map(command_json).collect());}
@@ -504,12 +532,19 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
             if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
             if start!=live.samples.len(){live.history=None;live.wire=None;}
             live.samples.truncate(start);live.samples.extend(samples);
-            let preview=s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?;
+            let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples)?}else{None};
+            let (mesh,preview)=match alternate{
+                Some((mesh,p))=>(Some(mesh),p),
+                None=>(None,s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?),
+            };
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let scene=Scene{groups,unavailable:vec![]};
             let mut value=scene_wire_with(&scene,if compact{live.wire.as_ref()}else{None},buffer);
+            if let Some(mesh)=mesh{
+                value["groups"].as_array_mut().ok_or("missing preview groups")?.insert(0,contact_group(Transform::default(),&mesh,None,buffer));
+            }
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;

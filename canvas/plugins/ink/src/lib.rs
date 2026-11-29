@@ -48,6 +48,22 @@ pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
     fn erasable(&self)->bool{true}
+    fn contact_mesh(&self,schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Vertex>>>{
+        textured_contact_mesh(schema,payload)
+    }
+    fn paint_bounds(&self,schema:u32,payload:&Value)->Result<Option<[f64;4]>>{
+        let ink=decode(schema,payload)?;
+        let geometry=InkGeometry::update(&ink,None);
+        let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+        let mut add=|p:Point|{bounds=[bounds[0].min(p.x),bounds[1].min(p.y),bounds[2].max(p.x),bounds[3].max(p.y)];};
+        for s in geometry.samples.values(){add(s.position);}
+        for segment in geometry.segments.values(){
+            match segment{PathCommand::Move(p)|PathCommand::Line(p)=>add(*p),PathCommand::Cubic(a,b,c)=>{add(*a);add(*b);add(*c);},PathCommand::Close=>{}}
+        }
+        // Include texture dab jitter and cap radius, even for the CPU reference.
+        let margin=ink.width*ink.texture.map_or(1.,|t|1.+t.tilt_gain)+ink.texture.map_or(0.,|t|t.grain)+0.01;
+        Ok(Some([bounds[0]-margin,bounds[1]-margin,bounds[2]+margin,bounds[3]+margin]))
+    }
     fn uniform_coverage(&self,schema:u32,payload:&Value)->bool{
         schema==1&&payload["uniform_coverage"].as_bool().unwrap_or(false)
     }
