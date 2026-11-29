@@ -852,12 +852,12 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 }
 
 #[test] fn compact_defaults_do_not_hide_registered_tools(){
-    let c=standard();
-    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS.len(),5);
+    let c=canvas_standard::contributions().unwrap();
+    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS.len(),4);
     assert!(canvas_standard::DEFAULT_WORKSPACES.is_empty());
     assert!(canvas_standard::DEFAULT_SHORTCUTS.iter().all(|id|c.tool_ids().any(|t|t==*id)));
     assert!(c.tool_ids().any(|id|id=="phenix.selection.lasso"));
-    assert!(c.tool_ids().any(|id|id=="phenix.table.create"));
+    assert!(!c.tool_ids().any(|id|id=="phenix.table.create"));
 }
 #[test] fn context_routing_is_independent_of_active_brush(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
@@ -1625,7 +1625,7 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     e.apply_gesture(point,0,&gesture((40.,40.),(40.,40.)))?;
     assert_eq!(e.document().objects().len(),1);
     assert!(e.selection().contains(&id));
-    let bezier=canvas_paths::TOOL;
+    let bezier="phenix.paths.cubic-tool";
     e.apply_gesture(bezier,0,&gesture((41.,40.),(70.,60.)))?;
     e.apply_gesture(bezier,0,&gesture((150.,90.),(120.,110.)))?;
     let b=e.document().objects().last().unwrap().id;
