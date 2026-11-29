@@ -161,6 +161,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
     Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
     Q_PROPERTY(bool gpuTexturesActive READ gpuTexturesActive CONSTANT)
+    Q_PROPERTY(QString graphitePath READ graphitePath NOTIFY graphitePathChanged)
     Q_PROPERTY(bool gpuTexturesRequested READ gpuTexturesRequested WRITE setGpuTexturesRequested NOTIFY gpuTexturesRequestedChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
@@ -207,6 +208,12 @@ public:
     QQuickItem *auxiliaryInputExclusion() const{return m_auxiliaryInputExclusion.data();}
     void setAuxiliaryInputExclusion(QQuickItem *item){m_auxiliaryInputExclusion=item;}
     bool gpuTexturesActive()const{return m_hybrid;}
+    QString graphitePath()const{return m_graphitePath.isEmpty()?(m_hybrid?"GPU ready — draw to verify":"CPU renderer — enable GPU in Notebooks and actions, restart"):m_graphitePath;}
+    void updateGraphitePath(const QString &path){
+        if(m_graphitePath==path)return;
+        m_graphitePath=path;emit graphitePathChanged();
+        qInfo("Graphite stroke path: %s",qPrintable(path));
+    }
     bool gpuTexturesRequested()const{return QSettings().value("render/contactTextures",false).toBool();}
     void setGpuTexturesRequested(bool value){
         if(value==gpuTexturesRequested())return;
@@ -243,6 +250,7 @@ public:
         if (id == m_tool || !isGesture(id)) return;
         cancel();
         m_tool = id;
+        updateGraphitePath({});
         emit toolChanged();
         reload();
     }
@@ -1998,6 +2006,7 @@ signals:
     void bindingsChanged();
     void viewScaleChanged();
     void gpuTexturesRequestedChanged();
+    void graphitePathChanged();
 protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
         if(!m_hybrid)return QQuickPaintedItem::updatePaintNode(old,data);
@@ -2382,6 +2391,7 @@ private:
                 const auto id=key(group.value("object"));
                 if(!typed)m_groups.insert(id,group);
                 else m_groups.remove(id);
+                incoming[size_t(i)].generation=++m_hybridGroupGeneration;
                 m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
             }
         }
@@ -2510,7 +2520,13 @@ private:
         }
         if(!packet||!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),m_sent!=0)){
             m_sent=0;m_preview={};m_preparedPreview.clear();fail("Preview failed");
-        }else{m_preview=next;m_sent=m_samples.size();}
+        }else{
+            m_preview=next;m_sent=m_samples.size();
+            if(m_gestureTool=="phenix.ink.pencil"){
+                const bool shader=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.contact->meshes.empty();});
+                updateGraphitePath(shader?"GPU shader — active stroke":m_hybrid?"CPU fallback — current stroke settings":"CPU renderer — enable GPU and restart");
+            }
+        }
         transientDamage(damage,m_preview);
         presentDamage(damage);
     }
@@ -2844,6 +2860,7 @@ private:
         bool hasBounds=false;
         QString layer;
         QString replacement;
+        quint64 generation=0;
         size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
         std::shared_ptr<const TexturedContactNode::Chunks> contact;
@@ -3281,7 +3298,16 @@ private:
         const auto view=viewTransform(previewView.isEmpty()?m_view:previewView);
         const double dpr=window()->devicePixelRatio();
         const QSize pixels(qCeil(width()*dpr),qCeil(height()*dpr));
-        const auto viewKey=QString::number(m_hybridSerial)+"/"+QString::fromUtf8(json(previewView.isEmpty()?m_view:previewView))+"/"+QString::number(pixels.width())+"x"+QString::number(pixels.height());
+        const auto viewKey=QString::fromUtf8(json(previewView.isEmpty()?m_view:previewView))+"/"+QString::number(pixels.width())+"x"+QString::number(pixels.height());
+        const QRect viewport(QPoint(0,0),pixels);
+        QRect runBounds;
+        bool unbounded=false;
+        auto extendBounds=[&](const PreparedGroup &g,const QTransform &transform){
+            if(!g.hasBounds||!transform.isAffine()||!view.isAffine()){unbounded=true;return;}
+            const auto b=(transform*view*QTransform::fromScale(dpr,dpr)).mapRect(g.bounds).adjusted(-4,-4,4,4);
+            if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom())){unbounded=true;return;}
+            runBounds=runBounds.united(b.intersected(QRectF(viewport)).toAlignedRect());
+        };
         auto *paper=static_cast<QSGSimpleRectNode*>(retain("paper",[&]{return new QSGSimpleRectNode;}));
         paper->setRect(boundingRect());paper->setColor(fillColor());
         using Paint=std::function<void(QPainter*)>;
@@ -3291,23 +3317,24 @@ private:
         auto flush=[&]{
             if(run.empty())return;
             const auto key="raster:"+QString::number(runIndex++)+":"+viewKey+":"+runKey;
-            retain(key,[&]()->QSGNode*{
-                QImage image(pixels,QImage::Format_ARGB32_Premultiplied);
+            const QRect extent=unbounded?viewport:runBounds.intersected(viewport);
+            if(!extent.isEmpty())retain(key,[&]()->QSGNode*{
+                QImage image(extent.size(),QImage::Format_ARGB32_Premultiplied);
                 if(image.isNull())return nullptr;
                 image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                 QPainter painter(&image);
                 painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                painter.setWorldTransform(view,true);
+                painter.setWorldTransform(view*QTransform::fromTranslate(-extent.x()/dpr,-extent.y()/dpr),true);
                 for(auto &paint:run)paint(&painter);
                 painter.end();
                 auto *texture=window()->createTextureFromImage(image);
                 if(!texture)return nullptr;
                 auto *node=new QSGSimpleTextureNode;
                 node->setTexture(texture);node->setOwnsTexture(true);
-                node->setRect(boundingRect());node->setFiltering(QSGTexture::Linear);
+                node->setRect(QRectF(extent.x()/dpr,extent.y()/dpr,extent.width()/dpr,extent.height()/dpr));node->setFiltering(QSGTexture::Nearest);
                 return node;
             });
-            run.clear();runKey.clear();
+            run.clear();runKey.clear();runBounds={};unbounded=false;
         };
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
@@ -3328,6 +3355,7 @@ private:
         auto flushCoverage=[&]{
             if(coverage.empty())return;
             runKey+="coverage:"+coverageKey;
+            for(const auto &[g,t]:coverage)extendBounds(*g,t);
             run.push_back([this,items=std::move(coverage)](QPainter *p){
                 std::vector<CoverageColor> colors;
                 for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
@@ -3343,6 +3371,7 @@ private:
             if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";}
             if(g.primitives.size()>g.coverageCount){
                 runKey+=signature+";";
+                extendBounds(g,transform);
                 run.push_back([this,g=&g,transform](QPainter *p){
                     p->save();p->setWorldTransform(transform,true);
                     for(size_t i=g->coverageCount;i<g->primitives.size();++i)paintPrepared(p,g->primitives[i]);
@@ -3369,7 +3398,7 @@ private:
             }
             const auto replacement=transforms.value(k).toArray();
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
-            drawGroupInOrder(k,g,transform,k+QString::fromUtf8(json(replacement)));
+            drawGroupInOrder(k,g,transform,k+"/"+QString::number(g.generation)+QString::fromUtf8(json(replacement)));
         };
         qsizetype position=0;
         for(const auto &layerId:m_layerOrder){
@@ -3397,6 +3426,7 @@ private:
         flush();
         if(!m_preview.value("replace_overlay").toBool())for(const auto &g:m_preparedOverlay){
             if(g.primitives.empty())continue;
+            extendBounds(g,g.transform);
             runKey+="overlay"+frame;run.push_back([this,g=&g](QPainter *p){drawPreparedGroup(p,*g);});
         }
         for(size_t i=0;i<m_preparedPreview.size();++i){
@@ -3405,6 +3435,7 @@ private:
             if(g.contact)continue; // already composed within its active layer
             const size_t skip=unionPreview?g.coverageCount:0;
             if(g.primitives.size()<=skip)continue;
+            extendBounds(g,g.transform);
             runKey+="preview"+frame;
             run.push_back([this,g=&g,skip](QPainter *p){
                 p->save();p->setWorldTransform(g->transform,true);
@@ -3413,6 +3444,9 @@ private:
             });
         }
         if(!m_drawing&&!m_hover.value("groups").toArray().isEmpty()){
+            for(const auto &value:m_hover.value("groups").toArray()){
+                const auto g=prepareGroup(value.toObject());extendBounds(g,g.transform);
+            }
             runKey+="hover"+frame;
             run.push_back([this](QPainter *p){for(const auto &g:m_hover.value("groups").toArray())drawGroup(p,g.toObject());});
         }
@@ -3428,7 +3462,8 @@ private:
         :gpuTexturesRequested())&&qEnvironmentVariable("QT_QUICK_BACKEND")!="software"
         &&QQuickWindow::sceneGraphBackend()!="software"
         &&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
-    quint64 m_hybridSerial=0,m_hybridFrame=0;
+    quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
+    QString m_graphitePath;
     InputAdapter m_input;
     QJsonArray m_profile;
     bool m_profileLoaded=false;

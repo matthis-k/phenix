@@ -38,6 +38,12 @@ pub trait Brush:Send+Sync{
     fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
     fn scenarios(&self)->Vec<ToolScenario>{vec![]}
     fn build(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Value>;
+    /// Optional typed alternate contact preview, avoiding payload encoding
+    /// and decoding for every pointer update. Portable default stays generic.
+    fn contact_samples(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,_previous:Option<&PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<PreviewState>)>>{
+        let payload=self.build(samples,settings,ctx)?;
+        Ok(self.object_type().contact_segments(1,&payload)?.map(|contacts|(contacts,None)))
+    }
     fn render_preview(&self,ctx:&ToolRead<'_>,input:&Value,out:&mut Vec<Primitive>)->Result<()>{
         let _=ctx;self.object_type().render(1,input,out)
     }
@@ -208,12 +214,12 @@ impl<B:Brush> BrushTool<B>{
     }
 }
 impl<B:Brush> GestureTool for BrushTool<B>{
-    fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
+    fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
         let (input,details,format)=self.prepare(samples,ctx)?;
         let Some((samples,settings))=input else{return Ok(None);};
-        let payload=self.0.build(&samples,&settings,ctx)?;
-        let Some(mesh)=self.0.object_type().contact_segments(1,&payload)?else{return Ok(None);};
+        let Some((mesh,state))=self.0.contact_samples(&samples,&settings,ctx,previous.and_then(|h|h.state.as_ref()))?else{return Ok(None);};
         let mut preview=GesturePreview::new(ctx.view);
+        preview.state=state;
         details.emit(ctx.view,format,&mut preview.paths);
         preview.contact_groups.push(crate::ContactPreviewGroup{source:None,transform:crate::Transform::default(),contacts:mesh});
         Ok(Some(preview))

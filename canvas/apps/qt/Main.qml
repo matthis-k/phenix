@@ -1061,6 +1061,7 @@ ApplicationWindow {
                 visible:root.activeToolDescriptor.readiness!=="approved"
                 Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
                 text:(root.activeToolDescriptor.label||"Tool")+" · Work in progress"
+                     +(canvas.tool==="phenix.ink.pencil"?"\n"+canvas.graphitePath:"")
                 color:root.uiOnSurfaceVariant
             }
             Label {visible:!!canvas.interaction.pending&&!!canvas.interaction.hint;text:canvas.interaction.hint||"";Layout.fillWidth:true;wrapMode:Text.WordWrap}

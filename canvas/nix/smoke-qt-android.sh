@@ -199,9 +199,20 @@ tap_accessible "All tools"
 # The library opens in the current ink category. Graphite has its own
 # accessible tile, independent of whether it is pinned in the dock.
 tap_accessible "Graphite"
-adb shell input swipe "$x1" "$y1" "$x2" "$y2" 600
+adb exec-out screencap -p > qt-android-gpu-before.png
+adb shell input swipe "$x1" "$((y2+140))" "$x2" "$((y2+140))" 600
 sleep 2
 check_strokes 2
+adb logcat -d | grep -F "Graphite stroke path: GPU shader"
+adb exec-out screencap -p > qt-android-gpu-graphite.png
+/usr/bin/python3 - "$x1" "$x2" "$((y2+140))" <<'PY'
+import sys
+from PIL import Image
+a,b=[Image.open(p).convert("RGB") for p in ("qt-android-gpu-before.png","qt-android-gpu-graphite.png")]
+x1,x2,y=map(int,sys.argv[1:])
+changed=sum(sum(b.getpixel((x,j)))<sum(a.getpixel((x,j)))-12 for x in range(x1+24,x2-24) for j in range(y-12,y+13))
+assert changed>30, ("No visible graphite pigment from GPU path",changed)
+PY
 adb exec-out run-as "$pkg" cat "$file" > "$tmp"
 python3 - "$tmp" <<'PY'
 import sqlite3,json,sys

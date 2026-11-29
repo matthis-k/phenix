@@ -12,6 +12,14 @@ float hash(vec2 p) {
     q+=dot(q,q.yzx+33.33);
     return fract((q.x+q.y)*q.z);
 }
+// Continuous paper tooth, rather than binary circular dabs or hard
+// square cells. Keep the field anchored in paper space across strokes.
+float paperNoise(vec2 p){
+    vec2 i=floor(p), t=fract(p);
+    t=t*t*(3.0-2.0*t);
+    return mix(mix(hash(i),hash(i+vec2(1,0)),t.x),
+               mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),t.x),t.y);
+}
 vec2 elliptical(vec2 p) {
     vec2 u=axes.zw; vec2 v=vec2(-u.y,u.x);
     return vec2(dot(p,u)/axes.x,dot(p,v)/axes.y);
@@ -37,14 +45,24 @@ void main(){
     // Derivatives must be evaluated before non-uniform discard.
     float lod=smoothstep(0.35,1.5,max(fwidth(cell.x),fwidth(cell.y)));
     if(dose<=0.0){discard;}
-    float tooth=hash(floor(cell));
-    float probability=clamp(transfer.x*(1.0-transfer.y+transfer.y*tooth),0.0,1.0);
-    float recruited=step(hash(floor(cell)+vec2(grain.z+19.0,71.0)),probability);
-    // At minification, converge to expected coverage rather than aliasing
-    // individual grains. At native scale retain actual holes in the pigment.
-    recruited=mix(recruited,probability,lod);
-    float noise=mix(1.0-grain.y*(1.0-tooth),1.0-0.5*grain.y,lod);
-    float mass=transfer.z*max(0.0,1.0-transfer.w*edge)*noise*recruited;
+    // Subpixel grain takes the inexpensive average path. This is critical
+    // on tablets at ordinary zoom: no hash evaluation per tiny grain.
+    float meanCoverage=clamp(transfer.x*(1.0-0.5*transfer.y),0.0,1.0);
+    float pigment=meanCoverage*(1.0-0.5*grain.y);
+    if(lod<0.999){
+        // Two continuous scales make irregular paper valleys, rather than
+        // regularly spaced cells. The small scale shares the paper seed,
+        // independent of where an individual stroke started.
+        float tooth=paperNoise(cell*0.73+vec2(13.7,29.1));
+        float fine=paperNoise(cell*1.67+vec2(71.0,19.0));
+        float relief=clamp(tooth*0.72+fine*0.28,0.0,1.0);
+        float threshold=1.0-meanCoverage;
+        float spread=0.16+0.12*lod;
+        float recruited=smoothstep(threshold-spread,threshold+spread,relief);
+        float rough=1.0-grain.y*(1.0-relief);
+        pigment=mix(recruited*rough,pigment,lod);
+    }
+    float mass=transfer.z*max(0.0,1.0-transfer.w*edge)*pigment;
     float alpha=(1.0-exp(-dose*mass*material.a))*ubuf.qt_Opacity;
     fragColor=vec4(material.rgb*alpha,alpha);
 }

@@ -472,6 +472,14 @@ impl Brush for InkBrush{
         render_profile(&ink,&mut geometry,Some(&profile),false,&mut paths)?;
         Ok(Some(ParameterSweep{scale,paths}))
     }
+    fn contact_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<canvas_core::PreviewState>)>>{
+        if self.texture.is_none(){return Ok(None);}
+        let ink=self.ink(samples,settings)?;
+        if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
+        let geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
+        let contacts=contacts_for_geometry(&ink,&geometry)?;
+        Ok(contacts.map(|contacts|(contacts,Some(canvas_core::PreviewState::new(geometry)))))
+    }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.ink(samples,settings)?;
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
@@ -932,12 +940,15 @@ pub fn textured_contacts(schema:u32,payload:&Value)->Result<Option<Vec<canvas_re
     contacts_for_ink(&decode(schema,payload)?)
 }
 fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contact>>>{
+    if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
+    contacts_for_geometry(ink,&InkGeometry::update(ink,None))
+}
+fn contacts_for_geometry(ink:&Ink,geometry:&InkGeometry)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let Some(texture)=ink.texture else{return Ok(None);};
     // Until base pigment and non-accumulating blends are supported by the
     // shader, retain the reference renderer for these configurations.
     if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
     let style=InkStyle{ink,profile:None};
-    let geometry=InkGeometry::update(ink,None);
     let polyline=texture::gpu_contact_polyline(geometry.samples.values(),geometry.segments.values(),ink.width,texture);
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
@@ -949,7 +960,7 @@ fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contac
             start:[a.position.x as f32,a.position.y as f32],end:[b.position.x as f32,b.position.y as f32],
             axes:[(major*0.5) as f32,(minor*0.5) as f32,x as f32,y as f32],
             transfer:[(texture.coverage*recruitment) as f32,tooth_loss as f32,(style.alpha((sample.position,sample.pressure))*texture.strength*mass/side.sqrt()) as f32,texture.edge as f32],
-            grain:[texture::effective_grain(texture,ink.width) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
+            grain:[texture.grain.min(ink.width).max(0.05) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
             material:[color[0],color[1],color[2],texture.accumulation as f32],
         }
     };
