@@ -47,6 +47,7 @@ void canvas_geometry_free(CanvasGeometryPacket *packet);
 bool canvas_action(const char *tool, const char *input);
 bool canvas_view(const char *input);
 bool canvas_input_precision(double factor);
+bool canvas_screen_extent(double width,double height);
 bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor);
 bool canvas_undo(void);
 bool canvas_redo(void);
