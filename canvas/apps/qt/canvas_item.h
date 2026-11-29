@@ -471,8 +471,7 @@ public:
             m_pendingParameters[id].insert(key,next.toVariant());
             return true;
         }
-        values.insert(key,next);
-        return action(id,QJsonObject{{"settings",values}}.toVariantMap());
+        return action(id,QJsonObject{{"settings",QJsonObject{{key,next}}}}.toVariantMap());
     }
     Q_INVOKABLE bool action(const QString &id, const QVariant &input) {
         cancel();

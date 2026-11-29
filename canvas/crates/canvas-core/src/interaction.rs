@@ -248,6 +248,48 @@ pub struct ToolRead<'a> {
 }
 impl ToolRead<'_> {
     pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
+    /// Nearby visual edge/center alignment. Resolve each axis independently
+    /// without altering dimensions or creating a persistent relationship.
+    /// Only semantic visible artwork participates; ink and invisible guides
+    /// do not drag otherwise freehand translations onto arbitrary bounds.
+    pub fn aligned_translation(&self,ids:&BTreeSet<u64>,raw:Point)->Result<Point>{
+        if ids.is_empty()||!raw.x.is_finite()||!raw.y.is_finite(){return Ok(raw);}
+        let distance=self.settings["alignment_distance"].as_f64().or_else(||self.settings["style"]["alignment_distance"].as_f64()).unwrap_or(self.profile.snap_distance());
+        if distance<=0.{return Ok(raw);}
+        let tolerance=distance/self.view.scale;
+        let mut bounds:Option<[f64;4]>=None;
+        for &id in ids{
+            let Some(o)=self.document.object(id)else{return Ok(raw);};
+            if self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry()).is_none(){return Ok(raw);}
+            let Some(b)=self.bounds(id)?else{return Ok(raw);};
+            bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
+        }
+        let Some([l,t,r,b])=bounds else{return Ok(raw);};
+        let moved=[l+raw.x,t+raw.y,r+raw.x,b+raw.y];
+        let pad=64./self.view.scale+tolerance;
+        let query=[moved[0]-pad,moved[1]-pad,moved[2]+pad,moved[3]+pad];
+        let mut best:[Option<f64>;2]=[None,None];
+        let features=|a:[f64;4],axis:usize|[a[axis],(a[axis]+a[axis+2])*0.5,a[axis+2]];
+        for candidate in self.semantic_candidates(query){
+            let mut parent=Some(candidate.id);
+            let mut excluded=false;
+            while let Some(id)=parent{
+                if ids.contains(&id){excluded=true;break;}
+                parent=self.document.object(id).and_then(|o|o.attachment.as_ref().map(|a|a.parent));
+            }
+            if excluded{continue;}
+            if self.contributions.objects.get(&candidate.type_id).and_then(|p|p.0.geometry()).is_none(){continue;}
+            let Some(target)=self.bounds(candidate.id)?else{continue;};
+            if target[0]>query[2]||target[2]<query[0]||target[1]>query[3]||target[3]<query[1]{continue;}
+            for axis in 0..2{
+                for a in features(moved,axis){for b in features(target,axis){
+                    let correction=b-a;
+                    if correction.abs()<=tolerance&&best[axis].is_none_or(|v|correction.abs()<v.abs()||(correction.abs()==v.abs()&&correction<v)){best[axis]=Some(correction);}
+                }}
+            }
+        }
+        Ok(Point::new(raw.x+best[0].unwrap_or(0.),raw.y+best[1].unwrap_or(0.)))
+    }
     /// Reference broad phase for differential tests and performance analysis.
     /// Ordinary callers inherit the index automatically.
     pub fn exhaustive(mut self)->Self{self.spatial=None;self}

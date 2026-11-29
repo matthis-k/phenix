@@ -396,7 +396,7 @@ impl Tool for TableTool{
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None,confirm:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
-            let p=resolve_parameters(&params(),p)?;
+            let p=canvas_core::update_parameters(&params(),ctx.settings.get("params").unwrap_or(&Value::Null),p)?;
             if ctx.settings.is_null(){*ctx.settings=json!({});}
             ctx.settings["params"]=p;return Ok(());
         }

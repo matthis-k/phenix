@@ -81,6 +81,9 @@ impl Construction for CubicType{
                 .visible_when("tangent_snap",serde_json::json!(true)).describe("Ignore angular changes too close to the pointer origin. The last reliable snap state remains active until the pointer is far enough away."),
         ]
     }
+    fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
+        if let Some(p)=parameters.iter_mut().find(|p|p.key=="tangent_snap"){p.default=serde_json::json!(profile.is_construction());}
+    }
     fn constrain_tangent(&self,_index:usize,anchor:Point,raw:Point,target:Option<&canvas_core::GeometryAnchor>,samples:&[canvas_core::PointerSample],ctx:&canvas_core::ToolRead<'_>,s:&Value)->Result<Point>{
         if !s["tangent_snap"].as_bool().unwrap_or(true){return Ok(raw);}
         let Some(target)=target else{return Ok(raw);};

@@ -81,7 +81,7 @@ impl Construction for AngleType{
     }
     fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
     fn capture_hint(&self,step:usize,_:&Value)->Option<&'static str>{Some(if step==0{"Drag vertex to first arm"}else{"Choose second arm"})}
-    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,100.),Point::new(120.,100.),Point::new(80.,35.)])}
+    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,100.),Point::new(120.,100.),Point::new(80.,60.)])}
     fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"vertex"),(1,"first"),(2,"second")]}
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{
         if p.len()!=3{return Err("angle needs three points".into());}

@@ -62,7 +62,7 @@ fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attac
 }
 static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{spatial:None,input_precision:1.,screen_extent:[1280.,800.],document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
+    ToolRead{profile:InteractionProfile::Normal,spatial:None,input_precision:1.,screen_extent:[1280.,800.],document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,clipboard:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.

@@ -32,6 +32,8 @@ pub trait Construction: Send + Sync {
     fn construction_parameters(&self)->Vec<Parameter>{vec![]}
     /// Gesture preferences do not become part of the persisted construction representation.
     fn capture_parameters(&self)->Vec<Parameter>{vec![]}
+    /// Plugin-owned profile defaults for optional gesture-specific parameters.
+    fn interaction_defaults(&self,_profile:InteractionProfile,_parameters:&mut [Parameter]){}
     /// Select a mathematical property mapping for this capture. A provider
     /// can supply data for a standard mapping or its own open implementation.
     /// Existing geometry targets take precedence over scalar quantization.
@@ -85,6 +87,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn representation_icons(&self)->Vec<ChoiceIcon>{self.shape.representation_icons()}
     fn construction_parameters(&self)->Vec<Parameter>{self.shape.construction_parameters()}
     fn capture_parameters(&self)->Vec<Parameter>{self.shape.capture_parameters()}
+    fn interaction_defaults(&self,profile:InteractionProfile,parameters:&mut [Parameter]){self.shape.interaction_defaults(profile,parameters)}
     fn capture_mapping(&self,index:usize,prior:&[Point],s:&Value,format:MeasurementFormat)->Option<CaptureSnap>{self.shape.capture_mapping(index,prior,s,format)}
     fn constrain_tangent(&self,index:usize,anchor:Point,raw:Point,target:Option<&GeometryAnchor>,samples:&[PointerSample],ctx:&ToolRead<'_>,s:&Value)->Result<Point>{self.shape.constrain_tangent(index,anchor,raw,target,samples,ctx,s)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
@@ -242,10 +245,11 @@ impl<S:Construction> ConstructionTool<S>{
                 }
                 "rotation_step"=>parameter.default=json!(profile.angle_step()),
                 "rotation_guide_angle"=>parameter.default=json!(profile.alignment_angle()),
-                "tangent_snap"=>parameter.default=json!(profile.is_construction()),
                 _=>{}
             }
         }
+        self.0.interaction_defaults(profile,&mut p);
+        p.push(alignment_parameter(profile));
         p.push(Parameter::number("geometry_snap_distance","Geometry capture distance (px)",profile.snap_distance(),0.,32.,&[0.,3.,5.,8.,12.,20.]).advanced());
         p
     }
@@ -435,12 +439,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings)?&&self.needs_confirm(ctx.settings)?;
-        if self.0.shows_references()&&!complete{ctx.reference_overlay(out)?;}
+        if self.profile(ctx.profile).is_construction()&&!complete{ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
                 if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==self.0.object().id()){
                     adjustment_overlay(ctx,id,out)?;
-                    if self.0.shows_references(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}
+                    if self.profile(ctx.profile).is_construction(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}
                 }
             }
         }else if complete{
@@ -541,7 +545,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         (ControlGesture::DragAlong{axis},ControlTarget::Segment{end})=>{
                             let shift=Transform::translation(motion);
                             let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
-                            if let Some((correction,hit))=ctx.snap_segment_along(shift.apply(control.position),shift.apply(end),axis,tolerance)?{
+                            if let Some((correction,hit))=if tolerance>0.{ctx.snap_segment_along(shift.apply(control.position),shift.apply(end),axis,tolerance)?}else{None}{
                                 motion=Point::new(motion.x+correction.x,motion.y+correction.y);snap=Some(hit);
                             }
                         }
@@ -585,7 +589,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         match command{
             Command::Adjust{edit}=>{
                 let mut p=preview_adjustment(ctx,&edit)?;
-                if self.0.shows_references(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
+                if self.profile(ctx.profile).is_construction(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
@@ -603,10 +607,10 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         }else{self.0.object().render(1,&shape.payload,&mut paths)?;}
                         if let Some(style)=self.outline(ctx.settings)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
-                        if self.0.shows_references()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
+                        if self.profile(ctx.profile).is_construction()||self.needs_confirm(ctx.settings)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
                     }
                 }
-                if self.0.shows_references(){ctx.reference_overlay(&mut preview.paths)?;}
+                if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
                 let controls=self.draft_controls(&points,ctx,draft_transform)?;
                 if let Some(frame)=self.rotation_frame(&points,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
                 if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings)?.len()>1{self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
@@ -683,6 +687,7 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
 }
 /// Shared rotation settings, used by the rotation tool and any plugin
 /// that offers an oriented frame. Step zero permits free rotation.
+pub fn alignment_parameter(profile:InteractionProfile)->Parameter{Parameter::number("alignment_distance","Object alignment distance (px)",profile.snap_distance(),0.,32.,&[0.,3.,5.,8.,12.,20.]).advanced()}
 pub fn rotation_parameters()->Vec<Parameter>{rotation_parameters_for(InteractionProfile::Normal)}
 pub fn rotation_parameters_for(profile:InteractionProfile)->Vec<Parameter>{
     vec![
@@ -749,7 +754,7 @@ pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)-
     if !rotating&&!frame.contains(a){return Ok(None);}
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
         let pivot=frame.pivot();Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,None,ctx.settings.get("style").unwrap_or(ctx.settings))?)
-    }else{Transform::translation(delta(a,b))};
+    }else{Transform::translation(ctx.aligned_translation(&ctx.selection_roots(ctx.selection),delta(a,b))?)};
     Ok(Some((frame,change)))
 }
 pub fn apply_group_adjustment(ctx:&mut ToolContext<'_>,change:Transform)->Result<()>{
@@ -803,7 +808,7 @@ pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->
             return Ok(Some(edit));
         }
         if frame.contains(a){
-            if moving{edit.transform=o.transform.then(Transform::translation(delta(a,b)));}
+            if moving{edit.transform=o.transform.then(Transform::translation(ctx.aligned_translation(&BTreeSet::from([id]),delta(a,b))?));}
             return Ok(Some(edit));
         }
     }

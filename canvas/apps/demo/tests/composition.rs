@@ -1843,7 +1843,7 @@ fn bezier_endpoint_tangent_acquires_holds_releases_and_reacquires()->Result<()>{
         doc.insert(0,"phenix.paths.cubic",1,json!({"points":[{"x":10.,"y":100.},{"x":40.,"y":100.},{"x":70.,"y":100.},{"x":100.,"y":100.}]}))?;
         let mut e=Editor::new(doc,standard())?;
         let defaults=e.parameter_panel(tool)?.unwrap().values;
-        assert_eq!(defaults["tangent_snap"],json!(true));
+        assert_eq!(defaults["tangent_snap"],json!(false));
         assert_eq!(defaults["tangent_acquire"],json!(5.));
         assert_eq!(defaults["tangent_release"],json!(20.));
         assert_eq!(defaults["tangent_baseline"],json!(12.));
@@ -1872,6 +1872,7 @@ fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0,"y":0},"end":{"x":90,"y":0}}))?;
     let mut e=Editor::new(doc,standard())?;
     let tool="phenix.paths.cubic-tool";
+    e.apply(tool,0,json!({"settings":{"lock_snaps":true}}))?;
     e.apply_gesture(tool,0,&gesture((60.,1.),(90.,30.)))?;
     e.apply_gesture(tool,0,&gesture((60.,1.),(30.,30.)))?;
     let o=e.document().objects().last().unwrap();
@@ -1963,6 +1964,7 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     assert_eq!(e.document().objects().len(),1);
     assert!(e.selection().contains(&id));
     let bezier="phenix.paths.cubic-tool";
+    e.apply(bezier,0,json!({"settings":{"lock_snaps":true}}))?;
     e.apply_gesture(bezier,0,&gesture((41.,40.),(70.,60.)))?;
     e.apply_gesture(bezier,0,&gesture((150.,90.),(120.,110.)))?;
     let b=e.document().objects().last().unwrap().id;
@@ -2012,6 +2014,7 @@ fn angle_guide_uses_two_rays_and_attaches_vertex()->Result<()>{
     let angle=canvas_geometry::ANGLE_TOOL;
     e.apply_gesture(point,0,&gesture((40.,100.),(40.,100.)))?;
     let vertex=e.document().objects()[0].id;
+    e.apply(angle,0,json!({"settings":{"lock_snaps":true}}))?;
     e.apply_gesture(angle,0,&gesture((40.,100.),(120.,100.)))?;
     e.apply_gesture(angle,0,&gesture((40.,30.),(40.,30.)))?;
     assert_eq!(e.document().objects().len(),2);
@@ -2086,5 +2089,25 @@ fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result
     assert_eq!(panel(&e,line)["angle_step"],json!(10.));
     assert_eq!(panel(&e,line)["geometry_snap_distance"],json!(5.));
     assert_eq!(e.document_revision(),0);
+    Ok(())
+}
+
+#[test]
+fn normal_alignment_is_transient_local_and_preserves_other_axis()->Result<()>{
+    use std::collections::BTreeSet;
+    let mut e=Editor::new(Document::default(),standard())?;
+    let rect="phenix.geometry.rectangle-tool";
+    e.apply(rect,0,json!({"start":{"x":10.,"y":20.},"end":{"x":50.,"y":50.}}))?;
+    e.apply(rect,0,json!({"start":{"x":100.,"y":30.},"end":{"x":140.,"y":60.}}))?;
+    let id=e.document().objects()[0].id;
+    let ids=BTreeSet::from([id]);
+    let raw=Point::new(60.,7.);
+    let select=canvas_selection::SELECT;
+    let delta=e.read(select).aligned_translation(&ids,raw)?;
+    assert!((delta.x-raw.x).abs()<1e-9);
+    assert!((delta.y-10.).abs()<1e-9);
+    e.apply(select,0,json!({"settings":{"alignment_distance":0.}}))?;
+    assert_eq!(e.read(select).aligned_translation(&ids,raw)?,raw);
+    assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
     Ok(())
 }

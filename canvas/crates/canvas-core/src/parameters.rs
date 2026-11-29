@@ -191,9 +191,8 @@ pub fn parameter_choices(spec:&[Parameter],current:&Value)->Result<Vec<MenuChoic
     let mut result=vec![];
     for p in spec{
         for (label,value) in p.choices(){
-            let mut next=current.clone();
-            let checked=next[p.key]==value;
-            next[p.key]=value;
+            let checked=current[p.key]==value;
+            let next=json!({(p.key):value});
             result.push(MenuChoice{label:format!("{}{}: {}",if checked{"✓ "}else{""},p.label,label),input:json!({"settings":next})});
         }
     }

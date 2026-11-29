@@ -179,7 +179,7 @@ impl Tool for Select {
         if let Some(id)=hit {
             ctx.selection.insert(id);
             let delta=Point::new(b.x-a.x,b.y-a.y);
-            if delta.x.hypot(delta.y)*ctx.view.scale>3. { ctx.document.translate(id,delta)?; }
+            if delta.x.hypot(delta.y)*ctx.view.scale>3. { let delta=ctx.read().aligned_translation(&std::collections::BTreeSet::from([id]),delta)?;ctx.document.translate(id,delta)?; }
         }
         Ok(())
     }
@@ -233,6 +233,7 @@ fn selection_parameters(lasso:bool,profile:canvas_core::InteractionProfile)->Vec
             ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
             ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
     ];
+    parameters.push(canvas_core::alignment_parameter(profile));
     parameters.extend(canvas_core::rotation_parameters_for(profile).into_iter().map(|p|p.advanced()));
     parameters
 }
@@ -284,7 +285,7 @@ impl GestureTool for Select {
         }
         if let Some(id)=target(ctx,a)? {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
-            if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}
+            if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}else{delta=ctx.aligned_translation(&std::collections::BTreeSet::from([id]),delta)?;}
             if let Some(object)=ctx.document.object(id){
                 let transform=object.transform.then(Transform::translation(delta));
                 preview.object_transforms.insert(id,transform);
@@ -473,7 +474,7 @@ impl Tool for SelectionVariant{
     fn icon(&self)->Option<&'static str>{if self.lasso{Lasso.icon()}else{Select.icon()}}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&self.parameters(),settings)?;return Ok(());}
+        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::update_parameters(&self.parameters(),c.settings,settings)?;return Ok(());}
         let hits=membership_hits(&c.read(),&v)?;
         *c.selection=self.combine.apply(c.selection,&hits);Ok(())
     }

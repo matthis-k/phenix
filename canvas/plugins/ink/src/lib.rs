@@ -625,7 +625,7 @@ impl Tool for Eraser {
         Ok(Some(canvas_core::ToolMenu{title:"Eraser settings".into(),choices:canvas_core::parameter_choices(&eraser_parameters(),ctx.settings)?}))
     }
     fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
-        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::resolve_parameters(&eraser_parameters(),settings)?;return Ok(());}
+        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::update_parameters(&eraser_parameters(),ctx.settings,settings)?;return Ok(());}
         let settings=erase_settings(&ctx.read())?;
         let ids:BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
         if ids.iter().any(|id|!may_erase(&ctx.read(),*id,&settings)){return Err("object not erasable".into());}
