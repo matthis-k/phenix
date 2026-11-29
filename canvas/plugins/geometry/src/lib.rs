@@ -115,6 +115,8 @@ impl canvas_core::Curve for Circle {
     }
 }
 impl canvas_core::GeometryProvider for CircleType {
+    fn anchor_names(&self)->&[&str]{&["center","positive-x","negative-x","positive-y","negative-y"]}
+    fn curve_names(&self)->&[&str]{&["circumference"]}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
         let c=decode(s,p)?;let r=c.radius;Ok(Some([c.center.x-r,c.center.y-r,c.center.x+r,c.center.y+r]))
     }
