@@ -2008,41 +2008,6 @@ ApplicationWindow {
                     Layout.fillWidth:true;wrapMode:Text.WordWrap;text:canvas.interaction.hint||"";color:root.uiOnSurfaceVariant;font.pixelSize:11
                 }
                 Label {
-                    visible:root.related(settings.toolDescriptor).length>1
-                    Layout.fillWidth:true
-                    text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
-                }
-                GridLayout {
-                    objectName:"inspectorVariants"
-                    visible:root.related(settings.toolDescriptor).length>1
-                    Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
-                    columns:Math.max(1,Math.min(3,Math.floor(settingsBody.width/82)))
-                    Repeater {
-                        model:root.related(settings.toolDescriptor).length>1?root.related(settings.toolDescriptor):[]
-                        delegate:IconButton{
-                            required property var modelData
-                            objectName:"inspector-variant-"+modelData.id
-                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
-                            Layout.preferredHeight:64
-                            showVariantLabel:true
-                            glyph:modelData.icon||"";label:modelData.label||""
-                            checked:settings.toolId===modelData.id
-                            toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            onClicked:{
-                                if(modelData.gesture && modelData.menu){
-                                    root.setToolExpanded(modelData.id,true)
-                                    canvas.activate(modelData.id)
-                                    root.syncToolSettings()
-                                }else{
-                                    if(settings.dockMode)root.setToolExpanded(settings.toolId,false)
-                                    settings.close()
-                                    root.openTool(modelData)
-                                }
-                            }
-                        }
-                    }
-                }
-                Label {
                     visible:settings.constructionModes.length>0
                     Layout.fillWidth:true
                     text:"Construction method"
@@ -2077,7 +2042,7 @@ ApplicationWindow {
                                 Image {
                                     Layout.alignment:Qt.AlignHCenter
                                     Layout.preferredWidth:36;Layout.preferredHeight:36
-                                    source:"image://construction-icons/"+Qt.btoa(JSON.stringify([methodButton.modelData.icon.path,methodButton.modelData.icon.accent||""])).replace(/\\+/g,"-").replace(/\\//g,"_").replace(/=+$/,"")
+                                    source:"image://construction-icons/"+Qt.btoa(JSON.stringify([methodButton.modelData.icon.path,methodButton.modelData.icon.accent||""])).split("+").join("-").split("/").join("_").split("=").join("")
                                     sourceSize.width:144;sourceSize.height:144
                                     cache:true;fillMode:Image.PreserveAspectFit
                                 }
@@ -2090,6 +2055,41 @@ ApplicationWindow {
                                 }
                             }
                             onClicked:settings.applyAction({"input":{"settings":modelData.settings}})
+                        }
+                    }
+                }
+                Label {
+                    visible:root.related(settings.toolDescriptor).length>1
+                    Layout.fillWidth:true
+                    text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
+                }
+                GridLayout {
+                    objectName:"inspectorVariants"
+                    visible:root.related(settings.toolDescriptor).length>1
+                    Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
+                    columns:Math.max(1,Math.min(3,Math.floor(settingsBody.width/82)))
+                    Repeater {
+                        model:root.related(settings.toolDescriptor).length>1?root.related(settings.toolDescriptor):[]
+                        delegate:IconButton{
+                            required property var modelData
+                            objectName:"inspector-variant-"+modelData.id
+                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                            Layout.preferredHeight:64
+                            showVariantLabel:true
+                            glyph:modelData.icon||"";label:modelData.label||""
+                            checked:settings.toolId===modelData.id
+                            toolColor:root.toolColor(modelData.id,root.colorRevision)
+                            onClicked:{
+                                if(modelData.gesture && modelData.menu){
+                                    root.setToolExpanded(modelData.id,true)
+                                    canvas.activate(modelData.id)
+                                    root.syncToolSettings()
+                                }else{
+                                    if(settings.dockMode)root.setToolExpanded(settings.toolId,false)
+                                    settings.close()
+                                    root.openTool(modelData)
+                                }
+                            }
                         }
                     }
                 }
