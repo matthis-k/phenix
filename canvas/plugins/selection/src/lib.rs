@@ -319,7 +319,16 @@ impl Tool for Rotate {
         Ok(())
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);out.push(pivot_marker(frame.pivot(),ctx.view));}
+        if ctx.selection.len()>1{
+            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);out.push(pivot_marker(frame.pivot(),ctx.view));}
+        }else if let Some(id)=ctx.selection.iter().next(){
+            if let Some(object)=ctx.document.object(*id){
+                if let Some(frame)=canvas_core::object_frame(ctx,object)?{
+                    frame.draw(ctx.view,out);
+                    out.push(pivot_marker(frame.pivot(),ctx.view));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -327,7 +336,12 @@ impl GestureTool for Rotate{
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{let(a,b)=canvas_core::gesture_points(samples,ctx)?;Ok(Some(json!({"start":a,"end":b})))}
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let (a,b)=decode(input)?;
-        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{return canvas_core::preview_group_adjustment(ctx,frame,change);}
+        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{
+            let pivot=frame.pivot();
+            let mut preview=canvas_core::preview_group_adjustment(ctx,frame,change)?;
+            preview.paths.push(pivot_marker(pivot,ctx.view));
+            return Ok(preview);
+        }
         let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
         if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
             p.object_transforms.insert(id,transform);
