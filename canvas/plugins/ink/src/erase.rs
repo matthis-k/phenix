@@ -1,0 +1,124 @@
+//! Stroke splitting uses swept capsules in document space. Unlike
+//! sample-only deletion, a fast eraser crossing a long sparse segment
+//! still creates both boundary samples. No renderer-specific pixels.
+use super::{Ink,Sample};
+use canvas_core::{Point,Transform};
+
+type Interval=(f64,f64);
+fn dot(a:Point,b:Point)->f64{a.x*b.x+a.y*b.y}
+fn sub(a:Point,b:Point)->Point{Point::new(a.x-b.x,a.y-b.y)}
+fn slab(origin:f64,delta:f64,lo:f64,hi:f64)->Option<Interval>{
+    if delta.abs()<1e-12{return (origin>=lo&&origin<=hi).then_some((0.,1.));}
+    let a=(lo-origin)/delta;let b=(hi-origin)/delta;
+    let l=a.min(b).max(0.);let h=a.max(b).min(1.);
+    (l<=h).then_some((l,h))
+}
+fn disk(a:Point,d:Point,c:Point,r:f64)->Option<Interval>{
+    let q=sub(a,c);let aa=dot(d,d);let cc=dot(q,q)-r*r;
+    if aa<1e-24{return (cc<=0.).then_some((0.,1.));}
+    let bb=dot(q,d);let discriminant=bb*bb-aa*cc;
+    if discriminant<0.{return None;}
+    let root=discriminant.sqrt();
+    let l=((-bb-root)/aa).max(0.);let h=((-bb+root)/aa).min(1.);
+    (l<=h).then_some((l,h))
+}
+fn capsule(a:Point,b:Point,c:Point,e:Point,r:f64)->Option<Interval>{
+    // A capsule is convex: the intervals from its rectangle and endpoint
+    // disks form one continuous interval on the candidate line.
+    if a.x.min(b.x)>c.x.max(e.x)+r||a.x.max(b.x)<c.x.min(e.x)-r
+        ||a.y.min(b.y)>c.y.max(e.y)+r||a.y.max(b.y)<c.y.min(e.y)-r{return None;}
+    let d=sub(b,a);let axis=sub(e,c);let len=axis.x.hypot(axis.y);
+    if len<1e-12{return disk(a,d,c,r);}
+    let u=Point::new(axis.x/len,axis.y/len);let n=Point::new(-u.y,u.x);
+    let q=sub(a,c);
+    let middle=slab(dot(q,u),dot(d,u),0.,len).zip(slab(dot(q,n),dot(d,n),-r,r))
+        .and_then(|(x,y)|{let l=x.0.max(y.0);let h=x.1.min(y.1);(l<=h).then_some((l,h))});
+    [disk(a,d,c,r),middle,disk(a,d,e,r)].into_iter().flatten()
+        .reduce(|x,y|(x.0.min(y.0),x.1.max(y.1)))
+}
+fn intervals(a:Point,b:Point,sweep:&[Point],radius:f64)->Vec<Interval>{
+    if sweep.len()==1{return capsule(a,b,sweep[0],sweep[0],radius).into_iter().collect();}
+    let mut cuts:Vec<_>=sweep.windows(2).filter_map(|w|capsule(a,b,w[0],w[1],radius)).collect();
+    cuts.sort_by(|a,b|a.0.total_cmp(&b.0));
+    let mut merged:Vec<Interval>=vec![];
+    for cut in cuts{
+        if let Some(last)=merged.last_mut().filter(|x|cut.0<=x.1+1e-10){last.1=last.1.max(cut.1);}
+        else{merged.push(cut);}
+    }
+    merged
+}
+fn world_scale(t:Transform)->f64{
+    let [a,b,c,d,_,_]=t.0;
+    let x=a*a+b*b;let y=c*c+d*d;let cross=a*c+b*d;
+    ((x+y+((x-y).powi(2)+4.*cross*cross).sqrt())/2.).sqrt()
+}
+fn contact_radius(ink:&Ink,t:Transform,a:Sample,b:Sample)->f64{
+    let width=if let Some(texture)=ink.texture{
+        let tilt=|s:Sample|s.tilt.map_or(0.,|t|t.inclination.sin().powi(2));
+        ink.width*(1.+texture.tilt_gain*tilt(a).max(tilt(b)))
+    }else if ink.pressure{
+        ink.width*(0.1+0.9*super::map_pressure(a.pressure.max(b.pressure),ink.pressure_range))
+    }else{ink.width};
+    width*world_scale(t)/2.
+}
+fn append(samples:&mut Vec<Sample>,s:Sample){
+    if samples.last()!=Some(&s){samples.push(s);}
+}
+/// None means unchanged; Some(empty) means the complete stroke was erased.
+/// Cut the centerline conservatively by the rendered contact radius; this
+/// is stroke fragmentation, not arbitrary clipping of a painted outline.
+pub(super) fn split(ink:&Ink,transform:Transform,sweep:&[Point],radius:f64)->Option<Vec<Ink>>{
+    if sweep.is_empty(){return None;}
+    let samples=&ink.samples;
+    if samples.is_empty(){return None;}
+    if samples.iter().all(|s|s.position==samples[0].position){
+        let p=transform.apply(samples[0].position);
+        let widest=samples.iter().copied().max_by(|a,b|a.pressure.total_cmp(&b.pressure)).unwrap();
+        return (!intervals(p,p,sweep,radius+contact_radius(ink,transform,widest,widest)).is_empty()).then_some(vec![]);
+    }
+    let mut result=vec![];let mut current=vec![];let mut changed=false;
+    let finish=|current:&mut Vec<Sample>,result:&mut Vec<Ink>|{
+        if !current.is_empty(){let mut piece=ink.clone();piece.samples=std::mem::take(current);result.push(piece);}
+    };
+    for pair in samples.windows(2){
+        let [a,b]=[pair[0],pair[1]];
+        let cuts=intervals(transform.apply(a.position),transform.apply(b.position),sweep,radius+contact_radius(ink,transform,a,b));
+        if cuts.is_empty(){append(&mut current,a);append(&mut current,b);continue;}
+        changed=true;
+        let mut cursor=0.;
+        for (lo,hi) in cuts{
+            if lo>cursor+1e-10{
+                append(&mut current,a.interpolate(b,cursor));
+                append(&mut current,a.interpolate(b,lo));
+            }
+            finish(&mut current,&mut result);
+            cursor=hi;
+        }
+        if cursor<1.-1e-10{
+            append(&mut current,a.interpolate(b,cursor));
+            append(&mut current,b);
+        }
+    }
+    finish(&mut current,&mut result);
+    changed.then_some(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn sparse_crossing_cuts_exact_capsule_interval(){
+        let a=Point::new(0.,0.);let b=Point::new(100.,0.);
+        let cuts=intervals(a,b,&[Point::new(50.,-100.),Point::new(50.,100.)],10.);
+        assert_eq!(cuts.len(),1);
+        assert!((cuts[0].0-0.4).abs()<1e-9);
+        assert!((cuts[0].1-0.6).abs()<1e-9);
+    }
+    #[test]fn disjoint_passes_and_retrace_merge_without_gaps(){
+        let a=Point::new(0.,0.);let b=Point::new(100.,0.);
+        let points=[Point::new(25.,0.),Point::new(25.,20.),Point::new(75.,20.),Point::new(75.,0.)];
+        let cuts=intervals(a,b,&points,5.);
+        assert_eq!(cuts.len(),2);
+        assert!((cuts[0].0-0.2).abs()<1e-9);
+        assert!((cuts[1].1-0.8).abs()<1e-9);
+    }
+}
