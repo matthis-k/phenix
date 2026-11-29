@@ -137,7 +137,7 @@ type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
-fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(Point,Point)->Point)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
+fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(Point,Point)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
@@ -149,7 +149,7 @@ fn collect(captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors
             feedback=hit.as_ref().map(|h|h.hit);
             if let Some(target)=hit.and_then(|h|h.target){anchors.retain(|(i,_)|*i!=index);anchors.push((index,target));}
         }else{feedback=ctx.snap_hit(p,8./ctx.view.scale)?;}
-        Ok(feedback.map_or_else(||origin.map_or(p,|a|constraint(a,p)),|h|h.point))
+        if let Some(hit)=feedback{Ok(hit.point)}else if let Some(a)=origin{constraint(a,p)}else{Ok(p)}
     };
     let mut start=0;
     for c in captures{
@@ -516,7 +516,11 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let settings=self.settings(ctx.settings)?;
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
         let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
-        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|a,b|self.0.constrain_endpoint(a,b,&settings))?;
+        let (points,snap,anchors)=collect(self.captures(ctx.settings)?,prior,anchors,&handles,samples,ctx,|a,b|{
+            let end=self.0.constrain_endpoint(a,b,&settings);
+            let distance=DistanceSnap::from_settings(&settings);
+            if distance.active(){Ok(distance.endpoint(a,end,ctx.measurement_format_at(a,false)?))}else{Ok(end)}
+        })?;
         Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
