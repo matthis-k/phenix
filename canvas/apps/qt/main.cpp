@@ -248,9 +248,9 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
                 }
                 auto *swatchScroll=qobject_cast<QQuickItem*>(findUi("quickSwatchScroll"));
-                if(!swatchScroll||swatchScroll->height()>4*48+1||
-                   swatchScroll->property("contentHeight").toDouble()<=swatchScroll->height()){
-                    std::fprintf(stderr,"Landscape palette must be bounded and expose overflow\n");return 8;
+                if(!swatchScroll||!palette||swatchScroll->height()<48||
+                   std::abs(swatchScroll->height()+48+5-palette->height())>8){
+                    std::fprintf(stderr,"Palette must fill the remaining quick lane\n");return 8;
                 }
                 auto previewReady=[&](const char *name){
                     settle();
@@ -425,6 +425,10 @@ int main(int argc,char **argv) {
                 auto selectionValue=[&](const char *key){
                     return canvas->menu("phenix.selection.select").value("panel").toMap().value("values").toMap().value(key);
                 };
+                if(dockItem->width()>120.||!visible("interactionStatusStrip")||
+                   !invoke("fullSettingsToggle","clicked")||dockItem->width()>72.||
+                   !visible("inspectorReadiness")||!capture("qt-selection-bounded-inspector")||
+                   !invoke("collapseFullSettings","clicked"))return 8;
                 if(visible("quickPaletteSection")||!visible("quick-strategy")||!visible("quick-operation")||
                    !visible("quick-contained")||!capture("qt-selection-new-rectangle"))return 8;
                 if(!invoke("quick-strategy","clicked")||selectionValue("strategy").toString()!="lasso"||

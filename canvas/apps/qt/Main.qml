@@ -113,6 +113,7 @@ ApplicationWindow {
         let p=primaryColorParameter(menu)
         return p ? menu.panel.values[p.key] : null
     }
+    readonly property var activeToolDescriptor:canvas.tools.find(t=>t.id===canvas.tool)||({})
     readonly property var activeColorParameter:primaryColorParameter(quickMenu)
     readonly property var activeColor:activeColorParameter ? quickMenu.panel.values[activeColorParameter.key] : null
     readonly property string activeColorHex:root.hex(activeColor)
@@ -559,6 +560,7 @@ ApplicationWindow {
         objectName: "canvasSurface"
         inputExclusion: dock
         secondaryInputExclusion: root.fullSettings ? settings.background : null
+        auxiliaryInputExclusion:interactionStrip
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
         enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !fileMenu.opened && !advancedColor.opened
@@ -588,7 +590,8 @@ ApplicationWindow {
         x: 8 + Math.max(0,parent.width-width-16)*root.dockX
         readonly property bool fullHeight:root.sideDock && root.dockOpen
         y: fullHeight?root.safeMargin:root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
-        width: Math.min(parent.width-16, dockContent.implicitWidth+12)
+        // Side rails are sized only by their controls, never by guidance text.
+        width: root.sideDock?Math.min(parent.width-16,12+root.compactRailWidth+(compactPanel.visible?4+compactPanel.railWidth:0)):Math.min(parent.width-16,dockContent.implicitWidth+12)
         height: fullHeight?root.safeHeight:dockContent.implicitHeight+12
         radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
         GridLayout {
@@ -602,6 +605,8 @@ ApplicationWindow {
                 columnSpacing:2;rowSpacing:2
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
+                Layout.preferredWidth:root.sideDock?root.compactRailWidth:implicitWidth
+                Layout.maximumWidth:root.sideDock?root.compactRailWidth:root.width-28
                 IconButton {
                     label: root.dockOpen ? "Collapse tools" : "Expand tools"
                     glyph: root.dockOpen ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19"
@@ -698,28 +703,51 @@ ApplicationWindow {
                 Layout.fillHeight:dock.fullHeight
                 columns:root.sideDock?1:2
                 columnSpacing:2;rowSpacing:2
-                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(root.width-28,quickRow.implicitWidth+48)
+                // Pack top-to-bottom, adding narrow lanes only when the current
+                // lane is full. Beyond three lanes, scroll horizontally.
+                readonly property real railWidth:Math.max(root.compactRailWidth,Math.min(root.compactRailWidth*3,quickRow.implicitWidth+4))
+                Layout.preferredWidth:root.sideDock?railWidth:Math.min(root.width-28,quickRow.implicitWidth+48)
+                Layout.maximumWidth:root.sideDock?railWidth:root.width-28
                 ScrollView {
+                id:quickScroll
+                objectName:"quickSettingsScroll"
                 Layout.row:root.sideDock?1:0
                 Layout.column:0
-                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
-                Layout.preferredHeight:root.sideDock?quickRow.implicitHeight:root.touchTarget
+                Layout.preferredWidth:root.sideDock?compactPanel.railWidth:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
+                Layout.preferredHeight:root.sideDock?quickRow.height:root.touchTarget
                 Layout.minimumHeight:root.touchTarget
                 Layout.fillHeight:dock.fullHeight
+                contentWidth:quickRow.implicitWidth
+                contentHeight:root.sideDock?quickRow.height:quickRow.implicitHeight
                 clip: true
-                ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
-                Grid {
+                ScrollBar.vertical.policy:ScrollBar.AlwaysOff
+                ScrollBar.horizontal.policy:ScrollBar.AsNeeded
+                Flow {
                     id: quickRow
-                    columns:root.sideDock?1:Math.max(1,root.quickParameters.length+root.pendingActions.length+(root.activeColorParameter?1:0))
-                    spacing: 4
+                    objectName:"quickSettingsFlow"
+                    flow:root.sideDock?Flow.TopToBottom:Flow.LeftToRight
+                    height:root.sideDock?Math.max(root.touchTarget,root.safeHeight-12-root.touchTarget-2-8):implicitHeight
+                    spacing:4
+                    // Use the same packing rule as Flow without depending on
+                    // the palette's own size or post-layout child positions.
+                    function paletteSpace(){
+                        let used=0
+                        for(let child of children){
+                            if(child===quickPalette)break
+                            if(!child.visible||child.height<=0)continue
+                            if(used>0&&used+spacing+child.height>height)used=0
+                            used+=(used>0?spacing:0)+child.height
+                        }
+                        let remaining=height-used-(used>0?spacing:0)
+                        return remaining>=2*root.touchTarget+5?remaining:height
+                    }
                     Repeater {
                         model: root.quickParameters
                         delegate: Column {
                             id:quickEntry
                             required property var modelData
                             property var descriptor:modelData
-                            property bool direct:root.sideDock && descriptor.kind.type==="number" && (descriptor.key==="width" || descriptor.key==="opacity")
+                            property bool direct:root.sideDock && descriptor.kind.type==="number" && !descriptor.integer && (descriptor.key==="width" || descriptor.key==="opacity")
                             width:root.sideDock?root.touchTarget:quickDockButton.implicitWidth
                             spacing:1
                             ToolButton {
@@ -740,7 +768,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent; spacing: 4
                                     ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
                                     Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
-                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?root.touchTarget-8:Math.max(24,quickDockButton.implicitWidth-36);horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
+                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?root.touchTarget-8:Math.max(24,quickDockButton.implicitWidth-36);horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;text:(!quickEntry.direct&&quickDockButton.modelData.kind.type==="number"?quickDockButton.modelData.label+"\n":"")+root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:quickEntry.direct?12:10;color:root.uiOnSurface}
                                     ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
                                 }
                                 ChoiceGlyph {
@@ -814,12 +842,23 @@ ApplicationWindow {
                             }
                         }
                     }
+                                    Repeater {
+                        model: root.pendingActions
+                        delegate: Button {
+                            required property var modelData
+                            text:modelData.label
+                            width:root.sideDock?root.touchTarget:implicitWidth
+                            height:root.touchTarget
+                            contentItem:Label{text:modelData.label;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;font.pixelSize:11}
+                            onClicked:{settings.toolId=canvas.tool;settings.menuData=root.quickMenu;rowAction.openAction(modelData)}
+                        }
+                    }
                 GridLayout {
                     id:quickPalette
                     objectName:"quickPaletteSection"
                     visible:root.activeColorParameter!==null
                     width:root.sideDock?root.touchTarget:implicitWidth
-                    height:implicitHeight
+                    height:root.sideDock?quickRow.paletteSpace():implicitHeight
                     columns:root.sideDock?1:2
                     rowSpacing:2;columnSpacing:2
                     Rectangle {
@@ -858,7 +897,8 @@ ApplicationWindow {
                         id:quickSwatchScroll
                         objectName:"quickSwatchScroll"
                         Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
-                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,root.touchTarget*(root.safeHeight>=1000?6:root.safeHeight>=680?4:3)):root.touchTarget
+                        Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,quickPalette.height-root.touchTarget-5):root.touchTarget
+                        Layout.fillHeight:root.sideDock
                         clip:true
                         contentWidth:swatchGrid.implicitWidth
                         contentHeight:swatchGrid.implicitHeight
@@ -908,14 +948,7 @@ ApplicationWindow {
                         }
                     }
                 }
-                    Repeater {
-                        model: root.pendingActions
-                        delegate: Button {
-                            required property var modelData
-                            text:modelData.label
-                            onClicked:{settings.toolId=canvas.tool;settings.menuData=root.quickMenu;rowAction.openAction(modelData)}
-                        }
-                    }
+
                 }
                 }
                 IconButton {
@@ -932,11 +965,33 @@ ApplicationWindow {
                     onClicked:root.toggleFullSettings()
                 }
             }
-            RowLayout {
-                visible: root.dockOpen && (!!canvas.interaction.hint || !!canvas.interaction.pending)
-                Layout.columnSpan:root.sideDock?2:1
-                Layout.maximumWidth: root.width-28
-                Label {text:canvas.interaction.hint || ""; Layout.fillWidth:true;wrapMode:Text.WordWrap}
+        }
+    }
+    // Guidance is not a dock layout child. Idle guidance is available in
+    // the inspector; pending construction actions keep a bounded surface.
+    Rectangle {
+        id:interactionStrip
+        objectName:"interactionStatusStrip"
+        z:6
+        visible:root.dockOpen && (!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
+        width:Math.max(1,Math.min(360,root.width-(root.sideDock?dock.width:0)-32))
+        height:statusBody.implicitHeight+12
+        x:root.sideDock?(root.dockX>0.5?Math.max(8,dock.x-width-8):dock.x+dock.width+8):Math.max(8,(root.width-width)/2)
+        y:root.sideDock?root.safeMargin:Math.max(root.safeMargin,dock.y-height-8)
+        radius:10;color:root.uiSurface;border.color:root.uiOutline
+        ColumnLayout {
+            id:statusBody
+            anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:6
+            Label {
+                visible:root.activeToolDescriptor.readiness!=="approved"
+                Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
+                text:(root.activeToolDescriptor.label||"Tool")+" · Work in progress"
+                color:root.uiOnSurfaceVariant
+            }
+            Label {visible:!!canvas.interaction.pending&&!!canvas.interaction.hint;text:canvas.interaction.hint||"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+            Flow {
+                visible:!!canvas.interaction.pending
+                Layout.fillWidth:true;spacing:4
                 Button {text:"Back";visible:!!canvas.interaction.back;onClicked:canvas.action(canvas.tool,canvas.interaction.back)}
                 Button {text:"Confirm";visible:!!canvas.interaction.confirm;onClicked:canvas.action(canvas.tool,canvas.interaction.confirm)}
                 Button {text:"Cancel";visible:!!canvas.interaction.cancel;onClicked:canvas.action(canvas.tool,canvas.interaction.cancel)}
@@ -1130,6 +1185,13 @@ ApplicationWindow {
                                     opacity:tileAction.down?0.12:tileAction.activeFocus?0.10:tileAction.hovered?0.08:0
                                 }
                                 onClicked:{toolLibrary.close();root.openTool(toolTile.modelData)}
+                            }
+                            Label {
+                                objectName:"library-readiness-"+toolTile.modelData.id
+                                anchors.left:parent.left;anchors.leftMargin:6;anchors.top:parent.top;anchors.topMargin:8
+                                text:toolTile.modelData.readiness==="approved"?"Viable":"WIP"
+                                color:root.uiOnSurfaceVariant;font.pixelSize:11
+                                Accessible.name:toolTile.modelData.readiness==="approved"?"User approved":"Work in progress"
                             }
                             IconButton {
                                 anchors.top:parent.top;anchors.right:parent.right
@@ -1772,7 +1834,7 @@ ApplicationWindow {
         readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-24,340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
         width:Math.min(preferredPanelWidth,maximumPanelWidth)
         padding:12
-        title: menuData.title || "Tool settings"
+        title: toolDescriptor.label || menuData.title || "Tool settings"
         standardButtons: dockMode ? Dialog.NoButton : Dialog.Close
         header: RowLayout {
             spacing:6
@@ -1840,6 +1902,15 @@ ApplicationWindow {
                 id: settingsBody
                 width:settingsScroll.availableWidth
                 spacing:6
+                Label {
+                    objectName:"inspectorReadiness"
+                    visible:settings.toolDescriptor.readiness!=="approved"
+                    Layout.fillWidth:true;text:"Work in progress";color:root.uiOnSurfaceVariant;font.pixelSize:11
+                }
+                Label {
+                    visible:settings.toolId===canvas.tool && !!canvas.interaction.hint
+                    Layout.fillWidth:true;wrapMode:Text.WordWrap;text:canvas.interaction.hint||"";color:root.uiOnSurfaceVariant;font.pixelSize:11
+                }
                 Label {
                     visible:root.related(settings.toolDescriptor).length>1
                     Layout.fillWidth:true

@@ -6,37 +6,22 @@ This is a test candidate, not a production release. Automated tests verify docum
 
 The first Qt tablet test exposed a serious shell UX regression and holes at the ends of pressure strokes. Green scenario tests only compared against the already-migrated Qt renderer; they did not certify the old Android UX. The floating dock, compact controls and palette must be verified against the prior Java interaction design, not treated as a new design. The folded ribbon test now checks actual coverage at a reversal. Until screenshots and real-device input are rechecked, this is a corrective candidate, not a new ready-for-user-testing declaration.
 
-## Maturity
+## Product acceptance register
 
-Ready means the interaction and data model are established enough to evaluate detailed behavior; it does not mean physical tablet testing has passed. Prototype means first evaluate the interaction direction and expectations. The following scope applies to the current build.
+Only explicit approval from the product owner counts as viable. CI passing, prototypes working, or an earlier "ready for test" description is not product approval. The source of truth for approved tool IDs is `canvas_standard::USER_APPROVED_TOOLS`; the shell exposes readiness in the tool library and inspector. Every other contribution defaults to Work in progress.
 
-| Tool or capability | Maturity | What to test |
+| Feature | Product status | Remaining feedback |
 |---|---|---|
-| Ink pen | Ready | Slow/fast curves, start/end, pressure, smoothing, repeated writing |
-| Fineliner | Ready | Constant width and tap dots |
-| Highlighter | Ready | Translucency, overlapping marks, corner joins |
-| Whole-stroke eraser | Ready, performance-sensitive | Hold stylus button; sweep across many strokes; undo/redo once; check no lag growth |
-| Finger pan/pinch; undo/redo | Ready | Short pans, zoom, repeated two-finger undo and three-finger redo; palm rejection |
-| Pan and Zoom tools | Ready | Use explicit tool and compare finger navigation |
-| Select / rectangular region | Ready | Tap, drag blank region, move selected set, deselect |
-| Copy/Cut/Paste/Duplicate/Delete | Ready for in-app test | Hold on object, paste elsewhere and across notebooks, undo cut/paste |
-| Line / rectangle / circle | Ready | Drag or two taps, snap and edit handles, move/rotate |
-| Rotate / Delete tools | Ready | Standalone shortcuts, equivalent selection actions |
-| Layers | Ready for UI test | Open nonmodal panel, change active layer, hide/lock/rename/reorder/delete |
-| Image import and placement | Ready for UI test | Insert, immediately resize/move/rotate, reopen, copy between notebooks |
-| Notebook library | Ready for UI test | Create named notebook, rename/search/open, restart, import/export |
-| Graphite | Prototype, high priority | Fast long strokes, pressure, side shading, repeated shading, preview vs final |
-| Grease pencil / watercolor pencil | Prototype | Material appearance and pressure behavior; no wet-paint simulation |
-| Guide pen | Prototype | Start near shape/path, follow it, transitions and errors |
-| Ellipse / oval | Prototype | First-radius drag, perpendicular radius, rotation/resize |
-| Bézier | Prototype | Two tangent drags, construction hints, cancel/back, handle editing |
-| Lasso | Prototype | Enclose several strokes and objects, edge inclusion, move/copy |
-| Table | Prototype | Creation, hover resize, structural modes, cell attachment, ranges and mass alignment |
-| PDF import and export | Prototype | Small PDF, annotate above locked pages, export; currently raster previews, 64-page import limit |
-| External clipboard media | Prototype | Paste a readable Android media URI; ordinary Android text clipboard is not supported |
-| Tool library, pins, palette, input bindings | Ready for UX feedback | Discover any tool, pin, choose related variants, configure pen buttons, restart |
+| Ink pen (normal pressure-capable pen) | User-approved viable, 2026-11-29 | Parameter explanations and UX refinement remain |
+| All other ink variants (including fineliner, graphite, grease, watercolor and highlighter) | Work in progress | Material response, pressure and appearance |
+| Eraser, navigation, selection, transforms and clipboard | Work in progress | Complete real-device workflow and UX review |
+| Construction guides, geometry and paths | Work in progress | Construction interactions, intersections, adjustment and conversions |
+| Tables | Work in progress | Creation settings, structural edits, alignment and cell interactions |
+| Layers, media, notebooks, PDF and shared shell | Work in progress | Usability and end-to-end product review |
 
-Not implemented: shared-resource reader widgets, audio, multiple panes, bookmarks, links, resource manager, assistant integration, partial-stroke eraser, true clipping of table cells, multi-object scaling/rotation. Do not evaluate these as broken existing features.
+Do not promote another feature without explicit user acceptance. Record the approved scope and unresolved feedback in this register when updating the allowlist. A viable tool is not a declaration of production readiness for the entire application.
+
+Not implemented capabilities remain outside product acceptance.
 
 ## Suggested order
 
@@ -49,6 +34,6 @@ Not implemented: shared-resource reader widgets, audio, multiple panes, bookmark
 
 ## Feedback format
 
-For ready tools: goal, steps, expected result, actual result, and whether repeatable. For prototypes: intended outcome, interaction that felt wrong, preferred behavior, and a sketch if helpful. For performance: tool, stroke count, whether slowdown is during pen motion or pen-up, zoom, approximate gesture duration, and whether a large image/PDF/table is present. Device screenshots or short recordings are useful, but no diagnostic data is required.
+For user-approved tools: goal, steps, expected result, actual result, and whether repeatable. For work-in-progress tools: intended outcome, interaction that felt wrong, preferred behavior, and a sketch if helpful. For performance: tool, stroke count, whether slowdown is during pen motion or pen-up, zoom, approximate gesture duration, and whether a large image/PDF/table is present. Device screenshots or short recordings are useful, but no diagnostic data is required.
 
 The current architecture deliberately leaves future interactive content and explorative references to concrete implementation later; see architecture.md.

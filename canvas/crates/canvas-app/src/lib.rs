@@ -277,7 +277,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":canvas_standard::tool_readiness(g.id())})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         let bindings:Vec<_>=canvas_standard::DEFAULT_INPUT_BINDINGS.iter().map(|(source,mode,target)|
             json!({"source":source,"mode":mode,"target":target})).collect();

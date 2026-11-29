@@ -28,6 +28,22 @@ pub fn contributions() -> Result<Contributions> {
     Contributions::resolve(&plugins()?)
 }
 
+/// Explicit product acceptance by the product owner. New contributions
+/// default to work in progress; automated tests never grant acceptance.
+/// See docs/user-test.md for the acceptance criteria and current feedback.
+pub const USER_APPROVED_TOOLS:&[&str]=&[canvas_ink::TOOL];
+pub fn tool_readiness(id:&str)->&'static str{
+    if USER_APPROVED_TOOLS.contains(&id){"approved"}else{"work_in_progress"}
+}
+#[cfg(test)]
+#[test]
+fn readiness_requires_explicit_product_acceptance(){
+    assert_eq!(tool_readiness(canvas_ink::TOOL),"approved");
+    assert_eq!(tool_readiness(canvas_ink::PENCIL),"work_in_progress");
+    assert_eq!(tool_readiness(canvas_table::TOOL),"work_in_progress");
+    assert_eq!(tool_readiness("external.future.tool"),"work_in_progress");
+}
+
 /// Initial workspace preference, ordinary configuration rather than special registration.
 pub const DEFAULT_WORKSPACES: &[&str] = &[];
 /// Preference migration data, not a platform-specific tool list.

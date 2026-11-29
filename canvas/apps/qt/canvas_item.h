@@ -142,6 +142,7 @@ class CanvasItem : public QQuickPaintedItem {
     QML_NAMED_ELEMENT(CanvasSurface)
     Q_PROPERTY(QQuickItem* inputExclusion READ inputExclusion WRITE setInputExclusion)
     Q_PROPERTY(QQuickItem* secondaryInputExclusion READ secondaryInputExclusion WRITE setSecondaryInputExclusion)
+    Q_PROPERTY(QQuickItem* auxiliaryInputExclusion READ auxiliaryInputExclusion WRITE setAuxiliaryInputExclusion)
     Q_PROPERTY(QVariantList tools READ tools NOTIFY toolsChanged)
     Q_PROPERTY(QString tool READ tool WRITE setTool NOTIFY toolChanged)
     Q_PROPERTY(QVariantMap interaction READ interaction NOTIFY interactionChanged)
@@ -190,6 +191,8 @@ public:
     void setInputExclusion(QQuickItem *item){m_inputExclusion=item;}
     QQuickItem *secondaryInputExclusion() const {return m_secondaryInputExclusion.data();}
     void setSecondaryInputExclusion(QQuickItem *item){m_secondaryInputExclusion=item;}
+    QQuickItem *auxiliaryInputExclusion() const{return m_auxiliaryInputExclusion.data();}
+    void setAuxiliaryInputExclusion(QQuickItem *item){m_auxiliaryInputExclusion=item;}
     QVariantList tools() const { return m_tools; }
     QString tool() const { return m_tool; }
     QVariantMap interaction() const { return m_interaction; }
@@ -1887,7 +1890,7 @@ private:
         const auto hit=[scene](const QPointer<QQuickItem> &item){
             return item&&item->isVisible()&&item->contains(item->mapFromScene(scene));
         };
-        return hit(m_inputExclusion)||hit(m_secondaryInputExclusion);
+        return hit(m_inputExclusion)||hit(m_secondaryInputExclusion)||hit(m_auxiliaryInputExclusion);
     }
     bool smokeFailure(const char *stage,const QString &detail) { std::fprintf(stderr,"Canvas smoke failed: %s %s\n",stage,qPrintable(detail)); return false; }
     static QString mouseSignal(Qt::MouseButton button) {
@@ -2756,7 +2759,7 @@ private:
     qint64 m_pointerDeviceId=0;
     bool m_touchContacts=false,m_touchBlocked=false;
     QPointer<QQuickWindow> m_window;
-    QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion;
+    QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion;
     QVariantList m_tools;
     QCache<QString,QVariantMap> m_parameterPreviews{64};
     QString m_tool, m_gestureTool, m_error;
