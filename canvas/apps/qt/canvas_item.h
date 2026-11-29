@@ -1489,12 +1489,15 @@ public:
             }
             if(coverage.pixelColor(40,50)==paper||coverage.pixelColor(40,50)!=coverage.pixelColor(70,50))return false;
             auto blue=marker(QColor(65,155,230,82),70,20,70,90);
+            coverage.fill(paper);
             {
-                QPainter p(&coverage);std::vector<CoverageColor> colors;
-                if(!collectCoverage(blue,QTransform(),colors))return false;
+                QPainter p(&coverage);p.setRenderHint(QPainter::Antialiasing);
+                std::vector<CoverageColor> colors;
+                if(!collectCoverage(horizontal,QTransform(),colors)||!collectCoverage(blue,QTransform(),colors)||!collectCoverage(horizontal,QTransform(),colors))return false;
+                if(colors.size()!=2)return false;
                 paintCoverage(&p,colors);
             }
-            if(coverage.pixelColor(40,50)==coverage.pixelColor(70,50))return false;
+            if(coverage.pixelColor(40,50)==coverage.pixelColor(70,50)||coverage.pixelColor(70,35)==coverage.pixelColor(70,50))return false;
             if(!artifactDir.isEmpty()&&(!QDir().mkpath(artifactDir)||!coverage.save(artifactDir+"/highlighter-coverage.png")))return false;
         }
         // Render a synthetic wire scene independently of plugin state. The
