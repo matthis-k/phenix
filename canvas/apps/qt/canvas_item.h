@@ -1303,7 +1303,7 @@ public:
         // A mixed page, using actual contributed tools rather than synthetic
         // render primitives. Include brush types, geometry, guides and tables.
         if(!open(QUrl::fromLocalFile(path+"-mixed")))return false;
-        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.grease-pencil","phenix.ink.watercolor-pencil","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line","phenix.table.create"};
+        const QStringList mix={"phenix.ink.pen","phenix.ink.pencil","phenix.ink.fineline","phenix.ink.highlighter","phenix.geometry.line-tool","phenix.geometry.rectangle-tool","phenix.geometry.ellipse-tool","phenix.geometry.oval-tool","phenix.geometry.construct.line","phenix.table.create"};
         int mixed=0;
         for(int count:{120,600}){
             for(;mixed<count;++mixed){
