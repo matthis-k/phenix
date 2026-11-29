@@ -1585,6 +1585,34 @@ fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
 }
 
 #[test]
+fn snapping_profiles_are_independent_per_tool_and_survive_mode_switches()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let line="phenix.geometry.line-tool";
+    let reference="phenix.geometry.construct.line";
+    let pen=canvas_ink::FINELINER;
+    for (tool,step,angle) in [(line,2.5,1.),(reference,10.,15.),(pen,0.5,0.1)]{
+        e.apply(tool,0,json!({"settings":{"snap_property":"length","distance_step":step,"angle_step":angle,"snap_distances":[12.5]}}))?;
+        e.apply(tool,0,json!({"settings":{"snap_property":"off"}}))?;
+        e.apply(tool,0,json!({"settings":{"snap_property":"angle"}}))?;
+        let values=e.parameter_panel(tool)?.unwrap().values;
+        assert_eq!(values["angle_step"],json!(angle));
+        assert_eq!(values["distance_step"],json!(step));
+        assert_eq!(values["snap_distances"],json!([12.5]));
+        e.apply(tool,0,json!({"settings":{"snap_property":"length"}}))?;
+    }
+    e.apply(reference,0,json!({"settings":{"snap_property":"off"}}))?;
+    e.apply(pen,0,json!({"settings":{"snap_property":"angle"}}))?;
+    for (tool,mode,step) in [(line,"length",2.5),(reference,"off",10.),(pen,"angle",0.5)]{
+        let values=e.parameter_panel(tool)?.unwrap().values;
+        assert_eq!(values["snap_property"],json!(mode));
+        assert_eq!(values["distance_step"],json!(step));
+    }
+    assert!(e.apply(line,0,json!({"settings":{"distance_step":-1.}})).is_err());
+    assert_eq!(e.parameter_panel(line)?.unwrap().values["distance_step"],json!(2.5));
+    Ok(())
+}
+
+#[test]
 fn only_selected_snap_property_changes_geometry()->Result<()>{
     let tool="phenix.geometry.line-tool";
     for (mode,length,angle) in [("off",23.7,43.),("length",25.,43.),("angle",23.7,45.)]{
