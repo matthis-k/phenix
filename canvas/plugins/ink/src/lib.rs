@@ -315,7 +315,7 @@ impl Brush for InkBrush{
         }
         if let Some(t)=self.texture{
             if let Some(h)=t.hardness{
-                values.push(Parameter::number("hardness","Lead hardness (soft → hard)",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure."));
+                values.push(Parameter::number("hardness","Lead hardness",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().marks(&[(0.,"6B"),(0.25,"3B"),(0.5,"HB"),(0.75,"3H"),(1.,"6H")]).describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure. Pencil grades are approximate reference points on the continuous scale."));
             }
             values.extend([
                 Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().advanced().describe("Intensity of the grain deposits relative to the smooth base."),
