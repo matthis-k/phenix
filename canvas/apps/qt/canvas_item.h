@@ -1699,6 +1699,10 @@ signals:
     void bindingsChanged();
     void viewScaleChanged();
 protected:
+    void geometryChange(const QRectF &now,const QRectF &old) override {
+        QQuickPaintedItem::geometryChange(now,old);
+        if(now.size()!=old.size()&&m_open)QTimer::singleShot(0,this,[this]{reload();});
+    }
     void inputPrecision(double factor){
         if(m_precision==factor||!m_open)return;
         if(canvas_input_precision(factor)){m_precision=factor;reload();}
@@ -1946,6 +1950,7 @@ private:
     void changed() { reload(); m_save.start(); }
     void reload(bool reset = false) {
         if (!m_open || m_tool.isEmpty()) return;
+        if(width()>0.&&height()>0.)canvas_screen_extent(width(),height());
         using Packet=std::unique_ptr<CanvasGeometryPacket,decltype(&canvas_geometry_free)>;
         // Reference mode is reserved for the comparison fixtures. Normal
         // operation retains native geometry, not a second JSON vertex copy.
