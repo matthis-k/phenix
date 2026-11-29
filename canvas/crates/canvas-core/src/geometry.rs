@@ -1,6 +1,75 @@
 //! Optional, open geometry capabilities. No built-in semantic shape types.
 use super::*;
 
+/// Independent regular angular increments and higher-priority reference
+/// directions. All values are degrees clockwise from document +X.
+#[derive(Clone,Debug)]
+pub struct AngularSnap {
+    pub step:f64,
+    pub targets:Vec<f64>,
+    pub tolerance:f64,
+}
+impl AngularSnap{
+    pub fn parameters()->Vec<Parameter>{
+        vec![
+            Parameter::number("angle_step","Angle step (°)",5.,0.,360.,&[0.,0.1,0.5,1.,5.,10.,15.,30.,45.,90.])
+                .describe("Regular angular increment. Zero disables the regular step grid; priority angles remain active."),
+            Parameter::number_list("snap_angles","Priority angles (°)",&[0.,45.,90.,135.,180.,225.,270.,315.],0.,360.,128)
+                .describe("Independent directions that take precedence over the regular angle step."),
+            Parameter::number("angle_snap_tolerance","Priority snap radius (°)",3.,0.,45.,&[0.,0.5,1.,2.,3.,5.,10.])
+                .advanced().describe("Maximum angular distance at which a priority angle overrides the regular step."),
+        ]
+    }
+    pub fn from_settings(settings:&Value)->Self{
+        Self{step:settings["angle_step"].as_f64().unwrap_or(5.),
+            targets:settings["snap_angles"].as_array().map(|a|a.iter().filter_map(Value::as_f64).collect()).unwrap_or_else(||vec![0.,45.,90.,135.,180.,225.,270.,315.]),
+            tolerance:settings["angle_snap_tolerance"].as_f64().unwrap_or(3.)}
+    }
+    pub fn angle(&self,angle:f64)->f64{
+        if !angle.is_finite(){return angle;}
+        let a=angle.rem_euclid(360.);
+        let delta=|target:f64|(target-a+180.).rem_euclid(360.)-180.;
+        if let Some(d)=self.targets.iter().copied().filter(|v|v.is_finite()).map(delta)
+            .min_by(|a,b|a.abs().total_cmp(&b.abs())).filter(|d|d.abs()<=self.tolerance){
+            return angle+d;
+        }
+        if self.step.is_finite()&&self.step>0.{
+            let lower=(a/self.step).floor()*self.step;
+            let upper=lower+self.step;
+            // 0 degrees is always the seam of the regular grid, including
+            // increments that do not divide 360 exactly.
+            let target=if upper>360.{360.}else{upper};
+            angle+if (a-lower).abs()<=(target-a).abs(){lower-a}else{target-a}
+        }else{angle}
+    }
+    pub fn endpoint(&self,origin:Point,end:Point)->Point{
+        let dx=end.x-origin.x;let dy=end.y-origin.y;
+        let length=dx.hypot(dy);
+        if length==0.||!length.is_finite(){return end;}
+        let raw=dy.atan2(dx).to_degrees();
+        let adjusted=self.angle(raw);
+        if (adjusted-raw).abs()<1e-10{return end;}
+        let (sin,cos)=adjusted.to_radians().sin_cos();
+        Point::new(origin.x+length*cos,origin.y+length*sin)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn angular_step_and_priority_targets_are_independent(){
+    let mut snap=AngularSnap{step:5.,targets:vec![45.,0.],tolerance:3.};
+    assert_eq!(snap.angle(43.),45.);
+    assert_eq!(snap.angle(27.),25.);
+    assert_eq!(snap.angle(-1.),0.);
+    snap.step=0.1;
+    assert!((snap.angle(12.34)-12.3).abs()<1e-9);
+    assert_eq!(snap.angle(43.),45.);
+    snap.step=7.;
+    assert_eq!(snap.angle(44.),45.);
+    snap.step=0.;snap.targets.clear();
+    assert_eq!(snap.angle(43.),43.);
+}
+
 impl Transform {
     /// Composition in application order: first self, then next.
     pub fn then(self,next:Self)->Self {
