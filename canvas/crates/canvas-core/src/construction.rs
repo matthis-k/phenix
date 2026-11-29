@@ -721,6 +721,17 @@ pub fn adjustment_overlay(ctx:&ToolRead<'_>,id:u64,out:&mut Vec<Primitive>)->Res
 }
 pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePreview>{
     let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
+    if geometry_edit_relevant(ctx.document,&BTreeSet::from([edit.id])){
+        let mut next=ctx.document.clone();
+        if let Some(payload)=&edit.payload{next.set_payload(edit.id,payload.clone())?;}
+        next.set_transform(edit.id,edit.transform)?;
+        reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
+        reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
+        preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true)?;
+        let read=ToolRead{spatial:None,input_precision:ctx.input_precision,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
+        if let Some(o)=next.object(edit.id){if let Some(frame)=object_frame(&read,o)?{draw_adjustment(&read,o,frame,&mut p.paths)?;}}
+        return Ok(p);
+    }
     let mut o=editable(ctx,edit.id).ok_or("object not editable")?.clone();
     o.transform=edit.transform;
     if let Some(payload)=&edit.payload{
