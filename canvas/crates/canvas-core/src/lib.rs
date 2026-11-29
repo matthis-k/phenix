@@ -31,6 +31,8 @@ pub struct Object {
     #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
+    /// Associative geometry links are independent of container ownership.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub geometry_bindings:BTreeMap<String,GeometryAnchor>,
     /// Intrinsic transform in slot-local coordinates; layout is materialized
     /// into transform without losing the original content dimensions.
     #[serde(default,skip_serializing_if="Option::is_none")] pub layout_base:Option<Transform>,
@@ -113,7 +115,7 @@ impl Document {
         if self.layers.len()<=1{return Err("cannot remove last layer".into());}
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         if self.layers[i].locked{return Err("layer locked".into());}
-        Arc::make_mut(&mut self.objects).retain(|o|o.layer!=id);Arc::make_mut(&mut self.layers).remove(i);Ok(())
+        Arc::make_mut(&mut self.objects).retain(|o|o.layer!=id);Arc::make_mut(&mut self.layers).remove(i);self.prune_geometry_bindings();Ok(())
     }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
         Arc::make_mut(&mut self.layers).iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
@@ -150,7 +152,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -177,6 +179,7 @@ impl Document {
         }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
         Arc::make_mut(&mut self.objects).retain(|o|!removed.contains(&o.id));
+        self.prune_geometry_bindings();
         Ok(())
     }
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
@@ -242,6 +245,7 @@ impl Document {
                 complete.extend(path.iter().copied());
             }
         }
+        validate_geometry_bindings(self)?;
         Ok(())
     }
 }
@@ -630,6 +634,7 @@ impl Editor {
         let document_changed=!next.same_snapshot(&self.document);
         if document_changed{
             reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
+            reconcile_geometry_bindings(&self.contributions,&self.document,&mut next)?;
             self.contributions.validate_changes(&next,Some(&self.document))?;
         }
         view.validate()?;
@@ -679,7 +684,8 @@ impl Editor {
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
                 if apply_control(&mut ToolContext{input_precision:self.input_precision,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
-                    && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
+                    && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok()
+                    && reconcile_geometry_bindings(&self.contributions,&self.document,&mut next).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
                     // the host's retained scene throughout the control drag.
                     let changes=DocumentChanges::between(&self.document,&next,0,0);
@@ -774,7 +780,7 @@ impl Editor {
 }
 impl Object{
     fn same_content(&self,other:&Self)->bool{
-        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.layout_base==other.layout_base)||self==other
+        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.layout_base==other.layout_base)||self==other
     }
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.
