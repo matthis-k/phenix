@@ -24,8 +24,47 @@ pub fn plugins() -> Result<PluginSet> {
     Ok(set)
 }
 
-pub fn contributions() -> Result<Contributions> {
+/// Complete development composition, including deferred tools. Tests of
+/// retained implementations deliberately opt into this, never the app.
+pub fn development_contributions() -> Result<Contributions> {
     Contributions::resolve(&plugins()?)
+}
+
+/// Product scope is separate from readiness. Future tools are not
+/// automatically exposed merely because a plugin contributes them.
+pub const ACTIVE_TOOLS:&[&str]=&[
+    canvas_ink::TOOL,canvas_ink::HIGHLIGHT,canvas_ink::FINELINER,canvas_ink::PENCIL,canvas_ink::ERASE,
+    canvas_navigation::PAN,canvas_navigation::ZOOM,
+    canvas_selection::SELECT,canvas_selection::LASSO,canvas_selection::ADD,canvas_selection::SUBTRACT,
+    canvas_selection::LASSO_ADD,canvas_selection::LASSO_SUBTRACT,canvas_selection::ROTATE,canvas_selection::DELETE,
+    "phenix.geometry.line-tool",canvas_geometry::TOOL,"phenix.geometry.rectangle-tool",
+    "phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",canvas_paths::TOOL,
+    "phenix.geometry.construct.line","phenix.geometry.construct.circle","phenix.geometry.construct.rectangle",
+    "phenix.geometry.construct.ellipse","phenix.geometry.construct.oval","phenix.paths.construct.cubic",
+    canvas_layers::TOOL,
+];
+
+pub fn contributions() -> Result<Contributions> {
+    Ok(development_contributions()?.restrict_tools(|id|ACTIVE_TOOLS.contains(&id)))
+}
+
+#[cfg(test)]
+#[test]
+fn active_product_scope_is_exact_and_deferred_content_remains_available(){
+    use std::collections::BTreeSet;
+    let active=contributions().unwrap();
+    let full=development_contributions().unwrap();
+    let actual=active.tool_ids().collect::<BTreeSet<_>>();
+    assert_eq!(actual,ACTIVE_TOOLS.iter().copied().collect());
+    let deferred=["phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate",canvas_media::IMPORT,canvas_table::TOOL];
+    assert_eq!(full.tool_ids().filter(|id|!actual.contains(id)).collect::<BTreeSet<_>>(),deferred.into_iter().collect());
+    assert_eq!(active.object_ids().collect::<BTreeSet<_>>(),full.object_ids().collect());
+    for id in ["phenix.geometry.measurement-frame",canvas_media::TYPE,canvas_table::TYPE]{
+        assert!(active.object_ids().any(|s|s==id));
+    }
+    assert!(active.workspaces().all(|w|w.tools.iter().any(|id|actual.contains(id.as_str()))));
+    assert!(DEFAULT_SHORTCUTS.iter().all(|id|actual.contains(id)));
+    for id in USER_APPROVED_TOOLS{assert!(actual.contains(id));}
 }
 
 /// Explicit product acceptance by the product owner. New contributions
@@ -60,7 +99,7 @@ pub const DEFAULT_WORKSPACES: &[&str] = &[];
 /// Preference migration data, not a platform-specific tool list.
 pub const PREVIOUS_DEFAULT_WORKSPACES:&[&str]=&["phenix.ink.notes","phenix.navigation.workspace","phenix.selection.workspace","phenix.media.workspace","phenix.layers.workspace","phenix.table.workspace"];
 /// Ordinary initial pin configuration. All other tools remain in the library.
-pub const DEFAULT_SHORTCUTS:&[&str]=&[canvas_ink::TOOL,canvas_ink::ERASE,canvas_selection::SELECT,canvas_media::IMPORT,canvas_layers::TOOL];
+pub const DEFAULT_SHORTCUTS:&[&str]=&[canvas_ink::TOOL,canvas_ink::ERASE,canvas_selection::SELECT,canvas_layers::TOOL];
 
 /// Input profile values are ordinary configuration. The platform resolves
 /// them against contributed tools using the same routing as user bindings.
