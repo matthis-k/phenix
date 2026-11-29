@@ -44,7 +44,11 @@ public:
 // A scene-owned mesh node retains the upload when only its transform changes.
 class TexturedContactNode final : public QSGTransformNode {
 public:
-    using Mesh=QVector<CanvasTexturedVertex>;
+    struct Mesh{
+        QVector<CanvasTexturedVertex> vertices;
+        QVector<uint16_t> indices;
+        bool isEmpty() const{return indices.isEmpty();}
+    };
     struct Chunks{
         size_t contacts=0;
         std::vector<std::shared_ptr<const Mesh>> meshes;
@@ -72,20 +76,23 @@ public:
                 // The live suffix usually changes on every input frame;
                 // preserve the node/material and resize only when needed.
                 node=m_nodes[i];
-                if(node->geometry()->vertexCount()!=int(mesh.size()))
-                    node->geometry()->allocate(int(mesh.size()));
+                if(node->geometry()->vertexCount()!=int(mesh.vertices.size())||node->geometry()->indexCount()!=int(mesh.indices.size()))
+                    node->geometry()->allocate(int(mesh.vertices.size()),int(mesh.indices.size()));
             }else{
                 node=new QSGGeometryNode;
-                node->setGeometry(new QSGGeometry(layout,int(mesh.size())));
+                node->setGeometry(new QSGGeometry(layout,int(mesh.vertices.size()),int(mesh.indices.size()),QSGGeometry::UnsignedShortType));
                 node->setFlag(QSGNode::OwnsGeometry);
                 node->setMaterial(new TexturedMeshMaterial);
                 node->setFlag(QSGNode::OwnsMaterial);
                 node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
                 node->geometry()->setVertexDataPattern(QSGGeometry::StaticPattern);
+                node->geometry()->setIndexDataPattern(QSGGeometry::StaticPattern);
                 appendChildNode(node);m_nodes.push_back(node);
             }
-            if(!mesh.isEmpty())std::memcpy(node->geometry()->vertexData(),mesh.constData(),size_t(mesh.size())*sizeof(CanvasTexturedVertex));
+            if(!mesh.vertices.isEmpty())std::memcpy(node->geometry()->vertexData(),mesh.vertices.constData(),size_t(mesh.vertices.size())*sizeof(CanvasTexturedVertex));
+            if(!mesh.indices.isEmpty())std::memcpy(node->geometry()->indexData(),mesh.indices.constData(),size_t(mesh.indices.size())*sizeof(uint16_t));
             node->geometry()->markVertexDataDirty();
+            node->geometry()->markIndexDataDirty();
             node->markDirty(QSGNode::DirtyGeometry);
         }
         m_chunks=std::move(chunks);

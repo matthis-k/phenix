@@ -47,8 +47,9 @@ pub struct Vertex{
     pub grain:[f32;4],
     pub material:[f32;4],
 }
-pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
-    let mut out=Vec::with_capacity(contacts.len().checked_mul(6)?);
+// Single canonical topology for both indexed and expanded adapters.
+const QUAD_INDICES:[u16;6]=[0,1,2,2,1,3];
+fn quads(contacts:&[Contact],mut emit:impl FnMut([Vertex;4]))->Option<()>{
     for c in contacts{
         c.bounds()?;
         if c.start==c.end&&c.grain[3]==0.{continue;}
@@ -67,12 +68,33 @@ pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
         let l=corner(a,b,-1.,-1.);let r=corner(x,y,1.,-1.);
         let bl=corner(a,b,-1.,1.);let br=corner(x,y,1.,1.);
         let frame=SweepFrame::new(c);
-        for position in [l,r,bl,bl,r,br]{
-            let sweep=frame.project(position);
-            if position.iter().chain(&sweep).any(|v|!v.is_finite()){return None;}
-            out.push(Vertex{position,sweep,transfer:c.transfer,grain:c.grain,material:c.material});
-        }
+        let quad=[l,r,bl,br].map(|position|Vertex{
+            position,sweep:frame.project(position),transfer:c.transfer,grain:c.grain,material:c.material
+        });
+        if quad.iter().any(|v|v.position.iter().chain(&v.sweep).any(|x|!x.is_finite())){return None;}
+        emit(quad);
     }
+    Some(())
+}
+pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
+    let mut out=Vec::with_capacity(contacts.len().checked_mul(6)?);
+    quads(contacts,|q|out.extend(QUAD_INDICES.map(|i|q[i as usize])))?;
+    Some(out)
+}
+/// Bounded native GPU upload. Uses portable 16-bit indices; no backend
+/// needs to know the topology or duplicate vertex attributes.
+pub struct IndexedMesh{
+    pub vertices:Vec<Vertex>,
+    pub indices:Vec<u16>,
+}
+pub fn indexed_chunk(contacts:&[Contact])->Option<IndexedMesh>{
+    if contacts.len()>Contact::CHUNK{return None;}
+    let mut out=IndexedMesh{vertices:Vec::with_capacity(contacts.len()*4),indices:Vec::with_capacity(contacts.len()*6)};
+    quads(contacts,|q|{
+        let base=out.vertices.len() as u16;
+        out.vertices.extend(q);
+        out.indices.extend(QUAD_INDICES.map(|i|base+i));
+    })?;
     Some(out)
 }
 // This is a backend-independent affine transform. Project at mesh vertices
@@ -155,6 +177,23 @@ mod tests{
         let p=[tap.start[0]+3.,tap.start[1]+4.];
         let [x,y,_]=frame.project(p);
         assert!((x.hypot(y)-1.).abs()<1e-5);
+    }
+    #[test] fn indexed_chunks_preserve_exact_triangle_order_and_bounds(){
+        let c=Contact{start:[1.,2.],end:[20.,30.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
+        let skipped=Contact{end:c.start,..c};
+        let tap=Contact{grain:[0.1,0.5,0.,1.],..skipped};
+        let contacts=[c,skipped,tap,c];
+        let indexed=indexed_chunk(&contacts).unwrap();
+        assert_eq!(indexed.vertices.len(),12);
+        assert_eq!(indexed.indices.len(),18);
+        assert_eq!(indexed.indices.iter().map(|&i|indexed.vertices[i as usize]).collect::<Vec<_>>(),mesh(&contacts).unwrap());
+        let full=indexed_chunk(&[c;Contact::CHUNK]).unwrap();
+        assert_eq!(full.vertices.len(),512);
+        assert_eq!(full.indices.iter().copied().max(),Some(511));
+        assert!(indexed_chunk(&[c;Contact::CHUNK+1]).is_none());
+        assert!(indexed_chunk(&[Contact{axes:[0.,1.,1.,0.],..c}]).is_none());
+        assert!(indexed_chunk(&[]).unwrap().indices.is_empty());
+        assert_eq!(4*std::mem::size_of::<Vertex>()+6*std::mem::size_of::<u16>(),284);
     }
     #[test] fn mesh_size_does_not_depend_on_grain_density(){
         let mut c=Contact{start:[1.,2.],end:[1000.,2.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};

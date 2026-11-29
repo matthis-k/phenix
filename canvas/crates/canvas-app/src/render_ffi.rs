@@ -201,12 +201,31 @@ pub unsafe extern "C" fn canvas_textured_free(mesh:*mut Vec<TexturedVertex>){
 /// Expand a bounded compact contact chunk into immutable vertex geometry.
 /// The Qt adapter never reconstructs plugin behavior.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*mut Vec<TexturedVertex>{
+pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*mut canvas_render::textured::IndexedMesh{
     use canvas_render::textured::{self,Contact};
     super::guard(std::ptr::null_mut(),||{
         if count>Contact::CHUNK*Contact::WIRE_STRIDE||count%Contact::WIRE_STRIDE!=0{return Ok(std::ptr::null_mut());}
         let Some(values)=(unsafe{slice(values,count)})else{return Ok(std::ptr::null_mut());};
         let Some(contacts)=values.chunks_exact(Contact::WIRE_STRIDE).map(Contact::from_wire).collect::<Option<Vec<_>>>()else{return Ok(std::ptr::null_mut());};
-        Ok(textured::mesh(&contacts).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
+        Ok(textured::indexed_chunk(&contacts).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
     })
+}
+#[repr(C)]
+pub struct ContactChunkView{
+    vertices:*const TexturedVertex,vertex_count:usize,
+    indices:*const u16,index_count:usize,
+}
+/// # Safety
+/// Mesh is null or a live handle; the borrowed view expires on free.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_contact_chunk_view(mesh:*const canvas_render::textured::IndexedMesh)->ContactChunkView{
+    if let Some(m)=unsafe{mesh.as_ref()}{
+        ContactChunkView{vertices:m.vertices.as_ptr(),vertex_count:m.vertices.len(),indices:m.indices.as_ptr(),index_count:m.indices.len()}
+    }else{ContactChunkView{vertices:std::ptr::null(),vertex_count:0,indices:std::ptr::null(),index_count:0}}
+}
+/// # Safety
+/// Mesh is null or an unfreed handle from canvas_contact_chunk.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut canvas_render::textured::IndexedMesh){
+    if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }

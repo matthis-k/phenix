@@ -89,8 +89,12 @@ bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle
 typedef struct CanvasTexturedMesh CanvasTexturedMesh;
 typedef struct CanvasTexturedVertex { float position[2],sweep[3],transfer[4],grain[4],material[4]; } CanvasTexturedVertex;
 CanvasTexturedMesh *canvas_textured_mesh(const char *payload);
-// 20 doubles per contact; at most 128 contacts per chunk.
-CanvasTexturedMesh *canvas_contact_chunk(const double *values,size_t count);
+// 20 doubles per contact; at most 128 contacts per indexed chunk.
+typedef struct CanvasContactChunk CanvasContactChunk;
+typedef struct CanvasContactChunkView { const CanvasTexturedVertex *vertices; size_t vertex_count; const uint16_t *indices; size_t index_count; } CanvasContactChunkView;
+CanvasContactChunk *canvas_contact_chunk(const double *values,size_t count);
+CanvasContactChunkView canvas_contact_chunk_view(const CanvasContactChunk *mesh);
+void canvas_contact_chunk_free(CanvasContactChunk *mesh);
 const CanvasTexturedVertex *canvas_textured_vertices(const CanvasTexturedMesh *mesh,size_t *count);
 void canvas_textured_free(CanvasTexturedMesh *mesh);
 // Local-space geometry is retained independently of the chosen renderer.
