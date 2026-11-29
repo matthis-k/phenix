@@ -91,6 +91,8 @@ impl ObjectType for EllipseType{
     }
 }
 impl GeometryProvider for EllipseType{
+    fn anchor_names(&self)->&[&str]{&["center","positive-first","negative-first","positive-second","negative-second"]}
+    fn curve_names(&self)->&[&str]{&["perimeter"]}
     fn snap_bounds(&self,s:u32,v:&Value)->Result<Option<[f64;4]>>{
         let e=ellipse(s,v)?;let points=[e.at(1.,1.),e.at(-1.,1.),e.at(-1.,-1.),e.at(1.,-1.)];
         Ok(Some(points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
@@ -198,7 +200,16 @@ impl GeometryProvider for OvalType{
         let o=stadium(s,v)?;let r=o.half+o.r;let (x,y)=if o.vertical{(o.r,r)}else{(r,o.r)};
         Ok(Some([o.center.x-x,o.center.y-y,o.center.x+x,o.center.y+y]))
     }
-    fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let o=stadium(s,v)?;Ok(vec![o.center,o.at(-o.half-o.r,0.),o.at(o.half+o.r,0.),o.at(0.,-o.r),o.at(0.,o.r)])}
+    // Local-axis extrema remain stable even when the longer side changes.
+    // The stadium curve parameterization currently rotates at that transition,
+    // so do not promise persistent curve coordinates yet.
+    fn anchor_names(&self)->&[&str]{&["center","negative-x","positive-x","negative-y","positive-y"]}
+    fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{
+        let o=stadium(s,v)?;let r=o.half+o.r;
+        let (x,y)=if o.vertical{(o.r,r)}else{(r,o.r)};
+        let c=o.center;
+        Ok(vec![c,Point::new(c.x-x,c.y),Point::new(c.x+x,c.y),Point::new(c.x,c.y-y),Point::new(c.x,c.y+y)])
+    }
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
 impl Construction for OvalType{
@@ -260,4 +271,28 @@ pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_
     r.add(ToolContribution(Box::new(ConstructionTool(OvalType))))?;
     canvas_core::register_reference(r,||EllipseType,"phenix.geometry.guide.ellipse","phenix.geometry.construct.ellipse","Construct ellipse")?;
     canvas_core::register_reference(r,||OvalType,"phenix.geometry.guide.oval","phenix.geometry.construct.oval","Construct oval")
+}
+
+#[cfg(test)]
+mod stable_feature_tests{
+    use super::*;
+    #[test]
+    fn oval_extrema_keep_local_axis_identity_across_aspect_change()->Result<()>{
+        let wide=serde_json::to_value(Oval{start:Point::new(-20.,-5.),end:Point::new(20.,5.)})?;
+        let tall=serde_json::to_value(Oval{start:Point::new(-5.,-20.),end:Point::new(5.,20.)})?;
+        let feature=OvalType.capture_anchor(1,&wide,2)?.ok_or("missing stable anchor")?;
+        assert_eq!(OvalType.evaluate_feature(1,&wide,&feature)?,Some(Point::new(20.,0.)));
+        assert_eq!(OvalType.evaluate_feature(1,&tall,&feature)?,Some(Point::new(5.,0.)));
+        assert!(OvalType.capture_curve(1,&wide,0,0.5)?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn ellipse_perimeter_coordinate_survives_axis_edit()->Result<()>{
+        let a=serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(20.,0.),minor:5.})?;
+        let b=serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(30.,0.),minor:10.})?;
+        let feature=EllipseType.capture_curve(1,&a,0,0.25)?.ok_or("missing perimeter")?;
+        let p=EllipseType.evaluate_feature(1,&b,&feature)?.ok_or("missing point")?;
+        assert!(p.x.abs()<1e-9&&(p.y-10.).abs()<1e-9);
+        Ok(())
+    }
 }
