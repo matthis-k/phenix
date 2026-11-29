@@ -1067,6 +1067,32 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.undo());assert_eq!(*e.document(),before);
 }
 
+#[test] fn fineliner_defaults_to_guides_and_smooths_freehand(){
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let t=canvas_ink::FINELINER;
+    let guide="phenix.geometry.construct.circle";
+    e.apply_gesture(guide,0,&gesture((100.,100.),(150.,100.))).unwrap();
+    let panel=e.parameter_panel(t).unwrap().unwrap();
+    assert_eq!(panel.values["follow_guides"],json!(true));
+    assert_eq!(panel.values["smoothing"],json!(0.75));
+    assert!(!e.overlay(t).unwrap().is_empty());
+    e.apply_gesture(t,0,&gesture((151.,101.),(100.,153.))).unwrap();
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.payload["smoothing"],json!(0.));
+    assert_eq!(o.payload["pressure"],json!(false));
+    for sample in o.payload["samples"].as_array().unwrap(){
+        let p=&sample["position"];
+        assert!(((p["x"].as_f64().unwrap()-100.).hypot(p["y"].as_f64().unwrap()-100.)-50.).abs()<1e-6);
+    }
+    e.apply_gesture(t,0,&gesture((250.,250.),(300.,270.))).unwrap();
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.payload["smoothing"],json!(0.75));
+    e.apply(t,0,json!({"settings":{"follow_guides":false}})).unwrap();
+    assert!(e.overlay(t).unwrap().is_empty());
+    e.apply_gesture(t,0,&gesture((151.,101.),(100.,153.))).unwrap();
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.payload["smoothing"],json!(0.75));
+}
 #[test] fn invisible_construction_guides_work_with_any_brush(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let guide="phenix.geometry.construct.circle";
