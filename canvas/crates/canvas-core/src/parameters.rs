@@ -30,17 +30,24 @@ pub struct ChoiceIcon{
     #[serde(skip_serializing_if="Option::is_none")]
     pub accent:Option<&'static str>,
 }
-/// Renderer-independent, bounded preview of a single numeric parameter.
-pub struct ParameterSweep{
-    pub scale:f64,
-    pub bands:Vec<ParameterSweepBand>,
+/// Logical preview dimensions, independent of the rendering backend.
+#[derive(Clone,Copy,Debug)]
+pub struct SweepViewport{pub width:f64,pub height:f64}
+impl SweepViewport{
+    pub fn validate(self)->Result<()>{
+        if !(8. ..=1024.).contains(&self.width)||!(8. ..=256.).contains(&self.height){return Err("invalid preview extent".into());}
+        Ok(())
+    }
 }
-pub struct ParameterSweepBand{
-    pub start:f64,pub end:f64,pub value:f64,pub paths:Vec<Primitive>,
+pub struct ParameterSweep{pub scale:f64,pub paths:Vec<Primitive>}
+/// One spatial property profile. All other settings remain constant.
+pub struct ParameterProfile<'a>{pub parameter:&'a Parameter,pub start:f64,pub end:f64}
+impl ParameterProfile<'_>{
+    pub fn value(&self,key:&str,x:f64,constant:f64)->f64{
+        if self.parameter.key!=key{return constant;}
+        self.parameter.sweep_value(((x-self.start)/(self.end-self.start)).clamp(0.,1.)).unwrap_or(constant)
+    }
 }
-pub const SWEEP_WIDTH:f64=192.;
-pub const SWEEP_HEIGHT:f64=40.;
-pub const SWEEP_STEPS:usize=16;
 impl Parameter{
     /// Same mapping as the normalized numeric controls, including endpoints.
     pub fn sweep_value(&self,t:f64)->Option<f64>{

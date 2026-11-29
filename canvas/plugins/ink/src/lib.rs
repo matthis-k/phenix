@@ -43,6 +43,29 @@ impl ObjectType for InkType {
     }
 }
 type CenterPoint=(Point,f64);
+use canvas_core::{ParameterProfile,ParameterSweep,SweepViewport};
+struct InkStyle<'a>{ink:&'a Ink,profile:Option<&'a ParameterProfile<'a>>}
+impl InkStyle<'_>{
+    fn value(&self,key:&str,p:Point,base:f64)->f64{self.profile.map_or(base,|f|f.value(key,p.x,base))}
+    fn width(&self,p:Point)->f64{self.value("width",p,self.ink.width)}
+    fn contact_width(&self,(p,pressure):CenterPoint)->f64{
+        self.width(p)*if self.ink.pressure{0.1+0.9*pressure}else{1.}
+    }
+    fn alpha(&self,(p,pressure):CenterPoint)->f64{
+        let response=self.value("pressure_opacity",p,self.ink.pressure_opacity);
+        self.value("opacity",p,self.ink.opacity)*self.value("flow",p,self.ink.flow)*(1.-response+response*(0.06+0.94*pressure))
+    }
+    fn texture(&self,p:Point)->Option<Texture>{
+        let mut t=self.ink.texture?;
+        t.grain=self.value("grain",p,t.grain);t.strength=self.value("texture_strength",p,t.strength);
+        t.coverage=self.value("coverage",p,t.coverage);t.base=self.value("base",p,t.base);
+        t.edge=self.value("edge",p,t.edge);t.variation=self.value("variation",p,t.variation);
+        t.tilt_gain=self.value("tilt_gain",p,t.tilt_gain);t.accumulation=self.value("accumulation",p,t.accumulation);
+        Some(t)
+    }
+    fn base(&self,p:Point)->f64{self.texture(p).map_or(1.,Texture::base_factor)}
+    fn smoothing(&self,p:Point)->f64{self.value("smoothing",p,self.ink.smoothing)}
+}
 #[derive(Clone,PartialEq)]
 struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
 struct InkGeometry {
@@ -58,12 +81,14 @@ struct InkGeometry {
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
 }
 impl InkGeometry{
-    fn update(ink:&Ink,previous:Option<&Self>)->Self{
-        let previous=previous.filter(|p|p.smoothing==ink.smoothing);
-        let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|smooth_at(&ink.samples,i,ink.smoothing));
+    fn update(ink:&Ink,previous:Option<&Self>)->Self{Self::update_profile(ink,previous,None)}
+    fn update_profile(ink:&Ink,previous:Option<&Self>,profile:Option<&ParameterProfile<'_>>)->Self{
+        let style=InkStyle{ink,profile};
+        let previous=previous.filter(|p|profile.is_none()&&p.smoothing==ink.smoothing);
+        let samples=canvas_core::LocalSequence::update(previous.map(|p|&p.samples),&ink.samples,ink.samples.len(),1,|i|smooth_at(&ink.samples,i,style.smoothing(ink.samples[i].position)));
         let points=samples.values();
-        let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,ink.smoothing));
-        let varying=ink.texture.map_or(1.,Texture::base_factor)>0.&&(ink.pressure||ink.pressure_opacity!=0.)&&points.len()>1&&points.iter().any(|p|p.pressure!=points[0].pressure);
+        let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,style.smoothing(points[i].position)));
+        let varying=points.len()>1&&(profile.is_some()||ink.texture.map_or(1.,Texture::base_factor)>0.&&(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
         let flattened=if varying{
             let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
             let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
@@ -84,30 +109,41 @@ fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
     render_geometry(&ink,&mut geometry,false,out)
 }
 fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
+    render_profile(ink,geometry,None,retain,out)
+}
+fn render_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Option<&ParameterProfile<'_>>,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
+        let style=InkStyle{ink,profile};
         let samples=geometry.samples.values();
         let segments=geometry.segments.values();
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
-        let alpha=|pressure:f64|ink.opacity*ink.flow*(1.-ink.pressure_opacity+ink.pressure_opacity*(0.06+0.94*pressure));
-        let width_at=|pressure:f64|if ink.pressure{ink.width*(0.1+0.9*pressure)}else{ink.width};
-        let base_factor=ink.texture.map_or(1.,Texture::base_factor);
-        // Constant-width translucent ink uses one path, preventing dark overlap
-        // at the joins of adjacent sample segments.
-        if base_factor>0.{
-        if (!ink.pressure && ink.pressure_opacity==0.) || samples.len()==1 || samples.iter().all(|s|s.pressure==samples[0].pressure) {
-            let first=samples[0].position;
-            let mut commands=vec![PathCommand::Move(first)];
-            if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
-            else { commands.extend_from_slice(segments); }
-            out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:if ink.pressure {ink.width*(0.1+0.9*samples[0].pressure)} else {ink.width},opacity:alpha(samples[0].pressure)*base_factor})});
-        } else {
-            let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,|p|alpha(p)*base_factor,geometry.ribbon_history.as_deref());
-            geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
-            out.push(Primitive::Ribbon{sections,color});
-        }
+        let alpha=|point:CenterPoint|style.alpha(point)*style.base(point.0);
+        let width_at=|point:CenterPoint|style.contact_width(point);
+        let has_base=style.base(samples[0].position)>0.||profile.is_some_and(|p|p.parameter.key=="base");
+        if has_base {
+            // Constant native path is the fast path; the same ribbon used
+            // for variable-pressure ink also supports spatial properties.
+            if samples.len()==1 || (profile.is_none() && ((!ink.pressure && ink.pressure_opacity==0.) || samples.iter().all(|s|s.pressure==samples[0].pressure))) {
+                let first=samples[0].position;
+                let point=(first,samples[0].pressure);
+                let mut commands=vec![PathCommand::Move(first)];
+                if samples.len()==1 { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
+                else { commands.extend_from_slice(segments); }
+                out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:width_at(point),opacity:alpha(point)})});
+            } else {
+                let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,alpha,geometry.ribbon_history.as_deref());
+                geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
+                out.push(Primitive::Ribbon{sections,color});
+            }
         }
         if let Some(t)=ink.texture{
-            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,geometry.texture_history.as_deref(),retain,out)?;
+            let local=|sample:Sample|texture::DepositStyle{
+                texture:style.texture(sample.position).unwrap_or(t),
+                width:style.width(sample.position),
+                contact_width:style.contact_width((sample.position,sample.pressure)),
+                alpha:style.alpha((sample.position,sample.pressure)),
+            };
+            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,local,profile.is_some(),geometry.texture_history.as_deref(),retain,out)?;
             geometry.texture_history=history.map(std::sync::Arc::new);
         }
         Ok(())
@@ -136,7 +172,7 @@ fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
     }
     points.into_iter().map(|(p,t)|(p,a.pressure+(b.pressure-a.pressure)*t)).collect()
 }
-fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(f64)->f64,alpha:impl Fn(f64)->f64,previous:Option<&canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>)->(Vec<canvas_core::RibbonSection>,canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>){
+fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(CenterPoint)->f64,alpha:impl Fn(CenterPoint)->f64,previous:Option<&canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>)->(Vec<canvas_core::RibbonSection>,canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>){
     use canvas_core::RibbonSection;
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     let mut points=Vec::with_capacity(samples.len());
@@ -161,7 +197,7 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
             out.push(section(offset(p,t,r*long),n,r*wide,a));
         }
     };
-    cap(&mut out,points[0].0,start,width(points[0].1)/2.,alpha(points[0].1),true);
+    cap(&mut out,points[0].0,start,width(points[0])/2.,alpha(points[0]),true);
     // The output at index i depends on center points i, i+1 and i+2.
     // The shared local-sequence cache therefore retains every interior
     // section whose complete three-point neighborhood is unchanged.
@@ -173,11 +209,11 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
         let n=if l>1e-8{Point::new(n.x/l,n.y/l)}else{Point::new(-after.y,after.x)};
         // Miter only at a true corner, with a bound against cusps.
         let m=(n.x*(-after.y)+n.y*after.x).abs().max(0.5);
-        section(p,n,width(points[i].1)/(2.*m),alpha(points[i].1))
+        section(p,n,width(points[i])/(2.*m),alpha(points[i]))
     });
     out.extend_from_slice(history.values());
     let last=*points.last().unwrap();
-    cap(&mut out,last.0,end,width(last.1)/2.,alpha(last.1),false);
+    cap(&mut out,last.0,end,width(last)/2.,alpha(last),false);
     (out,history)
 }
 pub const FINELINER:&str="phenix.ink.fineline";
@@ -258,29 +294,36 @@ impl Brush for InkBrush{
     fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         render_ink(self.ink(samples,settings)?,out)
     }
-    fn sweep_stimulus(&self,parameter:&Parameter,settings:&Value)->Option<(Vec<PointerSample>,f64)>{
-        use canvas_core::{SWEEP_WIDTH,SWEEP_HEIGHT,PenTilt};
+    fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
+        use canvas_core::PenTilt;
         let key=parameter.key;
-        // Nonvisual settings retain ordinary controls. Each supported parameter
-        // uses a repeatable stroke, not a synthetic picture of its magnitude.
-        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return None;}
-        let width=if key=="width"{parameter.sweep_value(1.)?}else{settings["width"].as_f64()?};
-        // Use natural scale whenever possible. Only fit oversized strokes to
-        // the available reference track; never magnify grain for presentation.
-        let scale=(28./width).min(1.);
-        let length=SWEEP_WIDTH/scale;
-        let center=SWEEP_HEIGHT/(2.*scale);
-        let count=65;
+        if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return Ok(None);}
+        if key=="smoothing"&&settings["follow_guides"].as_bool().unwrap_or(false){return Ok(None);}
+        let width=if key=="width"{parameter.sweep_value(1.).ok_or("invalid width sweep")?}else{settings["width"].as_f64().ok_or("missing width")?};
+        let tilt=if key=="tilt_gain"{0.7_f64}else{0.};
+        let tilt_gain=if key=="tilt_gain"{parameter.sweep_value(1.).unwrap_or(0.)}else{settings["tilt_gain"].as_f64().unwrap_or(0.)};
+        let scale=(viewport.height*0.7/(width*(1.+tilt_gain*tilt.sin().powi(2)))).min(ctx.view.scale);
+        if !scale.is_finite()||scale<=0.{return Err("invalid preview scale".into());}
+        let length=viewport.width/scale;
+        let center=viewport.height/(2.*scale);
+        let margin=width/2.;
+        let count=129;
         let samples=(0..count).map(|i|{
             let t=i as f64/(count-1) as f64;
-            let x=if key=="accumulation" && t>0.5{(2.-2.*t)*length}else if key=="accumulation"{2.*t*length}else{t*length};
-            let y=if key=="smoothing"{center+((i as f64*2.1).sin()*4.+(t*std::f64::consts::TAU).sin()*3.)/scale}else{center};
+            let along=if key=="accumulation"{1.-(2.*t-1.).abs()}else{t};
+            let x=along*(length+2.*margin)-margin;
+            let y=if key=="smoothing"{center+((i as f64*2.1).sin()*2.+(t*std::f64::consts::TAU).sin()*2.)/scale}else{center};
             let mut s=PointerSample::new(Point::new(x,y),if key=="pressure_opacity"{0.35}else{0.75});
             s.time_ms=Some(i as f64*8.);
-            s.tilt=Some(PenTilt{inclination:0.7,azimuth:Some(0.6)});
+            if tilt>0.{s.tilt=Some(PenTilt{inclination:tilt,azimuth:Some(0.6)});}
             s
-        }).collect();
-        Some((samples,scale))
+        }).collect::<Vec<_>>();
+        let ink=self.ink(&samples,settings)?;
+        let profile=ParameterProfile{parameter,start:0.,end:length};
+        let mut geometry=InkGeometry::update_profile(&ink,None,Some(&profile));
+        let mut paths=vec![];
+        render_profile(&ink,&mut geometry,Some(&profile),false,&mut paths)?;
+        Ok(Some(ParameterSweep{scale,paths}))
     }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.ink(samples,settings)?;

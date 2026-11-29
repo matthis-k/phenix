@@ -39,12 +39,15 @@ const MAX_LANES:usize=24;
 const SIZES:usize=3;
 /// Internal pigment record independent of the final drawing vocabulary.
 #[derive(Clone,Copy,Debug)]
-struct PigmentDab{position:Point,size:usize,alpha:f64}
+struct PigmentDab{position:Point,diameter:f64,alpha:f64,accumulation:f64}
+#[derive(Clone,Copy)]
+pub(crate) struct DepositStyle{pub texture:Texture,pub width:f64,pub contact_width:f64,pub alpha:f64}
+type Site=(i64,i64,u64);
 #[derive(Clone,Copy,PartialEq)]
 struct Station{sample:Sample,dx:f64,dy:f64}
 #[derive(Clone,Copy)]
-struct Deposit{site:Option<(i64,i64)>,dab:PigmentDab}
-pub(crate) struct TextureHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<(i64,i64),PigmentDab>>}
+struct Deposit{site:Option<Site>,dab:PigmentDab}
+pub(crate) struct TextureHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<Site,PigmentDab>>}
 
 fn effective_grain(texture:Texture,width:f64)->f64{
     texture.grain.min(width).max(0.05).max(width/MAX_LANES as f64)
@@ -68,10 +71,11 @@ fn accumulate(old:f64,new:f64,strength:f64)->f64{
     // but a pause does not generate additional deposition events.
     old.max(new)+old.min(new)*(1.-old.max(new))*strength
 }
-fn emit_dab(buckets:&mut [[Vec<PathCommand>;LEVELS];SIZES],dab:PigmentDab){
+type Buckets=std::collections::BTreeMap<(u64,usize),Vec<PathCommand>>;
+fn emit_dab(buckets:&mut Buckets,dab:PigmentDab){
     let level=(dab.alpha*LEVELS as f64).round() as usize;
     if level==0{return;}
-    let commands=&mut buckets[dab.size.clamp(1,SIZES)-1][level.min(LEVELS)-1];
+    let commands=buckets.entry((dab.diameter.to_bits(),level.min(LEVELS))).or_default();
     commands.push(PathCommand::Move(dab.position));
     commands.push(PathCommand::Line(Point::new(dab.position.x+0.001,dab.position.y)));
 }
@@ -93,11 +97,11 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 /// equal-alpha dabs avoid a separate render primitive for every grain.
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
-    color:Color,width:f64,width_at:impl Fn(f64)->f64+Sync,alpha_at:impl Fn(f64)->f64+Sync,
+    color:Color,width:f64,style_at:impl Fn(Sample)->DepositStyle+Sync,varying:bool,
     previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
 )->Result<Option<TextureHistory>>{
     texture.validate()?;
-    if texture.strength==0.||texture.coverage==0.{return Ok(None);}
+    if !varying&&(texture.strength==0.||texture.coverage==0.){return Ok(None);}
     let first=&samples[0];
     let mut polyline=vec![*first];
     for (i,command) in segments.enumerate(){
@@ -115,11 +119,12 @@ pub fn render(
     }
     let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     if !total.is_finite(){return Err("invalid texture length".into());}
-    check_length(texture,width,total)?;
+    if !varying{check_length(texture,width,total)?;}
     let grain=effective_grain(texture,width);
-    render_grain(texture,&polyline,color,grain,width*(1.+texture.tilt_gain),&width_at,&alpha_at,previous,retain,out)
+    render_grain(texture,&polyline,color,grain,&style_at,varying,previous,retain,out)
 }
-fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,deposits:&mut Vec<Deposit>){
+fn deposits_for(style:DepositStyle,grain:f64,station:usize,input:Station,deposits:&mut Vec<Deposit>){
+    let texture=style.texture;
     let Station{sample,dx,dy}=input;
         let p=sample.position;let pressure=sample.pressure;
         let inclination=sample.tilt.map_or(0.,|t|t.inclination.sin());
@@ -130,12 +135,12 @@ fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&
             let cross=(-dy*a.sin()-dx*a.cos()).abs();
             (1.+(side*side-1.)*cross*cross).sqrt()
         });
-        let w=width_at(pressure)*if sample.tilt.and_then(|t|t.azimuth).is_some(){projection}else{side};
+        let w=style.contact_width*if sample.tilt.and_then(|t|t.azimuth).is_some(){projection}else{side};
         let dab=grain.min(w).max(0.001);
         let radius=((w-dab)/2.).max(0.);
         let lanes=((w/grain).ceil() as usize).clamp(1,MAX_LANES*4);
         let probability=texture.coverage*(0.10+0.90*pressure.sqrt());
-        let pressure_alpha=alpha_at(pressure)*texture.strength/side.sqrt();
+        let pressure_alpha=style.alpha*texture.strength/side.sqrt();
         for lane in 0..lanes{
             let seed=texture.seed ^ (station as u64).wrapping_mul(0xd6e8feb86659fd93) ^ (lane as u64).wrapping_mul(0xa0761d6478bd642f);
             let transverse=2.*((lane as f64+unit(seed))/lanes as f64)-1.;
@@ -156,25 +161,26 @@ fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&
             let level=(alpha*LEVELS as f64).round() as usize;
             if level==0&&texture.accumulation==0.{continue;}
             let size=((dab/grain* (0.35+0.65*unit(seed^0x589965cc75374cc3)))*SIZES as f64).ceil() as usize;
-            let size=size.clamp(1,SIZES);
+            let diameter=grain*(size.clamp(1,SIZES)) as f64/SIZES as f64;
             if texture.accumulation>0.{
                 let spacing=grain*0.55;
-                let site=((q.x/spacing).floor() as i64,(q.y/spacing).floor() as i64);
+                let site=((q.x/spacing).floor() as i64,(q.y/spacing).floor() as i64,grain.to_bits());
                 let site_seed=(site.0 as u64).wrapping_mul(0x9e3779b97f4a7c15)^(site.1 as u64).wrapping_mul(0xd6e8feb86659fd93);
                 let center=Point::new((site.0 as f64+0.2+0.6*unit(site_seed))*spacing,(site.1 as f64+0.2+0.6*unit(site_seed^0x8ebc6af09c88c6e3))*spacing);
-                deposits.push(Deposit{site:Some(site),dab:PigmentDab{position:center,size,alpha}});
-            }else{deposits.push(Deposit{site:None,dab:PigmentDab{position:q,size,alpha}});}
+                deposits.push(Deposit{site:Some(site),dab:PigmentDab{position:center,diameter,alpha,accumulation:texture.accumulation}});
+            }else{deposits.push(Deposit{site:None,dab:PigmentDab{position:q,diameter,alpha,accumulation:texture.accumulation}});}
         }
 
 }
 fn render_grain(
-    texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
-    width_at:&(impl Fn(f64)->f64+Sync),alpha_at:&(impl Fn(f64)->f64+Sync),
+    texture:Texture,polyline:&[Sample],color:Color,grain:f64,
+    style_at:&(impl Fn(Sample)->DepositStyle+Sync),varying:bool,
     previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
 )->Result<Option<TextureHistory>>{
     let first=&polyline[0];
     let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     let step=grain*0.75;
+    let mut candidates=0.;
     let mut stations=vec![];
     let mut traveled=0.;
     let mut next=0.;
@@ -187,27 +193,34 @@ fn render_grain(
             let dx=(b.position.x-a.position.x)/len;let dy=(b.position.y-a.position.y)/len;
             while next<=traveled+len&&next<=total{
                 let t=((next-traveled)/len).clamp(0.,1.);
-                stations.push(Station{sample:a.interpolate(b,t),dx,dy});
-                next+=step;
+                let sample=a.interpolate(b,t);
+                stations.push(Station{sample,dx,dy});
+                if varying{
+                    let local=style_at(sample);
+                    let g=effective_grain(local.texture,local.width);
+                    candidates+=(local.width*(1.+local.texture.tilt_gain)/g).ceil().clamp(1.,(MAX_LANES*4) as f64);
+                    if candidates>MAX_CANDIDATES{return Err("preview exceeds safe pigment allocation".into());}
+                    next+=g*0.75;
+                }else{next+=step;}
             }
             traveled+=len;
         }
     }
 
-    let mut buckets:[[Vec<PathCommand>;LEVELS];SIZES]=std::array::from_fn(|_|std::array::from_fn(|_|vec![]));
-    let mut pigment=std::collections::BTreeMap::<(i64,i64),PigmentDab>::new();
+    let mut buckets=Buckets::new();
+    let mut pigment=std::collections::BTreeMap::<Site,PigmentDab>::new();
     // Same ordered fold for both the incremental and full paths.
     let combine=|old:Option<&PigmentDab>,dab:PigmentDab|{
         let mut value=old.copied().unwrap_or(PigmentDab{alpha:0.,..dab});
-        value.size=value.size.max(dab.size);
-        value.alpha=accumulate(value.alpha,dab.alpha,texture.accumulation);
+        value.diameter=value.diameter.max(dab.diameter);
+        value.alpha=accumulate(value.alpha,dab.alpha,dab.accumulation);
         value
     };
     let history=if retain{
         let previous=previous.filter(|p|p.texture==texture&&p.grain==grain);
         let cache=LocalSequence::update_independent(previous.map(|p|&p.stations),&stations,stations.len(),0,|i|{
             let mut deposits=vec![];
-            deposits_for(texture,grain,i,stations[i],width_at,alpha_at,&mut deposits);
+            deposits_for(style_at(stations[i].sample),grain,i,stations[i],&mut deposits);
             Arc::new(deposits)
         });
         let retained_pigment=if texture.accumulation>0.{
@@ -223,7 +236,10 @@ fn render_grain(
     }else{
         let mut scratch=vec![];
         for (i,&station) in stations.iter().enumerate(){
-            scratch.clear();deposits_for(texture,grain,i,station,width_at,alpha_at,&mut scratch);
+            scratch.clear();
+            let local=style_at(station.sample);
+            let g=if varying{effective_grain(local.texture,local.width)}else{grain};
+            deposits_for(local,g,i,station,&mut scratch);
             for &d in &scratch{
                 if let Some(site)=d.site{let next=combine(pigment.get(&site),d.dab);pigment.insert(site,next);}
                 else{emit_dab(&mut buckets,d.dab);}
@@ -232,14 +248,9 @@ fn render_grain(
         None
     };
     for dab in pigment.into_values(){emit_dab(&mut buckets,dab);}
-    for (size,levels) in buckets.into_iter().enumerate(){
-        for (i,commands) in levels.into_iter().enumerate(){
-            if !commands.is_empty(){
-                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:grain.min(contact_width)*(size+1) as f64/SIZES as f64,opacity:(i+1) as f64/LEVELS as f64})});
-            }
-        }
+    for ((diameter,level),commands) in buckets{
+        out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:f64::from_bits(diameter),opacity:level as f64/LEVELS as f64})});
     }
-
     Ok(history)
 }
 

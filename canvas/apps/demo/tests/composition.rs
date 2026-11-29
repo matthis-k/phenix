@@ -1282,33 +1282,31 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let id=canvas_ink::TOOL;
     let initial=e.parameter_panel(id)?.unwrap().values;
     let before=e.document().clone();
-    let sweep=e.parameter_sweep(id,"width",&initial)?.expect("ink supports width preview");
-    assert_eq!(sweep.bands.len(),canvas_core::SWEEP_STEPS);
-    assert_eq!(sweep.bands[0].value,0.1);
-    assert_eq!(sweep.bands.last().unwrap().value,100.);
-    assert_eq!(sweep.bands[0].start,0.);
-    assert_eq!(sweep.bands.last().unwrap().end,1.);
-    let stroke=|p:&Primitive|match p{
-        Primitive::Path{stroke:Some(s),..}=>(s.width,s.opacity,s.color),
-        _=>panic!("expected constant pressure ink path")
-    };
-    let first=stroke(&sweep.bands[0].paths[0]);
-    let last=stroke(&sweep.bands.last().unwrap().paths[0]);
-    assert!(last.0>first.0*100.);
-    assert_eq!((first.1,first.2),(last.1,last.2));
+    let viewport=canvas_core::SweepViewport{width:192.,height:40.};
+    let sweep=e.parameter_sweep(id,"width",&initial,viewport)?.expect("ink supports width preview");
+    let Primitive::Ribbon{sections,color}= &sweep.paths[0] else{panic!("expected a continuous ribbon")};
+    let section_width=|s:&canvas_core::RibbonSection|(s.left.x-s.right.x).hypot(s.left.y-s.right.y);
+    let inside:Vec<_>=sections.iter().filter(|s|s.left.x>0.&&s.left.x<viewport.width/sweep.scale).collect();
+    assert!(inside.len()>20);
+    assert!(inside.windows(2).all(|w|section_width(w[0])<=section_width(w[1])+1e-8));
+    assert!(section_width(inside.last().unwrap())>100.*section_width(inside[0]));
+    assert_eq!(*color,Color(39,72,108));
     let mut changed=initial.clone();
-    changed["opacity"]=json!(0.25);
-    changed["color"]=json!([250,0,0]);
-    changed["width"]=json!(30.);
-    let changed_sweep=e.parameter_sweep(id,"width",&changed)?.unwrap();
-    let changed_last=stroke(&changed_sweep.bands.last().unwrap().paths[0]);
-    assert_eq!(last.0,changed_last.0);
-    assert_eq!(changed_last.1,0.25);
-    assert_eq!(changed_last.2,Color(250,0,0));
-    let graphite=e.parameter_sweep("phenix.ink.pencil","grain",&Value::Null)?.unwrap();
-    assert_ne!(graphite.bands[0].paths,graphite.bands.last().unwrap().paths);
+    changed["opacity"]=json!(0.25);changed["color"]=json!([250,0,0]);changed["width"]=json!(30.);
+    let changed_sweep=e.parameter_sweep(id,"width",&changed,viewport)?.unwrap();
+    let Primitive::Ribbon{sections:next,color}= &changed_sweep.paths[0] else{panic!("expected ribbon")};
+    assert_eq!(*color,Color(250,0,0));
+    assert_eq!(sections.len(),next.len());
+    for (a,b) in sections.iter().zip(next){assert_eq!((a.left,a.right),(b.left,b.right));assert_eq!(b.opacity,0.25);}
+    let graphite=e.parameter_sweep("phenix.ink.pencil","grain",&Value::Null,viewport)?.unwrap();
+    assert!(!graphite.paths.is_empty());
+    let mut fine:f64=0.;let mut coarse:f64=0.;
+    for path in &graphite.paths{if let Primitive::Path{commands,stroke:Some(stroke),..}=path{
+        for c in commands{if let PathCommand::Move(p)=c{if p.x<viewport.width/graphite.scale*0.1{fine=fine.max(stroke.width);}if p.x>viewport.width/graphite.scale*0.9{coarse=coarse.max(stroke.width);}}}
+    }}
+    assert!(fine>0.&&coarse>fine);
     assert_eq!(e.parameter_panel(id)?.unwrap().values,initial);
     assert_eq!(e.document(),&before);
-    assert!(e.parameter_sweep(id,"follow_guides",&initial)?.is_none());
+    assert!(e.parameter_sweep(id,"follow_guides",&initial,viewport)?.is_none());
     Ok(())
 }

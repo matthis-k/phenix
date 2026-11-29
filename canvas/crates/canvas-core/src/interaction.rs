@@ -132,7 +132,7 @@ pub trait Tool: Send + Sync {
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
     /// Optional read-only preview; neither document nor tool settings are mutated.
-    fn parameter_sweep(&self,_:&ToolRead<'_>,_key:&str,_values:&Value)->Result<Option<ParameterSweep>>{Ok(None)}
+    fn parameter_sweep(&self,_:&ToolRead<'_>,_key:&str,_values:&Value,_viewport:SweepViewport)->Result<Option<ParameterSweep>>{Ok(None)}
     fn has_menu(&self)->bool {false}
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
     fn interaction_status(&self,_ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(None)}

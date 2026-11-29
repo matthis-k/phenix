@@ -43,9 +43,8 @@ pub trait Brush:Send+Sync{
     }
     /// Optional typed transient computation. The adapter manages the
     /// lifetime of its state; the default is exact stateless rendering.
-    /// Optional brush-owned stimulus and display scale for a meaningful parameter sweep.
-    /// Samples are in document coordinates; the same samples are used for every band.
-    fn sweep_stimulus(&self,_parameter:&Parameter,_settings:&Value)->Option<(Vec<PointerSample>,f64)>{None}
+    /// Optional continuous reference stroke using the tool's normal evaluator.
+    fn parameter_sweep(&self,_parameter:&Parameter,_settings:&Value,_viewport:SweepViewport,_ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{Ok(None)}
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,_previous:Option<&PreviewState>,out:&mut Vec<Primitive>)->Result<Option<PreviewState>>{
         self.render_samples(samples,settings,ctx,out)?;Ok(None)
     }
@@ -73,24 +72,13 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
         ParameterPanel::new(self.parameters(),ctx.settings)
     }
-    fn parameter_sweep(&self,ctx:&ToolRead<'_>,key:&str,values:&Value)->Result<Option<ParameterSweep>>{
+    fn parameter_sweep(&self,ctx:&ToolRead<'_>,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
+        viewport.validate()?;
         let parameters=self.parameters();
         let Some(parameter)=parameters.iter().find(|p|p.key==key)else{return Ok(None);};
         if parameter.sweep_value(0.).is_none(){return Ok(None);}
-        let mut settings=resolve_parameters(&parameters,if values.is_null(){ctx.settings}else{values})?;
-        let Some((samples,scale))=self.0.sweep_stimulus(parameter,&settings)else{return Ok(None);};
-        if !scale.is_finite()||scale<=0.||samples.is_empty()||samples.len()>256{return Err("invalid preview stimulus".into());}
-        let mut bands=Vec::with_capacity(SWEEP_STEPS);
-        for i in 0..SWEEP_STEPS{
-            let t=i as f64/(SWEEP_STEPS-1) as f64;
-            let value=parameter.sweep_value(t).ok_or("invalid sweep range")?;
-            settings[key]=serde_json::json!(value);
-            let mut paths=vec![];
-            self.0.render_samples(&samples,&settings,ctx,&mut paths)?;
-            let half=0.5/(SWEEP_STEPS-1) as f64;
-            bands.push(ParameterSweepBand{start:(t-half).max(0.),end:(t+half).min(1.),value,paths});
-        }
-        Ok(Some(ParameterSweep{scale,bands}))
+        let settings=resolve_parameters(&parameters,if values.is_null(){ctx.settings}else{values})?;
+        self.0.parameter_sweep(parameter,&settings,viewport,ctx)
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         Ok(Some(ToolMenu{title:format!("{} settings",self.0.label()),choices:parameter_choices(&self.parameters(),ctx.settings)?}))

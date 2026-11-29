@@ -288,10 +288,13 @@ ApplicationWindow {
         readonly property string signature:{
             let v=Object.assign({},contextValues)
             delete v[descriptor.key]
-            return toolId+"|"+(descriptor.key||"")+"|"+JSON.stringify(v)
+            return toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)+"|"+canvas.viewScale+"|"+JSON.stringify(v)
         }
         property string rendered:""
+        property real previewScale:1
+        readonly property bool fitted:rendered.length>0 && previewScale<canvas.viewScale-0.0001
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
+        Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at canvas scale; reference input"
         function schedule(){
             if(visible && previewEnabled && descriptor.kind && descriptor.kind.type==="number" && toolId)
                 if(!refreshTimer.running)refreshTimer.start()
@@ -304,8 +307,11 @@ ApplicationWindow {
             id:refreshTimer
             // Coalesce pointer events and avoid rebuilding previews on every move.
             interval:root.parameterDraft.tool?120:40;repeat:false
-            onTriggered:if(previewTrack.visible && previewTrack.previewEnabled)
-                previewTrack.rendered=canvas.parameterPreview(previewTrack.toolId,previewTrack.descriptor.key,previewTrack.contextValues)
+            onTriggered:if(previewTrack.visible && previewTrack.previewEnabled){
+                let result=canvas.parameterPreview(previewTrack.toolId,previewTrack.descriptor.key,previewTrack.contextValues,Math.round(strokeImage.width),Math.round(strokeImage.height))
+                previewTrack.rendered=result.source||""
+                previewTrack.previewScale=result.scale||1
+            }
         }
         Rectangle {
             anchors.fill:parent
@@ -320,8 +326,13 @@ ApplicationWindow {
             rotation:previewTrack.vertical?-90:0
             source:previewTrack.rendered
             cache:false
-            fillMode:Image.Stretch
+            fillMode:Image.PreserveAspectFit
             visible:previewTrack.renderedPreview
+        }
+        Text {
+            anchors.right:parent.right;anchors.top:parent.top
+            visible:previewTrack.fitted && previewTrack.renderedPreview
+            text:"↕";font.pixelSize:10;color:root.uiOnSurfaceVariant
         }
         Rectangle {
             anchors.centerIn:parent

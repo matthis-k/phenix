@@ -148,6 +148,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
     Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
+    Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -363,64 +364,35 @@ public:
     Q_INVOKABLE QVariantMap menu(const QString &id) {
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
     }
-    Q_INVOKABLE QString parameterPreview(const QString &id,const QString &key,const QVariant &values) {
-        if(!m_open||id.isEmpty()||key.isEmpty())return {};
+    double viewScale() const {return m_view.value("scale").toDouble(1.);}
+    Q_INVOKABLE QVariantMap parameterPreview(const QString &id,const QString &key,const QVariant &values,int w,int h) {
+        if(!m_open||id.isEmpty()||key.isEmpty()||w<8||w>1024||h<8||h>256)return {};
+        const double dpr=window()?std::clamp(window()->devicePixelRatio(),1.,3.):1.;
         auto settings=actionValue(values).toObject();
         auto context=settings;context.remove(key);
-        const auto cacheKey=id+"|"+key+"|"+QString::fromUtf8(json(context));
+        const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
         if(auto *cached=m_parameterPreviews.object(cacheKey))return *cached;
-        auto sweep=object(canvas_parameter_sweep(id.toUtf8().constData(),key.toUtf8().constData(),json(settings).constData()));
-        QString source;
-        const auto bands=sweep.value("bands").toArray();
-        const auto w=sweep.value("width").toInt(),h=sweep.value("height").toInt();
+        auto sweep=object(canvas_parameter_sweep(id.toUtf8().constData(),key.toUtf8().constData(),json(settings).constData(),w,h));
+        QVariantMap result;
+        const auto paths=sweep.value("paths").toArray();
         const auto scale=sweep.value("scale").toDouble();
-        if(!bands.isEmpty()&&w>0&&w<=512&&h>0&&h<=128&&scale>0.){
-            QImage image(w*2,h*2,QImage::Format_ARGB32_Premultiplied);
-            image.setDevicePixelRatio(2.);
+        if(sweep.contains("paths")&&scale>0.){
+            QImage image(int(std::ceil(w*dpr)),int(std::ceil(h*dpr)),QImage::Format_ARGB32_Premultiplied);
+            image.setDevicePixelRatio(dpr);
             image.fill(Qt::transparent);
-            // Rasterize only adjacent sample neighborhoods, then interpolate
-            // premultiplied pixels. No overlapping ink is deposited a second time.
-            QImage previous, next(image.size(),image.format());
-            next.setDevicePixelRatio(2.);
-            const int count=int(bands.size()), pixels=image.width();
-            auto center=[&](int i){return double(i)*(pixels-1)/std::max(1,count-1);};
-            for(int i=0;i<count;++i){
-                const auto band=bands[i].toObject();
-                const int left=int(std::floor(center(std::max(0,i-1))));
-                const int right=std::min(pixels,int(std::ceil(center(std::min(count-1,i+1))))+1);
-                next.fill(Qt::transparent);
-                {
-                    QPainter painter(&next);
-                    painter.setRenderHint(QPainter::Antialiasing);
-                    painter.setClipRect(QRectF(left/2.,0,(right-left)/2.,h));
-                    painter.scale(scale,scale);
-                    for(const auto &path:band.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
-                }
-                if(i>0){
-                    const int begin=int(std::ceil(center(i-1)));
-                    const int end=std::min(pixels,int(std::ceil(center(i)))+(i==count-1?1:0));
-                    const double span=std::max(1.,center(i)-center(i-1));
-                    for(int y=0;y<image.height();++y){
-                        const auto *a=reinterpret_cast<const QRgb*>(previous.constScanLine(y));
-                        const auto *b=reinterpret_cast<const QRgb*>(next.constScanLine(y));
-                        auto *out=reinterpret_cast<QRgb*>(image.scanLine(y));
-                        for(int x=begin;x<end;++x){
-                            const double t=std::clamp((x-center(i-1))/span,0.,1.);
-                            auto mix=[&](int v,int u){return qRound(v+(u-v)*t);};
-                            out[x]=qRgba(mix(qRed(a[x]),qRed(b[x])),mix(qGreen(a[x]),qGreen(b[x])),mix(qBlue(a[x]),qBlue(b[x])),mix(qAlpha(a[x]),qAlpha(b[x])));
-                        }
-                    }
-                }
-                previous.swap(next);
-                if(next.isNull()){next=QImage(image.size(),image.format());next.setDevicePixelRatio(2.);}
-            }
-            if(count==1)image=previous;
+            QPainter painter(&image);
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.scale(scale,scale);
+            for(const auto &path:paths)paintPrepared(&painter,preparePrimitive(path.toObject()));
+            painter.end();
             QByteArray bytes;QBuffer buffer(&bytes);
-            if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG"))
-                source="data:image/png;base64,"+QString::fromLatin1(bytes.toBase64());
+            if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
+                result.insert("source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64()));
+                result.insert("scale",scale);
+            }
         }
-        m_parameterPreviews.insert(cacheKey,new QString(source));
-        return source;
+        m_parameterPreviews.insert(cacheKey,new QVariantMap(result));
+        return result;
     }
     Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
         const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
@@ -1641,6 +1613,7 @@ signals:
     void errorChanged();
     void fingerDrawChanged();
     void bindingsChanged();
+    void viewScaleChanged();
 protected:
     void inputPrecision(double factor){
         if(m_precision==factor||!m_open)return;
@@ -2018,7 +1991,9 @@ private:
                 ++m_committedRepairs;
             }else{m_cache={};m_cachedCount=0;}
         }
+        const double oldScale=viewScale();
         m_view = scene.value("view").toObject();
+        if(viewScale()!=oldScale)emit viewScaleChanged();
         const auto interaction=scene.value("interaction").toObject().toVariantMap();
         if(interaction!=m_interaction){m_interaction=interaction;emit interactionChanged();}
         const auto requested = scene.value("requested_tool").toString();
@@ -2705,7 +2680,7 @@ private:
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion;
     QVariantList m_tools;
-    QCache<QString,QString> m_parameterPreviews{64};
+    QCache<QString,QVariantMap> m_parameterPreviews{64};
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;

@@ -284,11 +284,14 @@ int main(int argc,char **argv) {
                 const QString widthBefore=widthTrack->property("rendered").toString();
                 const auto beforeValues=canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap();
                 auto changedValues=beforeValues;changedValues.insert("opacity",.2);
-                const auto widthActual=canvas->parameterPreview("phenix.ink.pen","width",beforeValues);
-                const auto widthOther=canvas->parameterPreview("phenix.ink.pen","width",changedValues);
+                const auto previewWidth=widthTrack->property("width").toInt();
+                const auto previewHeight=widthTrack->property("height").toInt();
+                auto previewSource=[&](const QVariantMap &v){return canvas->parameterPreview("phenix.ink.pen","width",v,previewWidth,previewHeight).value("source").toString();};
+                const auto widthActual=previewSource(beforeValues);
+                const auto widthOther=previewSource(changedValues);
                 changedValues=beforeValues;changedValues.insert("width",18.);
                 if(widthActual.isEmpty()||widthActual!=widthBefore||widthOther.isEmpty()||widthOther==widthActual||
-                   canvas->parameterPreview("phenix.ink.pen","width",changedValues)!=widthActual||
+                   previewSource(changedValues)!=widthActual||
                    !checkValue("opacity",.75)){
                     std::fprintf(stderr,"Context-dependent preview cache or non-mutating settings invariant failed\n");return 8;
                 }
@@ -404,7 +407,7 @@ int main(int argc,char **argv) {
                 if(!invoke("fullSettingsToggle","clicked")||!previewReady("preview-track-width")||
                    !previewReady("preview-track-opacity")||!capture("qt-contextual-graphite-sliders"))return 8;
                 const auto graphiteValues=canvas->menu("phenix.ink.pencil").value("panel").toMap().value("values");
-                const auto grain=canvas->parameterPreview("phenix.ink.pencil","grain",graphiteValues);
+                const auto grain=canvas->parameterPreview("phenix.ink.pencil","grain",graphiteValues,192,40).value("source").toString();
                 if(grain.isEmpty()||!grain.startsWith("data:image/png;base64,")||
                    !invoke("collapseFullSettings","clicked"))return 8;
                 // Selection quick settings are independent, contributed icon choices.
