@@ -140,7 +140,11 @@ impl<S:Shape> Construction for Provider<S>{
     fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Diagonal",serde_json::json!({})),("Base and height",serde_json::json!({"free_orientation":true})),("Four boundaries",serde_json::json!({"boundaries":true}))]}else{vec![]}}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",false)]}else{vec![]}}
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
-        if S::closed(){vec![]}else{canvas_core::AngularSnap::parameters()}
+        if S::closed(){vec![]}else{
+            let mut p=canvas_core::AngularSnap::parameters();
+            if S::domain()==canvas_core::CurveDomain::UNIT{p.extend(canvas_core::DistanceSnap::parameters());}
+            p
+        }
     }
     fn constrain_endpoint(&self,origin:Point,end:Point,s:&Value)->Point{
         if S::closed(){end}else{canvas_core::AngularSnap::from_settings(s).endpoint(origin,end)}
