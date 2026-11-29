@@ -63,10 +63,8 @@ fn selection_scenarios(lasso:bool)->Vec<ToolScenario>{
 }
 
 pub const ADD:&str="phenix.selection.add";
-pub const TOGGLE:&str="phenix.selection.toggle";
 pub const SUBTRACT:&str="phenix.selection.subtract";
 pub const LASSO_ADD:&str="phenix.selection.lasso_add";
-pub const LASSO_TOGGLE:&str="phenix.selection.lasso_toggle";
 pub const LASSO_SUBTRACT:&str="phenix.selection.lasso_subtract";
 fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // Once selected, the interior of its outline is also a drag handle.
@@ -414,7 +412,7 @@ impl GestureTool for Rotate{
 /// Selection combination is semantic, not a physical keyboard modifier.
 /// These ordinary contributed gesture variants share one implementation.
 #[derive(Clone,Copy)]
-enum Combine { Add, Toggle, Subtract }
+enum Combine { Add, Subtract }
 impl Combine {
     fn from_settings(settings:&Value)->Option<Self>{
         match settings["operation"].as_str(){Some("add")=>Some(Self::Add),Some("subtract")=>Some(Self::Subtract),_=>None}
@@ -422,7 +420,6 @@ impl Combine {
     fn apply(self,base:&BTreeSet<u64>,hits:&BTreeSet<u64>)->BTreeSet<u64>{
         match self{
             Self::Add=>base.union(hits).copied().collect(),
-            Self::Toggle=>base.symmetric_difference(hits).copied().collect(),
             Self::Subtract=>base.difference(hits).copied().collect(),
         }
     }
@@ -500,7 +497,6 @@ mod combination_tests{
     #[test] fn membership_operations(){
         let base=BTreeSet::from([1,2]);let hits=BTreeSet::from([2,3]);
         assert_eq!(Combine::Add.apply(&base,&hits),BTreeSet::from([1,2,3]));
-        assert_eq!(Combine::Toggle.apply(&base,&hits),BTreeSet::from([1,3]));
         assert_eq!(Combine::Subtract.apply(&base,&hits),BTreeSet::from([1]));
         assert_eq!(Combine::Add.apply(&base,&BTreeSet::new()),base);
     }
@@ -514,8 +510,8 @@ impl phenix_plugin::PluginInstance for SelectionPlugin {
         r.add(ToolContribution(Box::new(Delete)))?;
         r.add(ToolContribution(Box::new(Rotate)))?;
         for (id,label,combine,lasso) in [
-            (ADD,"Add selection",Combine::Add,false),(TOGGLE,"Toggle selection",Combine::Toggle,false),(SUBTRACT,"Subtract selection",Combine::Subtract,false),
-            (LASSO_ADD,"Add lasso",Combine::Add,true),(LASSO_TOGGLE,"Toggle lasso",Combine::Toggle,true),(LASSO_SUBTRACT,"Subtract lasso",Combine::Subtract,true),
+            (ADD,"Add selection",Combine::Add,false),(SUBTRACT,"Subtract selection",Combine::Subtract,false),
+            (LASSO_ADD,"Add lasso",Combine::Add,true),(LASSO_SUBTRACT,"Subtract lasso",Combine::Subtract,true),
         ]{r.add(ToolContribution(Box::new(SelectionVariant{id,label,combine,lasso})))?;}
         r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,LASSO,ROTATE,DELETE]))
     }
