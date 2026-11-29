@@ -159,3 +159,18 @@ mod icon_choice_tests{
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod sweep_mapping_tests{
+    use super::*;
+    #[test]
+    fn normalized_mapping_preserves_endpoints_and_spacing(){
+        let p=Parameter::number("width","Width",1.,0.1,100.,&[]).logarithmic();
+        assert_eq!(p.sweep_value(0.),Some(0.1));
+        assert_eq!(p.sweep_value(1.),Some(100.));
+        assert!((p.sweep_value(0.5).unwrap()-10f64.sqrt()).abs()<1e-9);
+        let p=Parameter::number("n","N",2.,0.,9.,&[]).integer();
+        assert_eq!(p.sweep_value(0.5),Some(5.));
+        assert!(Parameter::toggle("on","On",false).sweep_value(0.).is_none());
+    }
+}

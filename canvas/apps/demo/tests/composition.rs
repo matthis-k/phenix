@@ -1261,3 +1261,39 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let after=&e.document().objects()[0];assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
     assert!(e.undo());assert_eq!(e.document().objects()[0],before);
 }
+
+#[test] fn contextual_parameter_sweeps_use_the_actual_brush_without_mutating_state()->Result<()>{
+    let e=Editor::new(Document::default(),standard())?;
+    let id=canvas_ink::TOOL;
+    let initial=e.parameter_panel(id)?.unwrap().values;
+    let before=e.document().clone();
+    let sweep=e.parameter_sweep(id,"width",&initial)?.expect("ink supports width preview");
+    assert_eq!(sweep.bands.len(),canvas_core::SWEEP_STEPS);
+    assert_eq!(sweep.bands[0].value,0.1);
+    assert_eq!(sweep.bands.last().unwrap().value,100.);
+    assert_eq!(sweep.bands[0].start,0.);
+    assert_eq!(sweep.bands.last().unwrap().end,1.);
+    let stroke=|p:&Primitive|match p{
+        Primitive::Path{stroke:Some(s),..}=>(s.width,s.opacity,s.color),
+        _=>panic!("expected constant pressure ink path")
+    };
+    let first=stroke(&sweep.bands[0].paths[0]);
+    let last=stroke(&sweep.bands.last().unwrap().paths[0]);
+    assert!(last.0>first.0*100.);
+    assert_eq!((first.1,first.2),(last.1,last.2));
+    let mut changed=initial.clone();
+    changed["opacity"]=json!(0.25);
+    changed["color"]=json!([250,0,0]);
+    changed["width"]=json!(30.);
+    let changed_sweep=e.parameter_sweep(id,"width",&changed)?.unwrap();
+    let changed_last=stroke(&changed_sweep.bands.last().unwrap().paths[0]);
+    assert_eq!(last.0,changed_last.0);
+    assert_eq!(changed_last.1,0.25);
+    assert_eq!(changed_last.2,Color(250,0,0));
+    let graphite=e.parameter_sweep("phenix.ink.pencil","grain",&Value::Null)?.unwrap();
+    assert_ne!(graphite.bands[0].paths,graphite.bands.last().unwrap().paths);
+    assert_eq!(e.parameter_panel(id)?.unwrap().values,initial);
+    assert_eq!(e.document(),&before);
+    assert!(e.parameter_sweep(id,"follow_guides",&initial)?.is_none());
+    Ok(())
+}

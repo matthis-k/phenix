@@ -237,6 +237,18 @@ int main(int argc,char **argv) {
                 if(toolButton->property("toolColorHex").toString()!=colorHex(value("color"))){
                     std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
                 }
+                auto *swatchScroll=qobject_cast<QQuickItem*>(findUi("dockSwatchScroll"));
+                if(!swatchScroll||swatchScroll->height()>3*48+1||
+                   swatchScroll->property("contentHeight").toDouble()<=swatchScroll->height()){
+                    std::fprintf(stderr,"Landscape palette must be bounded and expose overflow\n");return 8;
+                }
+                auto previewReady=[&](const char *name){
+                    settle();
+                    auto *track=findUi(name);
+                    if(track&&track->property("renderedPreview").toBool())return true;
+                    std::fprintf(stderr,"Brush parameter track missing actual rendered preview: %s\n",name);return false;
+                };
+                if(!previewReady("direct-preview-width")||!previewReady("direct-preview-opacity"))return 8;
                 if(!capture("qt-tablet-semantic-rail")||!capture("qt-tablet-dock-palette"))return 8;
                 auto *direct=findUi("direct-opacity");
                 if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
@@ -264,7 +276,22 @@ int main(int argc,char **argv) {
                         label,ok?"PASS":"FAIL",window->width(),w,preferred,maximum);
                     return ok;
                 };
-                if(!checkSettingsWidth("tablet 1280"))return 8;
+                if(!checkSettingsWidth("tablet 1280")||!previewReady("preview-track-width")||
+                   !previewReady("preview-track-opacity")||!previewReady("preview-track-flow")||
+                   !capture("qt-contextual-ink-sliders"))return 8;
+                auto *widthTrack=findUi("preview-track-width");
+                if(!widthTrack)return 8;
+                const QString widthBefore=widthTrack->property("rendered").toString();
+                const auto beforeValues=canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap();
+                auto changedValues=beforeValues;changedValues.insert("opacity",.2);
+                const auto widthActual=canvas->parameterPreview("phenix.ink.pen","width",beforeValues);
+                const auto widthOther=canvas->parameterPreview("phenix.ink.pen","width",changedValues);
+                changedValues=beforeValues;changedValues.insert("width",18.);
+                if(widthActual.isEmpty()||widthActual!=widthBefore||widthOther.isEmpty()||widthOther==widthActual||
+                   canvas->parameterPreview("phenix.ink.pen","width",changedValues)!=widthActual||
+                   !checkValue("opacity",.75)){
+                    std::fprintf(stderr,"Context-dependent preview cache or non-mutating settings invariant failed\n");return 8;
+                }
                 auto *fullSwatch=qobject_cast<QQuickItem*>(findUi("full-swatch-color-0"));
                 auto *fullPalette=qobject_cast<QQuickItem*>(findUi("full-palette-color"));
                 if(!fullSwatch||!fullPalette||
@@ -360,9 +387,26 @@ int main(int argc,char **argv) {
                 if(!invoke("quick-color","clicked")||!invoke("managePalettesButton","clicked")||!visible("paletteManager"))return 8;
                 auto *name=findUi("paletteNameField");
                 if(!name||!name->setProperty("text","CI palette")||!invoke("createPaletteButton","clicked")||
-                   window->property("activePaletteName").toString()!="CI palette"||!checkValue("color",penColor)||
+                   window->property("activePaletteName").toString()!="CI palette"||!checkValue("color",penColor))return 8;
+                auto *managerBody=qobject_cast<QQuickItem*>(findUi("paletteManagerBody"));
+                for(const auto *buttonName:{"createPaletteButton","duplicatePaletteButton","renamePaletteButton","paletteAddSwatch","paletteEditSwatch","paletteRemoveSwatch"}){
+                    auto *item=qobject_cast<QQuickItem*>(findUi(buttonName));
+                    if(!managerBody||!item||item->mapToItem(managerBody,QPointF(item->width(),0)).x()>managerBody->width()+1){
+                        std::fprintf(stderr,"Palette control clipped horizontally: %s\n",buttonName);return 8;
+                    }
+                }
+                if(!invoke("paletteAddSwatch","clicked")||!checkValue("color",penColor)||
                    !capture("qt-palette-manager")||!invoke("paletteManager","close")||
                    !invoke("quickSettingsPopup","close"))return 8;
+                // Textured brushes use their actual deposition model in previews.
+                canvas->setTool("phenix.ink.pencil");
+                settle();
+                if(!invoke("fullSettingsToggle","clicked")||!previewReady("preview-track-width")||
+                   !previewReady("preview-track-opacity")||!capture("qt-contextual-graphite-sliders"))return 8;
+                const auto graphiteValues=canvas->menu("phenix.ink.pencil").value("panel").toMap().value("values");
+                const auto grain=canvas->parameterPreview("phenix.ink.pencil","grain",graphiteValues);
+                if(grain.isEmpty()||!grain.startsWith("data:image/png;base64,")||
+                   !invoke("collapseFullSettings","clicked"))return 8;
                 // Selection quick settings are independent, contributed icon choices.
                 canvas->setTool("phenix.selection.select");
                 settle();

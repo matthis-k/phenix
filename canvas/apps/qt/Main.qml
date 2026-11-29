@@ -294,7 +294,7 @@ ApplicationWindow {
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
         function schedule(){
             if(visible && previewEnabled && descriptor.kind && descriptor.kind.type==="number" && toolId)
-                refreshTimer.restart()
+                if(!refreshTimer.running)refreshTimer.start()
         }
         onSignatureChanged:schedule()
         onVisibleChanged:schedule()
@@ -302,7 +302,8 @@ ApplicationWindow {
         Component.onCompleted:schedule()
         Timer {
             id:refreshTimer
-            interval:60;repeat:false
+            // Coalesce pointer events and avoid rebuilding previews on every move.
+            interval:root.parameterDraft.tool?120:40;repeat:false
             onTriggered:if(previewTrack.visible && previewTrack.previewEnabled)
                 previewTrack.rendered=canvas.parameterPreview(previewTrack.toolId,previewTrack.descriptor.key,previewTrack.contextValues)
         }
@@ -669,6 +670,7 @@ ApplicationWindow {
                     }
                     Flickable {
                         id:dockSwatchScroll
+                        objectName:"dockSwatchScroll"
                         Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
                         Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,root.touchTarget*(root.safeHeight>=1000?4:root.safeHeight>=680?3:2)):root.touchTarget
                         clip:true
@@ -804,6 +806,7 @@ ApplicationWindow {
                                 focusPolicy:Qt.NoFocus
                                 orientation:Qt.Vertical
                                 background:PreviewTrack {
+                                    objectName:"direct-preview-"+quickEntry.descriptor.key
                                     x:(directSlider.width-width)/2;y:6
                                     width:30;height:directSlider.height-12
                                     toolId:canvas.tool
@@ -1314,6 +1317,7 @@ ApplicationWindow {
                 Layout.fillWidth:true;Layout.preferredHeight:48
                 leftPadding:8;rightPadding:8
                 background:PreviewTrack {
+                    objectName:"popup-preview-"+quickPopup.parameter.key
                     x:quickSlider.leftPadding;y:(quickSlider.height-height)/2
                     width:quickSlider.availableWidth;height:36
                     toolId:quickPopup.toolId;descriptor:quickPopup.parameter
@@ -1936,7 +1940,11 @@ ApplicationWindow {
                                     width:numeric.availableWidth;height:36
                                     toolId:settings.toolId;descriptor:parameter.modelData
                                     values:settings.menuData.panel?settings.menuData.panel.values:({})
+                                    // Clipped delegates are still "visible" in Qt. Generate only
+                                    // tracks near the current inspector viewport.
                                     previewEnabled:settings.opened && numeric.visible && numeric.enabled
+                                        && parameter.y+parameter.height>=settingsScroll.contentItem.contentY-48
+                                        && parameter.y<=settingsScroll.contentItem.contentY+settingsScroll.availableHeight+48
                                     fraction:numeric.position
                                 }
                                 handle:Rectangle {
