@@ -116,6 +116,33 @@ fn plan_sections(sections:&[Section],chunks:&[Chunk],transform:Affine,width:i32,
     }
     plan
 }
+/// Combine independent coverage plans for one compatible paint run.
+/// Rasterize the resulting triangles together, so maximum coverage is
+/// evaluated at each subsample before averaging. Never merge already
+/// averaged alpha pixels (complementary edge samples would be lost).
+/// Callers decide material compatibility and paint order, and provide plans
+/// for the same viewport, dirty region and tile lattice.
+pub fn union_coverage_plans(plans:impl IntoIterator<Item=CoveragePlan>)->CoveragePlan{
+    let mut result=CoveragePlan::default();
+    let mut bins:BTreeMap<TileKey,(Bounds,Vec<usize>)>=BTreeMap::new();
+    for plan in plans{
+        let offset=result.triangles.len();
+        result.triangles.extend(plan.triangles);
+        for work in plan.tiles{
+            let Some(bounds)=Bounds::from_tile(work.tile)else{continue;};
+            let (extent,indices)=bins.entry(work.key).or_insert_with(||(bounds,vec![]));
+            *extent=extent.union(bounds);
+            indices.extend(plan.indices[work.index_start..work.index_start+work.index_count].iter().map(|i|offset+*i));
+        }
+    }
+    for (key,(bounds,indices)) in bins{
+        let index_start=result.indices.len();
+        let index_count=indices.len();
+        result.indices.extend(indices);
+        result.tiles.push(TileWork{key,tile:bounds.tile(),index_start,index_count});
+    }
+    result
+}
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -128,6 +155,34 @@ mod tests{
             for y in 0..t.height{let start=((t.y+y)*400+t.x) as usize;let src=(y*t.width) as usize;out[start..start+t.width as usize].copy_from_slice(&pixels[src..src+t.width as usize]);}
         }
         out
+    }
+    #[test]fn independent_strokes_share_maximum_subsample_coverage(){
+        let ribbon=Ribbon::prepare(&[20.,30.,20.,50.,0.5,180.,30.,180.,50.,0.5],None,0).unwrap();
+        let plan=|transform|ribbon_plan(&ribbon,transform,400,200,&[],&[],true,true);
+        let single=render(&plan(Affine::IDENTITY));
+        let repeated=union_coverage_plans([plan(Affine::IDENTITY),plan(Affine::IDENTITY)]);
+        assert_eq!(render(&repeated),single);
+        let shifted=Affine{tx:40.,ty:0.,..Affine::IDENTITY};
+        let together=render(&union_coverage_plans([plan(Affine::IDENTITY),plan(shifted)]));
+        assert_eq!(together[40*400+40],128);
+        assert_eq!(together[40*400+100],128);
+        assert_eq!(together[40*400+200],128);
+        assert_eq!(together[40*400+240],0);
+    }
+    #[test]fn union_preserves_complementary_edge_subsamples(){
+        let tile=Tile{x:0,y:0,width:1,height:1};
+        let triangle=|vertices:[Vertex;3]|{
+            let [a,b,c]=vertices;
+            Triangle{vertices,left:0,top:0,right:1,bottom:1,area:(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x)}
+        };
+        let point=|x,y|Vertex{x,y,alpha:1.};
+        let make=|tri|CoveragePlan{triangles:vec![tri],indices:vec![0],tiles:vec![TileWork{key:TileKey{x:0,y:0},tile,index_start:0,index_count:1}]};
+        let a=triangle([point(0.,0.),point(1.,0.),point(0.,1.)]);
+        let b=triangle([point(1.,1.),point(0.,1.),point(1.,0.)]);
+        let merged=union_coverage_plans([make(a),make(b)]);
+        let mut alpha=[0];
+        assert!(rasterize(tile,&merged.triangles,&merged.indices,&mut alpha));
+        assert_eq!(alpha,[255]);
     }
     #[test]fn culling_and_tight_work_preserve_coverage(){
         let values:Vec<_>=(0..400).flat_map(|i|{let x=i as f64-30.;let y=80.+(x*0.07).sin()*30.;[x,y-4.,x,y+4.,(i%11) as f64/11.]}).collect();
