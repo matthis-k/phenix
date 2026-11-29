@@ -269,6 +269,7 @@ impl Brush for InkBrush{
     fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
         let mut methods:Vec<_>=["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect();
         if self.id==HIGHLIGHT{methods.push(canvas_core::ScenarioMethod::pointer("overlapping-strokes"));}
+        if self.id==PENCIL{methods.push(canvas_core::ScenarioMethod::new("tilt-pressure",&["pen"]));}
         methods
     }
     fn scenarios(&self)->Vec<canvas_core::ToolScenario>{
@@ -293,6 +294,22 @@ impl Brush for InkBrush{
                     ScenarioStep::Expect(ScenarioExpectation{objects:Some(2),object_type:Some(TYPE.into()),..Default::default()})
                 ]});
             }
+        }
+        if self.id==PENCIL{
+            // Rows compare the same pressure ramp under upright, intermediate
+            // and side contact. All three are drawn by the actual brush.
+            let mut steps=vec![];
+            for (row,angle) in [0.,std::f64::consts::FRAC_PI_4,std::f64::consts::FRAC_PI_2].into_iter().enumerate(){
+                let samples=(0..65).map(|i|{
+                    let t=i as f64/64.;
+                    let mut s=Sample::new(Point::new(25.+160.*t,35.+45.*row as f64),0.1+0.9*t);
+                    s.tilt=Some(canvas_core::PenTilt{inclination:angle,azimuth:Some(std::f64::consts::FRAC_PI_2)});
+                    s.time_ms=Some(i as f64*8.);s
+                }).collect();
+                steps.push(ScenarioStep::Gesture{tool:None,samples});
+            }
+            steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
+            cases.push(ToolScenario{method:"tilt-pressure".into(),device:"pen".into(),steps});
         }
         cases
     }
