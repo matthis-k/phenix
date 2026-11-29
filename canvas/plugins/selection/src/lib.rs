@@ -95,7 +95,13 @@ impl Tool for Select {
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         let mut methods=selection_methods(false);
-        methods.push(ScenarioMethod::pointer("membership"));
+        for strategy in ["rectangle","lasso"]{
+            for operation in ["new","add","subtract"]{
+                for rule in ["touching","contained"]{
+                    methods.push(ScenarioMethod::pointer(format!("membership-{strategy}-{operation}-{rule}")));
+                }
+            }
+        }
         Ok(methods)
     }
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
@@ -104,14 +110,19 @@ impl Tool for Select {
             for (strategy,lasso) in [("rectangle",false),("lasso",true)]{
                 for (operation,y,expected) in [("new",100.,1),("add",100.,2),("subtract",40.,0)]{
                     for contained in [false,true]{
-                        let mut points=region(y,lasso);
-                        // Region intersects only half of the stroke when not contained.
-                        if !contained{for p in &mut points{if p.x<65.{p.x=65.;}}}
-                        cases.push(ToolScenario{method:"membership".into(),device:(*device).into(),steps:vec![
+                        let mut partial=region(y,lasso);
+                        for p in &mut partial{if p.x<65.{p.x=65.;}}
+                        let mut steps=vec![
                             seed_stroke(device,40.),seed_stroke(device,100.),select_first(device),
                             ScenarioStep::Action{tool:None,input:json!({"settings":{"strategy":strategy,"operation":operation,"contained":contained}})},
-                            expectation(2,1),scenario_gesture(device,&points),expectation(2,expected)
-                        ]});
+                            expectation(2,1),scenario_gesture(device,&partial),
+                            expectation(2,if contained{if operation=="new"{0}else{1}}else{expected})
+                        ];
+                        if contained{
+                            steps.extend([scenario_gesture(device,&region(y,lasso)),expectation(2,expected)]);
+                        }
+                        let rule=if contained{"contained"}else{"touching"};
+                        cases.push(ToolScenario{method:format!("membership-{strategy}-{operation}-{rule}"),device:(*device).into(),steps});
                     }
                 }
             }
@@ -209,12 +220,20 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     Ok(())
 }
 fn selection_parameters(lasso:bool)->Vec<canvas_core::Parameter>{
-    use canvas_core::{Parameter,ParameterKind};
-    let choice=|key,label,default,choices,icon|Parameter{key,label,default,kind:ParameterKind::Choice{choices},quick:true,icon:Some(icon),logarithmic:false,percentage:false,integer:false};
+    use canvas_core::{ChoiceIcon,Parameter};
+    let icon=|path,accent|ChoiceIcon{path,accent};
+    let rectangle="M 3 4 L 18 4 L 18 19 L 3 19 Z";
     vec![
-        choice("strategy","Selection strategy",json!(if lasso{"lasso"}else{"rectangle"}),vec![("Rectangle",json!("rectangle")),("Lasso",json!("lasso"))],"M 4 4 L 20 4 L 20 20 L 4 20 Z"),
-        choice("operation","Selection operation",json!("new"),vec![("New",json!("new")),("Add",json!("add")),("Subtract",json!("subtract"))],"M 3 5 L 15 5 L 15 17 L 3 17 Z M 14 13 L 22 13 M 18 9 L 18 17"),
-        choice("contained","Object inclusion",json!(false),vec![("Touching",json!(false)),("Contained",json!(true))],"M 3 3 L 17 3 L 17 17 L 3 17 Z M 10 10 L 22 10 L 22 22 L 10 22 Z")
+        Parameter::icon_choices("strategy","Selection strategy",json!(if lasso{"lasso"}else{"rectangle"}),vec![
+            ("Rectangle",json!("rectangle"),icon("M 3 4 L 21 4 L 21 20 L 3 20 Z",None)),
+            ("Lasso",json!("lasso"),icon("M 5 16 C 1 10 5 3 13 3 C 20 3 23 8 21 13 C 19 17 12 17 7 17 M 7 17 C 3 21 9 23 10 17",None))]),
+        Parameter::icon_choices("operation","Selection operation",json!("new"),vec![
+            ("New",json!("new"),icon(rectangle,None)),
+            ("Add",json!("add"),icon(rectangle,Some("M 15 19 L 23 19 M 19 15 L 19 23"))),
+            ("Subtract",json!("subtract"),icon(rectangle,Some("M 15 19 L 23 19")))]),
+        Parameter::icon_choices("contained","Object inclusion",json!(false),vec![
+            ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
+            ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
     ]
 }
 fn group_hit(ctx:&ToolRead<'_>,a:Point)->Result<bool>{
@@ -412,7 +431,7 @@ struct SelectionVariant { id:&'static str,label:&'static str,combine:Combine,las
 fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     if let Some(region)=v.get("region"){
         let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
-        return c.region_hits_mode(&polygon,v["contained"].as_bool().unwrap_or(false));
+        return c.region_hits_mode(&polygon,v["contained"].as_bool().or_else(||c.settings["contained"].as_bool()).unwrap_or(false));
     }
     let at:Point=serde_json::from_value(v["at"].clone())?;
     Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
