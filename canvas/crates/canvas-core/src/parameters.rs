@@ -22,6 +22,9 @@ pub struct Parameter {
     pub marks:Vec<(f64,&'static str)>,
     /// Rarely adjusted controls; independent of compact dock eligibility.
     pub advanced:bool,
+    /// Presentation condition; values remain available and validated while hidden.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub visible_when:Option<(&'static str,Value)>,
 }
 #[derive(Clone,Serialize)]
 #[serde(tag="type",rename_all="snake_case")]
@@ -78,22 +81,25 @@ impl Parameter{
         let mut choices=Vec::with_capacity(options.len());
         let mut icons=Vec::with_capacity(options.len());
         for (label,value,icon) in options{choices.push((label,value));icons.push(icon);}
-        Self{key,label,description:None,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+        Self{key,label,description:None,default,kind:ParameterKind::IconChoice{choices,icons},quick:true,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
+    }
+    pub fn choice(key:&'static str,label:&'static str,default:Value,choices:Vec<(&'static str,Value)>)->Self{
+        Self{key,label,description:None,default,kind:ParameterKind::Choice{choices},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
     }
     pub fn toggle(key:&'static str,label:&'static str,default:bool)->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Choice{choices:vec![("Off",json!(false)),("On",json!(true))]},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
     }
     pub fn number(key:&'static str,label:&'static str,default:f64,min:f64,max:f64,choices:&[f64])->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Number{min,max,choices:choices.to_vec()},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
     }
     pub fn range(key:&'static str,label:&'static str,default:[f64;2],min:f64,max:f64)->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::Range{min,max},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
     }
     pub fn number_list(key:&'static str,label:&'static str,default:&[f64],min:f64,max:f64,max_count:usize)->Self{
-        Self{key,label,description:None,default:json!(default),kind:ParameterKind::NumberList{min,max,max_count},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false}
+        Self{key,label,description:None,default:json!(default),kind:ParameterKind::NumberList{min,max,max_count},quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None}
     }
     pub fn color(key:&'static str,label:&'static str,default:[u8;3])->Self{
-        Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,kind:ParameterKind::Color{choices:vec![
+        Self{key,label,description:None,default:json!(default),quick:false,icon:None,logarithmic:false,percentage:false,integer:false,slider_style:None,marks:vec![],advanced:false,visible_when:None,kind:ParameterKind::Color{choices:vec![
             ("Black",[25,25,25]),("Blue",[39,72,108]),("Red",[185,45,45]),("Green",[36,107,93]),("Purple",[112,65,150]),("Yellow",[244,207,45]),("Gray",[90,90,90]),("White",[255,255,255])
         ]}}
     }
@@ -110,6 +116,7 @@ impl Parameter{
         }
         self
     }
+    pub fn visible_when(mut self,key:&'static str,value:Value)->Self{self.visible_when=Some((key,value));self}
     pub fn advanced(mut self)->Self{self.advanced=true;self}
     pub fn integer(mut self)->Self{self.integer=true;self}
     fn valid(&self,v:&Value)->bool{
