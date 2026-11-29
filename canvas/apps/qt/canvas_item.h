@@ -160,6 +160,8 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
     Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
     Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
+    Q_PROPERTY(bool gpuTexturesActive READ gpuTexturesActive CONSTANT)
+    Q_PROPERTY(bool gpuTexturesRequested READ gpuTexturesRequested WRITE setGpuTexturesRequested NOTIFY gpuTexturesRequestedChanged)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -204,6 +206,15 @@ public:
     void setSecondaryInputExclusion(QQuickItem *item){m_secondaryInputExclusion=item;}
     QQuickItem *auxiliaryInputExclusion() const{return m_auxiliaryInputExclusion.data();}
     void setAuxiliaryInputExclusion(QQuickItem *item){m_auxiliaryInputExclusion=item;}
+    bool gpuTexturesActive()const{return m_hybrid;}
+    bool gpuTexturesRequested()const{return QSettings().value("render/contactTextures",false).toBool();}
+    void setGpuTexturesRequested(bool value){
+        if(value==gpuTexturesRequested())return;
+        QSettings settings;
+        settings.setValue("render/contactTextures",value);
+        settings.sync();
+        emit gpuTexturesRequestedChanged();
+    }
     QVariantList tools() const { return m_tools; }
     QString tool() const { return m_tool; }
     QVariantMap interaction() const { return m_interaction; }
@@ -242,6 +253,7 @@ public:
         const auto path=QFileInfo(url.toLocalFile()).absoluteFilePath();
         if (!canvas_open(path.toUtf8().constData())) return fail("Could not open notebook");
         if(!canvas_contact_rendering(m_hybrid))return fail("Could not configure renderer");
+        qInfo("Canvas contact renderer: %s",m_hybrid?"GPU":"CPU");
         m_save.stop();
         m_open = true;
         // View state is a local presentation preference, not a document
@@ -1985,6 +1997,7 @@ signals:
     void constructionModeChanged();
     void bindingsChanged();
     void viewScaleChanged();
+    void gpuTexturesRequestedChanged();
 protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
         if(!m_hybrid)return QQuickPaintedItem::updatePaintNode(old,data);
@@ -3407,7 +3420,14 @@ private:
         for(auto *node:previous)delete node;
         return root;
     }
-    const bool m_hybrid=qEnvironmentVariableIntValue("PHENIX_CANVAS_GPU_TEXTURES")==1&&qEnvironmentVariable("QT_QUICK_BACKEND")!="software"&&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
+    // The rendering strategy is fixed for the item's lifetime: replacing a
+    // QQuickPaintedItem's private scene node with a different node type
+    // mid-frame would be unsafe. Persistent changes apply on next launch.
+    const bool m_hybrid=(qEnvironmentVariableIsSet("PHENIX_CANVAS_GPU_TEXTURES")
+        ?qEnvironmentVariableIntValue("PHENIX_CANVAS_GPU_TEXTURES")==1
+        :gpuTexturesRequested())&&qEnvironmentVariable("QT_QUICK_BACKEND")!="software"
+        &&QQuickWindow::sceneGraphBackend()!="software"
+        &&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
     quint64 m_hybridSerial=0,m_hybridFrame=0;
     InputAdapter m_input;
     QJsonArray m_profile;

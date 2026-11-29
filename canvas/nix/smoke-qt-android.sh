@@ -187,6 +187,29 @@ tap_accessible "Expand tool settings"
 adb exec-out screencap -p > qt-android-tablet-full-settings.png
 tap_accessible "Collapse to quick settings"
 adb exec-out screencap -p > qt-android-tablet-compact-settings.png
+# Exercise the persistent renderer opt-in in the real Android shell.
+tap_accessible "Notebooks and actions"
+tap_accessible "GPU graphite (preview)"
+adb shell am force-stop "$pkg"
+adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
+wait_for_canvas
+sleep 2
+adb logcat -d | grep -F "Canvas contact renderer: GPU"
+tap_accessible "All tools"
+# The library opens in the current ink category. Graphite has its own
+# accessible tile, independent of whether it is pinned in the dock.
+tap_accessible "Graphite"
+adb shell input swipe "$x1" "$y1" "$x2" "$y2" 600
+sleep 2
+check_strokes 2
+adb exec-out run-as "$pkg" cat "$file" > "$tmp"
+python3 - "$tmp" <<'PY'
+import sqlite3,json,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    objects=json.loads(db.execute("SELECT payload FROM document WHERE id=1").fetchone()[0])["objects"]
+    assert objects[-1]["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
+PY
+adb exec-out screencap -p > qt-android-gpu-graphite.png
 # Diagnostic comparison only, not a replacement for the accelerated smoke.
 activity="$(adb shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)"
 adb shell am force-stop "$pkg"
