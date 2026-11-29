@@ -803,7 +803,28 @@ pub unsafe extern "C" fn canvas_parameter_sweep(id:*const c_char,key:*const c_ch
         session(|s|{
             let Some(sweep)=s.editor.parameter_sweep(&id,&key,&values)?else{return Ok(Value::Null);};
             let bands:Vec<_>=sweep.bands.iter().map(|b|{
-                let paths:Vec<_>=b.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
+                // Point batches (grain/pigment) are independently painted.
+                // Keep only dabs that can contribute inside this band's clip.
+                // Other paths retain their complete geometry and are clipped by
+                // the renderer, preserving joins, coverage and antialiasing.
+                let left=b.start*canvas_core::SWEEP_WIDTH/sweep.scale;
+                let right=b.end*canvas_core::SWEEP_WIDTH/sweep.scale;
+                let paths:Vec<_>=b.paths.iter().filter_map(|p|{
+                    if let Primitive::Path{commands,fill:None,stroke:Some(stroke)}=p{
+                        if point_batch(commands,false,true){
+                            let pad=stroke.width/2.+2./sweep.scale;
+                            let points:Vec<_>=commands.chunks_exact(2).filter_map(|pair|{
+                                match pair[0]{
+                                    PathCommand::Move(point) if point.x>=left-pad&&point.x<=right+pad=>Some([point.x,point.y]),
+                                    _=>None
+                                }
+                            }).flatten().collect();
+                            if points.is_empty(){return None;}
+                            return Some(json!({"fill":null,"stroke":{"color":[stroke.color.0,stroke.color.1,stroke.color.2],"width":stroke.width,"opacity":stroke.opacity},"points":points}));
+                        }
+                    }
+                    Some(primitive_wire(p,None,&mut None))
+                }).collect();
                 json!({"start":b.start,"end":b.end,"value":b.value,"paths":paths})
             }).collect();
             Ok(json!({"width":canvas_core::SWEEP_WIDTH,"height":canvas_core::SWEEP_HEIGHT,"scale":sweep.scale,"bands":bands}))

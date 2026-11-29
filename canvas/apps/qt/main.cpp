@@ -424,8 +424,14 @@ int main(int argc,char **argv) {
                    !capture("qt-selection-subtract-lasso")||
                    !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="new")return 8;
                 if(!invoke("quick-strategy","pressAndHold")||!visible("quickSettingsPopup")||
-                   !capture("qt-selection-strategy-choices")||!invoke("preset-strategy-0","clicked")||
-                   selectionValue("strategy").toString()!="rectangle")return 8;
+                   !capture("qt-selection-strategy-choices"))return 8;
+                for(const auto *choice:{"preset-strategy-0","preset-strategy-1"}){
+                    auto *item=findUi(choice);
+                    if(!item||!item->property("labelFits").toBool()){
+                        std::fprintf(stderr,"Selection chooser label clipped: %s\n",choice);return 8;
+                    }
+                }
+                if(!invoke("preset-strategy-0","clicked")||selectionValue("strategy").toString()!="rectangle")return 8;
             }
         }
         return 0;

@@ -357,6 +357,7 @@ ApplicationWindow {
         property string glyph: ""
         property string label: ""
         property bool hasVariants:false
+        property bool showVariantLabel:false
         property var toolColor:null
         readonly property string toolColorHex:root.hex(toolColor)
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
@@ -366,6 +367,11 @@ ApplicationWindow {
         Accessible.checked:checked
         contentItem:Item {
             opacity:iconButton.enabled?1:0.38
+            Item {
+            anchors.horizontalCenter:parent.horizontalCenter
+            anchors.top:parent.top
+            width:iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
+            height:iconButton.showVariantLabel?36:parent.height
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
             // Independent corner overlays, with no hit targets or layout width.
@@ -392,22 +398,31 @@ ApplicationWindow {
                     PathLine{x:7;y:7} PathLine{x:0;y:7} PathLine{x:7;y:0}
                 }
             }
+            }
+            Label {
+                visible:iconButton.showVariantLabel
+                anchors.left:parent.left;anchors.right:parent.right
+                anchors.top:parent.top;anchors.topMargin:37
+                text:iconButton.label;font.pixelSize:11
+                wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
+                horizontalAlignment:Text.AlignHCenter;color:root.uiOnSurface
+            }
         }
         background:Item {
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:20
+                radius:iconButton.showVariantLabel?10:20
                 color:iconButton.checked?root.uiSelected:"transparent"
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:20
+                radius:iconButton.showVariantLabel?10:20
                 color:root.uiOnSurface
                 opacity:!iconButton.enabled?0:iconButton.down?0.12:iconButton.activeFocus?0.10:iconButton.hovered?0.08:0
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:2
-                radius:22;color:"transparent";border.width:iconButton.activeFocus?2:0;border.color:root.uiFocus
+                radius:iconButton.showVariantLabel?12:22;color:"transparent";border.width:iconButton.activeFocus?2:0;border.color:root.uiFocus
             }
         }
         ToolTip.text:label
@@ -1117,13 +1132,17 @@ ApplicationWindow {
                     Layout.fillWidth:true;visible:root.related(variantMenu.tool).length>1
                     text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
                 }
-                Flow {
+                GridLayout {
                     visible:root.related(variantMenu.tool).length>1
-                    Layout.fillWidth:true;spacing:4
+                    Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
+                    columns:Math.max(1,Math.min(3,Math.floor(variantBody.width/94)))
                     Repeater {
                         model:root.related(variantMenu.tool)
                         delegate:IconButton{
                             required property var modelData
+                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
+                            Layout.preferredHeight:72
+                            showVariantLabel:true
                             glyph:modelData.icon||"";label:modelData.label||""
                             checked:variantMenu.tool.id===modelData.id
                             toolColor:root.toolColor(modelData.id,root.colorRevision)
@@ -1246,12 +1265,15 @@ ApplicationWindow {
                         property var optionValue: quickPopup.kind.type==="number" ? modelData : modelData[1]
                         text: quickPopup.kind.type==="color" ? "" : quickPopup.kind.type==="number" ? (quickPopup.parameter.percentage ? Math.round(modelData*100)+"%" : String(modelData)) : modelData[0]
                         Accessible.name:quickPopup.kind.type==="color"?modelData[0]:text
-                        implicitWidth:quickPopup.kind.type==="color"?root.touchTarget:quickPopup.kind.type==="number"?58:Math.max(48,implicitContentWidth+16)
-                        implicitHeight:48
+                        implicitWidth:quickPopup.kind.type==="color"?root.touchTarget:quickPopup.kind.type==="number"?58:Math.min(quickPopupBody.width,Math.max(76,Math.ceil(settingsMetrics.advanceWidth(text))+22))
+                        implicitHeight:quickPopup.kind.icons?68:48
+                        topInset:0;bottomInset:0
                         padding:4
+                        readonly property bool labelFits:!presetLabel.truncated
                         contentItem:Item {
                             Column {
                                 visible:quickPopup.kind.type!=="color"
+                                width:parent.width
                                 anchors.centerIn:parent;spacing:4
                                 Rectangle {
                                     anchors.horizontalCenter:parent.horizontalCenter
@@ -1266,7 +1288,13 @@ ApplicationWindow {
                                     anchors.horizontalCenter:parent.horizontalCenter
                                     presentation:quickPopup.kind.icons?quickPopup.kind.icons[presetButton.index]:null
                                 }
-                                Label {anchors.horizontalCenter:parent.horizontalCenter;text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12}
+                                Label {
+                                    id:presetLabel
+                                    width:parent.width
+                                    horizontalAlignment:Text.AlignHCenter
+                                    elide:Text.ElideRight
+                                    text:presetButton.text;color:root.uiOnSurface;font.pixelSize:12
+                                }
                             }
                             ToolGlyph {
                                 visible:quickPopup.kind.type==="color" && presetButton.highlighted
