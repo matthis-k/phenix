@@ -14,8 +14,9 @@ rotation, delete and clipboard; line, circle, rectangle, ellipse, oval
 and Bézier, both drawing and invisible construction versions; layers.
 
 Point, infinite line, ray and angle construction are in active testing scope.
+Image import is restored to active testing for screenshot annotation; PDF import remains deferred.
 
-Defer: measurement frame creation, calibration, image/PDF import and table
+Defer: measurement frame creation, calibration, PDF import and table
 creation. Unregistered in the app, retained in the explicit development
 composition for testing. Existing document objects remain decodable and
 renderable. Existing object-specific editing controls are not removed by
@@ -42,7 +43,8 @@ Only explicit approval from the product owner counts as viable. CI passing, prot
 | Construction guides, geometry and paths | Work in progress | Construction interactions, intersections, adjustment and conversions |
 | Tables | Deferred | Creation settings, structural edits, alignment and cell interactions |
 | Layers, notebooks and shared shell | Work in progress | Usability and end-to-end product review |
-| Media/PDF import, measurement frame and calibration | Deferred | Outside active app composition |
+| Image import | Work in progress | Verify actual Android file picker and screenshot placement |
+| PDF import, measurement frame and calibration | Deferred | Outside active app composition |
 
 Do not promote another feature without explicit user acceptance. Record the approved scope and unresolved feedback in this register when updating the allowlist. A viable tool is not a declaration of production readiness for the entire application.
 
