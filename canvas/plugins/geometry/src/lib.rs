@@ -6,6 +6,8 @@ mod rounded;
 mod boundaries;
 mod calibration;
 mod point;
+mod angle;
+pub use angle::ANGLE_TOOL;
 pub use point::POINT_TOOL;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
@@ -80,6 +82,7 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         rounded::register(into)?;
         calibration::register(into)?;
         point::register(into)?;
+        angle::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }
