@@ -1430,3 +1430,54 @@ fn associative_circle_preserves_local_angle_and_named_center()->Result<()>{
     assert!((p.x-5.-2.*d).abs()<1e-9&&(p.y-7.-2.*d).abs()<1e-9);
     Ok(())
 }
+
+#[test]
+fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let line="phenix.geometry.line";
+    let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
+    let a=doc.insert(0,line,1,ends(0.,0.,90.,0.))?;
+    let b=doc.insert(0,line,1,ends(60.,0.,60.,90.))?;
+    let c=doc.insert(0,line,1,ends(60.,45.,100.,45.))?;
+    let target=|id,t|GeometryAnchor{object_id:id,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}};
+    doc.bind_geometry(b,"start",target(a,2./3.))?;
+    doc.bind_geometry(c,"start",target(b,0.5))?;
+    let original=doc.clone();
+    assert!(doc.bind_geometry(a,"start",target(c,0.5)).is_err());
+    assert_eq!(doc,original);
+    // A regular selection-tool translation must propagate inside its normal
+    // transaction; no special geometry tool or manual update call.
+    let mut e=Editor::new(doc,standard())?;
+    let select="phenix.selection.select";
+    e.apply_gesture(select,0,&gesture((15.,-5.),(45.,5.)))?;
+    // Select by a tap, away from attached endpoints and other objects.
+    e.apply_gesture(select,0,&gesture((30.,0.),(30.,0.)))?;
+    assert!(e.selection().contains(&a));
+    assert!(!e.selection().contains(&b)&&!e.selection().contains(&c));
+    let before=e.document().clone();
+    e.apply_gesture(select,0,&gesture((30.,0.),(40.,20.)))?;
+    let read=e.read(select);
+    let pa=read.resolve_geometry_anchor(&target(a,2./3.))?.unwrap();
+    let pb=e.document().object(b).unwrap();
+    let p:Point=serde_json::from_value(pb.payload["start"].clone())?;
+    assert!((pb.transform.apply(p).x-pa.x).abs()<1e-8&&(pb.transform.apply(p).y-pa.y).abs()<1e-8);
+    let pc=read.resolve_geometry_anchor(&target(b,0.5))?.unwrap();
+    let child=e.document().object(c).unwrap();
+    let p:Point=serde_json::from_value(child.payload["start"].clone())?;
+    assert!((child.transform.apply(p).x-pc.x).abs()<1e-8&&(child.transform.apply(p).y-pc.y).abs()<1e-8);
+    assert_ne!(e.document(),&before);
+    let after=e.document().clone();
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    assert!(e.redo());assert_eq!(e.document(),&after);
+    let mut saved:Document=serde_json::from_value(serde_json::to_value(&after)?)?;
+    assert_eq!(saved,after);
+    assert!(saved.unbind_geometry(b,"start")?);
+    let detached=saved.object(b).unwrap().payload.clone();
+    saved.remove(a)?;
+    assert_eq!(saved.object(b).unwrap().payload,detached);
+    assert!(saved.object(b).unwrap().geometry_bindings.is_empty());
+    assert!(saved.object(c).unwrap().geometry_bindings.contains_key("start"));
+    saved.validate()?;
+    Ok(())
+}
