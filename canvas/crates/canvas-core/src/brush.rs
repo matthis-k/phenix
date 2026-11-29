@@ -26,6 +26,7 @@ pub trait Brush:Send+Sync{
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
     fn group(&self)->Option<ToolGroup>{None}
+    fn uniform_coverage(&self,_settings:&Value)->bool{false}
     fn object_type(&self)->&dyn ObjectType;
     fn parameters(&self)->Vec<Parameter>{vec![]}
     fn scenario_methods(&self)->Vec<ScenarioMethod>{vec![ScenarioMethod::pointer("stroke")]}
@@ -68,6 +69,10 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn requires_finger_ink(&self)->bool{true}
+    fn uniform_preview_coverage(&self,ctx:&ToolRead<'_>)->usize{
+        let Ok(settings)=resolve_parameters(&self.parameters(),ctx.settings)else{return 0;};
+        usize::from(self.0.uniform_coverage(&settings))
+    }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(self.0.scenario_methods())}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(self.0.scenarios())}
     fn has_menu(&self)->bool{true}
