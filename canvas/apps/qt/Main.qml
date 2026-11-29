@@ -76,6 +76,20 @@ ApplicationWindow {
     property real dockY: 1
     property var pins: []
     property var recentColors: []
+    // Palette collections are shared; selected colors live only in tool settings.
+    property int colorRevision:0
+    function primaryColorParameter(menu) {
+        let parameters=menu && menu.panel ? menu.panel.parameters : []
+        return parameters.find(p=>p.kind.type==="color" && p.key==="color")
+            || parameters.find(p=>p.kind.type==="color") || null
+    }
+    function toolColor(id, revision) {
+        let menu=canvas.menu(id)
+        let p=primaryColorParameter(menu)
+        return p ? menu.panel.values[p.key] : null
+    }
+    readonly property var activeColorParameter:primaryColorParameter(quickMenu)
+    readonly property var activeColor:activeColorParameter ? quickMenu.panel.values[activeColorParameter.key] : null
     property var variants: ({})
     property bool preferencesReady: false
     readonly property int safeMargin: Qt.platform.os === "android" ? 40 : 8
@@ -147,7 +161,9 @@ ApplicationWindow {
     }
     function applyParameter(id,key,value) {
         if (!canvas.setParameter(id,key,value)) return false
-        if(key==="color"){
+        let menu=canvas.menu(id)
+        let parameter=menu.panel && menu.panel.parameters.find(p=>p.key===key)
+        if(parameter && parameter.kind.type==="color"){
             recentColors=[Array.from(value)].concat(recentColors.filter(c=>hex(c)!==hex(value))).slice(0,8)
             canvas.setUiPreference("recentColors",JSON.stringify(recentColors))
         }
@@ -224,6 +240,7 @@ ApplicationWindow {
         property string glyph: ""
         property string label: ""
         property bool hasVariants:false
+        property var toolColor:null
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
         hoverEnabled:true
         Accessible.name:label
@@ -233,6 +250,16 @@ ApplicationWindow {
             opacity:iconButton.enabled?1:0.38
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
+            // Independent corner overlays, with no hit targets or layout width.
+            Rectangle {
+                objectName:"toolColorIndicator"
+                visible:iconButton.toolColor!==null && iconButton.toolColor!==undefined
+                anchors.left:parent.left;anchors.bottom:parent.bottom
+                anchors.leftMargin:2;anchors.bottomMargin:2
+                width:12;height:8;radius:1
+                color:root.rgb(iconButton.toolColor)
+                border.width:1;border.color:root.uiOnSurfaceVariant
+            }
             // Variant affordance is part of the icon, not another button.
             Shape {
                 visible:iconButton.hasVariants
@@ -270,7 +297,7 @@ ApplicationWindow {
         ToolTip.delay:600
     }
     property var quickMenu: ({})
-    property var quickParameters: quickMenu.panel ? quickMenu.panel.parameters.filter(p => p.quick) : []
+    property var quickParameters: quickMenu.panel ? quickMenu.panel.parameters.filter(p => p.quick && (!activeColorParameter || p.key!==activeColorParameter.key)) : []
     property var pendingActions: {
         let result=[]
         if (canvas.interaction.pending && quickMenu.rows_panel)
@@ -302,9 +329,9 @@ ApplicationWindow {
     }
     Connections {
         target: canvas
-        function onToolsChanged() { root.loadPreferences() }
+        function onToolsChanged() { root.loadPreferences();root.colorRevision++ }
         function onToolChanged() { root.refreshQuick();root.syncToolSettings() }
-        function onToolSettingsChanged() { root.refreshQuick();root.refreshFullSettings() }
+        function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
     function groups() {
@@ -429,7 +456,7 @@ ApplicationWindow {
                 ScrollView {
                     visible: root.dockOpen
                     Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
-                    Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-330)):root.touchTarget
+                    Layout.preferredHeight:root.sideDock?Math.min(toolRow.implicitHeight,Math.max(root.touchTarget,root.safeHeight-370-(dockPalette.visible?dockPalette.implicitHeight+6:0))):root.touchTarget
                     clip: true
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
                     ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
@@ -450,7 +477,8 @@ ApplicationWindow {
                                     label: toolSlot.modelData.label
                                     checked: canvas.tool===toolSlot.modelData.id
                                     hasVariants:root.related(toolSlot.modelData).length>1
-                                    Accessible.description:hasVariants?"Hold for related tools and settings":"Hold for tool settings"
+                                    toolColor:root.toolColor(toolSlot.modelData.id,root.colorRevision)
+                                    Accessible.description:(hasVariants?"Hold for related tools and settings":"Hold for tool settings")+(toolColor?"; color "+root.hex(toolColor):"")
                                     onClicked: root.openTool(toolSlot.modelData,dockToolButton)
                                     onPressAndHold: root.openToolOptions(toolSlot.modelData,dockToolButton)
                                     TapHandler {
@@ -470,6 +498,81 @@ ApplicationWindow {
                 }
                 IconButton {visible:root.dockOpen && root.width>=400;label:"Undo";glyph:"M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19";onClicked:{canvas.undo();canvas.forceActiveFocus()}}
                 IconButton {visible:root.dockOpen && root.width>=400;label:"Redo";glyph:"M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19";onClicked:{canvas.redo();canvas.forceActiveFocus()}}
+                GridLayout {
+                    id:dockPalette
+                    objectName:"dockPaletteSection"
+                    visible:root.dockOpen && root.activeColorParameter!==null
+                    Layout.columnSpan:root.sideDock?1:9
+                    Layout.alignment:Qt.AlignLeft
+                    columns:root.sideDock?1:2
+                    rowSpacing:2;columnSpacing:2
+                    Rectangle {
+                        Layout.columnSpan:root.sideDock?1:2
+                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-28,root.touchTarget*5)
+                        Layout.preferredHeight:1
+                        color:root.uiOutline
+                    }
+                    ToolButton {
+                        id:dockColor
+                        objectName:"quick-color"
+                        Layout.preferredWidth:root.touchTarget;Layout.preferredHeight:root.touchTarget
+                        padding:4;focusPolicy:Qt.NoFocus
+                        Accessible.name:root.activeColorParameter?root.activeColorParameter.label+": "+root.hex(root.activeColor):"Color"
+                        contentItem:Item {
+                            Rectangle {
+                                anchors.centerIn:parent;width:30;height:30;radius:15
+                                color:root.rgb(root.activeColor);border.color:root.uiOnSurfaceVariant
+                            }
+                            ToolGlyph {
+                                anchors.right:parent.right;anchors.bottom:parent.bottom
+                                svg:"M 8 12 L 12 16 L 16 12"
+                            }
+                        }
+                        onClicked:if(root.activeColorParameter)root.openParameter(canvas.tool,root.activeColorParameter,dockColor,false)
+                    }
+                    Flickable {
+                        id:dockSwatchScroll
+                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
+                        Layout.preferredHeight:root.sideDock?Math.min(swatchGrid.implicitHeight,Math.max(root.touchTarget,root.safeHeight-470)):root.touchTarget
+                        clip:true
+                        contentWidth:swatchGrid.implicitWidth
+                        contentHeight:swatchGrid.implicitHeight
+                        flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
+                        boundsBehavior:Flickable.StopAtBounds
+                        Grid {
+                            id:swatchGrid
+                            columns:root.sideDock?1:4
+                            Repeater {
+                                model:root.activeColorParameter?(root.activeColorParameter.kind.choices||[]).slice(0,4):[]
+                                delegate:ToolButton {
+                                    id:railSwatch
+                                    required property var modelData
+                                    required property int index
+                                    objectName:"direct-color-"+index
+                                    width:root.touchTarget;height:root.touchTarget;padding:4
+                                    focusPolicy:Qt.NoFocus
+                                    Accessible.name:modelData[0]
+                                    property bool selected:root.hex(modelData[1])===root.hex(root.activeColor)
+                                    Accessible.checkable:true;Accessible.checked:selected
+                                    background:Rectangle {
+                                        anchors.centerIn:parent;width:24;height:24;radius:12
+                                        color:root.rgb(railSwatch.modelData[1])
+                                        border.color:railSwatch.selected?root.uiPrimary:root.uiOnSurfaceVariant
+                                        border.width:railSwatch.selected?2:1
+                                    }
+                                    contentItem:Item {
+                                        ToolGlyph {
+                                            anchors.centerIn:parent;visible:railSwatch.selected
+                                            svg:"M 6 12 L 10 16 L 18 8"
+                                            ink:Number(railSwatch.modelData[1][0])+Number(railSwatch.modelData[1][1])+Number(railSwatch.modelData[1][2])>480?"#182433":"white"
+                                        }
+                                    }
+                                    onClicked:if(root.activeColorParameter)root.applyParameter(canvas.tool,root.activeColorParameter.key,modelData[1])
+                                }
+                            }
+                        }
+                    }
+                }
             }
             GridLayout {
                 id:compactPanel
@@ -515,7 +618,7 @@ ApplicationWindow {
                                 anchors.centerIn: parent; spacing: 4
                                 ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
                                 Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
-                                Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
+                                Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?Math.max(0,quickDockButton.width-8):implicitWidth;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;text:root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:12;color:root.uiOnSurface}
                                 ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
                             }
                             onClicked: root.openParameter(canvas.tool,modelData,quickDockButton,false)
@@ -606,36 +709,6 @@ ApplicationWindow {
                                 function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
                                 onMoved:if(!pressed)commitValue()
                                 onPressedChanged:if(!pressed && Math.abs(actual(value)-current)>0.00001)commitValue()
-                            }
-                            Flow {
-                                visible:root.sideDock && quickEntry.descriptor.kind.type==="color"
-                                width:quickEntry.width
-                                spacing:0
-                                Repeater {
-                                    model:quickEntry.descriptor.kind.type==="color"?(quickEntry.descriptor.kind.choices||[]).slice(0,4):[]
-                                    delegate:ToolButton {
-                                        id:railSwatch
-                                        required property var modelData
-                                        required property int index
-                                        objectName:"direct-color-"+index
-                                        width:root.touchTarget;height:root.touchTarget;padding:4
-                                        focusPolicy:Qt.NoFocus
-                                        Accessible.name:modelData[0]
-                                        property bool selected:root.hex(modelData[1])===root.hex(root.quickMenu.panel.values[quickEntry.descriptor.key])
-                                        Accessible.checkable:true
-                                        Accessible.checked:selected
-                                        background:Rectangle{anchors.centerIn:parent;width:24;height:24;radius:12;color:root.rgb(railSwatch.modelData[1]);border.color:railSwatch.selected?root.uiPrimary:"#aeb8c4";border.width:railSwatch.selected?2:1}
-                                        contentItem:Item {
-                                            ToolGlyph {
-                                                anchors.centerIn:parent
-                                                visible:railSwatch.selected
-                                                svg:"M 6 12 L 10 16 L 18 8"
-                                                ink:Number(railSwatch.modelData[1][0])+Number(railSwatch.modelData[1][1])+Number(railSwatch.modelData[1][2])>480?"#182433":"white"
-                                            }
-                                        }
-                                        onClicked:root.applyParameter(canvas.tool,quickEntry.descriptor.key,modelData[1])
-                                    }
-                                }
                             }
                         }
                     }
