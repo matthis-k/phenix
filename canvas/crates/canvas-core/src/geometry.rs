@@ -1,6 +1,25 @@
 //! Optional, open geometry capabilities. No built-in semantic shape types.
 use super::*;
 
+/// Gesture-local hysteresis: enter at a narrow threshold, release only
+/// beyond a wider threshold. The caller supplies a nonnegative error.
+#[derive(Clone,Copy,Debug)]
+pub struct SnapLatch{pub acquire:f64,pub release:f64,engaged:bool}
+impl SnapLatch{
+    pub fn new(acquire:f64,release:f64)->Self{Self{acquire:acquire.max(0.).min(release),release:release.max(0.),engaged:false}}
+    pub fn update(&mut self,error:f64)->bool{
+        if error.is_finite(){self.engaged=if self.engaged{error<=self.release}else{error<=self.acquire};}
+        self.engaged
+    }
+}
+#[test]
+fn snap_latch_acquires_releases_and_reacquires(){
+    let mut latch=SnapLatch::new(18.,90.);
+    for (error,expected) in [(45.,false),(17.,true),(45.,true),(90.,true),(91.,false),(45.,false),(18.,true)]{
+        assert_eq!(latch.update(error),expected);
+    }
+}
+
 /// Scalar quantization independent of the property being constrained.
 /// A period is optional (e.g. directions repeat every 360 degrees).
 #[derive(Clone,Debug)]
@@ -324,6 +343,9 @@ pub trait GeometryProvider: Send + Sync {
     /// Stable semantic names in the order returned by anchors()/curves().
     /// Empty by default: transient snapping does not imply persistent support.
     fn anchor_names(&self)->&[&str]{&[]}
+    /// Optional outward continuation direction at a named endpoint,
+    /// expressed as an object-local vector (not a position).
+    fn continuation_direction(&self,_schema:u32,_payload:&Value,_feature:&FeatureCoordinate)->Result<Option<Point>>{Ok(None)}
     fn curve_names(&self)->&[&str]{&[]}
     /// Override capture and evaluation for nonstandard coordinates.
     fn capture_anchor(&self,_schema:u32,_payload:&Value,index:usize)->Result<Option<FeatureCoordinate>>{
@@ -523,6 +545,16 @@ impl ToolRead<'_> {
     /// Resolve against current geometry independently of visibility and zoom.
     pub fn resolve_geometry_anchor(&self,target:&GeometryAnchor)->Result<Option<Point>>{
         resolve_anchor(self.contributions,self.document,target)
+    }
+    /// Resolve a contributed endpoint direction into document space.
+    pub fn continuation_direction(&self,target:&GeometryAnchor)->Result<Option<Point>>{
+        let Some(o)=self.document.object(target.object_id)else{return Ok(None);};
+        let Some(g)=self.contributions.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
+        let Some(d)=g.continuation_direction(o.schema,&o.payload,&target.feature)?else{return Ok(None);};
+        let origin=o.transform.apply(Point::new(0.,0.));let p=o.transform.apply(d);
+        let vector=Point::new(p.x-origin.x,p.y-origin.y);
+        let len=vector.x.hypot(vector.y);
+        Ok((len.is_finite()&&len>1e-12).then(||Point::new(vector.x/len,vector.y/len)))
     }
     fn snap_query(&self,query:Point,tolerance:f64,capture:bool)->Result<Option<SnapMatch>>{
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
