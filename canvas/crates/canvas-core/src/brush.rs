@@ -45,6 +45,8 @@ pub trait Brush:Send+Sync{
     /// lifetime of its state; the default is exact stateless rendering.
     /// Optional continuous reference stroke using the tool's normal evaluator.
     fn parameter_sweep(&self,_parameter:&Parameter,_settings:&Value,_viewport:SweepViewport,_ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{Ok(None)}
+    /// Single reference stroke at the current settings, not a parameter sweep.
+    fn settings_preview(&self,_settings:&Value,_viewport:SweepViewport,_ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{Ok(None)}
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,_previous:Option<&PreviewState>,out:&mut Vec<Primitive>)->Result<Option<PreviewState>>{
         self.render_samples(samples,settings,ctx,out)?;Ok(None)
     }
@@ -75,9 +77,12 @@ impl<B:Brush> Tool for BrushTool<B>{
     fn parameter_sweep(&self,ctx:&ToolRead<'_>,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
         viewport.validate()?;
         let parameters=self.parameters();
+        let settings=resolve_parameters(&parameters,if values.is_null(){ctx.settings}else{values})?;
+        // The preview transport uses an empty property key for a reference
+        // sample; real parameter keys select the independent help sweep.
+        if key.is_empty(){return self.0.settings_preview(&settings,viewport,ctx);}
         let Some(parameter)=parameters.iter().find(|p|p.key==key)else{return Ok(None);};
         if parameter.sweep_value(0.).is_none(){return Ok(None);}
-        let settings=resolve_parameters(&parameters,if values.is_null(){ctx.settings}else{values})?;
         self.0.parameter_sweep(parameter,&settings,viewport,ctx)
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
