@@ -263,6 +263,9 @@ impl GestureTool for Select {
         preview.replace_overlay=true;
         if let Some(region)=input.get("region"){
             let points:Vec<Point>=serde_json::from_value(region.clone())?;
+            for id in ctx.region_hits_mode(&points,ctx.settings["contained"].as_bool().unwrap_or(false))?{
+                if let Some(bounds)=ctx.bounds(id)?{preview.paths.push(outline(bounds,Point::new(0.,0.),ctx.view));}
+            }
             if let Some(first)=points.first(){
                 let mut commands=vec![PathCommand::Move(*first)];
                 commands.extend(points.iter().skip(1).copied().map(PathCommand::Line));commands.push(PathCommand::Close);
@@ -425,6 +428,13 @@ impl Combine {
     }
 }
 struct SelectionVariant { id:&'static str,label:&'static str,combine:Combine,lasso:bool }
+impl SelectionVariant{
+    // These shortcuts have fixed operation and gesture semantics. Do not
+    // expose settings that their implementation would silently ignore.
+    fn parameters(&self)->Vec<canvas_core::Parameter>{
+        selection_parameters(self.lasso).into_iter().filter(|p|p.key=="contained").collect()
+    }
+}
 fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     if let Some(region)=v.get("region"){
         let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
@@ -453,13 +463,13 @@ impl Tool for SelectionVariant{
     fn icon(&self)->Option<&'static str>{if self.lasso{Lasso.icon()}else{Select.icon()}}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&selection_parameters(self.lasso),settings)?;return Ok(());}
+        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::resolve_parameters(&self.parameters(),settings)?;return Ok(());}
         let hits=membership_hits(&c.read(),&v)?;
         *c.selection=self.combine.apply(c.selection,&hits);Ok(())
     }
     fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
     fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(self.lasso),c.settings)}
+    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(self.parameters(),c.settings)}
 }
 impl GestureTool for SelectionVariant{
     fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{membership_input(s,c,self.lasso).map(Some)}
@@ -494,6 +504,13 @@ fn membership_preview(c:&ToolRead<'_>,v:&Value,combine:Combine)->Result<GestureP
 #[cfg(test)]
 mod combination_tests{
     use super::*;
+    #[test] fn fixed_selection_variants_only_expose_effective_settings(){
+        for lasso in [false,true]{for combine in [Combine::Add,Combine::Subtract]{
+            let v=SelectionVariant{id:"test",label:"Test",combine,lasso};
+            let keys:Vec<_>=v.parameters().into_iter().map(|p|p.key).collect();
+            assert_eq!(keys,vec!["contained"]);
+        }}
+    }
     #[test] fn membership_operations(){
         let base=BTreeSet::from([1,2]);let hits=BTreeSet::from([2,3]);
         assert_eq!(Combine::Add.apply(&base,&hits),BTreeSet::from([1,2,3]));
