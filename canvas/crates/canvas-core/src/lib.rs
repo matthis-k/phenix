@@ -297,6 +297,9 @@ pub trait ObjectType: Send + Sync {
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
     fn erasable(&self)->bool{false}
+    /// Request maximum-coverage compositing for compatible translucent paths.
+    /// The renderer owns the composition; document objects remain independent.
+    fn uniform_coverage(&self,_schema:u32,_payload:&Value)->bool{false}
     /// Remap references inside opaque payloads when moving a fragment to a
     /// different document. Resource-free objects need no special behavior.
     fn remap_assets(&self,_schema:u32,payload:&Value,ids:&BTreeMap<u64,u64>)->Result<Value>{
@@ -452,6 +455,9 @@ impl Contributions {
     }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
+    pub fn uniform_coverage(&self,o:&Object)->bool{
+        self.objects.get(&o.type_id).is_some_and(|p|p.0.uniform_coverage(o.schema,&o.payload))
+    }
     fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
         if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
         let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
