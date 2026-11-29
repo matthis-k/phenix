@@ -1,4 +1,5 @@
 #include "canvas_item.h"
+#include "construction_icon_provider.h"
 #include <QQuickStyle>
 #include <QQmlError>
 #include <QLibraryInfo>
@@ -13,6 +14,7 @@ static void diagnostics(QtMsgType type,const QMessageLogContext &,const QString 
     std::fflush(stderr);
 }
 static bool loadShell(QQmlApplicationEngine &engine) {
+    engine.addImageProvider("construction-icons",new ConstructionIconProvider);
     QObject::connect(&engine,&QQmlApplicationEngine::warnings, &engine,
         [](const QList<QQmlError> &errors){
             for(const auto &error:errors)std::fprintf(stderr,"QML: %s\n",qPrintable(error.toString()));
