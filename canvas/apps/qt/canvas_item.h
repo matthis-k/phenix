@@ -556,6 +556,12 @@ public:
             QImage image(640,480,QImage::Format_ARGB32_Premultiplied);
             const QColor paper("#faf9f4");image.fill(paper);
             {QPainter painter(&image);paint(&painter);}
+            if(tool=="phenix.ink.highlighter"&&row.value("method").toString()=="overlapping-strokes"){
+                const auto single=image.pixelColor(40,50);
+                if(m_order.size()!=2||single==paper||single!=image.pixelColor(70,50)||single!=image.pixelColor(70,35)){
+                    std::fprintf(stderr,"Highlighter overlap must preserve opacity and two object identities\n");ok=false;
+                }
+            }
             const auto file=QString("%1-%2.png").arg(tool).arg(index);
             if(!image.save(artifactDir+"/"+file)){ok=false;continue;}
             const auto bytes=QByteArray::fromRawData(reinterpret_cast<const char*>(image.constBits()),image.sizeInBytes());
@@ -1461,6 +1467,34 @@ public:
         if (changedPixels < 10 || ink.pixelColor(159,119) != paper) {
             qWarning("Committed ink is missing or outside expected bounds");
             return false;
+        }
+        // Exercise the native coverage compositor independently of the
+        // document transport, including different colors and opacities.
+        {
+            auto marker=[](const QColor &c,double x1,double y1,double x2,double y2){
+                QJsonObject d{{"stroke",QJsonObject{{"color",QJsonArray{c.red(),c.green(),c.blue()}},{"width",16.},{"opacity",c.alphaF()}}},
+                    {"commands",QJsonArray{QJsonArray{"M",x1,y1},QJsonArray{"L",x2,y2}}}};
+                return preparePrimitive(d);
+            };
+            auto yellow=QColor(244,207,45,82);
+            auto horizontal=marker(yellow,20,50,130,50);
+            auto vertical=marker(yellow,70,20,70,90);
+            QImage coverage(160,120,QImage::Format_ARGB32_Premultiplied);coverage.fill(paper);
+            {
+                QPainter p(&coverage);p.setRenderHint(QPainter::Antialiasing);
+                std::vector<CoverageColor> colors;
+                if(!collectCoverage(horizontal,QTransform(),colors)||!collectCoverage(vertical,QTransform(),colors))return false;
+                paintCoverage(&p,colors);
+            }
+            if(coverage.pixelColor(40,50)==paper||coverage.pixelColor(40,50)!=coverage.pixelColor(70,50))return false;
+            auto blue=marker(QColor(65,155,230,82),70,20,70,90);
+            {
+                QPainter p(&coverage);std::vector<CoverageColor> colors;
+                if(!collectCoverage(blue,QTransform(),colors))return false;
+                paintCoverage(&p,colors);
+            }
+            if(coverage.pixelColor(40,50)==coverage.pixelColor(70,50))return false;
+            if(!artifactDir.isEmpty()&&(!QDir().mkpath(artifactDir)||!coverage.save(artifactDir+"/highlighter-coverage.png")))return false;
         }
         // Render a synthetic wire scene independently of plugin state. The
         // transform and fill-rule tests protect the Android/Qt adapter contract.
