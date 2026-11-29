@@ -125,7 +125,9 @@ impl Construction for EllipseType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
-        canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off")
+        let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
+        parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
+        parameters
     }
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
         capture_mapping(index,p,s,format)
@@ -244,7 +246,9 @@ impl Construction for OvalType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
-        canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off")
+        let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
+        parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
+        parameters
     }
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
         capture_mapping(index,p,s,format)
