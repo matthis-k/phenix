@@ -1310,3 +1310,15 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     assert!(e.parameter_sweep(id,"follow_guides",&initial,viewport)?.is_none());
     Ok(())
 }
+
+#[test] fn parallel_parameter_preview_batch_preserves_order_and_isolates_errors()->Result<()>{
+    use canvas_core::{SweepRequest,SweepViewport};
+    let e=Editor::new(Document::default(),standard())?;
+    let viewport=SweepViewport{width:160.,height:36.};
+    let requests=[("phenix.ink.pencil","grain"),("phenix.ink.pen","width"),("missing.tool","width"),("phenix.ink.pen","follow_guides"),("phenix.ink.pencil","opacity")].map(|(tool,key)|SweepRequest{tool:tool.into(),key:key.into(),values:Value::Null,viewport});
+    let batch=e.parameter_sweeps(&requests);
+    assert_eq!(batch.len(),requests.len());
+    assert!(batch[2].is_err());assert!(batch[3].as_ref().unwrap().is_none());
+    for i in [0,1,4]{assert_eq!(batch[i].as_ref().unwrap(),&e.parameter_sweep(&requests[i].tool,&requests[i].key,&requests[i].values,viewport)?);}
+    Ok(())
+}

@@ -31,7 +31,7 @@ pub struct ChoiceIcon{
     pub accent:Option<&'static str>,
 }
 /// Logical preview dimensions, independent of the rendering backend.
-#[derive(Clone,Copy,Debug)]
+#[derive(Clone,Copy,Debug,Deserialize)]
 pub struct SweepViewport{pub width:f64,pub height:f64}
 impl SweepViewport{
     pub fn validate(self)->Result<()>{
@@ -39,7 +39,10 @@ impl SweepViewport{
         Ok(())
     }
 }
+#[derive(Debug,PartialEq)]
 pub struct ParameterSweep{pub scale:f64,pub paths:Vec<Primitive>}
+#[derive(Clone,Deserialize)]
+pub struct SweepRequest{pub tool:String,pub key:String,pub values:Value,pub viewport:SweepViewport}
 /// One spatial property profile. All other settings remain constant.
 pub struct ParameterProfile<'a>{pub parameter:&'a Parameter,pub start:f64,pub end:f64}
 impl ParameterProfile<'_>{

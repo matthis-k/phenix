@@ -796,15 +796,20 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
 
 /// Read-only contextual preview using the ordinary render vocabulary.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_parameter_sweep(id:*const c_char,key:*const c_char,values:*const c_char,width:f64,height:f64)->*mut c_char{
+pub unsafe extern "C" fn canvas_parameter_sweeps(requests:*const c_char)->*mut c_char{
     result_string(||{
-        let id=unsafe{string(id)}?;let key=unsafe{string(key)}?;
-        let values:Value=serde_json::from_str(&unsafe{string(values)}?)?;
-        session(|s|{
-            let Some(sweep)=s.editor.parameter_sweep(&id,&key,&values,canvas_core::SweepViewport{width,height})?else{return Ok(Value::Null);};
-            let paths:Vec<_>=sweep.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
-            Ok(json!({"width":width,"height":height,"scale":sweep.scale,"paths":paths}))
-        })
+        let requests:Vec<canvas_core::SweepRequest>=serde_json::from_str(&unsafe{string(requests)}?)?;
+        if requests.len()>64{return Err("too many parameter previews".into());}
+        let sweeps=session(|s|Ok(s.editor.parameter_sweeps(&requests)))?;
+        let items:Vec<_>=sweeps.into_iter().map(|sweep|match sweep{
+            Ok(Some(sweep))=>{
+                let paths:Vec<_>=sweep.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
+                json!({"scale":sweep.scale,"paths":paths})
+            }
+            Ok(None)=>Value::Null,
+            Err(e)=>{log_error(&e.to_string());Value::Null}
+        }).collect();
+        Ok(json!({"items":items}))
     })
 }
 mod input_ffi {

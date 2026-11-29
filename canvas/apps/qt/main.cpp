@@ -284,8 +284,8 @@ int main(int argc,char **argv) {
                 const QString widthBefore=widthTrack->property("rendered").toString();
                 const auto beforeValues=canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap();
                 auto changedValues=beforeValues;changedValues.insert("opacity",.2);
-                const auto previewWidth=widthTrack->property("width").toInt();
-                const auto previewHeight=widthTrack->property("height").toInt();
+                const auto previewWidth=qRound(widthTrack->property("width").toDouble());
+                const auto previewHeight=qRound(widthTrack->property("height").toDouble());
                 auto previewSource=[&](const QVariantMap &v){return canvas->parameterPreview("phenix.ink.pen","width",v,previewWidth,previewHeight).value("source").toString();};
                 const auto widthActual=previewSource(beforeValues);
                 const auto widthOther=previewSource(changedValues);

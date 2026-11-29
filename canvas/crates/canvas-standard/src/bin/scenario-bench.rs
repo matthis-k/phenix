@@ -37,6 +37,7 @@ fn main()->Result<()>{
     spatial_bench(&mut out,repeats)?;
     live_geometry_bench(&mut out,repeats)?;
     document_draft_bench(&mut out,repeats)?;
+    parameter_preview_bench(&mut out,repeats)?;
     eprintln!("benchmarked {cases} scenario fixtures, {repeats} measured repeats + one warmup");
     if cases==0{return Err("no scenarios available".into());}
     Ok(())
@@ -175,4 +176,32 @@ fn document_draft_bench(out:&mut impl Write,repeats:usize)->Result<()>{
     }
     out.flush()?;
     Ok(())
+}
+
+fn parameter_preview_bench(out:&mut impl Write,repeats:usize)->Result<()>{
+    use canvas_core::{ParameterKind,SweepRequest,SweepViewport};
+    let e=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+    for tool in ["phenix.ink.pen","phenix.ink.pencil"]{
+        let panel=e.parameter_panel(tool)?.ok_or("missing brush panel")?;
+        let keys:Vec<_>=panel.parameters.iter().filter(|p|matches!(&p.kind,ParameterKind::Number{min,max,..} if max>min)).map(|p|p.key).collect();
+        for count in [1usize,10,20]{
+            let requests:Vec<_>=(0..count).map(|i|SweepRequest{tool:tool.into(),key:keys[i%keys.len()].into(),values:panel.values.clone(),viewport:SweepViewport{width:160.+i as f64,height:36.}}).collect();
+            let mut sequential=vec![];let mut parallel=vec![];
+            for n in 0..=repeats{
+                let start=Instant::now();
+                let a=requests.iter().map(|r|e.parameter_sweep(&r.tool,&r.key,&r.values,r.viewport)).collect::<Result<Vec<_>>>()?;
+                let serial_ms=start.elapsed().as_secs_f64()*1000.;
+                let start=Instant::now();
+                let b=e.parameter_sweeps(&requests).into_iter().collect::<Result<Vec<_>>>()?;
+                let parallel_ms=start.elapsed().as_secs_f64()*1000.;
+                assert!(a.iter().all(Option::is_some));assert_eq!(a,b);
+                if n>0{sequential.push(serial_ms);parallel.push(parallel_ms);}
+            }
+            for (stage,mut times) in [("preview_serial",sequential),("preview_parallel",parallel)]{
+                times.sort_by(f64::total_cmp);
+                writeln!(out,"{tool}\t{count}-parameter-tracks\tcore\t{stage}\t{tool}\t{}\t{:.6}\t{:.6}\t{:.6}",times.len(),percentile(&times,0.5),percentile(&times,0.95),times[times.len()-1])?;
+            }
+        }
+    }
+    out.flush()?;Ok(())
 }

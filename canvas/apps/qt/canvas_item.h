@@ -365,34 +365,53 @@ public:
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
     }
     double viewScale() const {return m_view.value("scale").toDouble(1.);}
-    Q_INVOKABLE QVariantMap parameterPreview(const QString &id,const QString &key,const QVariant &values,int w,int h) {
-        if(!m_open||id.isEmpty()||key.isEmpty()||w<8||w>1024||h<8||h>256)return {};
+    Q_INVOKABLE QVariantList parameterPreviews(const QVariantList &requests) {
+        QVariantList results;
+        for(qsizetype i=0;i<requests.size();++i)results.append(QVariantMap{});
+        if(!m_open||requests.size()>64)return results;
         const double dpr=window()?std::clamp(window()->devicePixelRatio(),1.,3.):1.;
-        auto settings=actionValue(values).toObject();
-        auto context=settings;context.remove(key);
-        const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
-        if(auto *cached=m_parameterPreviews.object(cacheKey))return *cached;
-        auto sweep=object(canvas_parameter_sweep(id.toUtf8().constData(),key.toUtf8().constData(),json(settings).constData(),w,h));
-        QVariantMap result;
-        const auto paths=sweep.value("paths").toArray();
-        const auto scale=sweep.value("scale").toDouble();
-        if(sweep.contains("paths")&&scale>0.){
-            QImage image(int(std::ceil(w*dpr)),int(std::ceil(h*dpr)),QImage::Format_ARGB32_Premultiplied);
-            image.setDevicePixelRatio(dpr);
-            image.fill(Qt::transparent);
-            QPainter painter(&image);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.scale(scale,scale);
-            for(const auto &path:paths)paintPrepared(&painter,preparePrimitive(path.toObject()));
-            painter.end();
-            QByteArray bytes;QBuffer buffer(&bytes);
-            if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
-                result.insert("source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64()));
-                result.insert("scale",scale);
-            }
+        struct Pending {qsizetype index;QString key;int w,h;};
+        std::vector<Pending> pending;
+        QJsonArray wire;
+        for(qsizetype i=0;i<requests.size();++i){
+            const auto request=actionValue(requests[i]).toObject();
+            const auto id=request.value("tool").toString(),key=request.value("key").toString();
+            const auto w=request.value("width").toInt(),h=request.value("height").toInt();
+            if(id.isEmpty()||key.isEmpty()||w<8||w>1024||h<8||h>256)continue;
+            const auto settings=request.value("values").toObject();
+            auto context=settings;context.remove(key);
+            const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
+            if(auto *cached=m_parameterPreviews.object(cacheKey)){results[i]=*cached;continue;}
+            pending.push_back({i,cacheKey,w,h});
+            wire.append(QJsonObject{{"tool",id},{"key",key},{"values",settings},{"viewport",QJsonObject{{"width",w},{"height",h}}}});
         }
-        m_parameterPreviews.insert(cacheKey,new QVariantMap(result));
-        return result;
+        if(pending.empty())return results;
+        const auto sweeps=object(canvas_parameter_sweeps(json(wire).constData())).value("items").toArray();
+        if(size_t(sweeps.size())!=pending.size())return results;
+        for(size_t i=0;i<pending.size();++i){
+            const auto &job=pending[i];
+            const auto sweep=sweeps.at(qsizetype(i)).toObject();
+            QVariantMap result;
+            const auto scale=sweep.value("scale").toDouble();
+            if(sweep.contains("paths")&&scale>0.){
+                QImage image(int(std::ceil(job.w*dpr)),int(std::ceil(job.h*dpr)),QImage::Format_ARGB32_Premultiplied);
+                image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+                QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);painter.scale(scale,scale);
+                for(const auto &path:sweep.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
+                painter.end();
+                QByteArray bytes;QBuffer buffer(&bytes);
+                if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
+                    result.insert("source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64()));
+                    result.insert("scale",scale);
+                }
+            }
+            m_parameterPreviews.insert(job.key,new QVariantMap(result));
+            results[job.index]=result;
+        }
+        return results;
+    }
+    Q_INVOKABLE QVariantMap parameterPreview(const QString &id,const QString &key,const QVariant &values,int w,int h) {
+        return parameterPreviews({QVariantMap{{"tool",id},{"key",key},{"values",values},{"width",w},{"height",h}}}).value(0).toMap();
     }
     Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
         const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
@@ -812,6 +831,33 @@ public:
             std::fprintf(stderr,"bench %s objects=%d samples=%d p50=%.4fms p95=%.4fms max=%.4fms\n",qPrintable(name),objects,samples,at(.5),at(.95),times.back());
         };
         bool ok=true;
+        // Cold includes Rust geometry, transport, native raster and PNG;
+        // warm measures dependency-aware cache lookup without rerendering.
+        for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil"}){
+            const auto panel=menu(tool).value("panel").toMap();
+            const auto values=panel.value("values");
+            QStringList keys;
+            for(const auto &entry:panel.value("parameters").toList()){
+                const auto descriptor=entry.toMap(),kind=descriptor.value("kind").toMap();
+                if(kind.value("type")=="number"&&kind.value("max").toDouble()>kind.value("min").toDouble())
+                    keys.append(descriptor.value("key").toString());
+            }
+            if(keys.isEmpty())return false;
+            for(int count:{1,10,20}){
+                QVariantList requests;
+                for(int i=0;i<count;++i)requests.append(QVariantMap{{"tool",tool},{"key",keys[i%keys.size()]},{"values",values},{"width",160+i},{"height",36}});
+                for(bool cold:{true,false}){
+                    m_parameterPreviews.clear();
+                    measure((cold?"parameter_previews_cold/":"parameter_previews_warm/")+tool,0,count,11,[&](int){
+                        if(cold)m_parameterPreviews.clear();
+                        auto results=parameterPreviews(requests);
+                        ok &= results.size()==count;
+                        for(const auto &result:results)ok &= !result.toMap().value("source").toString().isEmpty();
+                    });
+                }
+            }
+        }
+        m_parameterPreviews.clear();
         m_reuseTiles=false;
         // Preserve the exhaustive decoder reference for the existing
         // raster benchmarks; compare numeric transport separately below.

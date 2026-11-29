@@ -276,6 +276,28 @@ ApplicationWindow {
             v[parameterDraft.key]=parameterDraft.value
         return v
     }
+    // Coalesce independent visible tracks into one read-only Rust batch.
+    property var pendingPreviewTracks:[]
+    function requestPreview(track){
+        if(!pendingPreviewTracks.includes(track))pendingPreviewTracks.push(track)
+        if(!previewBatchTimer.running)previewBatchTimer.start()
+    }
+    Timer {
+        id:previewBatchTimer
+        interval:root.parameterDraft.tool?32:16
+        repeat:false
+        onTriggered:{
+            let tracks=root.pendingPreviewTracks.filter(t=>t && t.visible && t.previewEnabled && t.descriptor.kind && t.descriptor.kind.type==="number")
+            root.pendingPreviewTracks=[]
+            if(!tracks.length)return
+            let result=canvas.parameterPreviews(tracks.map(t=>t.previewRequest()))
+            for(let i=0;i<tracks.length;i++){
+                let preview=result[i]||({})
+                tracks[i].rendered=preview.source||""
+                tracks[i].previewScale=preview.scale||1
+            }
+        }
+    }
     component PreviewTrack: Item {
         id:previewTrack
         property string toolId:""
@@ -297,22 +319,15 @@ ApplicationWindow {
         Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at canvas scale; reference input"
         function schedule(){
             if(visible && previewEnabled && descriptor.kind && descriptor.kind.type==="number" && toolId)
-                if(!refreshTimer.running)refreshTimer.start()
+                root.requestPreview(previewTrack)
+        }
+        function previewRequest(){
+            return {tool:toolId,key:descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
         }
         onSignatureChanged:schedule()
         onVisibleChanged:schedule()
         onPreviewEnabledChanged:schedule()
         Component.onCompleted:schedule()
-        Timer {
-            id:refreshTimer
-            // Coalesce pointer events and avoid rebuilding previews on every move.
-            interval:root.parameterDraft.tool?120:40;repeat:false
-            onTriggered:if(previewTrack.visible && previewTrack.previewEnabled){
-                let result=canvas.parameterPreview(previewTrack.toolId,previewTrack.descriptor.key,previewTrack.contextValues,Math.round(strokeImage.width),Math.round(strokeImage.height))
-                previewTrack.rendered=result.source||""
-                previewTrack.previewScale=result.scale||1
-            }
-        }
         Rectangle {
             anchors.fill:parent
             radius:5;color:"#faf9f4";border.color:root.uiOutline

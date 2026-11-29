@@ -55,7 +55,7 @@ bool canvas_export(const char *path);
 size_t canvas_asset_len(uint64_t id);
 bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
 char *canvas_menu(const char *tool);
-char *canvas_parameter_sweep(const char *tool, const char *key, const char *values, double width, double height);
+char *canvas_parameter_sweeps(const char *requests);
 char *canvas_context_menu(const char *tool, double x, double y, bool global);
 void canvas_free_string(char *value);
 // Per-frontend input router, independent of the open notebook.

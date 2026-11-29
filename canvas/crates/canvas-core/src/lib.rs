@@ -530,6 +530,20 @@ impl Editor {
     pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_sweep(&self.read(id),key,values,viewport)
     }
+    /// Independent read-only requests share the editor revision. Bound
+    /// worker count and preserve ordering; one unsupported property or
+    /// failed plugin must not invalidate the other previews.
+    pub fn parameter_sweeps(&self,requests:&[SweepRequest])->Vec<Result<Option<ParameterSweep>>>{
+        let workers=std::thread::available_parallelism().map_or(1,|n|n.get()).min(4).min(requests.len());
+        let run=|request:&SweepRequest|self.parameter_sweep(&request.tool,&request.key,&request.values,request.viewport);
+        if workers<=1{return requests.iter().map(run).collect();}
+        std::thread::scope(|scope|{
+            let jobs:Vec<_>=requests.chunks(requests.len().div_ceil(workers)).map(|chunk|{
+                (chunk.len(),scope.spawn(||chunk.iter().map(run).collect::<Vec<_>>()))
+            }).collect();
+            jobs.into_iter().flat_map(|(len,job)|job.join().unwrap_or_else(|_|(0..len).map(|_|Err("preview worker panicked".into())).collect())).collect()
+        })
+    }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
