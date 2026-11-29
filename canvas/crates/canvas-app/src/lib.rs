@@ -82,6 +82,7 @@ impl Session {
         }
         scene.groups.push((Transform::default(),overlay?,None));
         let mut value=scene_wire_with(&scene,None,buffer);
+        attach_coverage_policy(&self.editor,&mut value);
         if !compact||!unchanged{
             value["order"]=json!(self.published_order);
             value["live_ids"]=json!(self.published_live);
@@ -163,6 +164,20 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
         Ok(true)
     })
+}
+// Keep composition policy out of geometry and object identity. The
+// ordinary and compact scene transports share the same group metadata.
+fn attach_coverage_policy(editor:&canvas_core::Editor,value:&mut Value){
+    if let Some(groups)=value["groups"].as_array_mut(){
+        for group in groups{
+            let Some(id)=group["object"].as_u64()else{continue;};
+            let Some(o)=editor.document().object(id)else{continue;};
+            group["layer"]=json!(o.layer);
+            if editor.contributions().uniform_coverage(o){
+                group["coverage_count"]=json!(group["paths"].as_array().map_or(0,Vec::len));
+            }
+        }
+    }
 }
 fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
 /// Compare typed geometry before allocating its JSON representation. The
@@ -294,6 +309,7 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
             let mut scene=s.editor.render()?;
             scene.groups.push((Transform::default(),s.editor.overlay(&id)?,None));
             let mut value=scene_json(scene);
+            attach_coverage_policy(&s.editor,&mut value);
             value["view"]=serde_json::to_value(s.editor.view())?;
             value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
             value["interaction"]=serde_json::to_value(s.editor.interaction_status(&id)?)?;
@@ -484,6 +500,14 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
             value["replace_overlay"]=json!(preview.replace_overlay);
+            let ctx=s.editor.read(id);
+            let coverage=s.editor.contributions().tools().find(|t|t.id()==id).map_or(0,|t|t.uniform_preview_coverage(&ctx));
+            if coverage>0{
+                if let Some(group)=value["groups"].as_array_mut().and_then(|g|g.last_mut()){
+                    group["coverage_count"]=json!(coverage.min(group["paths"].as_array().map_or(0,Vec::len)));
+                    group["layer"]=json!(ctx.active_layer);
+                }
+            }
             live.wire=compact.then_some(scene);
             Ok(value)
         })
