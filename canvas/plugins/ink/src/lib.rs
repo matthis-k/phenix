@@ -30,7 +30,7 @@ fn decode(schema: u32, value: &Value) -> Result<Ink> {
 }
 fn validate_ink(ink:&Ink)->Result<()>{
     if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
-    if let Some(t)=ink.texture{t.validate()?;}
+    if let Some(t)=ink.texture{t.validate()?;texture::validate_samples(t,ink.width,&ink.samples)?;}
     Ok(())
 }
 pub struct InkType;
@@ -39,7 +39,7 @@ impl ObjectType for InkType {
     fn erasable(&self)->bool{true}
     fn validate(&self, schema: u32, payload: &Value) -> Result<()> { decode(schema, payload).map(|_| ()) }
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()> {
-        render_ink(decode(schema,payload)?,texture::COMMITTED_DABS,out)
+        render_ink(decode(schema,payload)?,out)
     }
 }
 type CenterPoint=(Point,f64);
@@ -79,11 +79,11 @@ impl InkGeometry{
         Self{smoothing:ink.smoothing,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history}
     }
 }
-fn render_ink(ink:Ink,budget:usize,out:&mut Vec<Primitive>)->Result<()>{
+fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
     let mut geometry=InkGeometry::update(&ink,None);
-    render_geometry(&ink,&mut geometry,budget,false,out)
+    render_geometry(&ink,&mut geometry,false,out)
 }
-fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
+fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool,out:&mut Vec<Primitive>)->Result<()>{
         let samples=geometry.samples.values();
         let segments=geometry.segments.values();
         let [r,g,b]=ink.color;
@@ -107,8 +107,8 @@ fn render_geometry(ink:&Ink,geometry:&mut InkGeometry,budget:usize,retain:bool,o
         }
         }
         if let Some(t)=ink.texture{
-            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,budget,geometry.texture_history.as_deref(),retain,out)?;
-            geometry.texture_history=retain.then(||std::sync::Arc::new(history));
+            let history=texture::render(t,samples,segments.iter().cloned(),color,ink.width,width_at,alpha,geometry.texture_history.as_deref(),retain,out)?;
+            geometry.texture_history=history.map(std::sync::Arc::new);
         }
         Ok(())
 }
@@ -256,7 +256,7 @@ impl Brush for InkBrush{
         Ok(serde_json::to_value(self.ink(samples,settings)?)?)
     }
     fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        render_ink(self.ink(samples,settings)?,texture::COMMITTED_DABS,out)
+        render_ink(self.ink(samples,settings)?,out)
     }
     fn sweep_stimulus(&self,parameter:&Parameter,settings:&Value)->Option<(Vec<PointerSample>,f64)>{
         use canvas_core::{SWEEP_WIDTH,SWEEP_HEIGHT,PenTilt};
@@ -265,10 +265,9 @@ impl Brush for InkBrush{
         // uses a repeatable stroke, not a synthetic picture of its magnitude.
         if !matches!(key,"width"|"opacity"|"flow"|"pressure_opacity"|"smoothing"|"texture_strength"|"grain"|"coverage"|"base"|"edge"|"variation"|"tilt_gain"|"accumulation"){return None;}
         let width=if key=="width"{parameter.sweep_value(1.)?}else{settings["width"].as_f64()?};
-        // Fine textured strokes are difficult to distinguish at UI scale.
-        // Magnify the whole sample, without altering any brush property.
-        let magnification=if self.texture.is_some() && key!="width"{(12./width).clamp(1.,3.)}else{1.};
-        let scale=(28./width).min(magnification);
+        // Use natural scale whenever possible. Only fit oversized strokes to
+        // the available reference track; never magnify grain for presentation.
+        let scale=(28./width).min(1.);
         let length=SWEEP_WIDTH/scale;
         let center=SWEEP_HEIGHT/(2.*scale);
         let count=65;
@@ -283,14 +282,10 @@ impl Brush for InkBrush{
         }).collect();
         Some((samples,scale))
     }
-    fn render_sweep_sample(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        // The same deposition and geometry path, with a bounded preview budget.
-        render_ink(self.ink(samples,settings)?,4096,out)
-    }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
         let ink=self.ink(samples,settings)?;
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
-        render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,out)?;
+        render_geometry(&ink,&mut geometry,true,out)?;
         Ok(Some(canvas_core::PreviewState::new(geometry)))
     }
 }
@@ -470,7 +465,7 @@ mod typed_preview_tests{
                 let ink=brush.ink(&samples,&settings)?;
                 let payload=serde_json::to_value(&ink)?;
                 let mut direct=vec![];let mut persisted=vec![];
-                render_ink(ink,texture::COMMITTED_DABS,&mut direct)?;
+                render_ink(ink,&mut direct)?;
                 INK_TYPE.render(1,&payload,&mut persisted)?;
                 assert_eq!(direct,persisted,"{} {device}",brush.id);
             }
@@ -493,8 +488,8 @@ mod incremental_geometry_tests{
             let mut ink=PEN.ink(&samples[..n],&settings)?;
             if style_change{ink.width*=1.4;ink.pressure_opacity=0.6;}
             let mut next=InkGeometry::update(&ink,previous.as_ref());
-            let mut actual=vec![];render_geometry(&ink,&mut next,texture::COMMITTED_DABS,true,&mut actual)?;
-            let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
+            let mut actual=vec![];render_geometry(&ink,&mut next,true,&mut actual)?;
+            let mut full=vec![];render_ink(ink,&mut full)?;
             assert_eq!(actual,full);
             let retained=next.ribbon_history.as_ref().ok_or("missing retained ribbon joins")?.retained();
             if n==272||n==192||n==512{assert!(retained>0);}
@@ -514,8 +509,8 @@ mod incremental_geometry_tests{
             for n in [1,2,7,32,64,128,40,80]{
                 let ink=brush.ink(&samples[..n],&settings)?;
                 let mut geometry=InkGeometry::update(&ink,previous.as_ref());
-                let mut actual=vec![];render_geometry(&ink,&mut geometry,texture::COMMITTED_DABS,true,&mut actual)?;
-                let mut full=vec![];render_ink(ink,texture::COMMITTED_DABS,&mut full)?;
+                let mut actual=vec![];render_geometry(&ink,&mut geometry,true,&mut actual)?;
+                let mut full=vec![];render_ink(ink,&mut full)?;
                 assert_eq!(actual,full,"{} {n}",brush.id);
                 previous=Some(geometry);
             }

@@ -46,9 +46,6 @@ pub trait Brush:Send+Sync{
     /// Optional brush-owned stimulus and display scale for a meaningful parameter sweep.
     /// Samples are in document coordinates; the same samples are used for every band.
     fn sweep_stimulus(&self,_parameter:&Parameter,_settings:&Value)->Option<(Vec<PointerSample>,f64)>{None}
-    fn render_sweep_sample(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        self.render_samples(samples,settings,ctx,out)
-    }
     fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,_previous:Option<&PreviewState>,out:&mut Vec<Primitive>)->Result<Option<PreviewState>>{
         self.render_samples(samples,settings,ctx,out)?;Ok(None)
     }
@@ -89,7 +86,7 @@ impl<B:Brush> Tool for BrushTool<B>{
             let value=parameter.sweep_value(t).ok_or("invalid sweep range")?;
             settings[key]=serde_json::json!(value);
             let mut paths=vec![];
-            self.0.render_sweep_sample(&samples,&settings,ctx,&mut paths)?;
+            self.0.render_samples(&samples,&settings,ctx,&mut paths)?;
             let half=0.5/(SWEEP_STEPS-1) as f64;
             bands.push(ParameterSweepBand{start:(t-half).max(0.),end:(t+half).min(1.),value,paths});
         }

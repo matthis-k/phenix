@@ -991,18 +991,33 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     std::fs::remove_file(path).unwrap();
 }
 
-#[test] fn long_textured_strokes_stay_renderable_with_bounded_work(){
+#[test] fn long_textured_strokes_keep_grain_and_reject_pathological_allocations_atomically(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let tool="phenix.ink.pencil";
-    e.apply(tool,0,json!({"settings":{"width":40.,"smoothing":0.,"grain":0.1}})).unwrap();
-    let samples=[canvas_core::PointerSample::new(Point::new(0.,0.),1.),canvas_core::PointerSample::new(Point::new(150000.,0.),1.)];
-    let count=|paths:&[Primitive]|paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.len()/2,_=>0}).sum::<usize>();
+    e.apply(tool,0,json!({"settings":{"width":2.65,"smoothing":0.,"grain":0.32}})).unwrap();
+    let samples=[canvas_core::PointerSample::new(Point::new(0.,0.),1.),canvas_core::PointerSample::new(Point::new(7000.,0.),1.)];
     let preview=e.preview(tool,&samples).unwrap();
-    assert!(count(&preview.paths)>0&&count(&preview.paths)<=200_000);
+    let mut early=0;let mut late=0;
+    for p in &preview.paths{
+        let Primitive::Path{commands,stroke:Some(stroke),..}=p else{panic!("expected graphite dabs")};
+        assert!(stroke.width<=0.32+1e-9,"grain changed as stroke grew");
+        for c in commands{
+            if let PathCommand::Move(p)=c{
+                if p.x<1000.{early+=1;}
+                if p.x>6000.{late+=1;}
+            }
+        }
+    }
+    assert!(early>0&&late>0);
+    let density=late as f64/early as f64;
+    assert!((0.85..1.15).contains(&density),"tail pigment density changed: {density}");
     assert!(e.apply_gesture(tool,0,&samples).unwrap());
-    let scene=e.render().unwrap();
-    assert!(count(&scene.groups[0].1)>0&&count(&scene.groups[0].1)<=200_000);
-    assert_eq!(e.document().objects()[0].payload["samples"].as_array().unwrap().len(),2);
+    assert_eq!(preview.paths,e.render().unwrap().groups[0].1);
+    let before=e.document().clone();
+    let huge=[samples[0],canvas_core::PointerSample::new(Point::new(1e9,0.),1.)];
+    assert!(e.preview(tool,&huge).is_err());
+    assert!(e.apply_gesture(tool,0,&huge).is_err());
+    assert_eq!(e.document(),&before);
 }
 
 #[test] fn pressure_opacity_uses_one_connected_strip_for_pen_and_fineliner(){

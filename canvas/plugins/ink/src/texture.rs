@@ -31,8 +31,10 @@ impl Texture{
 }
 
 const LEVELS:usize=16;
-const MAX_STATIONS:usize=65536;
-pub const COMMITTED_DABS:usize=200_000;
+// An allocation guard, not a visual quality setting. Never change grain
+// size, density or seed as a stroke grows. Large documents ultimately need
+// region-based procedural rendering rather than expanding unlimited dabs.
+const MAX_CANDIDATES:f64=8_000_000.;
 const MAX_LANES:usize=24;
 const SIZES:usize=3;
 /// Internal pigment record independent of the final drawing vocabulary.
@@ -42,9 +44,25 @@ struct PigmentDab{position:Point,size:usize,alpha:f64}
 struct Station{sample:Sample,dx:f64,dy:f64}
 #[derive(Clone,Copy)]
 struct Deposit{site:Option<(i64,i64)>,dab:PigmentDab}
-struct BandHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<(i64,i64),PigmentDab>>}
-#[derive(Default)]
-pub(crate) struct TextureHistory{bands:Vec<BandHistory>}
+pub(crate) struct TextureHistory{texture:Texture,grain:f64,stations:LocalSequence<Station,Arc<Vec<Deposit>>>,pigment:Option<KeyedFold<(i64,i64),PigmentDab>>}
+
+fn effective_grain(texture:Texture,width:f64)->f64{
+    texture.grain.min(width).max(0.05).max(width/MAX_LANES as f64)
+}
+fn check_length(texture:Texture,width:f64,length:f64)->Result<()>{
+    let grain=effective_grain(texture,width);
+    let lanes=(width*(1.+texture.tilt_gain)/grain).ceil().clamp(1.,(MAX_LANES*4) as f64);
+    if !length.is_finite() || (length/(grain*0.75)+2.)*lanes>MAX_CANDIDATES{
+        return Err("textured stroke exceeds safe explicit pigment allocation; shorten the stroke".into());
+    }
+    Ok(())
+}
+pub(crate) fn validate_samples(texture:Texture,width:f64,samples:&[Sample])->Result<()>{
+    if texture.strength==0.||texture.coverage==0.{return Ok(());}
+    // Conservative allowance for the smoothed centerline before committing.
+    let length:f64=samples.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
+    check_length(texture,width,length*2.)
+}
 fn accumulate(old:f64,new:f64,strength:f64)->f64{
     // Saturating optical coverage. Repeated passes deposit more pigment,
     // but a pause does not generate additional deposition events.
@@ -76,11 +94,10 @@ fn cubic(a:Point,b:Point,c:Point,d:Point,t:f64)->Point{
 pub fn render(
     texture:Texture,samples:&[Sample],segments:impl Iterator<Item=PathCommand>,
     color:Color,width:f64,width_at:impl Fn(f64)->f64+Sync,alpha_at:impl Fn(f64)->f64+Sync,
-    budget:usize,previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
-)->Result<TextureHistory>{
+    previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<Option<TextureHistory>>{
     texture.validate()?;
-    let mut history=TextureHistory::default();
-    if texture.strength==0.||texture.coverage==0.{return Ok(history);}
+    if texture.strength==0.||texture.coverage==0.{return Ok(None);}
     let first=&samples[0];
     let mut polyline=vec![*first];
     for (i,command) in segments.enumerate(){
@@ -98,61 +115,10 @@ pub fn render(
     }
     let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     if !total.is_finite(){return Err("invalid texture length".into());}
-    // Use the same fixed spatial grain and schedule in preview and commit.
-    // For pathological lengths, exhaust a deterministic distance band,
-    // then coarsen *only the new tail*, never resample deposited pigment.
-    let base=texture.grain.min(width).max(0.05).max(width/MAX_LANES as f64);
-    let max_width=width*(1.+texture.tilt_gain);
-    let mut remaining=budget.max(MAX_LANES*8);
-    let mut grain=base;
-    let mut start=0.;
-    let mut index=0;
-    let mut start_sample=polyline[0];
-    let mut consumed=0.;
-    let mut band=0u64;
-    loop{
-        let lanes=(max_width/grain).ceil().clamp(1.,(MAX_LANES*4) as f64) as usize;
-        // Spend most of the budget at the normal grain. Later bands
-        // exponentially widen the step, requiring fewer candidate dabs.
-        let allowance=if band==0{remaining*3/4}else{remaining/2};
-        let stations=(allowance/lanes).clamp(2,MAX_STATIONS);
-        let distance=(stations-1) as f64*grain*0.75;
-        let end=(start+distance).min(total);
-        let mut chunk=vec![start_sample];
-        while index+1<polyline.len(){
-            let a=polyline[index];let b=polyline[index+1];let len=distance_between(a.position,b.position);
-            if len<=1e-12{index+=1;continue;}
-            if consumed+len<=end{
-                chunk.push(b);consumed+=len;index+=1;
-            }else{
-                let t=((end-consumed)/len).clamp(0.,1.);
-                let cut=a.interpolate(b,t);
-                if chunk.last().is_none_or(|s|s.position!=cut.position){chunk.push(cut);}
-                break;
-            }
-        }
-        let mut local=texture;
-        // The first band uses the original seed. Other bands use a fixed
-        // seed derived from their index, not from the eventual stroke length.
-        if band>0{local.seed^=band.wrapping_mul(0x9e3779b97f4a7c15);}
-        let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
-        if let Some(cache)=render_band(local,&chunk,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
-        if end>=total||index+1>=polyline.len(){break;}
-        start_sample=*chunk.last().unwrap();start=end;remaining=remaining.saturating_sub(stations*lanes);
-        if remaining<MAX_LANES*4{
-            // Astronomically long paths have a finite fallback; still
-            // preserve all already rendered bands and cover the remaining tail.
-            let mut tail=vec![start_sample];tail.extend_from_slice(&polyline[index+1..]);
-            let grain=grain.max((total-start)/(0.75*32.));
-            let prior=previous.and_then(|p|p.bands.get(history.bands.len()));
-            if let Some(cache)=render_band(local,&tail,color,grain,max_width,&width_at,&alpha_at,prior,retain,out)?{history.bands.push(cache);}
-            break;
-        }
-        grain*=4.;band+=1;
-    }
-    Ok(history)
+    check_length(texture,width,total)?;
+    let grain=effective_grain(texture,width);
+    render_grain(texture,&polyline,color,grain,width*(1.+texture.tilt_gain),&width_at,&alpha_at,previous,retain,out)
 }
-fn distance_between(a:Point,b:Point)->f64{distance(a,b)}
 fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&impl Fn(f64)->f64,alpha_at:&impl Fn(f64)->f64,deposits:&mut Vec<Deposit>){
     let Station{sample,dx,dy}=input;
         let p=sample.position;let pressure=sample.pressure;
@@ -201,11 +167,11 @@ fn deposits_for(texture:Texture,grain:f64,station:usize,input:Station,width_at:&
         }
 
 }
-fn render_band(
+fn render_grain(
     texture:Texture,polyline:&[Sample],color:Color,grain:f64,contact_width:f64,
     width_at:&(impl Fn(f64)->f64+Sync),alpha_at:&(impl Fn(f64)->f64+Sync),
-    previous:Option<&BandHistory>,retain:bool,out:&mut Vec<Primitive>
-)->Result<Option<BandHistory>>{
+    previous:Option<&TextureHistory>,retain:bool,out:&mut Vec<Primitive>
+)->Result<Option<TextureHistory>>{
     let first=&polyline[0];
     let total:f64=polyline.windows(2).map(|w|distance(w[0].position,w[1].position)).sum();
     let step=grain*0.75;
@@ -253,7 +219,7 @@ fn render_band(
             for deposits in cache.values(){for d in deposits.iter(){emit_dab(&mut buckets,d.dab);}}
             None
         };
-        Some(BandHistory{texture,grain,stations:cache,pigment:retained_pigment})
+        Some(TextureHistory{texture,grain,stations:cache,pigment:retained_pigment})
     }else{
         let mut scratch=vec![];
         for (i,&station) in stations.iter().enumerate(){
