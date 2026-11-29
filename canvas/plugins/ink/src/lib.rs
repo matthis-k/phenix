@@ -269,7 +269,10 @@ impl Brush for InkBrush{
     fn scenario_methods(&self)->Vec<canvas_core::ScenarioMethod>{
         let mut methods:Vec<_>=["stroke","dot"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect();
         if self.id==HIGHLIGHT{methods.push(canvas_core::ScenarioMethod::pointer("overlapping-strokes"));}
-        if self.id==PENCIL{methods.push(canvas_core::ScenarioMethod::new("tilt-pressure",&["pen"]));}
+        if self.id==PENCIL{
+            methods.push(canvas_core::ScenarioMethod::new("tilt-pressure",&["pen"]));
+            methods.push(canvas_core::ScenarioMethod::pointer("pigment-buildup"));
+        }
         methods
     }
     fn scenarios(&self)->Vec<canvas_core::ToolScenario>{
@@ -310,6 +313,22 @@ impl Brush for InkBrush{
             }
             steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
             cases.push(ToolScenario{method:"tilt-pressure".into(),device:"pen".into(),steps});
+            // Repeated independent passes over one area. Undo/redo must
+            // remove/restore only that pass while retaining the paper grain.
+            for device in POINTER_DEVICES{
+                let points=(0..65).map(|i|Point::new(30.+180.*i as f64/64.,60.)).collect::<Vec<_>>();
+                let mut samples=canvas_core::scenario_samples(device,&points);
+                if *device=="pen"{
+                    for s in &mut samples{
+                        s.pressure=0.4;
+                        s.tilt=Some(canvas_core::PenTilt{inclination:1.2,azimuth:Some(std::f64::consts::FRAC_PI_2)});
+                    }
+                }
+                let mut steps=vec![];
+                for _ in 0..4{steps.push(ScenarioStep::Gesture{tool:None,samples:samples.clone()});}
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(4),object_type:Some(TYPE.into()),..Default::default()}));
+                cases.push(ToolScenario{method:"pigment-buildup".into(),device:(*device).into(),steps});
+            }
         }
         cases
     }
@@ -343,7 +362,7 @@ impl Brush for InkBrush{
                 Parameter::number("variation","Grain variation",t.variation,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("Variation of pigment intensity caused by paper tooth."),
                 Parameter::number("tilt_gain","Tilt shading",t.tilt_gain,0.,4.,&[0.,1.,2.,3.,4.]).advanced().describe("How much tilting the stylus expands the elliptical contact area."),
                 Parameter::number("pressure_width","Upright pressure width effect",t.pressure_width,0.,0.5,&[0.,0.1,0.15,0.25,0.5]).percent().advanced().describe("Width variation from light to full pressure when upright. The effect fades to zero as the stylus tilts; pigment transfer remains pressure-sensitive."),
-                Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly retracing the same area builds up deposited pigment."),
+                Parameter::number("accumulation","Pigment buildup",t.accumulation,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly retracing within one stroke builds up deposited pigment. Separate strokes also accumulate optically, approaching the pigment color."),
             ]);
         }
         values
