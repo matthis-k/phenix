@@ -184,10 +184,11 @@ impl PointPropertyMapping for DirectionMapping{
 pub struct AxisExtentMapping{pub origin:Point,pub axis:Point,pub units_per_value:f64}
 impl AxisExtentMapping{
     fn components(&self,p:Point)->Option<(Point,f64)>{
-        let length=self.axis.x.hypot(self.axis.y);
+        let axis=kurbo::Vec2::new(self.axis.x,self.axis.y);let length=axis.hypot();
         if !length.is_finite()||length<=0.||!self.units_per_value.is_finite()||self.units_per_value<=0.{return None;}
-        let n=Point::new(self.axis.x/length,self.axis.y/length);
-        let d=(p.x-self.origin.x)*n.x+(p.y-self.origin.y)*n.y;
+        let normal=axis/length;
+        let n=Point::new(normal.x,normal.y);
+        let d=(kurbo::Point::from(p)-kurbo::Point::from(self.origin)).dot(normal);
         d.is_finite().then_some((n,d))
     }
 }
