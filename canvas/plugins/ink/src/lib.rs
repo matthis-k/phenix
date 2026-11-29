@@ -373,6 +373,28 @@ impl Brush for InkBrush{
     fn build(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>)->Result<Value>{
         Ok(serde_json::to_value(self.ink(samples,settings)?)?)
     }
+    fn hover_footprint(&self,mut sample:PointerSample,settings:&Value,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        if self.id!=PENCIL{return Ok(());}
+        // Hover pressure is zero; preview the nominal contact at light
+        // pressure. Side shading is effectively independent of pressure.
+        sample.pressure=0.2;
+        let ink=self.ink(&[sample],settings)?;
+        let Some(texture)=ink.texture else{return Ok(());};
+        sample.pressure=map_pressure(sample.pressure,ink.pressure_range);
+        let (major,minor)=texture.contact_axes(ink.width,sample);
+        let azimuth=sample.tilt.and_then(|t|t.azimuth);
+        let minor=if azimuth.is_some(){minor}else{major};
+        let a=azimuth.unwrap_or(0.);
+        let (dx,dy)=(a.sin(),-a.cos());
+        let commands=(0..=48).map(|i|{
+            let angle=i as f64/48.*std::f64::consts::TAU;
+            let x=major/2.*angle.cos();let y=minor/2.*angle.sin();
+            let p=Point::new(sample.position.x+dx*x-dy*y,sample.position.y+dy*x+dx*y);
+            if i==0{PathCommand::Move(p)}else{PathCommand::Line(p)}
+        }).collect();
+        out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(90,90,90),width:1./ctx.view.scale,opacity:0.85})});
+        Ok(())
+    }
     fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         render_ink(self.ink(samples,settings)?,out)
     }
