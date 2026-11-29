@@ -331,6 +331,7 @@ public:
             return true;
         };
         if(mime=="application/pdf"){
+            if(id!="phenix.media.import-pdf")return fail("Select an image file");
 #ifdef Q_OS_ANDROID
             const auto result=QJniObject::callStaticObjectMethod("dev/phenix/canvas/qtpreview/PdfPreview","render",
                 "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
@@ -842,8 +843,10 @@ public:
             ok &= check(img.save(source),"create image fixture");
             bool registered=false;
             for(const auto &entry:m_tools)if(entry.toMap().value("id").toString()=="phenix.media.import")registered=true;
-            ok &= check(!registered,"deferred media import absent from tool catalog");
-            ok &= check(!importFile("phenix.media.import",QUrl::fromLocalFile(source))&&m_order.isEmpty(),"deferred media import cannot create content");
+            ok &= check(registered,"image import available in tool catalog");
+            ok &= check(importFile("phenix.media.import",QUrl::fromLocalFile(source))&&m_order.size()==1,"image file imports as an editable object");
+            ok &= check(!importFile("phenix.media.import-pdf",QUrl::fromLocalFile(source))&&m_order.size()==1,"deferred PDF import cannot create content");
+            ok &= check(!isGesture("phenix.media.import-pdf"),"deferred PDF creation absent");
             ok &= check(!isGesture("phenix.table.create"),"deferred table creation absent");
         }else if(name=="mixed"){
             drag({30,40},{90,50});
