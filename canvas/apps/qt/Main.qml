@@ -26,6 +26,10 @@ ApplicationWindow {
     readonly property color uiIndicatorTrack: "#f0f3f6"
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
+    // Keep an edge gutter on Android: system back gestures can intercept
+    // a touch before Qt receives it. This conservative fallback is not a
+    // substitute for querying device-specific system gesture insets.
+    readonly property int dockGestureInset:Qt.platform.os==="android"?32:0
     readonly property int panelRadius:16
     property string toolGroup: "All"
     // The root is permanent; branch visibility never deactivates a tool.
@@ -46,39 +50,53 @@ ApplicationWindow {
     property bool dockPreviewExplored:false
     property bool dockPointerActive:false
     readonly property bool familyVisible: dockPreviewBranch!=="" || (openDockBranch!=="" && visibleBranch.family)
-    readonly property bool settingsVisible: openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
+    readonly property bool settingsVisible: dockPreviewBranch==="" && openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
     readonly property var familyMembers: {
         let representative=dockTools().find(t=>dockKey(t)===(dockPreviewBranch||openDockBranch))
         return representative?dockMembers(representative):[]
     }
     function beginDockPreview(t) {
-        if(openDockBranch!=="" || dockMembers(t).length<=1)return false
+        if(dockMembers(t).length<=1)return false
         dockPreviewBranch=dockKey(t)
         dockPreviewTarget=""
         dockPreviewExplored=false
         return true
     }
     function updateDockPreview(scenePoint,parallel) {
-        dockPreviewTarget=""
-        if(!dockPreviewBranch)return
-        // A straight swipe only opens the family. Once the pointer has
-        // explored along the rail, returning to the original row can select it.
+        if(!dockPreviewBranch)return false
         if(Math.abs(parallel)>=14)dockPreviewExplored=true
-        if(!dockPreviewExplored)return
         let local=familyRail.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
-        if(local.x<0||local.y<0||local.x>=familyRail.width||local.y>=familyRail.height)return
+        let beyond=dockX>0.5?local.x<0:local.x>=familyRail.width
+        if(beyond){
+            // The last highlighted row owns the inward crossing. Opening
+            // settings is an explicit activation, even before pen-up.
+            let target=familyMembers.find(t=>t.id===dockPreviewTarget)
+            if(target&&target.menu){
+                let key=dockPreviewBranch
+                dockPreviewTarget=""
+                dockPreviewBranch=""
+                dockPreviewExplored=false
+                activateDockMember(target)
+                setBranch(key,{family:true,settings:true,tool:target.id})
+                return true
+            }
+            return false
+        }
+        dockPreviewTarget=""
+        if(local.x<0||local.y<0||local.x>=familyRail.width||local.y>=familyRail.height)return false
         for(let child of familyTools.children){
             if(!child.visible||!child.modelData)continue
             let p=child.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
             if(p.x>=0&&p.y>=0&&p.x<child.width&&p.y<child.height){
                 dockPreviewTarget=child.modelData.id
-                return
+                return false
             }
         }
+        return false
     }
     function endDockPreview(commit) {
         let key=dockPreviewBranch
-        let target=commit?familyMembers.find(t=>t.id===dockPreviewTarget):null
+        let target=commit&&dockPreviewExplored?familyMembers.find(t=>t.id===dockPreviewTarget):null
         dockPreviewTarget=""
         dockPreviewBranch=""
         dockPreviewExplored=false
@@ -144,7 +162,7 @@ ApplicationWindow {
         if(!member.menu)return
         let already=openDockBranch===key && settingsVisible && canvas.tool===member.id
         activateDockMember(member)
-        if(!fromRoot || (openDockBranch===key && familyVisible)){
+        if((!fromRoot || (openDockBranch===key && familyVisible))&&dockMembers(member).length>1){
             setBranch(key,{family:true,settings:!(toggle&&already),tool:member.id})
         }else{
             rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
@@ -156,11 +174,20 @@ ApplicationWindow {
     }
     function dockSwipe(t, fromRoot, distance) {
         if(distance>0){
-            if(fromRoot)expandDockRoot(t)
+            if(fromRoot&&dockMembers(t).length>1)expandDockRoot(t)
+            else toggleDockSettings(t,fromRoot,false)
         }else if(openDockBranch===dockKey(t)){
             setBranch("",null)
             canvas.forceActiveFocus()
         }
+    }
+    function dismissDockSettings() {
+        let key=openDockBranch
+        if(!key)return
+        let saved=branchState(key)
+        if(visibleBranch.family)setBranch(key,{family:true,settings:false,tool:saved.tool})
+        else setBranch("",null)
+        canvas.forceActiveFocus()
     }
     function dockInward(dx,dy) {
         return dockX>0.5?-dx:dx
@@ -637,6 +664,7 @@ ApplicationWindow {
             preventStealing:false
             property point origin:Qt.point(0,0)
             property bool previewing:false
+            property bool descended:false
             property int direction:0
             property bool moved:false
             property bool held:false
@@ -660,17 +688,29 @@ ApplicationWindow {
                 if(!moved && Math.max(Math.abs(inward),Math.abs(parallel))>=12){
                     moved=true
                     holdTimer.stop()
-                    if(Math.abs(inward)>Math.abs(parallel)*1.2)
+                    if(Math.abs(inward)>Math.abs(parallel)*1.2){
                         direction=inward>0?1:-1
+                        preventStealing=true
+                    }
                 }
-                if(direction===1 && !held && gestureButton.previewFamily && inward>=root.touchTarget*0.5 && !previewing)
-                    previewing=root.beginDockPreview(gestureButton.previewFamily)
-                if(previewing)root.updateDockPreview(p,parallel)
+                if(direction===1 && !held && !descended && inward>=root.touchTarget*0.5){
+                    if(!previewing && gestureButton.previewFamily && root.dockMembers(gestureButton.previewFamily).length>1)
+                        previewing=root.beginDockPreview(gestureButton.previewFamily)
+                    else if(!previewing){
+                        descended=true
+                        gestureButton.navigationSwiped(inward)
+                    }
+                }
+                if(previewing && root.updateDockPreview(p,parallel)){
+                    previewing=false
+                    descended=true
+                }
                 return inward
             }
             onPressed:mouse=>{
                 origin=mapToItem(root.contentItem,mouse.x,mouse.y)
-                direction=0;moved=false;held=false;previewing=false
+                direction=0;moved=false;held=false;previewing=false;descended=false
+                preventStealing=false
                 root.dockPointerActive=true
                 if(mouse.button===Qt.LeftButton)holdTimer.restart()
             }
@@ -685,13 +725,15 @@ ApplicationWindow {
                 let commit=!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5
                 let selected=previewing&&root.endDockPreview(commit)
                 previewing=false
-                if(commit&&!selected)gestureButton.navigationSwiped(inward)
+                if(commit&&!selected&&!descended)gestureButton.navigationSwiped(inward)
+                preventStealing=false
             }
             onCanceled:{
                 holdTimer.stop()
                 root.dockPointerActive=false
                 if(previewing)root.endDockPreview(false)
-                previewing=false;moved=true;held=true;direction=0
+                previewing=false;moved=true;held=true;direction=0;descended=false
+                preventStealing=false
             }
             onClicked:mouse=>{
                 if(moved||held)return
@@ -909,7 +951,7 @@ ApplicationWindow {
         x: root.dockX>0.5?parent.width-width:0
         y:0
         readonly property bool fullHeight:true
-        width: root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
+        width: root.dockGestureInset+root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
         height:parent.height
         color:root.uiSurface
         Rectangle {
@@ -932,6 +974,8 @@ ApplicationWindow {
             // System insets protect controls; chrome itself reaches the edge.
             anchors.topMargin:root.safeMargin
             anchors.bottomMargin:root.safeBottomMargin
+            anchors.leftMargin:root.dockX>0.5?0:root.dockGestureInset
+            anchors.rightMargin:root.dockX>0.5?root.dockGestureInset:0
             columns:3
             layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
             columnSpacing:0;rowSpacing:3
@@ -1031,10 +1075,27 @@ ApplicationWindow {
                 Layout.minimumHeight:root.touchTarget
                 clip:true
                 contentWidth:familyTools.implicitWidth
-                contentHeight:familyTools.implicitHeight
+                contentHeight:Math.max(familyTools.implicitHeight,availableHeight)
                 Binding {target:familyRail.contentItem;property:"flickableDirection";value:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick}
                 ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
                 ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
+                Item {
+                    width:familyRail.contentWidth
+                    height:familyRail.contentHeight
+                    MouseArea {
+                        objectName:"familyRailBackground"
+                        anchors.fill:parent
+                        property point origin:Qt.point(0,0)
+                        onPressed:mouse=>origin=mapToItem(root.contentItem,mouse.x,mouse.y)
+                        onReleased:mouse=>{
+                            let p=mapToItem(root.contentItem,mouse.x,mouse.y)
+                            let inward=root.dockInward(p.x-origin.x,p.y-origin.y)
+                            if(inward<=-root.touchTarget*0.5 && Math.abs(inward)>Math.abs(p.y-origin.y)){
+                                root.setBranch("",null)
+                                canvas.forceActiveFocus()
+                            }
+                        }
+                    }
                 Grid {
                     id:familyTools
                     columns:root.sideDock?1:Math.max(1,root.familyMembers.length)
@@ -1049,13 +1110,14 @@ ApplicationWindow {
                             label:modelData.label
                             checked:canvas.tool===modelData.id
                             toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            Accessible.description:"Tap to select; swipe outward to close family; hold for settings"
+                            Accessible.description:"Tap to select; swipe outward to close family; swipe inward or hold for settings"
                             onClicked:root.selectDockLeaf(modelData)
                             onPressAndHold:root.toggleDockSettings(modelData,false,true)
                             onSettingsRequested:root.toggleDockSettings(modelData,false,true)
                             onNavigationSwiped:distance=>root.dockSwipe(modelData,false,distance)
                         }
                     }
+                }
                 }
             }
             Item {
@@ -1337,6 +1399,16 @@ ApplicationWindow {
                     implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
                     focusPolicy:Qt.NoFocus
                     onClicked:root.toggleFullSettings()
+                    DragHandler {
+                        target:null
+                        xAxis.enabled:false
+                        property real distance:0
+                        onActiveTranslationChanged:if(active)distance=activeTranslation.y
+                        onActiveChanged:{
+                            if(active)distance=0
+                            else if(distance>=24)root.dismissDockSettings()
+                        }
+                    }
                 }
                 }
             }
@@ -2252,6 +2324,17 @@ ApplicationWindow {
             parent:settings
             x:12;y:4;width:Math.max(0,settings.width-24);height:root.touchTarget
             spacing:6
+            DragHandler {
+                enabled:settings.dockMode
+                target:null
+                xAxis.enabled:false
+                property real distance:0
+                onActiveTranslationChanged:if(active)distance=activeTranslation.y
+                onActiveChanged:{
+                    if(active)distance=0
+                    else if(distance>=24)root.dismissDockSettings()
+                }
+            }
             ToolGlyph {
                 Layout.leftMargin:12
                 Layout.alignment:Qt.AlignVCenter

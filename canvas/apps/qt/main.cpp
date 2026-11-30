@@ -442,6 +442,23 @@ int main(int argc,char **argv) {
                    !capture("qt-dock-continuous-commit")||
                    !invoke("familyTool-phenix.ink.pen","clicked")||
                    !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||visible("toolFamilyRail"))return 8;
+                // One pointer may descend into settings before release.
+                start=centerOf("dockTool-phenix.ink.pen");
+                event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,start+QPointF(38,0),Qt::NoButton,Qt::LeftButton);
+                settle();
+                const auto nextGraphite=centerOf("familyTool-phenix.ink.pencil");
+                if(nextGraphite.x()<0)return 8;
+                event(QEvent::MouseMove,nextGraphite,Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseMove,nextGraphite+QPointF(40,0),Qt::NoButton,Qt::LeftButton);
+                settle();
+                if(canvas->tool()!="phenix.ink.pencil"||!visible("compactSettingsPanel")||
+                   !capture("qt-dock-continuous-settings"))return 8;
+                event(QEvent::MouseButtonRelease,nextGraphite+QPointF(40,0),Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(!visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   visible("toolFamilyRail"))return 8;
                 // Reverse a provisional opening gesture: no tool selection
                 // and no permanently opened branch.
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
@@ -496,7 +513,8 @@ int main(int argc,char **argv) {
                    visible("compactSettingsPanel")||!capture("qt-dock-swipe-family"))return 8;
                 if(!invoke("familyTool-phenix.ink.pencil","clicked")||canvas->tool()!="phenix.ink.pencil"||
                    !visible("toolFamilyRail")||visible("compactSettingsPanel")||
-                   !swipe("familyTool-phenix.ink.pencil",48)||visible("compactSettingsPanel")||
+                   !swipe("familyTool-phenix.ink.pencil",48)||!visible("compactSettingsPanel")||
+                   !invoke("familyTool-phenix.ink.pencil","pressAndHold")||visible("compactSettingsPanel")||
                    !invoke("familyTool-phenix.ink.pencil","pressAndHold")||!visible("compactSettingsPanel")||
                    !capture("qt-dock-hold-settings"))return 8;
                 if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPanel")||
