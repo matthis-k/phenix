@@ -20,6 +20,7 @@
 #include <limits>
 #include <cstdint>
 #include <algorithm>
+#include <variant>
 
 // Pack canonical immutable contact meshes into ordered UInt16 draw batches.
 // Vertex binding offsets avoid base-vertex and UInt32-index requirements.
@@ -219,22 +220,26 @@ private:
 // The caller supplies authoritative member order and immutable revisions.
 // Only the core determines which range needs execution.
 using ContactTileResource=std::shared_ptr<ContactAccumulationTarget>;
+// Raster and native contact resources compete in the same demand cache.
+using SceneTileResource=std::variant<std::shared_ptr<QSGTexture>,ContactTileResource>;
 struct ContactTileWork {
     size_t members=0;
     size_t chunks=0;
     size_t copies=0;
 };
 inline std::optional<ContactTileResource> composeContactTile(
-    canvas_tiles::Cache<ContactTileResource> &cache,canvas_tiles::Key tile,
+    canvas_tiles::Cache<SceneTileResource> &cache,canvas_tiles::Key tile,
     std::string_view scope,const std::vector<CanvasCompositionMember> &members,
     const std::vector<std::vector<CanvasContactChunkView>> &groups,
     QRhi *rhi,QRhiCommandBuffer *cb,QSize size,const QMatrix4x4 &matrix,
     bool append,size_t targetBudget,uint8_t *kind=nullptr,ContactTileWork *work=nullptr)
 {
     if(!rhi||!cb||members.size()!=groups.size())return std::nullopt;
-    return cache.compose(tile,scope,members,append,
-        [&](const ContactTileResource *base,size_t first,size_t count)
-            ->std::optional<std::pair<ContactTileResource,size_t>>{
+    auto resource=cache.compose(tile,scope,members,append,
+        [&](const SceneTileResource *prior,size_t first,size_t count)
+            ->std::optional<std::pair<SceneTileResource,size_t>>{
+            const auto *base=prior?std::get_if<ContactTileResource>(prior):nullptr;
+            if(prior&&!base)return std::nullopt;
             if(first>groups.size()||count>groups.size()-first)return std::nullopt;
             std::vector<CanvasContactChunkView> chunks;
             size_t vertices=0,indices=0;
@@ -257,6 +262,8 @@ inline std::optional<ContactTileResource> composeContactTile(
             // the enclosing native cache, like any other QRhi resource.
             if(work){work->members+=count;work->chunks+=chunks.size();work->copies+=size_t(base!=nullptr);}
             const auto bytes=target->retainedBytes();
-            return std::make_pair(std::move(target),bytes);
+            return std::make_pair(SceneTileResource{std::move(target)},bytes);
         },kind);
+    if(resource)if(auto *contact=std::get_if<ContactTileResource>(&*resource))return *contact;
+    return std::nullopt;
 }

@@ -83,7 +83,7 @@ static bool accumulationProbe(){
     // The production shader and target executor now consume the same
     // bounded spatial-cache API as ordinary native raster resources.
     // These are actual GPU readbacks, not a mock accumulation model.
-    canvas_tiles::Cache<ContactTileResource> tiles(4u*1024u*1024u,128,8);
+    canvas_tiles::Cache<SceneTileResource> tiles(4u*1024u*1024u,128,8);
     const canvas_tiles::Key key{0,0};
     const std::string_view scope="contact/rgba16f/identity/1x";
     std::vector<CanvasCompositionMember> members{{1,1}};
