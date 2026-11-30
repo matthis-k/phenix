@@ -70,9 +70,10 @@ fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // Once selected, the interior of its outline is also a drag handle.
     for &id in ctx.selection {
         if !ctx.document.editable_object(id).is_some(){continue;}
-        if let Some([x,y,r,b])=ctx.bounds(id)?{
-            let pad=4./ctx.view.scale;
-            if a.x>=x-pad&&a.x<=r+pad&&a.y>=y-pad&&a.y<=b+pad{return Ok(Some(id));}
+        if let Some(o)=ctx.document.object(id){
+            if let Some(frame)=canvas_core::object_frame(ctx,o)?{
+                if frame.contains(a){return Ok(Some(id));}
+            }
         }
     }
     ctx.hit_test(a,8./ctx.view.scale)
@@ -80,11 +81,14 @@ fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
 fn decode(input:&Value)->Result<(Point,Point)> {
     Ok((serde_json::from_value(input["start"].clone())?,serde_json::from_value(input["end"].clone())?))
 }
-fn outline(bounds:[f64;4],delta:Point,view:Viewport)->Primitive {
-    let [x,y,max_x,max_y]=bounds; let pad=4./view.scale;
-    let p=|a,b|Point::new(a+delta.x,b+delta.y);
-    Primitive::Path { commands:vec![PathCommand::Move(p(x-pad,y-pad)),PathCommand::Line(p(max_x+pad,y-pad)),PathCommand::Line(p(max_x+pad,max_y+pad)),PathCommand::Line(p(x-pad,max_y+pad)),PathCommand::Close],fill:None,stroke:Some(Stroke {color:Color(70,140,230),width:1.5/view.scale, opacity: 1. }) }
+fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive>)->Result<()>{
+    if let Some(o)=ctx.document.object(id){
+        let mut o=o.clone();o.transform=o.transform.then(Transform::translation(delta));
+        if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw_outline(ctx.view,out);}
+    }
+    Ok(())
 }
+
 impl Tool for Select {
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Select" }
@@ -233,6 +237,7 @@ fn selection_parameters(lasso:bool,profile:canvas_core::InteractionProfile)->Vec
             ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
             ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
     ];
+    parameters.push(canvas_core::selection_frame_parameter());
     parameters.push(canvas_core::alignment_parameter(profile));
     parameters.extend(canvas_core::rotation_parameters_for(profile).into_iter().map(|p|p.advanced()));
     parameters
@@ -267,7 +272,7 @@ impl GestureTool for Select {
         if let Some(region)=input.get("region"){
             let points:Vec<Point>=serde_json::from_value(region.clone())?;
             for id in ctx.region_hits_mode(&points,ctx.settings["contained"].as_bool().unwrap_or(false))?{
-                if let Some(bounds)=ctx.bounds(id)?{preview.paths.push(outline(bounds,Point::new(0.,0.),ctx.view));}
+                selection_outline(ctx,id,Point::new(0.,0.),&mut preview.paths)?;
             }
             if let Some(first)=points.first(){
                 let mut commands=vec![PathCommand::Move(*first)];
@@ -292,7 +297,7 @@ impl GestureTool for Select {
                 let transform=object.transform.then(Transform::translation(delta));
                 preview.object_transforms.insert(id,transform);
             }
-            if let Some(bounds)=ctx.bounds(id)? { preview.paths.push(outline(bounds,delta,ctx.view)); }
+            selection_outline(ctx,id,delta,&mut preview.paths)?;
         }
         Ok(preview)
     }
@@ -502,7 +507,7 @@ fn membership_preview(c:&ToolRead<'_>,v:&Value,combine:Combine)->Result<GestureP
         let mut p=GesturePreview::new(c.view);p.replace_overlay=true;
         let hits=membership_hits(c,v)?;
         for id in combine.apply(c.selection,&hits){
-            if let Some(b)=c.bounds(id)?{p.paths.push(outline(b,Point::new(0.,0.),c.view));}
+            selection_outline(c,id,Point::new(0.,0.),&mut p.paths)?;
         }
         if let Some(region)=v.get("region"){
             let points:Vec<Point>=serde_json::from_value(region.clone())?;

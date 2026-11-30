@@ -354,6 +354,8 @@ pub use geometry::*;
 pub use kurbo;
 mod construction;
 pub use construction::*;
+mod selection_frame;
+pub use selection_frame::{convex_hull,paint_hull,enclosing_frame};
 mod presentation;
 pub use presentation::*;
 mod parameters;
@@ -419,6 +421,7 @@ pub struct Contributions {
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
     hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
     geometry_cache:std::sync::Mutex<GeometryCache>,
+    selection_hulls:std::sync::Mutex<selection_frame::HullCache>,
 }
 // Derived local render geometry is disposable. The object payload remains
 // authoritative, and transformed placements can share the same local paths.
@@ -498,6 +501,16 @@ impl Contributions {
         self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.insert(o,paths.clone());
         Ok(Some(paths))
     }
+    fn selection_hull(&self,o:&Object)->Result<std::sync::Arc<Vec<Point>>>{
+        if let Some(hull)=self.selection_hulls.lock().map_err(|_|"selection hull cache poisoned")?.get(o){return Ok(hull);}
+        let mut hull=self.object_paths(o)?.map_or_else(Vec::new,|p|paint_hull(&p));
+        if hull.is_empty(){
+            if let Some(paths)=self.objects.get(&o.type_id).map(|p|p.0.reference_paths(o.schema,&o.payload)).transpose()?.flatten(){hull=paint_hull(&paths);}
+        }
+        let hull=std::sync::Arc::new(hull);
+        self.selection_hulls.lock().map_err(|_|"selection hull cache poisoned")?.put(o,hull.clone());
+        Ok(hull)
+    }
     fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
         let bounds=interaction::conservative_bounds(paths,o.transform);
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
@@ -523,6 +536,11 @@ impl Contributions {
             for (id,change) in &changes.objects{if change.render_changed(){cache.remove(id);}}
         }
         if let Ok(mut cache)=self.geometry_cache.lock(){
+            for (id,change) in &changes.objects{
+                if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b),_=>true}{cache.remove(*id);}
+            }
+        }
+        if let Ok(mut cache)=self.selection_hulls.lock(){
             for (id,change) in &changes.objects{
                 if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b),_=>true}{cache.remove(*id);}
             }

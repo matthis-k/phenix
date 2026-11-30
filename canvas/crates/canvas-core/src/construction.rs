@@ -686,15 +686,44 @@ impl SelectionFrame{
         let p=inv.apply(p);let[x,y,r,b]=self.bounds;
         p.x>=x&&p.x<=r&&p.y>=y&&p.y<=b
     }
-    pub fn draw(self,view:Viewport,out:&mut Vec<Primitive>){
+    pub fn draw_outline(self,view:Viewport,out:&mut Vec<Primitive>){
         let[x,y,r,b]=self.bounds;let p=|x,y|self.transform.apply(Point::new(x,y));let blue=Color(70,140,230);
         out.push(stroke(blue,1./view.scale,vec![PathCommand::Move(p(x,y)),PathCommand::Line(p(r,y)),PathCommand::Line(p(r,b)),PathCommand::Line(p(x,b)),PathCommand::Close]));
+    }
+    pub fn draw(self,view:Viewport,out:&mut Vec<Primitive>){
+        self.draw_outline(view,out);let blue=Color(70,140,230);
         let rotate=self.rotation_handle(view);
         out.push(stroke(blue,1./view.scale,vec![PathCommand::Move(self.top()),PathCommand::Line(rotate)]));
         out.push(dot(rotate,view,Color(223,153,68)));
     }
 }
+/// Selection presentation is independent of the AABB broad phase.
+pub fn selection_frame_parameter()->Parameter{
+    Parameter::choice("selection_frame","Selection frame",json!("local"),vec![
+        ("Tight",json!("tight")),("Object aligned",json!("local")),("Axis aligned",json!("axis"))
+    ]).describe("Fit a minimum-area oriented rectangle, preserve object axes, or align to canvas axes.")
+}
+fn frame_mode(ctx:&ToolRead<'_>)->&str{ctx.settings["selection_frame"].as_str().unwrap_or("local")}
+fn hull_frame(ctx:&ToolRead<'_>,objects:&[Object],axis:bool)->Result<Option<SelectionFrame>>{
+    let Some(first)=objects.first()else{return Ok(None);};
+    let mut points=vec![];
+    for o in objects{
+        points.extend(ctx.contributions.selection_hull(o)?.iter().map(|p|o.transform.apply(*p)));
+    }
+    if points.is_empty(){return Ok(None);}
+    if axis{
+        let b=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|b,p|[b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)]);
+        return Ok(Some(SelectionFrame{bounds:b,transform:Transform::default()}));
+    }
+    let t=first.transform.0;
+    Ok(enclosing_frame(&convex_hull(points),Point::new(t[0],t[1])))
+}
 pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
+    match frame_mode(ctx){
+        "tight"=>return hull_frame(ctx,std::slice::from_ref(o),false),
+        "axis"=>return hull_frame(ctx,std::slice::from_ref(o),true),
+        _=>{}
+    }
     let mut local=o.clone();local.transform=Transform::default();
     let bounds=match ctx.object_bounds(&local)?{
         Some(b)=>Some(b),
@@ -706,6 +735,10 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
     let ids=ctx.selection_roots(ctx.selection);
     let Some(first)=ids.iter().find_map(|id|editable(ctx,*id))else{return Ok(None);};
     if ids.len()==1{return object_frame(ctx,first);}
+    if matches!(frame_mode(ctx),"tight"|"axis"){
+        let objects:Vec<_>=ids.iter().filter_map(|id|editable(ctx,*id).cloned()).collect();
+        return hull_frame(ctx,&objects,frame_mode(ctx)=="axis");
+    }
     let t=first.transform.0;
     let frame=Transform::axis_frame(Point::new(0.,0.),Point::new(t[0],t[1])).unwrap_or_default();
     let inv=frame.inverse().ok_or("invalid selection frame")?;
@@ -804,7 +837,11 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
     for id in ctx.selection_roots(ctx.selection){
         if let Some(o)=editable(ctx,id){p.object_transforms.insert(id,o.transform.then(change));}
     }
-    frame.transform=frame.transform.then(change);frame.draw(ctx.view,&mut p.paths);Ok(p)
+    if frame_mode(ctx)=="axis"{
+        let objects:Vec<_>=ctx.selection_roots(ctx.selection).iter().filter_map(|id|editable(ctx,*id).cloned()).map(|mut o|{o.transform=o.transform.then(change);o}).collect();
+        if let Some(next)=hull_frame(ctx,&objects,true)?{frame=next;}
+    }else{frame.transform=frame.transform.then(change);}
+    frame.draw(ctx.view,&mut p.paths);Ok(p)
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
