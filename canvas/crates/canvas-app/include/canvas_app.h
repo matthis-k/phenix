@@ -14,6 +14,7 @@ char *canvas_tools(void);
 // Test-only replay, using the ordinary session and renderer.
 char *canvas_scenario_catalog(void);
 bool canvas_scenario_replay(const char *tool,size_t index,const char *temporary_path);
+bool canvas_benchmark_fixture(const char *path,size_t visible,size_t remote,size_t detail,uint64_t seed,bool randomized,bool mixed_remote);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
 // On an unchanged revision, order and live_ids are omitted.

@@ -110,10 +110,12 @@ int main(int argc,char **argv) {
         QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qWarning("Canvas diagnostic: software scenegraph requested");
     }
+    const int largeIndex=args.indexOf("--large-canvas-bench");
     const int contactIndex=args.indexOf("--contact-scene-bench");
-    if(contactIndex>=0){
-        if(contactIndex+1>=args.size())return 9;
-        const auto mode=args.at(contactIndex+1);
+    if(largeIndex>=0||contactIndex>=0){
+        const int benchmarkIndex=largeIndex>=0?largeIndex:contactIndex;
+        if(benchmarkIndex+1>=args.size())return 9;
+        const auto mode=args.at(benchmarkIndex+1);
         if(mode!="cpu"&&mode!="gpu")return 9;
         if(mode=="cpu")QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qInstallMessageHandler(diagnostics);
@@ -127,6 +129,7 @@ int main(int argc,char **argv) {
         QEventLoop loop;QTimer::singleShot(400,&loop,&QEventLoop::quit);loop.exec();
         if((window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)!=(mode=="cpu"))return 9;
         const auto output=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR",QDir::currentPath());
+        if(largeIndex>=0)return canvas->largeCanvasBench(dir.path(),output,mode=="gpu")?0:9;
         return canvas->contactSceneBench(dir.filePath("contact.canvas"),output,mode=="gpu")?0:9;
     }
     if(args.contains("--graphite-gpu-probe")){

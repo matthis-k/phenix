@@ -1334,6 +1334,144 @@ public:
         }
         return true;
     }
+    // Observational benchmark: identical visible fixtures at different
+    // document sizes, plus dense, long-stroke and seeded mixed documents.
+    // No timing threshold determines correctness.
+    bool largeCanvasBench(const QString &directory,const QString &artifactDir,bool expectGpu){
+        if(m_hybrid!=expectGpu||!window())return false;
+        QDir().mkpath(artifactDir);
+        QFile raw(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-raw.tsv");
+        QFile summary(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-summary.tsv");
+        if(!raw.open(QIODevice::WriteOnly|QIODevice::Text)||!summary.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream rows(&raw),stats(&summary);
+        const QString fields="backend\tfixture\tseed\tvisible_objects\tremote_objects\tsamples_per_stroke\trandomized\tmixed_remote\tstage";
+        rows<<fields<<"\titeration\tms\n";
+        stats<<fields<<"\titerations\tp50_ms\tp95_ms\tmax_ms\n";
+        struct Case{const char *name;size_t local,remote,detail;uint64_t seed;bool random,mixed;};
+        bool seedOk=false;
+        const auto rotatingSeed=qEnvironmentVariable("CANVAS_BENCH_SEED").toULongLong(&seedOk);
+        const std::vector<Case> cases={
+            {"scale-128",128,0,8,42,false,false},
+            {"scale-1128",128,1000,8,42,false,false},
+            {"scale-10128",128,10000,8,42,false,false},
+            {"scale-100128",128,100000,8,42,false,false},
+            {"sparse",16,1000,8,42,false,false},
+            {"dense",512,1000,8,42,false,false},
+            {"detailed",128,1000,64,42,false,false},
+            {"long-strokes",32,1000,256,42,false,false},
+            {"random-mixed-fixed",128,1000,24,20261130,true,true},
+            {"random-mixed-rotating",128,1000,24,seedOk?rotatingSeed:uint64_t(987654321),true,true}
+        };
+        const QString mode=expectGpu?"gpu":"cpu";
+        QElapsedTimer clock;
+        auto capture=[&]{
+            QCoreApplication::processEvents();
+            return window()->grabWindow();
+        };
+        auto rss=[]()->QString{
+            QFile status("/proc/self/status");
+            if(!status.open(QIODevice::ReadOnly))return "unavailable";
+            for(auto line:status.readAll().split('\n'))if(line.startsWith("VmRSS:"))return QString::fromUtf8(line.mid(6).trimmed());
+            return "unavailable";
+        };
+        QImage baseline;
+        for(const auto &c:cases){
+            const QString name=QString::fromLatin1(c.name);
+            const auto prefix=QString("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t").arg(mode).arg(name)
+                .arg(qulonglong(c.seed)).arg(qulonglong(c.local)).arg(qulonglong(c.remote)).arg(qulonglong(c.detail)).arg(int(c.random)).arg(int(c.mixed));
+            QMap<QString,std::vector<double>> timings;
+            auto record=[&](const QString &stage,double elapsed,int i){
+                rows<<prefix<<stage<<'\t'<<i<<'\t'<<elapsed<<'\n';
+                timings[stage].push_back(elapsed);
+                rows.flush(); // retain completed samples even on interruption
+            };
+            auto timed=[&](const QString &stage,int i,auto work){
+                clock.restart();const bool ok=work();record(stage,clock.nsecsElapsed()/1e6,i);return ok;
+            };
+            const auto path=QDir(directory).filePath(name+".canvas");
+            clock.start();
+            if(!canvas_benchmark_fixture(path.toUtf8().constData(),c.local,c.remote,c.detail,c.seed,c.random,c.mixed))return false;
+            record("fixture_generation",clock.nsecsElapsed()/1e6,0);
+            if(!timed("open_and_prepare",0,[&]{return open(QUrl::fromLocalFile(path));}))return false;
+            m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+            const auto home=QJsonObject{{"scale",1.},{"offset",QJsonObject{{"x",0.},{"y",0.}}}};
+            if(!canvas_view(json(home).constData()))return false;
+            reload();
+            QImage initial;
+            if(!timed("first_frame_readback",0,[&]{initial=capture();return !initial.isNull();}))return false;
+            if(m_order.size()!=qsizetype(c.local+c.remote))return false;
+            if(name=="scale-128")baseline=initial;
+            // Equality is logged (not a speed gate); the same local
+            // objects should remain visible despite remote document growth.
+            if(name.startsWith("scale-")){
+                const bool same=initial==baseline;
+                std::fprintf(stderr,"large canvas %s visible-prefix parity: %s\n",qPrintable(name),same?"match":"DIFF");
+            }
+            std::fprintf(stderr,"large canvas %s backend=%s seed=%llu objects=%lld RSS=%s\n",qPrintable(name),qPrintable(mode),
+                static_cast<unsigned long long>(c.seed),static_cast<long long>(m_order.size()),qPrintable(rss()));
+            if(!initial.save(artifactDir+"/large-"+mode+"-"+name+".png"))return false;
+            auto viewFrame=[&](const QString &stage,int i,QPointF delta,double scale,bool interactive){
+                if(!timed(stage+"_navigation",i,[&]{return navigate(home,{0,0},delta,scale,interactive);}))return false;
+                // Keep speculative work separate from measured navigation.
+                m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+                return timed(stage+"_frame_readback",i,[&]{return !capture().isNull();});
+            };
+            // Independent traces, not a random walk which might drift
+            // entirely away from the local fixture.
+            for(int i=0;i<16;++i){
+                if(!viewFrame("small_pan",i,{double((i%5)*17-34),double((i%3)*13-13)},1.,true))return false;
+            }
+            for(int i=0;i<8;++i){
+                const auto delta=i%2?QPointF(0.,0.):QPointF(-4096.-(i/2)*384.,-4096.);
+                if(!viewFrame("far_pan_revisit",i,delta,1.,false))return false;
+            }
+            for(int i=0;i<12;++i){
+                if(!viewFrame("zoom",i,{0.,0.},0.8+0.06*i,true))return false;
+            }
+            if(!viewFrame("zoom_settle",0,{0.,0.},1.,false))return false;
+            // Replay normal production input over the local viewport.
+            for(const QString &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.eraser"}){
+                setTool(tool);
+                for(int i=0;i<3;++i){
+                    const auto pos=[&](int j){return QPointF(60.+j*5.,220.+18.*std::sin(j*0.18+i));};
+                    begin(sample(pos(0),.7,0));
+                    for(int j=1;j<64;++j)append(sample(pos(j),.7,j*4));
+                    if(!timed(tool+"_preview",i,[&]{preview();m_frame.stop();return true;}))return false;
+                    if(!timed(tool+"_live_frame_readback",i,[&]{return !capture().isNull();}))return false;
+                    if(tool=="phenix.ink.eraser"){
+                        if(!timed(tool+"_cancel",i,[&]{cancel();return true;}))return false;
+                        continue;
+                    }
+                    if(!timed(tool+"_commit",i,[&]{finish();return true;}))return false;
+                    if(!timed(tool+"_committed_frame_readback",i,[&]{return !capture().isNull();}))return false;
+                    if(!timed(tool+"_undo",i,[&]{undo();return true;}))return false;
+                    if(!timed(tool+"_undo_frame_readback",i,[&]{return !capture().isNull();}))return false;
+                }
+            }
+            // Prefetch is measured separately from normal navigation.
+            if(expectGpu){
+                if(!viewFrame("prefetch_prepare",0,{0.,0.},1.25,false))return false;
+                m_prefetchIdle.stop();
+                const auto before=m_hybridPrefetchPrepared.load(),hits=m_hybridPrefetchHits.load();
+                m_prefetchDelta={-256.,0.};
+                m_prefetchRequested=true;update();
+                if(!timed("prefetch_idle",0,[&]{return !capture().isNull();}))return false;
+                if(!viewFrame("prefetch_next_pan",0,{-256.,0.},1.25,false))return false;
+                std::fprintf(stderr,"large canvas %s prefetch generated=%llu consumed=%llu\n",qPrintable(name),
+                    static_cast<unsigned long long>(m_hybridPrefetchPrepared.load()-before),
+                    static_cast<unsigned long long>(m_hybridPrefetchHits.load()-hits));
+                m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+            }
+            for(auto it=timings.begin();it!=timings.end();++it){
+                auto &values=it.value();std::sort(values.begin(),values.end());
+                const auto at=[&](double p){return values[size_t(std::ceil(p*values.size()))-1];};
+                stats<<prefix<<it.key()<<'\t'<<values.size()<<'\t'<<at(.5)<<'\t'<<at(.95)<<'\t'<<values.back()<<'\n';
+            }
+            rows.flush();stats.flush();
+        }
+        m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+        return true;
+    }
     bool benchmark(const QString &path,const QString &artifactDir) {
         if(!open(QUrl::fromLocalFile(path))||!installBindings(InputAdapter::defaults()))return false;
         QDir().mkpath(artifactDir);

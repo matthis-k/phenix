@@ -179,6 +179,11 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         Ok(true)
     })
 }
+mod benchmark_fixture;
+#[no_mangle]
+pub unsafe extern "C" fn canvas_benchmark_fixture(path:*const c_char,visible:usize,remote:usize,detail:usize,seed:u64,randomized:bool,mixed_remote:bool)->bool{
+    guard(false,||benchmark_fixture::write_fixture(PathBuf::from(unsafe{string(path)}?),visible,remote,detail,seed,randomized,mixed_remote).map(|_|true))
+}
 // Keep composition policy out of geometry and object identity. The
 // ordinary and compact scene transports share the same group metadata.
 fn attach_coverage_policy(editor:&canvas_core::Editor,value:&mut Value){
