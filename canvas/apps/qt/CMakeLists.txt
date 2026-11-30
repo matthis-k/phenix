@@ -55,6 +55,12 @@ qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
 target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+# QRhi has version-coupled headers. Keep the direct mesh renderer available
+# on distributions that do not package those headers.
+if(TARGET Qt6::GuiPrivate)
+    target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
+    target_compile_definitions(phenix-canvas PRIVATE CANVAS_NATIVE_ACCUMULATION=1)
+endif()
 if(NOT ANDROID)
     target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
 endif()
