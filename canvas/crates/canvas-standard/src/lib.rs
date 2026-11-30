@@ -35,8 +35,7 @@ pub fn development_contributions() -> Result<Contributions> {
 pub const ACTIVE_TOOLS:&[&str]=&[
     canvas_ink::TOOL,canvas_ink::HIGHLIGHT,canvas_ink::FINELINER,canvas_ink::PENCIL,canvas_ink::ERASE,
     canvas_navigation::PAN,canvas_navigation::ZOOM,
-    canvas_selection::SELECT,canvas_selection::LASSO,canvas_selection::ADD,canvas_selection::SUBTRACT,
-    canvas_selection::LASSO_ADD,canvas_selection::LASSO_SUBTRACT,canvas_selection::ROTATE,canvas_selection::DELETE,
+    canvas_selection::SELECT,canvas_selection::DELETE,
     "phenix.geometry.line-tool",canvas_geometry::TOOL,"phenix.geometry.rectangle-tool",
     "phenix.geometry.ellipse-tool","phenix.geometry.oval-tool",canvas_paths::TOOL,
     "phenix.geometry.construct.line","phenix.geometry.construct.circle","phenix.geometry.construct.rectangle",
@@ -122,12 +121,13 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         Binding::new(&["key.p"],&[],Mode::Select,canvas_ink::TOOL,10),
         Binding::new(&["key.e"],&[],Mode::Select,canvas_ink::ERASE,10),
         Binding::new(&["key.v"],&[],Mode::Select,canvas_selection::SELECT,10),
-        Binding::new(&["key.l"],&[],Mode::Select,canvas_selection::LASSO,10),
+        Binding::new(&["key.l"],&[],Mode::Select,canvas_selection::SELECT,10),
         Binding::new(&["key.delete"],&[],Mode::Action,canvas_selection::DELETE,30),
         Binding::new(&["key.enter"],&[],Mode::Action,"app.confirm",30),
         Binding::new(&["key.escape"],&[],Mode::Action,"app.cancel",30),
     ];
     for b in &mut bindings {
+        if b.chord==["key.l"]{b.input=serde_json::json!({"settings":{"strategy":"lasso"}});}
         b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key."));
         b.allow_during_gesture=b.target=="app.cancel";
         if b.allow_during_gesture {b.input=format!(r#"{{"target":"{}","input":{{"context":"clear"}}}}"#,canvas_selection::SELECT).parse().expect("static command");}

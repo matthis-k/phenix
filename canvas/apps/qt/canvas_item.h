@@ -1999,7 +1999,7 @@ public:
             measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             ok &= benchCheck(bool(full==image),"full==image",__LINE__);
             measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
-            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser"}){
+            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.ink.eraser"}){
                 setTool(tool);
                 measure("mixed_preview/"+tool,count,64,21,[&](int){
                     begin(sample({35,35},.2,0));

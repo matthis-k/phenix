@@ -142,7 +142,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert_eq!(c.workspace_tools([built_in,&custom]),vec!["phenix.ink.pen","phenix.ink.fineline","phenix.ink.pencil","phenix.ink.highlighter","phenix.ink.eraser","phenix.geometry.circle-tool"]);
     // Workspace choice doesn't remove any registered tools.
     let registered:std::collections::BTreeSet<_>=c.tool_ids().collect();
-    assert!(registered.contains("phenix.selection.rotate"));
+    assert!(registered.contains("phenix.selection.select"));
+    assert!(!registered.contains("phenix.selection.rotate"));
     for w in c.workspaces(){assert!(c.workspace_tools([w]).iter().all(|id|registered.contains(id)));}
 }
 
@@ -410,8 +411,11 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let select="phenix.selection.select";
     e.apply_gesture(select,0,&gesture((70.,20.),(70.,20.))).unwrap();
     assert!(e.selection().contains(&id));
-    let tool="phenix.selection.rotate";
-    let samples=gesture((50.,70.),(0.,20.));
+    let tool=select;
+    let frame=canvas_core::group_frame(&e.read(tool)).unwrap().unwrap();
+    let a=frame.rotation_handle(e.read(tool).view);
+    let b=canvas_core::Transform::rotation_about(frame.pivot(),std::f64::consts::FRAC_PI_2).apply(a);
+    let samples=gesture((a.x,a.y),(b.x,b.y));
     let before=e.document().clone();
     let p=e.preview(tool,&samples).unwrap();
     assert_eq!(e.document(),&before);
@@ -891,7 +895,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(canvas_standard::DEFAULT_SHORTCUTS.len(),4);
     assert!(canvas_standard::DEFAULT_WORKSPACES.is_empty());
     assert!(canvas_standard::DEFAULT_SHORTCUTS.iter().all(|id|c.tool_ids().any(|t|t==*id)));
-    assert!(c.tool_ids().any(|id|id=="phenix.selection.lasso"));
+    assert_eq!(c.tool_ids().filter(|id|id.starts_with("phenix.selection.")).collect::<std::collections::BTreeSet<_>>(),
+        ["phenix.selection.select","phenix.selection.delete"].into_iter().collect());
     assert!(!c.tool_ids().any(|id|id=="phenix.table.create"));
 }
 #[test] fn context_routing_is_independent_of_active_brush(){
@@ -920,7 +925,8 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(e.selection().len(),2);assert!(e.undo());assert_eq!(*e.document(),before);
     e.apply_gesture(select,0,&gesture((0.,0.),(0.,0.))).unwrap();
     let points=[(10.,30.),(50.,30.),(50.,70.),(10.,70.),(10.,30.)].map(|(x,y)|canvas_core::PointerSample::new(Point::new(x,y),1.));
-    assert!(!e.apply_gesture("phenix.selection.lasso",0,&points).unwrap());
+    e.apply(select,0,json!({"settings":{"strategy":"lasso"}})).unwrap();
+    assert!(!e.apply_gesture(select,0,&points).unwrap());
     assert_eq!(e.selection().len(),1);assert!(e.selection().contains(&e.document().objects()[0].id));
 }
 
@@ -1093,8 +1099,11 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     e.apply_gesture(select,0,&gesture((0.,0.),(150.,100.))).unwrap();
     assert_eq!(e.selection().len(),2);
     let before=e.document().clone();
-    let rotate="phenix.selection.rotate";
-    let g=gesture((75.,0.),(120.,45.));
+    let rotate=select;
+    let frame=canvas_core::group_frame(&e.read(rotate)).unwrap().unwrap();
+    let a=frame.rotation_handle(e.read(rotate).view);
+    let b=canvas_core::Transform::rotation_about(frame.pivot(),std::f64::consts::FRAC_PI_2).apply(a);
+    let g=gesture((a.x,a.y),(b.x,b.y));
     let preview=e.preview(rotate,&g).unwrap();assert_eq!(preview.object_transforms.len(),2);
     assert!(e.apply_gesture(rotate,0,&g).unwrap());
     assert_eq!(e.selection().len(),2);
@@ -2052,7 +2061,7 @@ fn rotation_defaults_and_exact_guide_alignment()->Result<()>{
     let point=|distance:f64|Point::new(center.x+distance*cos,center.y+distance*sin);
     doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":point(-100.),"end":point(100.)}))?;
     let e=Editor::new(doc,standard())?;
-    let tool="phenix.selection.rotate";
+    let tool="phenix.selection.select";
     let defaults=e.parameter_panel(tool)?.unwrap().values;
     assert_eq!(defaults["rotation_step"],json!(0.));
     assert_eq!(defaults["rotation_follow_guides"],json!(true));
@@ -2077,7 +2086,7 @@ fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result
     use canvas_core::InteractionProfile;
     let mut e=Editor::new(Document::default(),standard())?;
     let line="phenix.geometry.line-tool";
-    let rotate="phenix.selection.rotate";
+    let rotate="phenix.selection.select";
     let panel=|editor:&Editor,id|editor.parameter_panel(id).unwrap().unwrap().values;
     assert_eq!(panel(&e,line)["snap_property"],json!("off"));
     assert_eq!(panel(&e,line)["lock_snaps"],json!(false));

@@ -62,10 +62,6 @@ fn selection_scenarios(lasso:bool)->Vec<ToolScenario>{
     out
 }
 
-pub const ADD:&str="phenix.selection.add";
-pub const SUBTRACT:&str="phenix.selection.subtract";
-pub const LASSO_ADD:&str="phenix.selection.lasso_add";
-pub const LASSO_SUBTRACT:&str="phenix.selection.lasso_subtract";
 fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // Once selected, the interior of its outline is also a drag handle.
     for &id in ctx.selection {
@@ -93,11 +89,11 @@ impl Tool for Select {
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Select" }
-    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         let mut methods=selection_methods(false);
+        methods.extend(["lasso","rotate-object","rotate-group","move-pivot"].into_iter().map(ScenarioMethod::pointer));
         for strategy in ["rectangle","lasso"]{
             for operation in ["new","add","subtract"]{
                 for rule in ["touching","contained"]{
@@ -110,6 +106,37 @@ impl Tool for Select {
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
         let mut cases=selection_scenarios(false);
         for device in POINTER_DEVICES{
+            cases.push(ToolScenario{method:"lasso".into(),device:(*device).into(),steps:vec![
+                seed_stroke(device,40.),seed_stroke(device,100.),
+                ScenarioStep::Action{tool:None,input:json!({"settings":{"strategy":"lasso"}})},
+                scenario_gesture(device,&region(40.,true)),expectation(2,1)
+            ]});
+            for group in [false,true]{
+                let mut steps=vec![seed_stroke(device,40.)];
+                if group{steps.push(seed_stroke(device,100.));steps.push(action_step("all"));}
+                else{steps.push(select_first(device));}
+                steps.push(ScenarioStep::Action{tool:None,input:json!({"settings":{"rotation_step":0.,"rotation_follow_guides":false}})});
+                let y=if group{70.}else{40.};
+                let radius=y-14.;
+                steps.push(scenario_gesture(device,&[Point::new(65.,14.),Point::new(65.+radius,y)]));
+                steps.push(expectation(if group{2}else{1},if group{2}else{1}));
+                steps.push(ScenarioStep::Check(|e|{if e.document().objects().iter().any(|o|o.transform.0[1].abs()<0.9){return Err("selection rotation handle did not rotate objects".into());}Ok(())}));
+                cases.push(ToolScenario{method:if group{"rotate-group".into()}else{"rotate-object".into()},device:(*device).into(),steps});
+            }
+            cases.push(ToolScenario{method:"move-pivot".into(),device:(*device).into(),steps:vec![
+                seed_stroke(device,40.),select_first(device),
+                scenario_gesture(device,&[Point::new(75.,40.),Point::new(105.,60.)]),
+                expectation(1,1),
+                ScenarioStep::Check(|e|{
+                    let read=e.read(SELECT);
+                    let frame=canvas_core::group_frame(&read)?.ok_or("missing selection frame")?;
+                    let p=canvas_core::selection_rotation_pivot(&read,frame);
+                    if (p.x-frame.pivot().x-30.).abs()>1e-6||(p.y-frame.pivot().y-20.).abs()>1e-6{
+                        return Err("pivot did not move independently".into());
+                    }
+                    Ok(())
+                })
+            ]});
             for (strategy,lasso) in [("rectangle",false),("lasso",true)]{
                 for (operation,y,expected) in [("new",100.,1),("add",100.,2),("subtract",40.,0)]{
                     for contained in [false,true]{
@@ -311,133 +338,8 @@ impl GestureTool for Select {
         Ok(preview)
     }
 }
-pub const LASSO:&str="phenix.selection.lasso";
-pub struct Lasso;
-impl Tool for Lasso{
-    fn selection_reference_overlay(&self)->bool{true}
-    fn id(&self)->&'static str{LASSO}
-    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::SelectionFrame>>{canvas_core::group_frame(ctx)}
-    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(true))}
-    fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(true))}
-    fn label(&self)->&'static str{"Lasso"}
-    fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
-    fn icon(&self)->Option<&'static str>{Some("M 5 16 C 1 10 5 3 13 3 C 20 3 23 8 21 13 C 19 17 12 17 7 17 M 7 17 C 3 21 9 23 10 17")}
-    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
-    fn object_controls(&self)->bool{true}
-    fn touch_target(&self,c:&ToolRead<'_>,p:Point)->Result<bool>{Select.touch_target(c,p)}
-    fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(selection_parameters(true,c.profile),c.settings)}
-    fn context_menu(&self,c:&ToolRead<'_>,p:Point)->Result<Option<canvas_core::ToolMenu>>{Select.context_menu(c,p)}
-    fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::update_parameter_overrides(&selection_parameters(true,c.profile),c.settings,settings)?;return Ok(());}
-        Select.apply(c,v)
-    }
-    fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
-        Ok(Some(canvas_core::InteractionStatus{hint:"Draw around objects · drag selection to move · hold for actions".into(),pending:false,cancel:None,back:None,confirm:None}))
-    }
-}
-impl GestureTool for Lasso{
-    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{selection_input(s,c,true).map(Some)}
-    fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{Select.preview(c,v)}
-}
-pub const ROTATE:&str="phenix.selection.rotate";
-pub struct Rotate;
-fn rotation_target(ctx:&ToolRead<'_>,at:Point)->Result<Option<u64>>{
-    // A selected object can be rotated by dragging anywhere around its pivot.
-    if let Some(id)=ctx.selection.iter().copied().find(|id|ctx.document.editable_object(*id).is_some()){return Ok(Some(id));}
-    target(ctx,at)
-}
-fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transform)>>{
-    let Some(id)=rotation_target(ctx,a)? else{return Ok(None);};
-    let object=ctx.document.object(id).ok_or("unknown object")?;
-    let Some(frame)=canvas_core::object_frame(ctx,object)?else{return Ok(None);};
-    let pivot=canvas_core::selection_rotation_pivot(ctx,frame);
-    let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
-        else{canvas_core::snapped_rotation_about(ctx,frame,pivot,a,b,Some(id),ctx.settings)?};
-    let transform=if angle==0.{object.transform}else{object.transform.then(Transform::rotation_about(pivot,angle))};
-    Ok(Some((id,pivot,transform)))
-}
-impl Tool for Rotate {
-    fn selection_reference_overlay(&self)->bool{true}
-    fn id(&self)->&'static str{ROTATE}
-    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::SelectionFrame>>{canvas_core::group_frame(ctx)}
-    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("rotate-object"),ScenarioMethod::pointer("rotate-group")])}
-    fn scenarios(&self)->Result<Vec<ToolScenario>>{
-        let mut out=vec![];
-        for device in POINTER_DEVICES{
-            for method in ["rotate-object","rotate-group"]{
-                let group=method=="rotate-group";
-                let mut steps=vec![seed_stroke(device,40.)];
-                if group{
-                    steps.push(seed_stroke(device,100.));
-                    steps.push(ScenarioStep::Action{tool:Some(SELECT.into()),input:json!({"context":"all"})});
-                }else{steps.push(select_first(device));}
-                let y=if group{70.}else{40.};
-                steps.push(scenario_gesture(device,&[Point::new(125.,y),Point::new(65.,y+60.)]));
-                steps.push(expectation(if group{2}else{1},if group{2}else{1}));
-                steps.push(ScenarioStep::Check(|e|{if e.document().objects().iter().any(|o|o.transform.0[1].abs()<0.9){return Err("object did not rotate by about 90 degrees".into());}Ok(())}));
-                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps});
-            }
-        }
-        Ok(out)
-    }
-    fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
-        canvas_core::ParameterPanel::new(canvas_core::rotation_parameters_for(ctx.profile),ctx.settings)
-    }
-    fn label(&self)->&'static str{"Rotate"}
-    fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
-    fn icon(&self)->Option<&'static str>{Some("M 20 9 C 18 1 6 1 3 9 C 0 18 12 24 18 17 M 20 3 L 20 9 L 14 9 M 9 10 L 15 10 L 15 16 L 9 16 Z")}
-    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
-    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
-        if let Some(settings)=input.get("settings"){
-            *ctx.settings=canvas_core::update_parameter_overrides(&canvas_core::rotation_parameters_for(ctx.profile),ctx.settings,settings)?;
-            return Ok(());
-        }
-        let (a,b)=decode(&input)?;
-        if let Some((_,change))=canvas_core::group_adjustment(&ctx.read(),a,b,true)?{
-            return canvas_core::apply_group_adjustment(ctx,change);
-        }
-        if let Some((id,_,transform))=rotation(&ctx.read(),a,b)?{
-            ctx.document.set_transform(id,transform)?;
-            ctx.selection.clear();ctx.selection.insert(id);
-        }
-        Ok(())
-    }
-    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        if ctx.selection.len()>1{
-            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);}
-        }else if let Some(id)=ctx.selection.iter().next(){
-            if let Some(object)=ctx.document.object(*id){
-                if let Some(frame)=canvas_core::object_frame(ctx,object)?{
-                    frame.draw(ctx.view,out);
-                    canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);
-                }
-            }
-        }
-        Ok(())
-    }
-}
-impl GestureTool for Rotate{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{let(a,b)=canvas_core::gesture_points(samples,ctx)?;Ok(Some(json!({"start":a,"end":b})))}
-    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
-        let (a,b)=decode(input)?;
-        if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{
-            return canvas_core::preview_group_adjustment(ctx,frame,change);
-        }
-        let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
-        if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
-            p.object_transforms.insert(id,transform);
-            if let Some(o)=ctx.document.object(id){let mut o=o.clone();o.transform=transform;if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw(ctx.view,&mut p.paths);}}
-            canvas_core::draw_selection_pivot(pivot,ctx.view,&mut p.paths);
-        }
-        Ok(p)
-    }
-}
-
 /// Selection combination is semantic, not a physical keyboard modifier.
-/// These ordinary contributed gesture variants share one implementation.
+/// The same implementation handles persistent and temporary settings.
 #[derive(Clone,Copy)]
 enum Combine { Add, Subtract }
 impl Combine {
@@ -451,14 +353,6 @@ impl Combine {
         }
     }
 }
-struct SelectionVariant { id:&'static str,label:&'static str,combine:Combine,lasso:bool }
-impl SelectionVariant{
-    // These shortcuts have fixed operation and gesture semantics. Do not
-    // expose settings that their implementation would silently ignore.
-    fn parameters(&self)->Vec<canvas_core::Parameter>{
-        selection_parameters(self.lasso,canvas_core::InteractionProfile::Normal).into_iter().filter(|p|p.key=="contained").collect()
-    }
-}
 fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     if let Some(region)=v.get("region"){
         let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
@@ -466,39 +360,6 @@ fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     }
     let at:Point=serde_json::from_value(v["at"].clone())?;
     Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
-}
-impl Tool for SelectionVariant{
-    fn selection_reference_overlay(&self)->bool{true}
-    fn id(&self)->&'static str{self.id}
-    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("tap"),ScenarioMethod::pointer(if self.lasso{"lasso"}else{"rectangle"})])}
-    fn scenarios(&self)->Result<Vec<ToolScenario>>{
-        let mut cases=vec![];
-        for device in POINTER_DEVICES{
-            for method in ["tap",if self.lasso{"lasso"}else{"rectangle"}]{
-                let add=matches!(self.combine,Combine::Add);
-                let y=if add{100.}else{40.};
-                let points=if method=="tap"{vec![Point::new(65.,y)]}else{region(y,self.lasso)};
-                cases.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![seed_stroke(device,40.),seed_stroke(device,100.),select_first(device),scenario_gesture(device,&points),expectation(2,if add{2}else{0})]});
-            }
-        }
-        Ok(cases)
-    }
-    fn label(&self)->&'static str{self.label}
-    fn group(&self)->Option<canvas_core::ToolGroup>{Select.group()}
-    fn icon(&self)->Option<&'static str>{if self.lasso{Lasso.icon()}else{Select.icon()}}
-    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
-    fn apply(&self,c:&mut ToolContext<'_>,v:Value)->Result<()>{
-        if let Some(settings)=v.get("settings"){*c.settings=canvas_core::update_parameters(&self.parameters(),c.settings,settings)?;return Ok(());}
-        let hits=membership_hits(&c.read(),&v)?;
-        *c.selection=self.combine.apply(c.selection,&hits);Ok(())
-    }
-    fn overlay(&self,c:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{Select.overlay(c,out)}
-    fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,c:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{canvas_core::ParameterPanel::new(self.parameters(),c.settings)}
-}
-impl GestureTool for SelectionVariant{
-    fn input(&self,s:&[PointerSample],c:&ToolRead<'_>)->Result<Option<Value>>{membership_input(s,c,self.lasso).map(Some)}
-    fn preview(&self,c:&ToolRead<'_>,v:&Value)->Result<GesturePreview>{membership_preview(c,v,self.combine)}
 }
 fn membership_input(s:&[PointerSample],c:&ToolRead<'_>,lasso:bool)->Result<Value>{
         let(a,b)=canvas_core::gesture_points(s,c)?;
@@ -529,13 +390,6 @@ fn membership_preview(c:&ToolRead<'_>,v:&Value,combine:Combine)->Result<GestureP
 #[cfg(test)]
 mod combination_tests{
     use super::*;
-    #[test] fn fixed_selection_variants_only_expose_effective_settings(){
-        for lasso in [false,true]{for combine in [Combine::Add,Combine::Subtract]{
-            let v=SelectionVariant{id:"test",label:"Test",combine,lasso};
-            let keys:Vec<_>=v.parameters().into_iter().map(|p|p.key).collect();
-            assert_eq!(keys,vec!["contained"]);
-        }}
-    }
     #[test] fn membership_operations(){
         let base=BTreeSet::from([1,2]);let hits=BTreeSet::from([2,3]);
         assert_eq!(Combine::Add.apply(&base,&hits),BTreeSet::from([1,2,3]));
@@ -548,14 +402,8 @@ pub struct SelectionPlugin;
 impl phenix_plugin::PluginInstance for SelectionPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
         r.add(ToolContribution(Box::new(Select)))?;
-        r.add(ToolContribution(Box::new(Lasso)))?;
         r.add(ToolContribution(Box::new(Delete)))?;
-        r.add(ToolContribution(Box::new(Rotate)))?;
-        for (id,label,combine,lasso) in [
-            (ADD,"Add selection",Combine::Add,false),(SUBTRACT,"Subtract selection",Combine::Subtract,false),
-            (LASSO_ADD,"Add lasso",Combine::Add,true),(LASSO_SUBTRACT,"Subtract lasso",Combine::Subtract,true),
-        ]{r.add(ToolContribution(Box::new(SelectionVariant{id,label,combine,lasso})))?;}
-        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,LASSO,ROTATE,DELETE]))
+        r.add(canvas_core::Workspace::new("phenix.selection.workspace", "Selection", &[SELECT,DELETE]))
     }
 }
 

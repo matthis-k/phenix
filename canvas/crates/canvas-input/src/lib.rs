@@ -111,7 +111,10 @@ impl Router {
             if !frame.busy||b.allow_during_gesture {
                 match b.mode {
                     Mode::Hold=>{},
-                    Mode::Select=>out.effects.push(Effect::Select{target:b.target.clone()}),
+                    Mode::Select=>{
+                        out.effects.push(Effect::Select{target:b.target.clone()});
+                        if !b.input.is_null(){out.effects.push(Effect::Action{target:b.target.clone(),input:b.input.clone()});}
+                    },
                     Mode::Toggle=>{
                         if out.tool==b.target {
                             if let Some(target)=self.toggle_return.remove(&i) { out.effects.push(Effect::Select{target}); }
@@ -235,6 +238,15 @@ mod tests {
             assert!(cmd.hold_input.is_null());
             assert!(matches!(cmd.effects.as_slice(),[Effect::Action{target,..}] if target=="undo"));
         }
+    }
+    #[test] fn select_binding_may_apply_settings_on_the_same_command_edge(){
+        let mut l=binding(&["key.l"],&[],Mode::Select,"select",10);
+        l.input=serde_json::json!({"settings":{"strategy":"lasso"}});
+        let mut r=Router::new(vec![l]).unwrap();
+        let out=r.update(&frame("mouse",&["key.l"],"ink",false));
+        assert_eq!(out.tool,"select");
+        assert!(matches!(out.effects.as_slice(),[Effect::Select{target},Effect::Action{target:action,input}] if target=="select"&&action=="select"&&input["settings"]["strategy"]=="lasso"));
+        assert!(r.update(&frame("mouse",&["key.l"],"select",false)).effects.is_empty());
     }
     #[test] fn invalid_duplicates_rejected() {
         let a=binding(&["a","b"],&[],Mode::Hold,"x",0);
