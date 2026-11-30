@@ -1095,6 +1095,46 @@ public:
             if(!navigate(graphiteBase,{320,150},{320,150},1.,false))return false;
             update();
             if(!check(capture()==committed,"graphite zoom restores original pixels"))return false;
+            // Dense and overlapping graphite, including long curved
+            // strokes. Keep the content under the zoom anchor so this
+            // measures fragment overdraw rather than merely offscreen culling.
+            for(int j=0;j<32;++j){
+                const double y=150.+(j%8-3.5)*4.;
+                const double pressure=.25+.7*double(j%5)/4.;
+                begin(sample({60.,y},pressure,0));
+                for(int i=1;i<=128;++i){
+                    const double t=double(i)/128.;
+                    append(sample({60.+520.*t,y+8.*std::sin(t*12.+j*.7)},pressure,i*4));
+                }
+                preview();m_frame.stop();finish();
+            }
+            const auto denseReference=capture();
+            if(!check(m_order.size()==33&&!denseReference.isNull()&&denseReference!=committed,"dense graphite zoom fixture"))return false;
+            if(!denseReference.save(artifactDir+"/graphite-dense-overview.png"))return false;
+            for(int scale:{1,2,4,8}){
+                std::vector<double> nav,frames,total;
+                QImage last;
+                for(int i=0;i<13;++i){
+                    timer.restart();
+                    if(!navigate(graphiteBase,{320,150},{320,150},scale*(1.+.004*i),true))return false;
+                    const double navigation=timer.nsecsElapsed()/1e6;
+                    timer.restart();last=capture();
+                    const double frameMs=timer.nsecsElapsed()/1e6;
+                    if(last.isNull())return false;
+                    if(i){nav.push_back(navigation);frames.push_back(frameMs);total.push_back(navigation+frameMs);}
+                }
+                const auto tag=QString::number(scale)+"x";
+                report(33,"graphite_dense_zoom_"+tag+"_navigation",nav);
+                report(33,"graphite_dense_zoom_"+tag+"_frame_readback",frames);
+                report(33,"graphite_dense_zoom_"+tag+"_combined",total);
+                if(!last.save(artifactDir+"/graphite-dense-zoom-"+tag+".png"))return false;
+            }
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;
+            if(!navigate(graphiteBase,{320,150},{320,150},1.,false))return false;
+            update();
+            if(!check(capture()==denseReference,"dense graphite zoom restores original pixels"))return false;
+            for(int j=0;j<32;++j)undo();
+            if(!check(m_order.size()==1&&capture()==committed,"dense fixture undo restores original scene"))return false;
         }
         if(expectGpu){
             // New, empty layer underneath existing content. Verify the
