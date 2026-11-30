@@ -43,6 +43,8 @@ ApplicationWindow {
     // overwriting its saved subtree. Only release can commit a selection.
     property string dockPreviewBranch:""
     property string dockPreviewTarget:""
+    property bool dockPreviewExplored:false
+    property bool dockPointerActive:false
     readonly property bool familyVisible: dockPreviewBranch!=="" || (openDockBranch!=="" && visibleBranch.family)
     readonly property bool settingsVisible: openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
     readonly property var familyMembers: {
@@ -53,11 +55,16 @@ ApplicationWindow {
         if(openDockBranch!=="" || dockMembers(t).length<=1)return false
         dockPreviewBranch=dockKey(t)
         dockPreviewTarget=""
+        dockPreviewExplored=false
         return true
     }
     function updateDockPreview(scenePoint,parallel) {
         dockPreviewTarget=""
-        if(!dockPreviewBranch || Math.abs(parallel)<14)return
+        if(!dockPreviewBranch)return
+        // A straight swipe only opens the family. Once the pointer has
+        // explored along the rail, returning to the original row can select it.
+        if(Math.abs(parallel)>=14)dockPreviewExplored=true
+        if(!dockPreviewExplored)return
         let local=familyRail.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
         if(local.x<0||local.y<0||local.x>=familyRail.width||local.y>=familyRail.height)return
         for(let child of familyTools.children){
@@ -74,6 +81,7 @@ ApplicationWindow {
         let target=commit?familyMembers.find(t=>t.id===dockPreviewTarget):null
         dockPreviewTarget=""
         dockPreviewBranch=""
+        dockPreviewExplored=false
         if(!target)return false
         activateDockMember(target)
         setBranch(key,{family:true,settings:false,tool:target.id})
@@ -627,6 +635,18 @@ ApplicationWindow {
             property int direction:0
             property bool moved:false
             property bool held:false
+            // A shared explicit timer gives mouse and synthesized touch
+            // presses the same hold threshold; motion cancels it.
+            Timer {
+                id:holdTimer
+                interval:500;repeat:false
+                onTriggered:{
+                    if(railInput.pressed&&!railInput.moved&&!railInput.held){
+                        railInput.held=true
+                        gestureButton.settingsRequested()
+                    }
+                }
+            }
             function measure(x,y) {
                 let p=mapToItem(root.contentItem,x,y)
                 let dx=p.x-origin.x,dy=p.y-origin.y
@@ -634,6 +654,7 @@ ApplicationWindow {
                 let parallel=root.sideDock?dy:dx
                 if(!moved && Math.max(Math.abs(inward),Math.abs(parallel))>=12){
                     moved=true
+                    holdTimer.stop()
                     if(Math.abs(inward)>Math.abs(parallel)*1.2)
                         direction=inward>0?1:-1
                 }
@@ -645,11 +666,16 @@ ApplicationWindow {
             onPressed:mouse=>{
                 origin=mapToItem(root.contentItem,mouse.x,mouse.y)
                 direction=0;moved=false;held=false;previewing=false
+                root.dockPointerActive=true
+                if(mouse.button===Qt.LeftButton)holdTimer.restart()
             }
             onPositionChanged:mouse=>{
                 if(pressed && !held)measure(mouse.x,mouse.y)
             }
             onReleased:mouse=>{
+                holdTimer.stop()
+                root.dockPointerActive=false
+                if(held)return
                 let inward=measure(mouse.x,mouse.y)
                 let commit=!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5
                 let selected=previewing&&root.endDockPreview(commit)
@@ -657,6 +683,8 @@ ApplicationWindow {
                 if(commit&&!selected)gestureButton.navigationSwiped(inward)
             }
             onCanceled:{
+                holdTimer.stop()
+                root.dockPointerActive=false
                 if(previewing)root.endDockPreview(false)
                 previewing=false;moved=true;held=true;direction=0
             }
@@ -664,12 +692,6 @@ ApplicationWindow {
                 if(moved||held)return
                 if(mouse.button===Qt.RightButton)gestureButton.settingsRequested()
                 else gestureButton.clicked()
-            }
-            onPressAndHold:mouse=>{
-                if(!moved&&mouse.button===Qt.LeftButton){
-                    held=true
-                    gestureButton.pressAndHold()
-                }
             }
         }
     }
@@ -748,7 +770,7 @@ ApplicationWindow {
             }
         }
         ToolTip.text:label
-        ToolTip.visible:Qt.platform.os!=="android" && hovered && !down
+        ToolTip.visible:Qt.platform.os!=="android" && hovered && !down && !root.dockPointerActive
         ToolTip.delay:600
     }
     property var quickMenu: ({})

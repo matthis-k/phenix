@@ -330,6 +330,7 @@ int main(int argc,char **argv) {
                         event(QEvent::MouseMove,end,Qt::NoButton,Qt::LeftButton);
                     }
                     event(QEvent::MouseButtonRelease,end,Qt::LeftButton,Qt::NoButton);
+                    event(QEvent::MouseMove,QPointF(window->width()/2,window->height()/2),Qt::NoButton,Qt::NoButton);
                     settle();
                     return true;
                 };
@@ -366,12 +367,18 @@ int main(int argc,char **argv) {
                 }
                 const auto graphite=centerOf("familyTool-phenix.ink.pencil");
                 if(graphite.x()<0)return 8;
+                // The graphite row can align with the root after removing the drag handle.
+                // Explore along the child rail before returning to that row.
+                event(QEvent::MouseMove,graphite+QPointF(0,-24),Qt::NoButton,Qt::LeftButton);
                 event(QEvent::MouseMove,graphite,Qt::NoButton,Qt::LeftButton);
                 settle();
                 if(window->property("dockPreviewTarget").toString()!="phenix.ink.pencil"||
                    canvas->tool()!="phenix.ink.pen"||
-                   !capture("qt-dock-continuous-preview"))return 8;
+                   !capture("qt-dock-continuous-preview")){
+                    std::fprintf(stderr,"Continuous preview target mismatch: %s\n",qPrintable(window->property("dockPreviewTarget").toString()));return 8;
+                }
                 event(QEvent::MouseButtonRelease,graphite,Qt::LeftButton,Qt::NoButton);
+                event(QEvent::MouseMove,QPointF(window->width()/2,window->height()/2),Qt::NoButton,Qt::NoButton);
                 settle();
                 if(canvas->tool()!="phenix.ink.pencil"||!visible("toolFamilyRail")||
                    !window->property("dockPreviewBranch").toString().isEmpty()||
@@ -398,6 +405,23 @@ int main(int argc,char **argv) {
                    visible("toolFamilyRail")||
                    !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
                 settle();
+                // Exercise the real press/hold path independently of signals.
+                auto pointerHold=[&](const char *name){
+                    auto at=centerOf(name);
+                    if(at.x()<0)return false;
+                    event(QEvent::MouseMove,at,Qt::NoButton,Qt::NoButton);
+                    event(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
+                    QEventLoop wait;QTimer::singleShot(750,&wait,&QEventLoop::quit);wait.exec();
+                    event(QEvent::MouseButtonRelease,at,Qt::LeftButton,Qt::NoButton);
+                    event(QEvent::MouseMove,QPointF(window->width()/2,window->height()/2),Qt::NoButton,Qt::NoButton);
+                    settle();
+                    return true;
+                };
+                if(!pointerHold("dockTool-phenix.ink.pen")||!visible("compactSettingsPanel")||
+                   visible("toolFamilyRail")||!capture("qt-dock-pointer-hold")||
+                   !pointerHold("dockTool-phenix.ink.pen")||visible("compactSettingsPanel")){
+                    std::fprintf(stderr,"Root pointer hold failed to toggle only settings\n");return 8;
+                }
                 // Navigation signals also exercise transitions independently
                 // of the pointer event recognizers.
                 const auto swipe=[&](const char *name,double distance){
@@ -460,7 +484,9 @@ int main(int argc,char **argv) {
                 if(!invoke("clearToolSearch","clicked")||!visible("toolCategoryScroll")||visible("emptyToolSearch")||
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
-                if(!visible("compactSettingsPanel")&&!invoke("dockTool-phenix.ink.pen","pressAndHold"))return 8;
+                // Subsequent settings-specific checks use direct access without a family rail.
+                if(!swipe("dockTool-phenix.ink.pen",-48)||visible("toolFamilyRail")||
+                   !pointerHold("dockTool-phenix.ink.pen"))return 8;
                 if(!visible("compactSettingsPanel")||!invoke("fullSettingsToggle","clicked")||
                    !capture("qt-brush-options")||!visible("toolSettingsPanel")||
                    visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;

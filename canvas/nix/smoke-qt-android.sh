@@ -216,7 +216,7 @@ PY
     local x y
     read -r x y <<< "$xy"
     if [[ "${2:-swipe}" == hold ]]; then
-        adb shell input swipe "$x" "$y" "$x" "$y" 850
+        adb shell input swipe "$x" "$y" "$x" "$y" 1000
     else
         adb shell input swipe "$x" "$y" "$((x+110))" "$y" 300
     fi
