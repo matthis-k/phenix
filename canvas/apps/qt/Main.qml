@@ -26,8 +26,11 @@ ApplicationWindow {
     readonly property color uiIndicatorTrack: "#f0f3f6"
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
-    // Names use only the expanded family rail, never the permanent dock.
-    readonly property int familyRailWidth:Math.min(148,Math.max(108,Math.floor(width*0.25)))
+    // Compact app-icon-style variant tiles: square icon area and a
+    // small caption below, with the entire tile as one gesture target.
+    readonly property int familyTileWidth:64
+    readonly property int familyTileHeight:76
+    readonly property int familyRailWidth:familyTileWidth+4
     // Android gesture exclusion belongs to the platform adapter, not layout.
     readonly property int panelRadius:16
     property string toolGroup: "All"
@@ -768,7 +771,7 @@ ApplicationWindow {
         property bool hasVariants:false
         property bool previewed:false
         property bool showVariantLabel:false
-        property bool sideVariantLabel:false
+        property bool stackedVariantLabel:false
         property var toolColor:null
         readonly property string toolColorHex:root.hex(toolColor)
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
@@ -779,10 +782,10 @@ ApplicationWindow {
         contentItem:Item {
             opacity:iconButton.enabled?1:0.38
             Item {
-            x:iconButton.sideVariantLabel?0:(parent.width-width)/2
+            anchors.horizontalCenter:parent.horizontalCenter
             anchors.top:parent.top
-            width:iconButton.sideVariantLabel?Math.min(36,parent.width):iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
-            height:iconButton.showVariantLabel&&!iconButton.sideVariantLabel?36:parent.height
+            width:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
+            height:iconButton.stackedVariantLabel?width:iconButton.showVariantLabel?36:parent.height
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
             // Independent corner overlays, with no hit targets or layout width.
@@ -812,30 +815,30 @@ ApplicationWindow {
             }
             Label {
                 objectName:"variantLabel-"+iconButton.objectName
-                visible:iconButton.showVariantLabel||iconButton.sideVariantLabel
-                x:iconButton.sideVariantLabel?40:0
-                width:Math.max(0,parent.width-x-2)
-                y:iconButton.sideVariantLabel?(parent.height-height)/2:37
-                text:iconButton.label;font.pixelSize:11
+                visible:iconButton.showVariantLabel||iconButton.stackedVariantLabel
+                x:0
+                width:parent.width
+                y:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):37
+                text:iconButton.label;font.pixelSize:iconButton.stackedVariantLabel?10:11
                 wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
-                horizontalAlignment:iconButton.sideVariantLabel?Text.AlignLeft:Text.AlignHCenter;color:root.uiOnSurface
+                horizontalAlignment:Text.AlignHCenter;color:root.uiOnSurface
             }
         }
         background:Item {
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?10:20
+                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?10:20
                 color:iconButton.checked?root.uiSelected:"transparent"
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?10:20
+                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?10:20
                 color:root.uiOnSurface
                 opacity:!iconButton.enabled?0:iconButton.down?0.12:iconButton.activeFocus?0.10:iconButton.hovered?0.08:0
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:2
-                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
+                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
             }
         }
         ToolTip.text:label
@@ -1120,9 +1123,12 @@ ApplicationWindow {
                         delegate:DockGestureButton {
                             required property var modelData
                             objectName:"familyTool-"+modelData.id
-                            width:root.familyRailWidth-4
-                            height:root.touchTarget
-                            sideVariantLabel:true
+                            width:root.familyTileWidth
+                            height:root.familyTileHeight
+                            // Reserve predictable caption height inside the
+                            // full rectangular selection/touch target.
+                            padding:2
+                            stackedVariantLabel:true
                             previewed:root.dockPreviewTarget===modelData.id
                             glyph:modelData.icon||""
                             label:modelData.label
