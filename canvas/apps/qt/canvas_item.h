@@ -945,7 +945,7 @@ public:
     bool contactSceneBench(const QString &path,const QString &artifactDir,bool expectGpu){
         if(m_hybrid!=expectGpu||!open(QUrl::fromLocalFile(path))||!window())return false;
         QDir().mkpath(artifactDir);
-        const QString mode=expectGpu?"gpu":"cpu";
+        const QString mode=expectGpu?(m_contactAccumulation?"gpu-accum":"gpu"):"cpu";
         auto capture=[&]{
             QCoreApplication::processEvents();
             return window()->grabWindow();
@@ -1094,7 +1094,35 @@ public:
                     }
                 }
             }
+            if(expectGpu&&m_contactAccumulation&&count==4096){
+                const auto accumulated=capture();
+                const auto checkpoint=m_contactAccumulationCheckpoint->load();
+                if(!check(checkpoint>0,"live native accumulation publishes stable chunks"))return false;
+                m_contactAccumulation=false;update();
+                const auto direct=capture();
+                m_contactAccumulation=true;update();
+                const auto rebuilt=capture();
+                if(!check(!direct.isNull()&&direct.size()==accumulated.size()&&rebuilt==accumulated,"live accumulation rebuild parity"))return false;
+                const auto a=accumulated.convertToFormat(QImage::Format_RGB32);
+                const auto b=direct.convertToFormat(QImage::Format_RGB32);
+                double sum=0.;int maximum=0;
+                for(int y=0;y<a.height();++y){
+                    const auto *pa=reinterpret_cast<const QRgb*>(a.constScanLine(y));
+                    const auto *pb=reinterpret_cast<const QRgb*>(b.constScanLine(y));
+                    for(int x=0;x<a.width();++x)for(int d:{std::abs(qRed(pa[x])-qRed(pb[x])),std::abs(qGreen(pa[x])-qGreen(pb[x])),std::abs(qBlue(pa[x])-qBlue(pb[x]))}){
+                        sum+=d;maximum=std::max(maximum,d);
+                    }
+                }
+                const double mean=sum/(3.*a.width()*a.height());
+                std::fprintf(stderr,"live accumulation chunks=%zu mean_rgb_error=%f max_rgb_error=%d\n",checkpoint,mean,maximum);
+                if(!accumulated.save(artifactDir+"/contact-accum-live.png")||
+                   !direct.save(artifactDir+"/contact-accum-reference.png"))return false;
+                // RGBA8 source-over grouping is not guaranteed bit exact.
+                // Keep the experimental path subject to explicit image error limits.
+                if(!check(mean<=0.5&&maximum<=16,"live accumulation bounded compositing error"))return false;
+            }
             cancel();
+            if(expectGpu&&m_contactAccumulation&&!check(capture()==committed&&m_contactAccumulationCheckpoint->load()==0,"live accumulation cancel restores scene"))return false;
             if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
             report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);report(count,"growing_frame_readback",growingFrames);
         }
@@ -3734,11 +3762,10 @@ private:
             // established. Only the ordinary live brush group gets a target;
             // committed objects and eraser fragments use direct geometry.
             if(m_contactAccumulation&&key.startsWith("preview:")){
-                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window());}));
+                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),m_contactAccumulationCheckpoint);}));
                 node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
-                m_contactAccumulationCheckpoint.store(node->checkpoint());
-                return;
+                 return;
             }
 #endif
             auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
@@ -3879,7 +3906,7 @@ private:
     bool m_hybridTiles=true;
     bool m_contactCull=true,m_measureContactCull=false;
     bool m_contactAccumulation=qEnvironmentVariableIntValue("PHENIX_CANVAS_CONTACT_ACCUMULATION")!=0;
-    std::atomic<size_t> m_contactAccumulationCheckpoint{0};
+    std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCheckpoint=std::make_shared<std::atomic<size_t>>(0);
     std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
