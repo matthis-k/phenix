@@ -72,21 +72,24 @@ int main(int argc,char **argv) {
     if(args.contains("--graphite-gpu-probe")){
         qInstallMessageHandler(diagnostics);
         QQuickWindow window;
-        window.resize(640,480);window.setColor(Qt::white);
+        window.resize(640,640);window.setColor(Qt::white);
         auto *item=new TexturedMeshItem(window.contentItem());
-        item->setSize(QSizeF(640,480));
-        const auto stroke=[&](double y,double pressure,double tilt){
+        item->setSize(QSizeF(640,640));
+        const auto stroke=[&](double y,double pressure,double tilt,bool softBlack=false){
             QJsonArray samples;
             for(int i=0;i<=50;++i){
                 samples.append(QJsonObject{{"position",QJsonObject{{"x",40.+10.*i},{"y",y+8.*std::sin(i*0.15)}}},{"pressure",pressure},
                     {"tilt",QJsonObject{{"inclination",tilt},{"azimuth",1.0}}}});
             }
-            const QJsonObject texture{{"strength",1.},{"grain",1.2},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
-                {"tilt_gain",2.8},{"pressure_width",.15},{"accumulation",1.},{"hardness",.25}};
-            const QJsonObject ink{{"samples",samples},{"width",24.},{"smoothing",.35},{"color",QJsonArray{90,90,90}},{"opacity",.95},{"pressure",false},{"pressure_opacity",1.},{"flow",.9},{"texture",texture}};
+            const QJsonObject texture{{"strength",1.},{"grain",softBlack?.32:1.2},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
+                {"tilt_gain",2.8},{"pressure_width",.15},{"accumulation",1.},{"hardness",softBlack?0.:.25}};
+            const QJsonObject ink{{"samples",samples},{"width",24.},{"smoothing",.35},{"color",softBlack?QJsonArray{0,0,0}:QJsonArray{90,90,90}},{"opacity",softBlack?1.:.95},{"pressure",false},{"pressure_opacity",1.},{"flow",softBlack?1.:.9},{"texture",texture}};
             return item->appendPayload(QJsonDocument(ink).toJson(QJsonDocument::Compact));
         };
         if(!stroke(90.,.2,0.)||!stroke(180.,.9,0.)||!stroke(270.,.9,1.)||!stroke(360.,.9,0.)||!stroke(360.,.9,0.))return 9;
+        // Reference rows: maximum-pressure 6B with black pigment, one and five passes.
+        if(!stroke(450.,1.,0.,true))return 9;
+        for(int i=0;i<5;++i)if(!stroke(550.,1.,0.,true))return 9;
         window.show();
         QEventLoop loop;QTimer::singleShot(750,&loop,&QEventLoop::quit);loop.exec();
         if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software){
@@ -97,7 +100,7 @@ int main(int argc,char **argv) {
         // Inspect optical mass and repeated-pass buildup, not just an image
         // file's existence. Use a central region away from stroke endcaps.
         auto mass=[&](int y){
-            const double sx=double(image.width())/640.,sy=double(image.height())/480.;
+            const double sx=double(image.width())/640.,sy=double(image.height())/640.;
             double total=0.;
             for(int j=qRound((y-18)*sy);j<qRound((y+18)*sy);++j)for(int x=qRound(100*sx);x<qRound(500*sx);++x)
                 total+=255-qGray(image.pixel(x,j));
@@ -107,7 +110,35 @@ int main(int argc,char **argv) {
         std::fprintf(stderr,"Contact shader optical mass light %.0f heavy %.0f repeat %.0f\n",light,heavy,repeat);
         const auto output=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR");
         if(!output.isEmpty()){QDir().mkpath(output);if(!image.save(output+"/graphite-gpu-probe.png"))return 9;}
-        return light>0.&&heavy>light&&repeat>heavy?0:9;
+        // Report coverage relative to actual pigment color. Visual target is
+        // observational until reference calibration.
+        auto coverage=[&](int y,int pigment,const char *label){
+            const double sx=double(image.width())/640.,sy=double(image.height())/640.;
+            double total=0.,holes=0.;int n=0;
+            for(int x=100;x<500;++x){
+                const double center=y+8.*std::sin((x-40.)*.015);
+                for(int dy=-3;dy<=3;++dy){
+                    const int gray=qGray(image.pixel(qRound(x*sx),qRound((center+dy)*sy)));
+                    total+=qBound(0.,double(255-gray)/(255-pigment),1.);
+                    if(gray>=250)holes+=1.;
+                    ++n;
+                }
+            }
+            std::fprintf(stderr,"graphite-reference %s center_coverage=%.4f paper_fraction=%.4f samples=%d\n",label,total/n,holes/n,n);
+            return total/n;
+        };
+        coverage(90,90,"light");coverage(180,90,"heavy");coverage(360,90,"repeat");
+        const double soft=coverage(450,0,"6B_max_one_pass"),softRepeat=coverage(550,0,"6B_max_five_passes");
+        for(int dy=-16;dy<=16;++dy){
+            double total=0.;
+            for(int x=100;x<500;++x){
+                const double center=450.+8.*std::sin((x-40.)*.015);
+                total+=(255-qGray(image.pixel(qRound(x*image.width()/640.),qRound((center+dy)*image.height()/640.))))/255.;
+            }
+            std::fprintf(stderr,"graphite-profile 6B offset=%d coverage=%.4f\n",dy,total/400.);
+        }
+        std::fprintf(stderr,"graphite-reference proposed_95pct_center_target %s (observational)\n",soft>=.95?"PASS":"FAIL");
+        return light>0.&&heavy>light&&repeat>heavy&&soft>0.&&softRepeat>=soft?0:9;
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");
