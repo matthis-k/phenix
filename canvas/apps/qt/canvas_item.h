@@ -1032,10 +1032,18 @@ public:
         if(!setParameter(pencil,"width",24.))return false;
         const auto blank=capture();
         if(blank.isNull()||!blank.save(artifactDir+"/contact-"+mode+"-blank.png"))return false;
+        const auto priorDamage=m_partialFrameUpdates;
         begin(sample({60,150},.9,0));append(sample({580,150},.9,8));preview();m_frame.stop();
+        if(!expectGpu&&!check(m_partialFrameUpdates>priorDamage,"contact-only preview schedules software damage"))return false;
         const auto live=capture();
         const bool liveMesh=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
-        if(!check(liveMesh&&!live.isNull()&&live!=blank,"live preview uses shared analytic contacts"))return false;
+        // Preserve the actual failed frame for diagnosis, too.
+        if(!live.isNull()&&!live.save(artifactDir+"/contact-"+mode+"-live.png"))return false;
+        if(!check(liveMesh&&!live.isNull()&&live!=blank,"live preview uses shared analytic contacts")){
+            std::fprintf(stderr,"contact live diagnostic: mesh=%d null=%d equal_blank=%d software_damage_updates=%llu\n",
+                int(liveMesh),int(live.isNull()),int(live==blank),static_cast<unsigned long long>(m_partialFrameUpdates-priorDamage));
+            return false;
+        }
         finish();
         const auto committed=capture();
         if(!check(m_order.size()==1&&!committed.isNull()&&committed!=blank,"commit retains graphite"))return false;
@@ -3092,7 +3100,10 @@ private:
         }
         for(const auto &value:packet.value("groups").toArray()){
             const auto group=value.toObject();
-            if(group.value("paths").toArray().isEmpty())continue;
+            // Analytic contacts carry no portable paths. Their cumulative
+            // bounds cover both the retained prefix and the mutable tail.
+            // Include the old AND new packet in the same damage protocol.
+            if(group.value("paths").toArray().isEmpty()&&!group.contains("contacts"))continue;
             const auto bounds=group.value("bounds").toArray();
             if(bounds.size()!=4){damage.invalidate();return;}
             const auto transform=canvas_detail::decodeTransform(group.value("transform").toArray())*viewTransform(m_view);
