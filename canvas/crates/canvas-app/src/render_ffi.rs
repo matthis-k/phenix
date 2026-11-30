@@ -206,6 +206,10 @@ pub extern "C" fn canvas_render_tile_contained(x:i64,y:i64,tx:i64,ty:i64,w:i32,h
     tiles::contained(x,y,tx,ty,w,h)
 }
 #[no_mangle]
+pub extern "C" fn canvas_render_optional_work_allowed(elapsed_ns:u64,completed:usize,requested:usize)->bool{
+    canvas_render::schedule::Budget::INTERACTIVE.admits(elapsed_ns,completed,requested)
+}
+#[no_mangle]
 pub extern "C" fn canvas_render_interactive_scale(scale:f64,interactive:bool)->f64{
     canvas_render::lod::resolution(scale,interactive).scale
 }

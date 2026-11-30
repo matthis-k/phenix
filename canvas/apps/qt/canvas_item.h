@@ -196,7 +196,7 @@ public:
         m_zoomSettle.setSingleShot(true);
         m_zoomSettle.setInterval(120);
         connect(&m_zoomSettle,&QTimer::timeout,this,[this]{
-            m_zoomPreview=false;
+            m_zoomPreview=false;m_rasterInteractive=false;
             update(); // exact raster resolution after interaction settles
         });
         m_save.setSingleShot(true);
@@ -1119,6 +1119,8 @@ public:
                 if(image.isNull())return false;
             }
             const auto exactFinal=capture();
+            if(!navigate(base,{320,240},{320,240},1.))return false;
+            if(capture().isNull())return false;
             const auto zoomHits=m_hybridTileHits.load();
             for(int i=0;i<12;++i){
                 if(!zoom(i,true))return false;
@@ -1126,7 +1128,7 @@ public:
                 if(image.isNull())return false;
             }
             if(!check(m_hybridTileHits.load()>zoomHits,"interactive zoom reuses resolution tiles"))return false;
-            m_zoomSettle.stop();m_zoomPreview=false;update();
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
             if(!check(capture()==exactFinal,"interactive zoom settles to exact pixels"))return false;
             report(48,"hybrid_zoom_exact",exactZoom);report(48,"hybrid_zoom_interactive",interactiveZoom);
             // A distant pan detaches all original raster nodes. Returning
@@ -1146,6 +1148,28 @@ public:
                 if(!check(m_hybridTextureUploads.load()==uploads&&m_hybridTextureReuses.load()>reuses,"offscreen texture revisit avoids upload"))return false;
             }
             report(48,"hybrid_texture_revisit",revisit);
+            // A new physical scale gives a genuinely cold lattice.
+            // Use the exact non-tiled frame as reference, then exercise
+            // automatic budget admission with an integral pan.
+            const auto coldPanBase=m_view;
+            m_hybridTiles=false;
+            if(!navigate(coldPanBase,{0,0},{0,0},1.5))return false;
+            const auto scaled=m_view;
+            if(!navigate(scaled,{0,0},{32,16},1.))return false;
+            const auto budgetReference=capture();
+            if(budgetReference.isNull())return false;
+            m_hybridTiles=true;
+            const auto fallbacks=m_hybridBudgetFallbacks.load();
+            std::vector<double> budgetFrames;
+            for(int i=0;i<12;++i){
+                if(!navigate(scaled,{0,0},{32,16},1.,true))return false;
+                timer.restart();const auto image=capture();budgetFrames.push_back(timer.nsecsElapsed()/1e6);
+                if(!check(image==budgetReference,"budgeted navigation preserves complete paint"))return false;
+            }
+            if(!check(m_hybridBudgetFallbacks.load()>fallbacks,"cold raster admission uses complete fallback"))return false;
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
+            if(!check(capture()==budgetReference,"budgeted raster settles exactly"))return false;
+            report(48,"hybrid_budgeted_pan",budgetFrames);
         }
         return true;
     }
@@ -2214,10 +2238,12 @@ protected:
         const auto previousScale=viewScale();
         if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
         reload();
-        if(interactive&&m_hybrid&&(viewScale()!=previousScale||m_zoomPreview)){
-            m_zoomPreview=true;m_zoomSettle.start();
-        }else if(!interactive){
-            m_zoomPreview=false;m_zoomSettle.stop();
+        if(interactive&&m_hybrid){
+            m_rasterInteractive=true;
+            m_zoomPreview=m_zoomPreview||viewScale()!=previousScale;
+            m_zoomSettle.start();
+        }else{
+            m_rasterInteractive=false;m_zoomPreview=false;m_zoomSettle.stop();
         }
         // Coalesce pan/zoom updates rather than writing on every input event.
         if(!m_viewPreference.isEmpty())m_save.start();
@@ -2228,7 +2254,7 @@ protected:
         const auto pixels=e->pixelDelta();
         const auto pivot=e->position();
         if(!pixels.isNull() && !(e->modifiers()&Qt::ControlModifier))
-            navigate(m_view,pivot,pivot+QPointF(pixels),1.);
+            navigate(m_view,pivot,pivot+QPointF(pixels),1.,true);
         else {
             const double delta=pixels.isNull()?e->angleDelta().y():pixels.y()*3.;
             navigate(m_view,pivot,pivot,std::pow(1.0015,delta),true);
@@ -2239,7 +2265,7 @@ protected:
         if(!m_open||m_drawing||m_navigating)return false;
         if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
         if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value,true);
-        if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.);
+        if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.,true);
         return false;
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
@@ -2518,7 +2544,7 @@ private:
     void begin(const CanvasPointerSample &s,const QString &resolved={}){
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
-        m_zoomPreview=false;m_zoomSettle.stop();
+        m_zoomPreview=false;m_rasterInteractive=false;m_zoomSettle.stop();
         m_gestureTool = tool;
         m_drawing = true;
         m_samples.clear();
@@ -3429,6 +3455,11 @@ private:
         std::vector<std::pair<QRectF,QString>> stable;
         QString runKey;
         int runIndex=0;
+        // Budget is frame-wide, not per plugin or per layer. Required
+        // rendering, current ink and already-ready resources are exempt.
+        const bool optionalBudget=m_rasterInteractive&&!m_drawing;
+        QElapsedTimer optionalClock;optionalClock.start();
+        size_t optionalCompleted=0;
         auto flush=[&]{
             if(run.empty())return;
             const auto index=QString::number(runIndex++);
@@ -3477,7 +3508,7 @@ private:
                 // The core decides membership, batching and ordering;
                 // QPainter only executes the resulting raster work.
                 std::unique_ptr<CanvasRasterBatches,decltype(&canvas_raster_batches_free)> batches(
-                    canvas_raster_batches(plan.get(),cold.data(),cold.size()),canvas_raster_batches_free);
+                    optionalBudget?nullptr:canvas_raster_batches(plan.get(),cold.data(),cold.size()),canvas_raster_batches_free);
                 const auto batchView=canvas_raster_batches_view(batches.get());
                 auto paintStrip=[&](const CanvasRasterTile &tile,size_t count,const size_t *members,size_t memberCount){
                     QImage image(int(count)*side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
@@ -3514,23 +3545,50 @@ private:
                     const auto &w=work.work[i];
                     return paintStrip(w.tile,1,work.members+w.member_start,w.member_count);
                 };
-                for(size_t i=0;i<work.count;++i){
-                    const auto &w=work.work[i];const auto &tile=w.tile;const auto &identity=identities[i];
+                auto acquireTexture=[&](size_t i){
+                    const auto &identity=identities[i];
+                    bool hit=false;
+                    auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<RasterTexture,size_t>>{
+                        auto image=rasterTile(i);
+                        if(image.isNull())return std::nullopt;
+                        ++m_hybridTileRasters;
+                        const auto bytes=size_t(image.sizeInBytes());
+                        RasterTexture resource(window()->createTextureFromImage(image));
+                        if(!resource)return std::nullopt;
+                        ++m_hybridTextureUploads;
+                        return std::make_pair(std::move(resource),bytes);
+                    },&hit);
+                    if(hit){++m_hybridTileHits;++m_hybridTextureReuses;}
+                    return texture;
+                };
+                // During navigation, stage only admitted resources before
+                // publishing nodes. Incomplete runs are rendered in full
+                // by the existing fallback, never as a mixture with holes
+                // or duplicated translucent paint. Cache progress survives
+                // into the next navigation frame; no obsolete queue exists.
+                std::vector<RasterTexture> ready;
+                if(tiled&&optionalBudget){
+                    ready.resize(work.count);
+                    for(size_t i=0;i<work.count;++i){
+                        const auto &identity=identities[i];
+                        if(previous.contains(identity.node))continue;
+                        if(!root->tiles.contains(identity.key,identity.scope)){
+                            if(!canvas_render_optional_work_allowed(uint64_t(optionalClock.nsecsElapsed()),optionalCompleted,1)){
+                                tiled=false;++m_hybridBudgetFallbacks;break;
+                            }
+                            ++optionalCompleted;
+                        }
+                        auto texture=acquireTexture(i);
+                        if(!texture){tiled=false;break;}
+                        ready[i]=std::move(*texture);
+                    }
+                }
+                if(tiled)for(size_t i=0;i<work.count;++i){
+                    const auto &tile=work.work[i].tile;const auto &identity=identities[i];
                     if(previous.contains(identity.node))++m_hybridTileHits;
                     auto *node=static_cast<QSGSimpleTextureNode*>(retain(identity.node,[&]()->QSGNode*{
-                        bool hit=false;
-                        const auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<RasterTexture,size_t>>{
-                            auto image=rasterTile(i);
-                            if(image.isNull())return std::nullopt;
-                            ++m_hybridTileRasters;
-                            const auto bytes=size_t(image.sizeInBytes());
-                            RasterTexture resource(window()->createTextureFromImage(image));
-                            if(!resource)return std::nullopt;
-                            ++m_hybridTextureUploads;
-                            return std::make_pair(std::move(resource),bytes);
-                        },&hit);
-                        if(!texture)return nullptr;
-                        if(hit){++m_hybridTileHits;++m_hybridTextureReuses;}
+                        auto texture=optionalBudget?std::optional<RasterTexture>{ready[i]}:acquireTexture(i);
+                        if(!texture||!*texture)return nullptr;
                         auto *node=new RasterTileNode(*texture);
                         node->setSourceRect(QRectF(gutter,gutter,side,side));
                         return node;
@@ -3697,7 +3755,7 @@ private:
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
     bool m_hybridTiles=true;
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
-    std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0};
+    std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
     QString m_graphitePath;
     InputAdapter m_input;
     QJsonArray m_profile;
@@ -3738,7 +3796,7 @@ private:
     QJsonObject m_view, m_preview, m_hover;
     QString m_viewPreference;
     QTimer m_frame, m_save, m_hold,m_zoomSettle;
-    bool m_zoomPreview=false;
+    bool m_zoomPreview=false,m_rasterInteractive=false;
     QPointF m_holdOrigin;
     bool m_holdMoved=false;
     int m_navCount=0;
