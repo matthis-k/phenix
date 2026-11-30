@@ -310,7 +310,8 @@ public:
         if(m_open && !save()) return false;
         const auto path=QFileInfo(url.toLocalFile()).absoluteFilePath();
         if (!canvas_open(path.toUtf8().constData())) return fail("Could not open notebook");
-        if(!canvas_contact_rendering(m_hybrid))return fail("Could not configure renderer");
+        // Compact analytic contacts are shared by both native backends.
+        if(!canvas_contact_rendering(true))return fail("Could not configure renderer");
         qInfo("Canvas contact renderer: %s",m_hybrid?"GPU":"CPU");
         m_save.stop();
         m_open = true;
@@ -667,6 +668,7 @@ public:
             m_groups.clear();m_preparedGroups.clear();m_preparedOverlay.clear();m_overlay={};
             m_images.clear();m_cache={};m_cachedCount=0;m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
             m_order={};m_liveIds={};m_view={};
+            if(!canvas_contact_rendering(true)){ok=false;continue;}
             reload(true);
             if(!m_error.isEmpty()){ok=false;continue;}
             QImage image(640,480,QImage::Format_ARGB32_Premultiplied);
@@ -1033,12 +1035,12 @@ public:
         begin(sample({60,150},.9,0));append(sample({580,150},.9,8));preview();m_frame.stop();
         const auto live=capture();
         const bool liveMesh=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
-        if(!check(liveMesh==expectGpu&&!live.isNull()&&live!=blank,"live preview uses requested backend"))return false;
+        if(!check(liveMesh&&!live.isNull()&&live!=blank,"live preview uses shared analytic contacts"))return false;
         finish();
         const auto committed=capture();
         if(!check(m_order.size()==1&&!committed.isNull()&&committed!=blank,"commit retains graphite"))return false;
         const auto first=m_preparedGroups.constFind(key(m_order.first()));
-        if(!check(first!=m_preparedGroups.cend()&&bool(first->contact)==expectGpu,"committed representation"))return false;
+        if(!check(first!=m_preparedGroups.cend()&&bool(first->contact),"committed analytic representation"))return false;
         // Ordinary content after graphite must remain above it, not behind
         // a global GPU overlay. Verify actual visible pixel color.
         setTool(pen);
@@ -1064,7 +1066,7 @@ public:
             setTool("phenix.ink.eraser");
             if(!setParameter("phenix.ink.eraser","mode","partial")||!setParameter("phenix.ink.eraser","radius",12.))return false;
             begin(sample({190,100},.9,0));append(sample({190,230},.9,8));preview();m_frame.stop();
-            const auto replacement=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[&](const auto &g){return bool(g.contact)==expectGpu&&!g.replacement.isEmpty();});
+            const auto replacement=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[&](const auto &g){return bool(g.contact)&&!g.replacement.isEmpty();});
             const auto partialLive=capture();
             if(!check(replacement!=m_preparedPreview.end()&&!partialLive.isNull(),"partial erase uses negotiated fragment material"))return false;
             finish();const auto partialCommit=capture();
@@ -1315,7 +1317,7 @@ public:
             for(int j=0;j<32;++j)undo();
             if(!check(m_order.size()==1&&capture()==committed,"dense fixture undo restores original scene"))return false;
         }
-        if(expectGpu){
+        {
             // New, empty layer underneath existing content. Verify the
             // preview is obscured by upper-layer ink, just like the commit.
             const QString layers="phenix.layers.manage";
@@ -1335,7 +1337,9 @@ public:
             if(!check(!lowerLive.isNull()&&lowerLive!=upper&&at(lowerLive,300,330)==red,"lower empty layer preview ordering"))return false;
             finish();const auto lowerCommit=capture();
             if(!check(!lowerCommit.isNull()&&lowerLive==lowerCommit,"lower layer preview matches commit"))return false;
-            if(!lowerCommit.save(artifactDir+"/contact-gpu-layers.png"))return false;
+            if(!lowerCommit.save(artifactDir+"/contact-"+mode+"-layers.png"))return false;
+        }
+        if(expectGpu){
             // Dense ordinary content in the mixed renderer. Measure cold
             // whole-run raster vs warm world tiles on nonidentical views.
             for(int i=0;i<48;++i)stroke(pen,{30.+i%8*72.,30.+i/8*56.},{85.+i%8*72.,75.+i/8*56.});
@@ -1595,6 +1599,11 @@ public:
     }
     bool benchmark(const QString &path,const QString &artifactDir) {
         if(!open(QUrl::fromLocalFile(path))||!installBindings(InputAdapter::defaults()))return false;
+        // Transport-only comparison fixture: both encodings must use
+        // identical primitives, not compare two different material models.
+        // Production and contactSceneBench always negotiate contacts.
+        if(!canvas_contact_rendering(false))return false;
+        reload(true);
         QDir().mkpath(artifactDir);
         QFile file(artifactDir+"/performance.tsv");
         if(!file.open(QIODevice::WriteOnly|QIODevice::Text))return false;
@@ -2497,8 +2506,9 @@ public:
         // objects. Combine their bounds with the retained raster automatically.
         const bool stable = hidden.isEmpty() && transforms.isEmpty();
         const bool unionPreview=coveragePreview();
+        const bool contactPreview=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
         const bool replacements=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return !g.replacement.isEmpty();});
-        if(unionPreview||replacements){
+        if(unionPreview||replacements||contactPreview){
             // Match the committed renderer's transparent intermediate.
             // Drawing translucent fragments directly onto opaque paper
             // changes integer source-over rounding.
@@ -2529,7 +2539,7 @@ public:
             else{for(const auto &g:m_overlay)drawGroup(p,g.toObject());}
         }
         for(const auto &g:m_preparedPreview){
-            if(!g.replacement.isEmpty())continue;
+            if(!g.replacement.isEmpty()||g.contact)continue; // contact already composed within its layer
             if(!unionPreview||!g.coverageCount)drawPreparedGroup(p,g);
             else{
                 p->save();p->setWorldTransform(g.transform,true);
@@ -3108,7 +3118,7 @@ private:
             m_preview=next;m_sent=m_samples.size();
             if(m_gestureTool=="phenix.ink.pencil"){
                 const bool shader=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.contact->meshes.empty();});
-                updateGraphitePath(shader?"GPU contact shader — automatic accumulation":"Software brush evaluation");
+                updateGraphitePath(shader?(m_hybrid?"GPU contact shader — automatic accumulation":"CPU analytic contact tiles"):"Portable brush evaluation");
             }
         }
         transientDamage(damage,m_preview);
@@ -3724,10 +3734,60 @@ private:
         }
         p->restore();
     }
+    // Rasterize only visible physical tiles. Retain pigment in float
+    // through all chunks of one object, then composite once into the
+    // existing QPainter scene. Cache admission/damage stay in its owner.
+    bool paintContact(QPainter *p,const PreparedGroup &g,const QRegion *dirty){
+        if(!g.contact||!p->device())return false;
+        const auto device=p->deviceTransform();
+        bool invertible=false;
+        const auto inverse=device.inverted(&invertible);
+        if(!device.isAffine()||!invertible)return false;
+        const QRect viewport(0,0,p->device()->width(),p->device()->height());
+        if(viewport.isEmpty())return true;
+        QRectF extent=QRectF(viewport);
+        if(g.hasBounds)extent=extent.intersected(device.mapRect(g.bounds).adjusted(-2,-2,2,2));
+        if(dirty)extent=extent.intersected(QRectF(dirty->boundingRect()));
+        if(extent.isEmpty())return true;
+        if(!std::isfinite(extent.left())||!std::isfinite(extent.top())||
+           !std::isfinite(extent.right())||!std::isfinite(extent.bottom()))return false;
+        const QRect area=extent.toAlignedRect().intersected(viewport);
+        constexpr int side=128;
+        using Pixel=float[4];
+        std::unique_ptr<Pixel[]> pixels(new Pixel[side*side]{});
+        const auto byte=[](float v){return qBound(0,qRound(v*255.f),255);};
+        for(int y=area.top()/side*side;y<=area.bottom();y+=side){
+            for(int x=area.left()/side*side;x<=area.right();x+=side){
+                const QRect tile=QRect(x,y,side,side).intersected(viewport);
+                if(dirty&&!dirty->intersects(tile))continue;
+                const size_t n=size_t(tile.width())*size_t(tile.height());
+                std::memset(pixels.get(),0,n*sizeof(Pixel));
+                const auto origin=inverse.map(QPointF(tile.topLeft()));
+                const CanvasRenderAffine paper{inverse.m11(),inverse.m12(),inverse.m21(),inverse.m22(),origin.x(),origin.y()};
+                for(size_t i=0;i<g.contact->meshes.size();++i){
+                    if(i<g.contact->meshBounds.size()&&g.contact->meshBounds[i]&&
+                       !device.mapRect(*g.contact->meshBounds[i]).adjusted(-2,-2,2,2).intersects(QRectF(tile)))continue;
+                    if(!canvas_contact_chunk_paint_tile(g.contact->meshes[i].get(),paper,size_t(tile.width()),size_t(tile.height()),pixels.get(),n))return false;
+                }
+                QImage image(tile.size(),QImage::Format_ARGB32_Premultiplied);
+                if(image.isNull())return false;
+                for(int row=0;row<tile.height();++row){
+                    auto *out=reinterpret_cast<QRgb*>(image.scanLine(row));
+                    for(int col=0;col<tile.width();++col){
+                        const auto &v=pixels[size_t(row)*size_t(tile.width())+size_t(col)];
+                        out[col]=qRgba(byte(v[0]),byte(v[1]),byte(v[2]),byte(v[3]));
+                    }
+                }
+                if(!blitDevice(p,image,tile.topLeft(),dirty))return false;
+            }
+        }
+        return true;
+    }
     void drawPreparedGroup(QPainter *p,const PreparedGroup &g,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
         if(!groupVisible(p,transform,g.hasBounds,g.bounds,dirty))return;
         p->save();p->setWorldTransform(transform,true);
+        if(g.contact&&!paintContact(p,g,dirty))qWarning("CPU contact tile paint failed");
         for(const auto &d:g.primitives)paintPrepared(p,d,dirty);
         p->restore();
     }
@@ -3853,10 +3913,15 @@ private:
     }
     void drawCoverageScene(QPainter *p,const QSet<QString> &hidden={},const QJsonObject &transforms={},const QRegion *dirty=nullptr,bool includePreview=false){
         std::vector<CoverageColor> colors;
-        QString layer;bool started=false,previewAdded=false;
+        QSet<QString> composed;
         auto draw=[&](const PreparedGroup &g,const QJsonArray &replacement,bool preview){
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
             const bool visible=groupVisible(p,transform,g.hasBounds,g.bounds,dirty);
+            if(visible&&g.contact){
+                p->save();p->setWorldTransform(transform,true);
+                if(!paintContact(p,g,dirty))qWarning("CPU contact tile paint failed");
+                p->restore();
+            }
             for(size_t i=0;i<g.primitives.size();++i){
                 const auto &d=g.primitives[i];
                 // Retain the same coverage input sequence for full and
@@ -3867,28 +3932,43 @@ private:
                 p->save();p->setWorldTransform(transform,true);paintPrepared(p,d,dirty);p->restore();
             }
         };
-        auto flush=[&]{
-            if(!started)return;
-            if(includePreview)for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount&&g.layer==layer){draw(g,{},true);previewAdded=true;}
-            paintCoverage(p,colors);
+        auto flush=[&](const QString &layer){
+            if(composed.contains(layer))return;
+            if(includePreview)for(const auto &g:m_preparedPreview)
+                if(g.replacement.isEmpty()&&(g.contact||g.coverageCount)&&g.layer==layer)draw(g,{},true);
+            paintCoverage(p,colors);composed.insert(layer);
         };
-        for(const auto &id:m_order){
-            const auto k=key(id);
-            auto g=m_preparedGroups.constFind(k);
-            if(g==m_preparedGroups.cend())continue;
-            if(!started||g->layer!=layer){flush();layer=g->layer;started=true;}
+        auto drawObject=[&](const QString &k,const PreparedGroup &g){
             if(hidden.contains(k)){
                 if(includePreview)for(const auto &replacement:m_preparedPreview)
                     if(replacement.replacement==k)draw(replacement,{},false);
-                continue;
+                return;
             }
-            draw(g.value(),transforms.value(k).toArray(),false);
+            draw(g,transforms.value(k).toArray(),false);
+        };
+        qsizetype position=0;
+        for(const auto &layerId:m_layerOrder){
+            const auto layer=key(layerId);
+            while(position<m_order.size()){
+                const auto k=key(m_order.at(position));
+                const auto it=m_preparedGroups.constFind(k);
+                if(it==m_preparedGroups.cend()){++position;continue;}
+                if(it->layer!=layer)break;
+                drawObject(k,it.value());++position;
+            }
+            flush(layer);
         }
-        flush();
-        if(includePreview&&!previewAdded){
-            for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&g.coverageCount)draw(g,{},true);
-            paintCoverage(p,colors);
+        QString remainingLayer;bool remaining=false;
+        for(;position<m_order.size();++position){
+            const auto k=key(m_order.at(position));
+            const auto it=m_preparedGroups.constFind(k);
+            if(it==m_preparedGroups.cend())continue;
+            if(remaining&&remainingLayer!=it->layer)flush(remainingLayer);
+            remainingLayer=it->layer;remaining=true;drawObject(k,it.value());
         }
+        if(remaining)flush(remainingLayer);
+        if(includePreview)for(const auto &g:m_preparedPreview)
+            if(g.replacement.isEmpty()&&(g.contact||g.coverageCount))flush(g.layer);
     }
     void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         if(m_prepare||m_numericScene){
