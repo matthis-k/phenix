@@ -703,25 +703,44 @@ pub fn selection_frame_parameter()->Parameter{
         ("Tight",json!("tight")),("Object aligned",json!("local")),("Axis aligned",json!("axis"))
     ]).describe("Fit a minimum-area oriented rectangle, preserve object axes, or align to canvas axes.")
 }
-fn frame_mode(ctx:&ToolRead<'_>)->&str{ctx.settings["selection_frame"].as_str().unwrap_or("local")}
-fn hull_frame(ctx:&ToolRead<'_>,objects:&[Object],axis:bool)->Result<Option<SelectionFrame>>{
-    let Some(first)=objects.first()else{return Ok(None);};
+fn frame_mode(ctx:&ToolRead<'_>)->&'static str{
+    match ctx.settings["selection_frame"].as_str(){
+        Some("tight")=>"tight",
+        Some("axis")=>"axis",
+        _=>"local",
+    }
+}
+fn hull_frame<'a>(ctx:&ToolRead<'_>,objects:impl IntoIterator<Item=&'a Object>,axis:bool)->Result<Option<SelectionFrame>>{
+    let mut objects=objects.into_iter();
+    let Some(first)=objects.next()else{return Ok(None);};
+    let objects=std::iter::once(first).chain(objects);
+    if axis{
+        // Axis-aligned bounds require only four extrema, not a materialized
+        // world-space point buffer. Reuse each cached local hull directly.
+        let mut bounds:Option<[f64;4]>=None;
+        for o in objects{
+            for p in ctx.contributions.selection_hull(o)?.iter(){
+                let p=o.transform.apply(*p);
+                if !p.x.is_finite()||!p.y.is_finite(){continue;}
+                bounds=Some(match bounds{
+                    None=>[p.x,p.y,p.x,p.y],
+                    Some(b)=>[b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)],
+                });
+            }
+        }
+        return Ok(bounds.map(|bounds|SelectionFrame{bounds,transform:Transform::default()}));
+    }
     let mut points=vec![];
     for o in objects{
         points.extend(ctx.contributions.selection_hull(o)?.iter().map(|p|o.transform.apply(*p)));
-    }
-    if points.is_empty(){return Ok(None);}
-    if axis{
-        let b=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|b,p|[b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)]);
-        return Ok(Some(SelectionFrame{bounds:b,transform:Transform::default()}));
     }
     let t=first.transform.0;
     Ok(enclosing_frame(&convex_hull(points),Point::new(t[0],t[1])))
 }
 pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
     match frame_mode(ctx){
-        "tight"=>return hull_frame(ctx,std::slice::from_ref(o),false),
-        "axis"=>return hull_frame(ctx,std::slice::from_ref(o),true),
+        "tight"=>return hull_frame(ctx,std::iter::once(o),false),
+        "axis"=>return hull_frame(ctx,std::iter::once(o),true),
         _=>{}
     }
     let mut local=o.clone();local.transform=Transform::default();
@@ -736,8 +755,8 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
     let Some(first)=ids.iter().find_map(|id|editable(ctx,*id))else{return Ok(None);};
     if ids.len()==1{return object_frame(ctx,first);}
     if matches!(frame_mode(ctx),"tight"|"axis"){
-        let objects:Vec<_>=ids.iter().filter_map(|id|editable(ctx,*id).cloned()).collect();
-        return hull_frame(ctx,&objects,frame_mode(ctx)=="axis");
+        let objects=ids.iter().filter_map(|id|editable(ctx,*id));
+        return hull_frame(ctx,objects,frame_mode(ctx)=="axis");
     }
     let t=first.transform.0;
     let frame=Transform::axis_frame(Point::new(0.,0.),Point::new(t[0],t[1])).unwrap_or_default();
