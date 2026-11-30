@@ -522,9 +522,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
         if !self.0.shows_references(){return Ok(None);}
-        let Some(hit)=ctx.nearest_curve(at,10./ctx.view.scale)?else{return Ok(None);};
-        if !ctx.document.objects().iter().any(|o|o.id==hit.object_id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Ok(None);}
-        Ok(Some(ToolMenu{title:"Construction guide".into(),choices:vec![MenuChoice{label:"Delete guide".into(),input:json!({"construction":Command::Remove{id:hit.object_id}})}]}))
+        // Use the same provider-neutral editable-reference query as tap
+        // selection. Curve-only queries miss standalone construction points
+        // and may pick ordinary artwork or a locked reference instead.
+        let Some(id)=ctx.nearest_editable_reference(at,10./ctx.view.scale)?else{return Ok(None);};
+        Ok(Some(ToolMenu{title:"Construction guide".into(),choices:vec![MenuChoice{label:"Delete guide".into(),input:json!({"construction":Command::Remove{id}})}]}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
