@@ -28,11 +28,15 @@ impl Contact{
         self.start.into_iter().chain(self.end).chain(self.axes).chain(self.transfer).chain(self.grain).chain(self.material).map(f64::from)
     }
     pub fn from_wire(values:&[f64])->Option<Self>{
+        let contact=Self::decode_wire(values)?;
+        contact.bounds()?;Some(contact)
+    }
+    // Internal decoder: the mesh emitter validates each contact exactly once.
+    fn decode_wire(values:&[f64])->Option<Self>{
         if values.len()!=Self::WIRE_STRIDE{return None;}
         let pair=|i:usize|[values[i] as f32,values[i+1] as f32];
         let quad=|i:usize|[values[i] as f32,values[i+1] as f32,values[i+2] as f32,values[i+3] as f32];
-        let contact=Self{start:pair(0),end:pair(2),axes:quad(4),transfer:quad(8),grain:quad(12),material:quad(16)};
-        contact.bounds()?;Some(contact)
+        Some(Self{start:pair(0),end:pair(2),axes:quad(4),transfer:quad(8),grain:quad(12),material:quad(16)})
     }
 }
 #[repr(C)]
@@ -49,15 +53,16 @@ pub struct Vertex{
 }
 // Single canonical topology for both indexed and expanded adapters.
 const QUAD_INDICES:[u16;6]=[0,1,2,2,1,3];
-fn quads(contacts:&[Contact],mut emit:impl FnMut([Vertex;4]))->Option<()>{
+fn quads(contacts:impl IntoIterator<Item=Option<Contact>>,mut emit:impl FnMut([Vertex;4]))->Option<()>{
     for c in contacts{
+        let c=c?;
         c.bounds()?;
         if c.start==c.end&&c.grain[3]==0.{continue;}
-        let frame=SweepFrame::new(c);
+        let frame=SweepFrame::new(&c);
         // Inverse-map the support of the shared analytic shader kernel.
         // Use the conservative orthogonal world box for poorly conditioned
         // transforms. No brush-specific code or topology is needed.
-        let corners=frame.tight_quad().unwrap_or_else(||{
+        let (corners,projected)=frame.tight_quad_projected().unwrap_or_else(||{
             let [a,b]=c.start;let [x,y]=c.end;
             let dx=x-a;let dy=y-b;let len=dx.hypot(dy);
             let (ux,uy)=if len>1e-6{(dx/len,dy/len)}else{(c.axes[2],c.axes[3])};
@@ -67,10 +72,11 @@ fn quads(contacts:&[Contact],mut emit:impl FnMut([Vertex;4]))->Option<()>{
             };
             let along=support(ux,uy);let across=support(vx,vy);
             let corner=|px:f32,py:f32,s:f32,t:f32|[px+ux*along*s+vx*across*t,py+uy*along*s+vy*across*t];
-            [corner(a,b,-1.,-1.),corner(x,y,1.,-1.),corner(a,b,-1.,1.),corner(x,y,1.,1.)]
+            let corners=[corner(a,b,-1.,-1.),corner(x,y,1.,-1.),corner(a,b,-1.,1.),corner(x,y,1.,1.)];
+            (corners,corners.map(|p|frame.project(p)))
         });
-        let quad=corners.map(|position|Vertex{
-            position,sweep:frame.project(position),transfer:c.transfer,grain:c.grain,material:c.material
+        let quad=std::array::from_fn(|i|Vertex{
+            position:corners[i],sweep:projected[i],transfer:c.transfer,grain:c.grain,material:c.material
         });
         if quad.iter().any(|v|v.position.iter().chain(&v.sweep).any(|x|!x.is_finite())){return None;}
         emit(quad);
@@ -79,7 +85,7 @@ fn quads(contacts:&[Contact],mut emit:impl FnMut([Vertex;4]))->Option<()>{
 }
 pub fn mesh(contacts:&[Contact])->Option<Vec<Vertex>>{
     let mut out=Vec::with_capacity(contacts.len().checked_mul(6)?);
-    quads(contacts,|q|out.extend(QUAD_INDICES.map(|i|q[i as usize])))?;
+    quads(contacts.iter().copied().map(Some),|q|out.extend(QUAD_INDICES.map(|i|q[i as usize])))?;
     Some(out)
 }
 /// Bounded native GPU upload. Uses portable 16-bit indices; no backend
@@ -101,8 +107,17 @@ const fn chunk_indices()->[u16;Contact::CHUNK*6]{
 // prefix of one immutable table. All adapters can reuse its identity.
 static CHUNK_INDICES:[u16;Contact::CHUNK*6]=chunk_indices();
 pub fn indexed_chunk(contacts:&[Contact])->Option<IndexedMesh>{
-    if contacts.len()>Contact::CHUNK{return None;}
-    let mut vertices=Vec::with_capacity(contacts.len()*4);
+    indexed_from_iter(contacts.len(),contacts.iter().copied().map(Some))
+}
+/// Build an indexed chunk directly from its borrowed numeric wire span.
+/// No intermediate contact allocation or repeated validation is needed.
+pub fn indexed_wire_chunk(values:&[f64])->Option<IndexedMesh>{
+    if values.len()%Contact::WIRE_STRIDE!=0{return None;}
+    indexed_from_iter(values.len()/Contact::WIRE_STRIDE,values.chunks_exact(Contact::WIRE_STRIDE).map(Contact::decode_wire))
+}
+fn indexed_from_iter(count:usize,contacts:impl IntoIterator<Item=Option<Contact>>)->Option<IndexedMesh>{
+    if count>Contact::CHUNK{return None;}
+    let mut vertices=Vec::with_capacity(count*4);
     quads(contacts,|q|vertices.extend(q))?;
     let indices=&CHUNK_INDICES[..vertices.len()/4*6];
     Some(IndexedMesh{vertices,indices})
@@ -137,7 +152,9 @@ impl SweepFrame{
         [(f64::from(self.start[0])+(x*major*ax-y*minor*ay)/norm) as f32,
          (f64::from(self.start[1])+(x*major*ay+y*minor*ax)/norm) as f32]
     }
-    fn tight_quad(&self)->Option<[[f32;2];4]>{
+    #[cfg(test)]
+    fn tight_quad(&self)->Option<[[f32;2];4]>{self.tight_quad_projected().map(|(q,_)|q)}
+    fn tight_quad_projected(&self)->Option<([[f32;2];4],[[f32;3];4])>{
         let right=if self.tap{1.}else{f64::from(self.length)+1.};
         if !right.is_finite(){return None;}
         let target=[[-1.,-1.],[right,-1.],[-1.,1.],[right,1.]];
@@ -155,7 +172,7 @@ impl SweepFrame{
                 if !cross.is_finite()||cross<=0.{return None;}
             }
         }
-        Some(q)
+        Some((q,projected))
     }
     fn project(&self,p:[f32;2])->[f32;3]{
         let [x,y]=Self::ellipse(self.axes,[p[0]-self.start[0],p[1]-self.start[1]]);
@@ -261,6 +278,24 @@ mod tests{
         assert!(indexed_chunk(&[Contact{axes:[0.,1.,1.,0.],..c}]).is_none());
         assert!(indexed_chunk(&[]).unwrap().indices.is_empty());
         assert_eq!(4*std::mem::size_of::<Vertex>()+6*std::mem::size_of::<u16>(),284);
+    }
+    #[test] fn borrowed_wire_chunks_match_decoded_chunks_and_reject_invalid_inputs(){
+        let c=Contact{start:[1.,2.],end:[20.,30.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
+        let skipped=Contact{end:c.start,..c};
+        let tap=Contact{grain:[0.1,0.5,0.,1.],..skipped};
+        let contacts=[c,skipped,tap,c];
+        let mut wire:Vec<_>=contacts.into_iter().flat_map(Contact::wire).collect();
+        let direct=indexed_wire_chunk(&wire).unwrap();
+        let decoded=indexed_chunk(&contacts).unwrap();
+        assert_eq!(direct.vertices,decoded.vertices);
+        assert_eq!(direct.indices,decoded.indices);
+        assert!(indexed_wire_chunk(&wire[..wire.len()-1]).is_none());
+        assert!(indexed_wire_chunk(&wire.repeat(Contact::CHUNK)).is_none());
+        assert!(indexed_wire_chunk(&[]).unwrap().vertices.is_empty());
+        wire[Contact::WIRE_STRIDE*3+4]=0.;
+        assert!(indexed_wire_chunk(&wire).is_none());
+        wire[Contact::WIRE_STRIDE*3+4]=f64::NAN;
+        assert!(indexed_wire_chunk(&wire).is_none());
     }
     #[test] fn mesh_size_does_not_depend_on_grain_density(){
         let mut c=Contact{start:[1.,2.],end:[1000.,2.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
