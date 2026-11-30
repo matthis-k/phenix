@@ -435,8 +435,7 @@ pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*m
     super::guard(std::ptr::null_mut(),||{
         if count>Contact::CHUNK*Contact::WIRE_STRIDE||count%Contact::WIRE_STRIDE!=0{return Ok(std::ptr::null_mut());}
         let Some(values)=(unsafe{slice(values,count)})else{return Ok(std::ptr::null_mut());};
-        let Some(contacts)=values.chunks_exact(Contact::WIRE_STRIDE).map(Contact::from_wire).collect::<Option<Vec<_>>>()else{return Ok(std::ptr::null_mut());};
-        Ok(textured::indexed_chunk(&contacts).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
+        Ok(textured::indexed_wire_chunk(values).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
     })
 }
 #[repr(C)]
