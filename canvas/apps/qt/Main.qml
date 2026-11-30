@@ -593,15 +593,24 @@ ApplicationWindow {
             xAxis.enabled:root.sideDock
             yAxis.enabled:!root.sideDock
             property real distance:0
+            property int direction:0
             property bool canceledGesture:false
-            onActiveTranslationChanged:if(active)distance=root.dockInward(activeTranslation.x,activeTranslation.y)
-            onCanceled:{canceledGesture=true;distance=0}
+            onActiveTranslationChanged:{
+                if(!active)return
+                distance=root.dockInward(activeTranslation.x,activeTranslation.y)
+                if(direction===0 && Math.abs(distance)>=root.touchTarget*0.5)
+                    direction=distance>0?1:-1
+            }
+            onCanceled:{canceledGesture=true;distance=0;direction=0}
             onActiveChanged:{
-                if(active){distance=0;canceledGesture=false}
-                else if(!canceledGesture && Math.abs(distance)>=root.touchTarget*0.5){
+                if(active){distance=0;direction=0;canceledGesture=false}
+                else {
+                    // Returning across the origin cancels, rather than
+                    // converting an opening gesture into a closing gesture.
                     let delta=distance
-                    distance=0
-                    gestureButton.navigationSwiped(delta)
+                    let commit=!canceledGesture && direction*delta>=root.touchTarget*0.5
+                    distance=0;direction=0
+                    if(commit)gestureButton.navigationSwiped(delta)
                 }
             }
         }
@@ -806,7 +815,7 @@ ApplicationWindow {
         objectName: "floatingDock"
         z: 5
         x: 8 + Math.max(0,parent.width-width-16)*root.dockX
-        readonly property bool fullHeight:root.sideDock && true
+        readonly property bool fullHeight:root.sideDock
         y: fullHeight?root.safeMargin:root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
         // Side rails are sized only by their controls, never by guidance text.
         width: root.sideDock?Math.min(parent.width-16,12+root.compactRailWidth+
