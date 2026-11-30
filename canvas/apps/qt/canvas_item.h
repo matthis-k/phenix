@@ -1,5 +1,6 @@
 #pragma once
 #include "canvas_app.h"
+#include <array>
 #include "ribbon_raster.h"
 #include "media_cache.h"
 #include "tile_cache.h"
@@ -1494,10 +1495,13 @@ public:
         QFile raw(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-raw.tsv");
         QFile summary(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-summary.tsv");
         if(!raw.open(QIODevice::WriteOnly|QIODevice::Text)||!summary.open(QIODevice::WriteOnly|QIODevice::Text))return false;
-        QTextStream rows(&raw),stats(&summary);
+        QFile workFile(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-frame-work.tsv");
+        if(!workFile.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream rows(&raw),stats(&summary),workRows(&workFile);
         const QString fields="backend\tfixture\tseed\tvisible_objects\tremote_objects\tsamples_per_stroke\trandomized\tmixed_remote\tstage";
         rows<<fields<<"\titeration\tms\n";
         stats<<fields<<"\titerations\tp50_ms\tp95_ms\tmax_ms\n";
+        workRows<<fields<<"\titeration\tms\traster_hits\traster_builds\ttexture_uploads\tbudget_fallbacks\tfull_raster_builds\tfull_raster_paint_ms\tcontact_reuses\tcontact_appends\tcontact_replays\tcontact_members\tcontact_fallbacks\tcontact_target_allocations\n";
         struct Case{const char *name;size_t local,remote,detail;uint64_t seed;bool random,mixed;};
         bool seedOk=false;
         const auto rotatingSeed=qEnvironmentVariable("CANVAS_BENCH_SEED").toULongLong(&seedOk);
@@ -1541,8 +1545,34 @@ public:
                 timings[stage].push_back(elapsed);
                 rows.flush(); // retain completed samples even on interruption
             };
+            // Sample monotonic render-thread counters around each readback,
+            // not around navigation packet preparation. Preserve the timing
+            // schema consumed by existing CI and write attribution separately.
+            auto snapshotWork=[&]{
+                return std::array<quint64,12>{
+                    m_hybridTileHits.load(),m_hybridTileRasters.load(),
+                    m_hybridTextureUploads.load(),m_hybridBudgetFallbacks.load(),
+                    m_hybridFullRasterBuilds.load(),m_hybridFullRasterPaintNs.load(),
+                    quint64(m_contactRunCounters->reused.load()),quint64(m_contactRunCounters->appended.load()),
+                    quint64(m_contactRunCounters->replayed.load()),quint64(m_contactRunCounters->members.load()),
+                    quint64(m_contactRunCounters->fallbacks.load()),quint64(m_contactTargetAllocations->load())};
+            };
             auto timed=[&](const QString &stage,int i,auto work){
-                clock.restart();const bool ok=work();record(stage,clock.nsecsElapsed()/1e6,i);return ok;
+                const bool frame=stage.endsWith("_frame_readback")||stage=="prefetch_idle";
+                const auto before=frame?snapshotWork():std::array<quint64,12>{};
+                clock.restart();const bool ok=work();const double elapsed=clock.nsecsElapsed()/1e6;
+                const auto after=frame?snapshotWork():std::array<quint64,12>{};
+                record(stage,elapsed,i);
+                if(frame){
+                    workRows<<prefix<<stage<<'\t'<<i<<'\t'<<elapsed;
+                    for(size_t n=0;n<before.size();++n){
+                        workRows<<'\t';
+                        if(n==5)workRows<<double(after[n]-before[n])/1e6;
+                        else workRows<<qulonglong(after[n]-before[n]);
+                    }
+                    workRows<<'\n';workRows.flush();
+                }
+                return ok;
             };
             const auto path=QDir(directory).filePath(name+".canvas");
             clock.start();
@@ -4355,6 +4385,7 @@ private:
                 }
             }
             if(!tiled&&!extent.isEmpty())retain(key,[&]()->QSGNode*{
+                QElapsedTimer paintClock;paintClock.start();
                 QImage image(extent.size(),QImage::Format_ARGB32_Premultiplied);
                 if(image.isNull())return nullptr;
                 image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
@@ -4363,6 +4394,8 @@ private:
                 painter.setWorldTransform(view*QTransform::fromTranslate(-extent.x()/dpr,-extent.y()/dpr),true);
                 for(auto &paint:run)paint(&painter);
                 painter.end();
+                ++m_hybridFullRasterBuilds;
+                m_hybridFullRasterPaintNs.fetch_add(quint64(paintClock.nsecsElapsed()),std::memory_order_relaxed);
                 auto *texture=window()->createTextureFromImage(image);
                 if(!texture)return nullptr;
                 auto *node=new QSGSimpleTextureNode;
@@ -4568,6 +4601,7 @@ private:
     std::shared_ptr<ContactRunCounters> m_contactRunCounters=std::make_shared<ContactRunCounters>();
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
+    std::atomic<quint64> m_hybridFullRasterBuilds{0},m_hybridFullRasterPaintNs{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
     QString m_graphitePath;
     InputAdapter m_input;
