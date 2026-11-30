@@ -91,10 +91,18 @@ static bool accumulationProbe(){
     ContactTileResource old;
     ContactTileWork work;
     uint8_t kind=255;
+    std::vector<size_t> visitedMembers;
     auto tileFrame=[&](canvas_tiles::Key tile,std::string_view domain,QByteArray &pixels,ContactTileResource *lease=nullptr){
         QRhiCommandBuffer *cb=nullptr;
         if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
-        const auto result=composeContactTile(tiles,tile,domain,members,groups,
+        visitedMembers.clear();
+        const auto visit=[&](size_t i,const auto &accept){
+            visitedMembers.push_back(i);
+            if(i>=groups.size())return false;
+            for(const auto &chunk:groups[i])if(!accept(chunk))return false;
+            return true;
+        };
+        const auto result=composeContactTile(tiles,tile,domain,members,visit,
             rhi.get(),cb,size,matrix,true,1024*1024,&kind,&work);
         QRhiReadbackResult readback;
         if(result){
@@ -110,19 +118,19 @@ static bool accumulationProbe(){
     };
     QByteArray tilePrefix,tileAppend,tileReuse,tileRemove,tileOther;
     if(!tileFrame(key,scope,tilePrefix,&old)||kind!=2||tilePrefix!=prefix||
-       work.members!=1||work.copies!=0)return false;
+       work.members!=1||work.copies!=0||visitedMembers!=std::vector<size_t>{0})return false;
     members.push_back({2,1});groups.push_back({bv});work={};
     if(!tileFrame(key,scope,tileAppend)||kind!=1||tileAppend!=expected||
-       work.members!=1||work.chunks!=1||work.copies!=1)return false;
+       work.members!=1||work.chunks!=1||work.copies!=1||visitedMembers!=std::vector<size_t>{1})return false;
     // No target update on a warm same-resolution revisit.
     work={};
     if(!tileFrame(key,scope,tileReuse)||kind!=0||tileReuse!=expected||
-       work.members||work.chunks||work.copies)return false;
+       work.members||work.chunks||work.copies||!visitedMembers.empty())return false;
     // A different tile/level does not inherit the previous tile's prefix.
-    if(!tileFrame({1,0},scope,tileOther)||kind!=2||tileOther!=expected||work.members!=2)return false;
+    if(!tileFrame({1,0},scope,tileOther)||kind!=2||tileOther!=expected||work.members!=2||visitedMembers!=std::vector<size_t>{0,1})return false;
     members.pop_back();groups.pop_back();work={};
     if(!tileFrame(key,scope,tileRemove)||kind!=2||tileRemove!=prefix||
-       work.members!=1||work.copies)return false;
+       work.members!=1||work.copies||visitedMembers!=std::vector<size_t>{0})return false;
     // An existing scene lease remains immutable even after append/replay.
     QRhiCommandBuffer *cb=nullptr;
     if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;

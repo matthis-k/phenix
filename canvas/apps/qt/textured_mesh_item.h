@@ -442,18 +442,21 @@ private:
         for(size_t i=0;i<work.count;++i){
             const auto &w=work.work[i];const auto &tile=w.tile;
             std::vector<CanvasCompositionMember> identities;
-            std::vector<std::vector<CanvasContactChunkView>> groups;
-            identities.reserve(w.member_count);groups.reserve(w.member_count);
+            identities.reserve(w.member_count);
+            for(size_t j=0;j<w.member_count;++j)
+                identities.push_back(m_members[work.members[w.member_start+j]].identity);
             const QRectF support(tile.screen_x-gutter-4,tile.screen_y-gutter-4,side+2*gutter+8,side+2*gutter+8);
-            for(size_t j=0;j<w.member_count;++j){
+            // Do not inspect immutable geometry until the shared cache
+            // chooses replay or append. Reuse touches only member identities.
+            const auto visitMember=[&](size_t j,const auto &accept){
                 const auto &member=m_members[work.members[w.member_start+j]];
-                identities.push_back(member.identity);groups.emplace_back();
                 for(size_t k=0;k<member.chunks->meshes.size();++k){
                     if(k<member.chunks->meshBounds.size()&&member.chunks->meshBounds[k]&&
                        !documentPixels.mapRect(*member.chunks->meshBounds[k]).intersects(support))continue;
-                    groups.back().push_back(canvas_contact_chunk_view(member.chunks->meshes[k].get()));
+                    if(!accept(canvas_contact_chunk_view(member.chunks->meshes[k].get())))return false;
                 }
-            }
+                return true;
+            };
             const QSize size(side+2*gutter,side+2*gutter);
             const QTransform local=m_transform*QTransform(scale,0,0,scale,
                 gutter-double(tile.key_x)*side,gutter-double(tile.key_y)*side);
@@ -461,7 +464,7 @@ private:
             const auto matrix=rhi->clipSpaceCorrMatrix()*projection*QMatrix4x4(local);
             const canvas_tiles::Key key{tile.key_x,tile.key_y};
             ContactTileWork performed;uint8_t kind=255;
-            const auto resource=composeContactTile(*m_cache,key,domain,identities,groups,rhi,cb,size,matrix,true,
+            const auto resource=composeContactTile(*m_cache,key,domain,identities,visitMember,rhi,cb,size,matrix,true,
                 size_t(size.width())*size_t(size.height())*8,&kind,&performed);
             if(!resource||!*resource){fallback();return;}
             auto *texture=(*resource)->sceneTexture(m_window);

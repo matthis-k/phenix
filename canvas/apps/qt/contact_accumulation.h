@@ -227,33 +227,38 @@ struct ContactTileWork {
     size_t chunks=0;
     size_t copies=0;
 };
+// Visit only the member range selected by the core. The provider must
+// emit chunks in authoritative order and propagate a rejected visitor.
+// A cache hit never requests geometry; append never requests old chunks.
+template<class VisitMember>
 inline std::optional<ContactTileResource> composeContactTile(
     canvas_tiles::Cache<SceneTileResource> &cache,canvas_tiles::Key tile,
     std::string_view scope,const std::vector<CanvasCompositionMember> &members,
-    const std::vector<std::vector<CanvasContactChunkView>> &groups,
+    VisitMember visitMember,
     QRhi *rhi,QRhiCommandBuffer *cb,QSize size,const QMatrix4x4 &matrix,
     bool append,size_t targetBudget,uint8_t *kind=nullptr,ContactTileWork *work=nullptr)
 {
-    if(!rhi||!cb||members.size()!=groups.size())return std::nullopt;
+    if(!rhi||!cb)return std::nullopt;
     auto resource=cache.compose(tile,scope,members,append,
         [&](const SceneTileResource *prior,size_t first,size_t count)
             ->std::optional<std::pair<SceneTileResource,size_t>>{
             const auto *base=prior?std::get_if<ContactTileResource>(prior):nullptr;
             if(prior&&!base)return std::nullopt;
-            if(first>groups.size()||count>groups.size()-first)return std::nullopt;
+            if(first>members.size()||count>members.size()-first)return std::nullopt;
             std::vector<CanvasContactChunkView> chunks;
             size_t vertices=0,indices=0;
             // Keep the staging bound even before packing native uploads.
-            for(size_t i=first;i<first+count;++i){
-                for(const auto &chunk:groups[i]){
-                    if(!chunk.index_count)continue;
-                    if(chunk.vertex_count>ContactUpload::MaxBytes/sizeof(CanvasTexturedVertex)-vertices||
-                       chunk.index_count>ContactUpload::MaxBytes/sizeof(uint16_t)-indices)return std::nullopt;
-                    vertices+=chunk.vertex_count;indices+=chunk.index_count;
-                    if(vertices*sizeof(CanvasTexturedVertex)+indices*sizeof(uint16_t)>ContactUpload::MaxBytes)return std::nullopt;
-                    chunks.push_back(chunk);
-                }
-            }
+            const auto collect=[&](const CanvasContactChunkView &chunk){
+                if(!chunk.index_count)return true;
+                if(chunk.vertex_count>ContactUpload::MaxBytes/sizeof(CanvasTexturedVertex)-vertices||
+                   chunk.index_count>ContactUpload::MaxBytes/sizeof(uint16_t)-indices)return false;
+                vertices+=chunk.vertex_count;indices+=chunk.index_count;
+                if(vertices*sizeof(CanvasTexturedVertex)+indices*sizeof(uint16_t)>ContactUpload::MaxBytes)return false;
+                chunks.push_back(chunk);
+                return true;
+            };
+            for(size_t i=first;i<first+count;++i)
+                if(!visitMember(i,collect))return std::nullopt;
             auto target=std::make_shared<ContactAccumulationTarget>();
             if(!target->create(rhi,size,targetBudget))return std::nullopt;
             if(base&&(!*base||!target->copyPrefix(cb,**base)))return std::nullopt;
