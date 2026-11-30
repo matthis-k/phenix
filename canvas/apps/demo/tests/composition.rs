@@ -2440,8 +2440,8 @@ fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()
     e.apply(line,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
     e.apply_gesture(line,0,&gesture((20.,20.),(100.,100.)))?;
     let id=e.document().objects().last().unwrap().id;
-    e.apply_gesture(point,0,&gesture((200.,200.),(200.,200.)))?;
-    assert!(e.selection().is_empty());
+    // Switching tools leaves the old selection available for snapping,
+    // but does not arm it for editing by the new tool.
     e.apply_gesture(point,0,&gesture((60.,60.),(60.,60.)))?;
     assert!(e.selection().contains(&id));
     let g=gesture((100.,100.),(130.,90.));

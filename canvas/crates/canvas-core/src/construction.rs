@@ -265,7 +265,10 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn editable_target(&self,ctx:&ToolRead<'_>,o:&Object)->Result<bool>{
         if o.type_id==self.0.object().id(){return Ok(true);}
-        Ok(self.0.shows_references()&&is_editable_reference(ctx,o)?)
+        // A selected shape from a previous tool must remain available as
+        // a snap target, not hijack the first stroke of the new tool.
+        // Cross-tool edits require selection by this tool explicitly.
+        Ok(self.0.shows_references()&&ctx.settings["edit_reference"].as_u64()==Some(o.id)&&is_editable_reference(ctx,o)?)
     }
     fn settings_for(&self,s:&Value,profile:InteractionProfile)->Result<Value>{resolve_parameters(&self.parameters_for(profile),s.get("style").unwrap_or(&Value::Null))}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
@@ -312,7 +315,7 @@ impl<S:Construction> ConstructionTool<S>{
         }
         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
-        if select{ctx.selection.clear();ctx.selection.insert(id);}
+        if select{ctx.selection.clear();ctx.selection.insert(id);if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}}
         Ok(())
     }
 }
@@ -553,7 +556,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
                 Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors)}
-                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}ctx.selection.clear();Ok(())}
+                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("edit_reference");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
@@ -574,8 +577,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         let Some(o)=editable(&read,id)else{return Err("not an editable reference".into());};
                         if !self.0.shows_references()||!is_editable_reference(&read,o)?{return Err("not an editable reference".into());}
                     }
-                    if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();}
-                    else{ctx.selection.clear();ctx.selection.insert(id);}
+                    if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}}
+                    else{
+                        ctx.selection.clear();ctx.selection.insert(id);
+                        if ctx.settings.is_null(){*ctx.settings=json!({});}
+                        ctx.settings["edit_reference"]=json!(id);
+                    }
                     Ok(())
                 }
                 Command::Adjust{edit,..}=>{
@@ -589,7 +596,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 Command::Capture{points,anchors,..}=>{
                     if points.len()>self.count(ctx.settings,ctx.profile)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
                     if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,anchors)}
-                    else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.selection.clear();Ok(())}
+                    else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.settings.as_object_mut().unwrap().remove("edit_reference");ctx.selection.clear();Ok(())}
                 }
             }
         }else{
@@ -641,7 +648,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            let only_type=if self.0.shows_references(){None}else{Some(self.0.object().id())};
+            let explicit=ctx.settings["edit_reference"].as_u64().is_some_and(|id|ctx.selection.contains(&id));
+            let only_type=if self.0.shows_references()&&explicit{None}else{Some(self.0.object().id())};
             if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
             if dist(a,b)*ctx.view.scale<=3.&&self.0.accept_on_outside_tap(){
                 for &id in ctx.selection{
