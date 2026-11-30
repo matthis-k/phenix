@@ -3767,7 +3767,7 @@ private:
             const bool visible=!g.hasBounds||!transform.isAffine()||!view.isAffine()||
                 (transform*view).mapRect(g.bounds).adjusted(-4.,-4.,4.,4.).intersects(boundingRect());
             const auto bytes=pixels.width()>0&&pixels.height()>0?canvas_contact_accumulation_bytes(
-                uint32_t(pixels.width()),uint32_t(pixels.height()),8,std::min(committedTargetBudget,size_t(24u*1024u*1024u))):0;
+                uint32_t(pixels.width()),uint32_t(pixels.height()),8,std::min(committedTargetBudget,size_t(32u*1024u*1024u))):0;
             const bool admit=!live&&visible&&g.contact->meshes.size()>=4&&bytes>0;
             if(live||admit){
                 if(admit)committedTargetBudget-=bytes;
