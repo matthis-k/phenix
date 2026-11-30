@@ -442,7 +442,7 @@ public:
             if(id.isEmpty()||w<8||w>1024||h<8||h>256)continue;
             const auto settings=request.value("values").toObject();
             auto context=settings;if(!key.isEmpty())context.remove(key);
-            const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(viewScale(),'g',16)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
+            const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
             if(const auto *cached=m_parameterPreviews.get(cacheKey.toStdString())){results[i]=*cached;continue;}
             pending.push_back({i,cacheKey,w,h});
             wire.append(QJsonObject{{"tool",id},{"key",key},{"values",settings},{"viewport",QJsonObject{{"width",w},{"height",h}}}});
@@ -570,6 +570,11 @@ public:
         finish();
         return m_order.size()==count+1 && value()==7.;
     }
+    // Exercise the same navigation path as a pinch while settings are open.
+    bool shellPreviewNavigation(double factor){
+        return navigate(m_view,QPointF(400,240),QPointF(400,240),factor,true);
+    }
+    void shellClearParameterPreviews(){m_parameterPreviews.clear();}
     bool shellParameterStroke(){
         if(m_tool!="phenix.ink.pen")return false;
         const auto count=m_order.size();
