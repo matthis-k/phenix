@@ -59,6 +59,11 @@ pub trait Construction: Send + Sync {
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
+    /// Completed references normally accept on an outside tap. A drag
+    /// remains a new capture, allowing chained geometry without extra taps.
+    fn accept_on_outside_tap(&self)->bool{self.shows_references()}
+    /// Reuse semantic anchor snapping for rigid translation of guides.
+    fn snap_translation_anchors(&self)->bool{self.shows_references()}
 }
 /// Reusable adapter: an ordinary shape definition can instead be placed
 /// as a reference, with its own contribution IDs and no visible paint.
@@ -590,7 +595,11 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            if let Some((edit,feedback))=adjustment_with_feedback(ctx,a,b,Some(self.0.object().id()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
+            if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,Some(self.0.object().id()),self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
+            if dist(a,b)*ctx.view.scale<=3.&&self.0.accept_on_outside_tap()&&ctx.selection.iter().any(|id|
+                editable(ctx,*id).is_some_and(|o|o.type_id==self.0.object().id())){
+                return Ok(Some(json!({"construction":Command::Cancel})));
+            }
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
                 if let Some(id)=ctx.nearest_reference(self.0.object().id(),a,8./ctx.view.scale)?{
                     return Ok(Some(json!({"construction":Command::Select{id}})));
@@ -621,7 +630,10 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
                 }}return Ok(p);
             },
-            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Cancel|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
+            Command::Cancel=>{
+                if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
+            }
+            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
             Command::Capture{points,snap,..}=>{
                 if points.len()==self.count(ctx.settings,ctx.profile)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
@@ -871,6 +883,27 @@ fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
 /// caller may interpret a gesture as new construction or ordinary selection.
 pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<Adjustment>>{Ok(adjustment_with_feedback(ctx,a,b,only_type)?.map(|(edit,_)|edit))}
 pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<(Adjustment,AdjustmentFeedback)>>{
+    adjustment_with_feedback_mode(ctx,a,b,only_type,false,0.)
+}
+/// Resolve rigid translation against every contributed anchor, not just
+/// the pointer or a hard-coded pair of line endpoints. Existing binding
+/// constraints remain authoritative; do not promise a snap they may undo.
+pub fn anchor_translation(ctx:&ToolRead<'_>,o:&Object,raw:Point,tolerance:f64)->Result<Option<(Point,SnapHit)>>{
+    if tolerance<=0.||!o.geometry_bindings.is_empty(){return Ok(None);}
+    let Some(geometry)=provider(ctx,o).and_then(|p|p.geometry())else{return Ok(None);};
+    let excluded=BTreeSet::from([o.id]);
+    let mut best:Option<(Point,SnapHit)>=None;
+    for anchor in geometry.anchors(o.schema,&o.payload)?{
+        let at=o.transform.then(Transform::translation(raw)).apply(anchor);
+        if let Some(hit)=ctx.snap_hit_excluding(at,tolerance,&excluded)?{
+            if best.as_ref().is_none_or(|(_,old)|hit.distance<old.distance){
+                best=Some((Point::new(raw.x+hit.point.x-at.x,raw.y+hit.point.y-at.y),hit));
+            }
+        }
+    }
+    Ok(best)
+}
+fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>,snap_anchors:bool,anchor_pixels:f64)->Result<Option<(Adjustment,AdjustmentFeedback)>>{
     if !finite(a)||!finite(b){return Err("invalid adjustment points".into());}
     for &id in ctx.selection{
         let Some(o)=editable(ctx,id)else{continue;};
@@ -939,7 +972,15 @@ pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opti
             return Ok(Some((edit,feedback)));
         }
         if frame.contains(a){
-            if moving{let aligned=ctx.translation_alignment(&BTreeSet::from([id]),delta(a,b))?;feedback.guides=aligned.guides;edit.transform=o.transform.then(Transform::translation(aligned.delta));}
+            if moving{
+                let raw=delta(a,b);
+                if let Some((shift,hit))=if snap_anchors{anchor_translation(ctx,o,raw,anchor_pixels/ctx.view.scale)?}else{None}{
+                    feedback.snap=Some(hit);edit.transform=o.transform.then(Transform::translation(shift));
+                }else{
+                    let aligned=ctx.translation_alignment(&BTreeSet::from([id]),raw)?;
+                    feedback.guides=aligned.guides;edit.transform=o.transform.then(Transform::translation(aligned.delta));
+                }
+            }
             return Ok(Some((edit,feedback)));
         }
     }
