@@ -50,6 +50,19 @@ public:
     struct Chunks{
         size_t contacts=0;
         std::vector<std::shared_ptr<const Mesh>> meshes;
+        // The validated wire patch already identifies its unchanged prefix.
+        // A weak identity avoids retaining a chain of earlier live strokes.
+        std::weak_ptr<const Chunks> predecessor;
+        size_t retainedPrefix=0;
+        size_t sharedPrefix(const std::shared_ptr<const Chunks> &previous)const{
+            if(!previous)return 0;
+            if(predecessor.lock()==previous)return retainedPrefix;
+            // The scene graph may skip GUI updates. In that case compare
+            // immutable chunk identities against the actual rendered version.
+            size_t keep=0;
+            while(keep<previous->meshes.size()&&keep<meshes.size()&&previous->meshes[keep]==meshes[keep])++keep;
+            return keep;
+        }
     };
     void sync(std::shared_ptr<const Chunks> chunks,const QTransform &transform){
         setMatrix(QMatrix4x4(transform));
@@ -62,8 +75,7 @@ public:
             QSGGeometry::Attribute::create(4,4,QSGGeometry::FloatType)
         };
         static const QSGGeometry::AttributeSet layout={5,sizeof(CanvasTexturedVertex),attributes};
-        size_t keep=0;
-        if(m_chunks)while(keep<m_chunks->meshes.size()&&keep<chunks->meshes.size()&&m_chunks->meshes[keep]==chunks->meshes[keep])++keep;
+        const size_t keep=chunks->sharedPrefix(m_chunks);
         while(m_nodes.size()>chunks->meshes.size()){
             auto *node=m_nodes.back();removeChildNode(node);delete node;m_nodes.pop_back();
         }
