@@ -140,7 +140,7 @@ pub struct AccumulationPlan{
 }
 pub fn accumulation_plan(cached:Option<usize>,same_target:bool,common:usize,stable:usize,count:usize)->AccumulationPlan{
     let stable=stable.min(count);
-    let retained=cached.filter(|&n|same_target&&n<=common&&n<=stable);
+    let retained=crate::composition::retained_prefix(cached,same_target,common,stable);
     AccumulationPlan{
         clear:retained.is_none(),
         accumulate:retained.unwrap_or(0)..stable,
