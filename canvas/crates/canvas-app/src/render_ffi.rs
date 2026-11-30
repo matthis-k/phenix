@@ -458,6 +458,21 @@ pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut canvas_render::text
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
 
+/// C ABI projection of the core stable-prefix accumulation plan.
+#[repr(C)]
+pub struct ContactAccumulationPlan{
+    clear:bool,first:usize,end:usize,live_first:usize,live_end:usize,checkpoint:usize,
+}
+#[no_mangle]
+pub extern "C" fn canvas_contact_accumulation_plan(has_cache:bool,cached:usize,same_target:bool,common:usize,stable:usize,count:usize)->ContactAccumulationPlan{
+    let p=canvas_render::textured::accumulation_plan(has_cache.then_some(cached),same_target,common,stable,count);
+    ContactAccumulationPlan{clear:p.clear,first:p.accumulate.start,end:p.accumulate.end,live_first:p.live.start,live_end:p.live.end,checkpoint:p.checkpoint}
+}
+#[no_mangle]
+pub extern "C" fn canvas_contact_accumulation_bytes(width:u32,height:u32,bytes_per_pixel:usize,budget:usize)->usize{
+    canvas_render::textured::accumulation_target_bytes(width,height,bytes_per_pixel,budget).unwrap_or(0)
+}
+
 #[cfg(test)]
 mod contact_chunk_tests{
     use super::*;
