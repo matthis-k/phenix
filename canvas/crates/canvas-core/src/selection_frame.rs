@@ -60,11 +60,15 @@ pub fn paint_hull(paths:&[Primitive])->Vec<Point>{
                     // Minkowski sum of the centerline hull and an outer
                     // 16-gon of the stroke disk (under 2% radius overhead).
                     let radius=s.width*0.5/(std::f64::consts::PI/16.).cos();
+                    // The stroke disk is identical for every hull vertex.
+                    // Compute its offsets once rather than evaluating trig
+                    // for every vertex of a detailed centerline.
+                    let offsets:[Point;16]=std::array::from_fn(|i|{
+                        let a=(i as f64+0.5)*std::f64::consts::TAU/16.;
+                        Point::new(radius*a.cos(),radius*a.sin())
+                    });
                     for p in convex_hull(points){
-                        for i in 0..16{
-                            let a=(i as f64+0.5)*std::f64::consts::TAU/16.;
-                            all.push(Point::new(p.x+radius*a.cos(),p.y+radius*a.sin()));
-                        }
+                        all.extend(offsets.iter().map(|offset|Point::new(p.x+offset.x,p.y+offset.y)));
                     }
                 }else{all.extend(points);}
             }
