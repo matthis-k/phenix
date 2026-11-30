@@ -51,7 +51,7 @@ static bool accumulationProbe(){
     if(!frame(incremental,true,{av},&prefix)||!frame(incremental,false,{bv},&actual)||
        !frame(reference,true,{av,bv},&expected)||!frame(incremental,true,{av},&reset))return false;
     const bool nonempty=std::any_of(prefix.begin(),prefix.end(),[](char v){return v!=0;});
-    const bool ok=prefix.size()==size.width()*size.height()*4&&nonempty&&actual!=prefix&&actual==expected&&reset==prefix;
+    const bool ok=prefix.size()==size.width()*size.height()*8&&nonempty&&actual!=prefix&&actual==expected&&reset==prefix;
     std::fprintf(stderr,"native contact accumulation: %s (ordered append and reset parity)\n",ok?"PASS":"FAIL");
     return ok;
 }
