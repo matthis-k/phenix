@@ -17,7 +17,7 @@ struct Session {
     contact_rendering:bool,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>,contacts:BTreeMap<Option<u64>,Vec<canvas_render::textured::Contact>>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>,contacts:BTreeMap<Option<u64>,ContactHistory>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -93,7 +93,7 @@ impl Session {
         scene.groups.push((Transform::default(),overlay?,None));
         let mut value=scene_wire_with(&scene,None,buffer);
         if let Some(groups)=value["groups"].as_array_mut(){
-            groups.extend(contacts.into_iter().map(|(t,m,id)|contact_group(t,&m,id,None,buffer)));
+            groups.extend(contacts.into_iter().map(|(t,m,id)|contact_group(t,&m,id,None,buffer).0));
         }
         attach_coverage_policy(&self.editor,&mut value);
         if !compact||!unchanged{
@@ -244,17 +244,35 @@ fn numeric_sequence(buffer:&mut Option<Vec<f64>>,values:impl Iterator<Item=f64>)
         json!({"offset":offset,"count":buffer.len()-offset})
     }else{json!(values.collect::<Vec<_>>())}
 }
-fn contact_group(t:Transform,contacts:&[canvas_render::textured::Contact],id:Option<u64>,prior:Option<&[canvas_render::textured::Contact]>,buffer:&mut Option<Vec<f64>>)->Value{
+// A live wire snapshot retains the cumulative local bounds at each complete
+// chunk boundary. Replacing a suffix can then shrink as well as grow bounds
+// without revalidating all retained contacts or using stale extrema.
+type ContactBounds=Option<[f64;4]>;
+struct ContactHistory{
+    contacts:Vec<canvas_render::textured::Contact>,
+    prefix_bounds:Vec<ContactBounds>,
+}
+fn contact_group(t:Transform,contacts:&[canvas_render::textured::Contact],id:Option<u64>,prior:Option<&ContactHistory>,buffer:&mut Option<Vec<f64>>)->(Value,Vec<ContactBounds>){
     use canvas_render::textured::Contact;
-    let bounds=contacts.iter().filter_map(Contact::bounds).map(|b|b.map(f64::from))
-        .reduce(|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]);
     // Retain only complete chunks. The last incomplete chunk can change
     // when smoothing updates the previous endpoint.
-    let keep=prior.map_or(0,|old|old.iter().zip(contacts).take_while(|(a,b)|a==b).count()/Contact::CHUNK*Contact::CHUNK);
+    let keep=prior.map_or(0,|old|old.contacts.iter().zip(contacts).take_while(|(a,b)|a==b).count()/Contact::CHUNK*Contact::CHUNK);
+    let mut prefix_bounds=Vec::with_capacity(contacts.len()/Contact::CHUNK);
+    if let Some(old)=prior{prefix_bounds.extend_from_slice(&old.prefix_bounds[..keep/Contact::CHUNK]);}
+    let mut bounds=prefix_bounds.last().copied().flatten();
+    for chunk in contacts[keep..].chunks(Contact::CHUNK){
+        for b in chunk.iter().filter_map(Contact::bounds).map(|b|b.map(f64::from)){
+            bounds=Some(match bounds{
+                None=>b,
+                Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])],
+            });
+        }
+        if chunk.len()==Contact::CHUNK{prefix_bounds.push(bounds);}
+    }
     let data=numeric_sequence(buffer,contacts[keep..].iter().copied().flat_map(Contact::wire));
     let mut group=json!({"transform":t.0,"object":id,"paths":[],"bounds":bounds,"contacts":data});
-    if keep>0{group["contact_patch"]=json!({"keep":keep,"base":prior.unwrap().len()});}
-    group
+    if keep>0{group["contact_patch"]=json!({"keep":keep,"base":prior.unwrap().contacts.len()});}
+    (group,prefix_bounds)
 }
 #[no_mangle]
 pub extern "C" fn canvas_contact_rendering(enabled:bool)->bool{
@@ -579,13 +597,13 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
             }
             let mut next_contacts=BTreeMap::new();
             for group in preview.contact_groups{
-                let mut packet=contact_group(group.transform,&group.contacts,None,if compact{live.contacts.get(&group.source).map(Vec::as_slice)}else{None},buffer);
+                let (mut packet,prefix_bounds)=contact_group(group.transform,&group.contacts,None,if compact{live.contacts.get(&group.source)}else{None},buffer);
                 if let Some(source)=group.source{
                     packet["replacement"]=json!(source);
                     if let Some(o)=s.editor.document().object(source){packet["layer"]=json!(o.layer);}
                 }else{packet["layer"]=json!(ctx.active_layer);}
                 value["groups"].as_array_mut().ok_or("missing preview groups")?.push(packet);
-                if compact{next_contacts.insert(group.source,group.contacts);}
+                if compact{next_contacts.insert(group.source,ContactHistory{contacts:group.contacts,prefix_bounds});}
             }
             live.contacts=next_contacts;
             live.wire=compact.then_some(scene);
@@ -983,11 +1001,27 @@ fn contact_wire_retains_only_complete_unchanged_chunks(){
     let mut next:Vec<_>=(0..340).map(make).collect();
     next[295].transfer[2]=0.5;
     let mut data=Some(vec![]);
-    let group=contact_group(Transform::default(),&next,None,Some(&old),&mut data);
+    let (_,prefix_bounds)=contact_group(Transform::default(),&old,None,None,&mut None);
+    let history=ContactHistory{contacts:old,prefix_bounds};
+    let (group,next_bounds)=contact_group(Transform::default(),&next,None,Some(&history),&mut data);
+    let (full,full_bounds)=contact_group(Transform::default(),&next,None,None,&mut None);
+    assert_eq!(group["bounds"],full["bounds"]);
+    assert_eq!(next_bounds,full_bounds);
     assert_eq!(group["contact_patch"]["base"],300);
     assert_eq!(group["contact_patch"]["keep"],256);
     let values=data.unwrap();
     assert_eq!(values.len(),(340-256)*Contact::WIRE_STRIDE);
-    let reconstructed:Vec<_>=old[..256].iter().copied().chain(values.chunks_exact(Contact::WIRE_STRIDE).map(|v|Contact::from_wire(v).unwrap())).collect();
+    let reconstructed:Vec<_>=history.contacts[..256].iter().copied().chain(values.chunks_exact(Contact::WIRE_STRIDE).map(|v|Contact::from_wire(v).unwrap())).collect();
     assert_eq!(reconstructed,next);
+    // Backtracking removes the old rightmost extrema, including a
+    // previously completed chunk. A changed suffix may also extend left.
+    let history=ContactHistory{contacts:next,prefix_bounds:next_bounds};
+    let mut shorter=history.contacts[..270].to_vec();
+    shorter[260].start[0]=-100.;
+    for candidate in [&shorter[..],&shorter[..128],&shorter[..12],&[]]{
+        let (patched,cached)=contact_group(Transform::default(),candidate,None,Some(&history),&mut None);
+        let (full,fresh)=contact_group(Transform::default(),candidate,None,None,&mut None);
+        assert_eq!(patched["bounds"],full["bounds"]);
+        assert_eq!(cached,fresh);
+    }
 }
