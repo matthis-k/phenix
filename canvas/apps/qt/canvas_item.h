@@ -1114,6 +1114,15 @@ public:
                 // half-float format before the final window composite.
                 // Require exact parity, not a relaxed RGB error limit.
                 if(!check(direct==accumulated,"incremental accumulation matches full precision replay"))return false;
+                finish();
+                const auto finalStroke=capture();
+                if(!finalStroke.save(artifactDir+"/contact-accum-committed.png")||
+                   !check(finalStroke==accumulated,"long stroke preview matches commit"))return false;
+                undo();
+                if(!check(capture()==committed,"long stroke undo restores scene"))return false;
+                redo();
+                if(!check(capture()==finalStroke,"long stroke redo restores pigment"))return false;
+                undo();
             }
             cancel();
             if(expectGpu&&!check(capture()==committed&&m_contactAccumulationCheckpoint->load()==0,"live accumulation cancel restores scene"))return false;
@@ -3748,16 +3757,24 @@ private:
             });
             run.clear();stable.clear();runKey.clear();runBounds={};unbounded=false;
         };
+        // Admission is bounded for the entire committed scene, not per
+        // stroke. Live drawing reserves its own two-target working set.
+        // Use the same pixel grid and pigment precision at pen-up.
+        size_t committedTargetBudget=64u*1024u*1024u;
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
-            // Automatically accumulate stable live geometry. The same
-            // backend uses direct geometry for short strokes, committed
-            // objects and eraser fragments, or unavailable native targets.
-            if(key.startsWith("preview:")){
-                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),m_contactAccumulationCheckpoint);}));
-                node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull,m_contactReferenceReplay);
+            const bool live=key.startsWith("preview:");
+            const bool visible=!g.hasBounds||!transform.isAffine()||!view.isAffine()||
+                (transform*view).mapRect(g.bounds).adjusted(-4.,-4.,4.,4.).intersects(boundingRect());
+            const auto bytes=pixels.width()>0&&pixels.height()>0?canvas_contact_accumulation_bytes(
+                uint32_t(pixels.width()),uint32_t(pixels.height()),8,std::min(committedTargetBudget,size_t(24u*1024u*1024u))):0;
+            const bool admit=!live&&visible&&g.contact->meshes.size()>=4&&bytes>0;
+            if(live||admit){
+                if(admit)committedTargetBudget-=bytes;
+                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),live?m_contactAccumulationCheckpoint:nullptr);}));
+                node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull,live&&m_contactReferenceReplay);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
-                 return;
+                return;
             }
             auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
             node->sync(g.contact,transform*view,boundingRect(),m_contactCull);
