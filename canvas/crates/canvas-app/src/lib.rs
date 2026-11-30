@@ -480,10 +480,12 @@ impl TryFrom<CanvasPointerSample> for PointerSample{
     }
 }
 unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
-    if count>20000{return Err("too many pointer samples".into());}
     if count==0{return Ok(vec![]);}
-    if ptr.is_null()||!ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
-    unsafe{std::slice::from_raw_parts(ptr,count)}.iter().copied().map(PointerSample::try_from).collect()
+    if count>isize::MAX as usize/std::mem::size_of::<CanvasPointerSample>() || ptr.is_null() || !ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
+    let mut samples=Vec::new();
+    samples.try_reserve_exact(count)?;
+    for &record in unsafe{std::slice::from_raw_parts(ptr,count)}{samples.push(PointerSample::try_from(record)?);}
+    Ok(samples)
 }
 /// # Safety
 /// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
@@ -575,15 +577,23 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
 fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
     preview_samples_packet_with(id,samples,epoch,start,compact,&mut None)
 }
+fn replace_sample_tail(current:&mut Vec<PointerSample>,start:usize,tail:Vec<PointerSample>)->Result<()>{
+    if start>current.len(){return Err("invalid preview sample offset".into());}
+    let len=start.checked_add(tail.len()).ok_or("pointer sample count overflow")?;
+    // Reserve before truncating so allocation failure cannot discard the old prefix.
+    current.try_reserve(len.saturating_sub(current.len()))?;
+    current.truncate(start);current.extend(tail);
+    Ok(())
+}
 fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         session(|s| {
             if start==0{
                 s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None,contacts:BTreeMap::new()});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
-            if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
-            if start!=live.samples.len(){live.history=None;live.wire=None;live.contacts.clear();}
-            live.samples.truncate(start);live.samples.extend(samples);
+            let rewrite=start!=live.samples.len();
+            replace_sample_tail(&mut live.samples,start,samples)?;
+            if rewrite{live.history=None;live.wire=None;live.contacts.clear();}
             let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
             let preview=match alternate{
                 Some(p)=>p,
@@ -651,6 +661,26 @@ mod preview_wire_tests{
             drop(CString::from_raw(error));
             assert!(canvas_take_error().is_null());
         }
+    }
+    #[test]
+    fn long_pointer_stream_preserves_every_sample_and_rewrites_tail()->Result<()>{
+        let records=(0..20001).map(|i|CanvasPointerSample{x:i as f64,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:i as f64,input_speed:42.,flags:15}).collect::<Vec<_>>();
+        let expected=unsafe{typed_samples(records.as_ptr(),records.len())}?;
+        assert_eq!(expected.len(),20001);
+        assert_eq!(expected.last().unwrap().position,Point::new(20000.,5.));
+        let mut current=vec![];
+        for chunk in records.chunks(1024){
+            let start=current.len();
+            replace_sample_tail(&mut current,start,unsafe{typed_samples(chunk.as_ptr(),chunk.len())}?)?;
+        }
+        assert_eq!(current,expected);
+        let start=19999;
+        replace_sample_tail(&mut current,start,vec![expected[20000]])?;
+        assert_eq!(current.len(),20000);
+        assert_eq!(current[19999],expected[20000]);
+        assert!(replace_sample_tail(&mut current,20001,vec![]).is_err());
+        assert!(unsafe{typed_samples(records.as_ptr(),usize::MAX)}.is_err());
+        Ok(())
     }
     #[test]
     fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{

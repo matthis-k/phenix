@@ -797,6 +797,13 @@ public:
             tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
             tablet(QEvent::TabletRelease,{55,55},0.8,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.isEmpty(),"eraser removes stroke");
+            // Exercise the real append path without timing a 20k-event
+            // platform dispatch loop or committing an unrelated test stroke.
+            auto longSample=canvas_detail::pointerSample(QPointF(30,40),0.5,0);
+            begin(longSample);
+            for(size_t i=1;i<=20000;++i){longSample.x=30.+double(i%200);longSample.time_ms=double(i);append(longSample);}
+            ok &= check(m_samples.size()==20001 && m_samples.back().time_ms==20000.,"long gesture retains final sample");
+            cancel();
         }else if(name=="touch"){
             setFingerDraw(false);
             const auto before=m_view;
@@ -2966,7 +2973,7 @@ private:
     }
     void append(const QJsonObject &s){append(typedSample(s));}
     void append(const CanvasPointerSample &s){
-        if(m_samples.size()>=20000)return;
+        // Retain every delivered sample; never silently truncate a gesture.
         m_samples.push_back(s);
         if (!m_frame.isActive()) m_frame.start();
     }
@@ -4387,7 +4394,7 @@ private:
     double m_precision=1.;
     bool m_cull=true;
     qint64 m_epoch=0;
-    qsizetype m_sent=0;
+    size_t m_sent=0;
     QJsonObject m_navBase;
     QPointF m_navCenter;
     double m_navSpan=1;
