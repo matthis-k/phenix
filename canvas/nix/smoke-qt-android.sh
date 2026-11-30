@@ -195,6 +195,33 @@ PY
     adb shell input tap $xy
     sleep 1
 }
+# The root starts closed. Discover the brush family and open the
+# next two levels with actual touchscreen swipes.
+swipe_accessible_inward() {
+    adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
+    adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
+    local xy
+    xy="$(python3 - "$1" <<'PY'
+import sys,re,xml.etree.ElementTree as ET
+for node in ET.parse("/tmp/canvas-ui.xml").iter("node"):
+    if sys.argv[1] in (node.get("content-desc"),node.get("text")):
+        b=list(map(int,re.findall(r"\d+",node.get("bounds",""))))
+        if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
+            print((b[0]+b[2])//2,(b[1]+b[3])//2)
+            break
+else:
+    raise SystemExit("Missing accessible swipe origin: "+sys.argv[1])
+PY
+)"
+    local x y
+    read -r x y <<< "$xy"
+    adb shell input swipe "$x" "$y" "$((x+110))" "$y" 300
+    sleep 1
+}
+swipe_accessible_inward "Brushes"
+adb exec-out screencap -p > qt-android-tablet-brush-family.png
+swipe_accessible_inward "Ink pen"
+adb exec-out screencap -p > qt-android-tablet-gesture-settings.png
 tap_accessible "Expand tool settings"
 adb exec-out screencap -p > qt-android-tablet-full-settings.png
 tap_accessible "Collapse to quick settings"
