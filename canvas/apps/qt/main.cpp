@@ -614,6 +614,27 @@ int main(int argc,char **argv) {
                 }
                 const auto liveSource=[&](const QVariantMap &v){return canvas->parameterPreview("phenix.ink.pen","",v,previewWidth,64).value("source").toString();};
                 if(liveSource(beforeValues).isEmpty()||liveSource(changedValues)==liveSource(beforeValues))return 8;
+                // A settings sample must stay ready and unchanged during zoom.
+                auto *liveTrack=findUi("full-live-stroke");
+                const auto signature=liveTrack->property("signature");
+                const auto sampleScale=liveTrack->property("previewScale");
+                const auto baseline=liveSource(beforeValues);
+                const double initialScale=canvas->viewScale();
+                for(double factor:{2.,2.,.5,.5}){
+                    const double previous=canvas->viewScale();
+                    if(!canvas->shellPreviewNavigation(factor)||canvas->viewScale()==previous)return 8;
+                    // Bypass the cache to verify the underlying plugin context too.
+                    canvas->shellClearParameterPreviews();
+                    if(liveSource(beforeValues)!=baseline)return 8;
+                    QCoreApplication::processEvents();
+                    if(liveTrack->property("signature")!=signature||liveTrack->property("rendered").toString()!=sampleBefore||
+                       liveTrack->property("previewScale")!=sampleScale||!liveTrack->property("renderedPreview").toBool())return 8;
+                }
+                if(std::abs(canvas->viewScale()-initialScale)>1e-8||!previewReady("full-live-stroke")||
+                   liveTrack->property("rendered").toString()!=sampleBefore){
+                    std::fprintf(stderr,"Settings preview changed during navigation\n");return 8;
+                }
+                std::fprintf(stderr,"Viewport-independent settings preview: PASS\n");
                 // Inspect the actual renderer output rather than trusting
                 // that a nonempty PNG means the normal ink is continuous.
                 const auto sampleImage=QImage::fromData(QByteArray::fromBase64(liveSource(beforeValues).section(',',1).toLatin1()),"PNG");
