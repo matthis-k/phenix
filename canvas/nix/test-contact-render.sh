@@ -15,11 +15,13 @@ CANVAS_BENCH_SUITE=contact-render bash nix/performance-metadata.sh "$out/environ
 xvfb-run -a -s '-screen 0 1280x800x24' glxinfo -B > "$out/graphics.txt"
 cat "$out/graphics.txt"
 status=0
-for mode in probe accumulation cpu gpu; do
+for mode in probe accumulation cpu gpu gpu-accum; do
     args=(--contact-scene-bench "$mode")
+    accum=0
     if [[ "$mode" == probe ]]; then args=(--graphite-gpu-probe); fi
     if [[ "$mode" == accumulation ]]; then args=(--contact-accumulation-probe); fi
-    xvfb-run -a -s '-screen 0 1280x800x24' timeout 240 "$exe" "${args[@]}" > "$out/$mode.log" 2>&1 || status=1
+    if [[ "$mode" == gpu-accum ]]; then args=(--contact-scene-bench gpu); accum=1; fi
+    PHENIX_CANVAS_CONTACT_ACCUMULATION="$accum" xvfb-run -a -s '-screen 0 1280x800x24' timeout 240 "$exe" "${args[@]}" > "$out/$mode.log" 2>&1 || status=1
     cat "$out/$mode.log"
 done
 # Retain timing rows in ordinary logs as well as artifacts and summaries.
