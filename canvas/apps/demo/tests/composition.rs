@@ -2337,3 +2337,29 @@ fn shared_selection_pivot_is_transient_and_rotates_single_and_group()->Result<()
     }
     Ok(())
 }
+
+#[test]
+fn temporary_selection_settings_are_scoped_to_preview_and_commit()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let select="phenix.selection.select";
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((30.,40.),(90.,40.)))?;
+    e.apply_gesture(canvas_ink::TOOL,0,&gesture((30.,100.),(90.,100.)))?;
+    e.apply_gesture(select,0,&gesture((60.,40.),(60.,40.)))?;
+    let g=gesture((60.,100.),(60.,100.));
+    let patch=json!({"operation":"add"});
+    let before=e.document_revision();
+    let preview=e.with_gesture_settings(select,&patch,|e|e.preview(select,&g))?;
+    assert!(preview.replace_overlay);
+    assert_eq!(e.selection().len(),1);
+    assert_eq!(e.parameter_panel(select)?.unwrap().values["operation"],"new");
+    assert!(!e.with_gesture_settings(select,&patch,|e|e.apply_gesture(select,0,&g))?);
+    assert_eq!(e.selection().len(),2);
+    assert_eq!(e.document_revision(),before);
+    assert_eq!(e.parameter_panel(select)?.unwrap().values["operation"],"new");
+    assert!(e.with_gesture_settings::<()>(select,&patch,|_|Err("deliberate failure".into())).is_err());
+    assert_eq!(e.parameter_panel(select)?.unwrap().values["operation"],"new");
+    assert!(e.with_gesture_settings(select,&json!({"operation":"invalid"}),|_|Ok(())).is_err());
+    e.apply_gesture(select,0,&gesture((200.,200.),(200.,200.)))?;
+    assert!(e.selection().is_empty());
+    Ok(())
+}

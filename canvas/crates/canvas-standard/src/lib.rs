@@ -133,14 +133,11 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         if b.allow_during_gesture {b.input=format!(r#"{{"target":"{}","input":{{"context":"clear"}}}}"#,canvas_selection::SELECT).parse().expect("static command");}
     }
     // Modifier scopes preserve drawing/geometry-specific meanings of Shift.
-    for (tool,add,subtract) in [
-        (canvas_selection::SELECT,canvas_selection::ADD,canvas_selection::SUBTRACT),
-        (canvas_selection::LASSO,canvas_selection::LASSO_ADD,canvas_selection::LASSO_SUBTRACT),
-    ] {
-        for (signal,target) in [("mod.shift",add),("mod.ctrl",subtract),("mod.meta",subtract),("mod.alt",subtract)] {
-            let mut b=Binding::new(&[signal],&["mouse","pen","trackpad","touch"],Mode::Hold,target,10);
-            b.tools=vec![tool.into()];b.exact_modifiers=true;bindings.push(b);
-        }
+    for (signal,operation) in [("mod.shift","add"),("mod.ctrl","subtract"),("mod.meta","subtract"),("mod.alt","subtract")] {
+        let mut b=Binding::new(&[signal],&["mouse","pen","trackpad","touch"],Mode::Hold,canvas_selection::SELECT,10);
+        b.tools=vec![canvas_selection::SELECT.into()];b.exact_modifiers=true;
+        b.input=serde_json::json!({"settings":{"operation":operation}});
+        bindings.push(b);
     }
     for modifier in ["mod.ctrl","mod.meta"] {
         for (keys,target) in [
@@ -174,8 +171,11 @@ mod input_profile_tests {
         for device in ["mouse","pen"] {
             router.reset();
             let select=canvas_selection::SELECT;
-            assert_eq!(router.update(&frame(select,device,&["mod.shift"])).tool,canvas_selection::ADD);
-            assert_eq!(router.update(&frame(select,device,&["mod.ctrl"])).tool,canvas_selection::SUBTRACT);
+            for (modifier,operation) in [("mod.shift","add"),("mod.ctrl","subtract")]{
+                let held=router.update(&frame(select,device,&[modifier]));
+                assert_eq!(held.tool,select);
+                assert_eq!(held.hold_input["settings"]["operation"],operation);
+            }
             let undo=router.update(&frame(select,device,&["mod.ctrl","key.z"]));
             assert_eq!(undo.tool,select);
             assert!(matches!(undo.effects.as_slice(),[Effect::Action{target,..}] if target=="app.undo"));

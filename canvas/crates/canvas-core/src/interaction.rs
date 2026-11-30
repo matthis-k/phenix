@@ -137,6 +137,12 @@ pub trait Tool: Send + Sync {
     /// The number of leading preview primitives opting into uniform coverage.
     fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
+    /// Optional flat parameter overrides for one gesture invocation.
+    /// These keys are read-only invocation inputs, not persistent edits.
+    /// Plugins opt in and validate the merged values.
+    fn validate_gesture_settings(&self,_ctx:&ToolRead<'_>,_patch:&Value)->Result<()>{
+        Err("tool does not support temporary gesture settings".into())
+    }
     /// Opt in only when the corresponding selected frame is visible.
     fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
         if self.selection_editor(){group_frame(ctx)}else{Ok(None)}

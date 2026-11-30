@@ -14,6 +14,7 @@ struct Session {
     published_order:Vec<u64>,
     published_live:Vec<u64>,
     live:Option<LivePreview>,
+    invocation:Option<(String,Value)>,
     contact_rendering:bool,
 }
 
@@ -25,14 +26,16 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,contact_rendering:false,
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,invocation:None,contact_rendering:false,
             file,
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
         let live=self.live.take();
         let history=live.as_ref().filter(|l|l.tool==id&&samples.starts_with(&l.samples)).and_then(|l|l.history.as_ref());
-        self.dirty |= self.editor.apply_gesture_incremental(id,self.editor.active_layer(),samples,history)?;
+        let invocation=self.invocation.take().filter(|(tool,_)|tool==id).map_or(Value::Null,|(_,v)|v);
+        self.dirty |= self.editor.with_gesture_settings(id,&invocation,|editor|
+            editor.apply_gesture_incremental(id,editor.active_layer(),samples,history))?;
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
@@ -484,6 +487,26 @@ pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const 
         preview_samples_packet(&id,samples,epoch,start,true)
     })
 }
+/// Latch the validated invocation at pointer-down, independent of preview
+/// availability. A null tool clears the invocation and retained history.
+/// Safety: non-null strings are valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_gesture_invocation(id:*const c_char,input:*const c_char)->bool{
+    guard(false,||session(|s|{
+        s.invocation=None;s.live=None;
+        if id.is_null(){return Ok(true);}
+        let id=unsafe{string(id)}?;
+        let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
+        let patch=if input.is_null(){Value::Null}else{
+            let fields=input.as_object().ok_or("invalid invocation")?;
+            if fields.len()!=1||!fields.contains_key("settings"){return Err("invalid gesture invocation".into());}
+            input["settings"].clone()
+        };
+        s.editor.validate_gesture_settings(&id,&patch)?;
+        if !patch.is_null(){s.invocation=Some((id,patch));}
+        Ok(true)
+    }))
+}
 /// Owned, immutable geometry packet. The consumer borrows both views
 /// until freeing the packet. No Qt or platform-specific types enter Rust.
 pub struct CanvasGeometryPacket{metadata:CString,geometry:Vec<f64>}
@@ -570,11 +593,15 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
             if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
             if start!=live.samples.len(){live.history=None;live.wire=None;live.contacts.clear();}
             live.samples.truncate(start);live.samples.extend(samples);
-            let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
-            let preview=match alternate{
-                Some(p)=>p,
-                None=>s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?,
-            };
+            let invocation=s.invocation.as_ref().filter(|(tool,_)|tool==id).map_or(&Value::Null,|(_,v)|v);
+            let accelerated=s.contact_rendering&&buffer.is_some();
+            let preview=s.editor.with_gesture_settings(id,invocation,|editor|{
+                let alternate=if accelerated{editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
+                match alternate{
+                    Some(p)=>Ok(p),
+                    None=>editor.preview_incremental(id,&live.samples,live.history.as_ref()),
+                }
+            })?;
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));

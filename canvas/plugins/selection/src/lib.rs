@@ -134,6 +134,14 @@ impl Tool for Select {
     }
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
+    fn validate_gesture_settings(&self,ctx:&ToolRead<'_>,patch:&Value)->Result<()>{
+        let fields=patch.as_object().ok_or("invalid temporary selection settings")?;
+        if fields.keys().any(|key|!matches!(key.as_str(),"strategy"|"operation"|"contained")){
+            return Err("unsupported temporary selection setting".into());
+        }
+        canvas_core::update_parameter_overrides(&selection_parameters(false,ctx.profile),ctx.settings,patch)?;
+        Ok(())
+    }
     fn edit_selection_after_action(&self)->bool{true}
     fn global_context_menu(&self)->bool{true}
     fn has_menu(&self)->bool{true}

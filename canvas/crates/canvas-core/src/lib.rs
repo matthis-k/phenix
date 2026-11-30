@@ -757,6 +757,34 @@ impl Editor {
         self.reconcile_layer();
         Ok(changed)
     }
+    pub fn validate_gesture_settings(&self,id:&str,patch:&Value)->Result<()>{
+        if patch.is_null(){return Ok(());}
+        if !patch.is_object(){return Err("invalid temporary gesture settings".into());}
+        let tool=self.contributions.tools.get(id).ok_or("unknown tool")?;
+        tool.0.validate_gesture_settings(&self.read(id),patch)
+    }
+    /// Scope invocation parameters across preview or commit, restoring the
+    /// original values even on error or unwind. Unrelated tool state changes
+    /// survive; a gesture cannot persist edits to the overridden keys.
+    pub fn with_gesture_settings<T>(&mut self,id:&str,patch:&Value,run:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        if patch.is_null(){return run(self);}
+        self.validate_gesture_settings(id,patch)?;
+        let patch=patch.as_object().ok_or("invalid temporary gesture settings")?;
+        if patch.is_empty(){return run(self);}
+        let original=self.settings.get(id).cloned();
+        if original.as_ref().is_some_and(|v|!v.is_object()){return Err("temporary settings require a flat object".into());}
+        let mut effective=original.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        effective.extend(patch.clone());
+        self.settings.insert(id.into(),Value::Object(effective));
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(self)));
+        let mut after=self.settings.remove(id).and_then(|v|v.as_object().cloned()).unwrap_or_default();
+        for key in patch.keys(){
+            if let Some(value)=original.as_ref().and_then(|v|v.get(key)){after.insert(key.clone(),value.clone());}
+            else{after.remove(key);}
+        }
+        if !after.is_empty()||original.is_some(){self.settings.insert(id.into(),Value::Object(after));}
+        match result{Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)}
+    }
     pub fn apply_gesture(&mut self,id:&str,layer:u64,samples:&[PointerSample])->Result<bool>{self.apply_gesture_incremental(id,layer,samples,None)}
     /// Previous preview state is valid only for the exact prefix of the
     /// current gesture and an unchanged document/viewport.

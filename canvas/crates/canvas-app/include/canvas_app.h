@@ -33,6 +33,8 @@ typedef struct CanvasPointerSample {
 char *canvas_hover_sample(const char *tool,const CanvasPointerSample *sample);
 enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
        CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
+// Latch temporary settings before a pointer gesture. Null id cancels.
+bool canvas_gesture_invocation(const char *id,const char *input);
 char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
 bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,size_t count);
 // Immutable packet; borrowed metadata and numeric data live until free.

@@ -727,9 +727,11 @@ public:
             mouse(QEvent::MouseButtonRelease,{55,44},Qt::LeftButton,Qt::NoButton);
             keyEvent(Qt::Key_Shift,Qt::ShiftModifier,true);
             mouse(QEvent::MouseButtonPress,{55,100},Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
-            ok &= check(m_gestureTool=="phenix.selection.add","Shift resolves additive selection");
-            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+            ok &= check(m_gestureTool=="phenix.selection.select"&&
+                m_gestureInvocation.value("settings").toObject().value("operation").toString()=="add",
+                "Shift invokes additive selection without switching tools");
             keyEvent(Qt::Key_Shift,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton);
             keyEvent(Qt::Key_Delete,Qt::NoModifier,true);
             keyEvent(Qt::Key_Delete,Qt::NoModifier,false);
             ok &= check(m_order.isEmpty(),"Delete removes both selected objects");
@@ -2482,7 +2484,7 @@ protected:
         if (e->button()!=Qt::LeftButton && !hold.contains(button)) { if(e->button()==Qt::RightButton && showContext(e->position()))e->accept();else e->ignore(); return; }
         m_mouseButton=e->button();
         m_pointerDeviceId=e->pointingDevice()->systemId();
-        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
+        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool),route.value("hold_input").toObject());
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -2563,7 +2565,7 @@ protected:
             m_hold.start();
             if(fingerGesture(tool,points.first())){
                 m_touchDrawing=true;
-                begin(pointerSample(points.first(),1,timestamp),tool);
+                begin(pointerSample(points.first(),1,timestamp),tool,route.value("hold_input").toObject());
                 return;
             }
         }
@@ -2657,7 +2659,7 @@ protected:
             m_navigating = false;
             m_tablet = true;
             m_pointerDeviceId=e->pointingDevice()->systemId();
-            begin(s,route.value("tool").toString(m_tool));
+            begin(s,route.value("tool").toString(m_tool),route.value("hold_input").toObject());
         } else if (m_tablet && m_drawing) {
             m_input.pen(e); routeInput();
             if(m_drawing) {
@@ -2893,9 +2895,14 @@ private:
         update();
     }
     void begin(const QJsonObject &s,const QString &resolved={}){begin(typedSample(s),resolved);}
-    void begin(const CanvasPointerSample &s,const QString &resolved={}){
+    void begin(const CanvasPointerSample &s,const QString &resolved={},const QJsonObject &invocation={}){
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
+        const auto wire=invocation.isEmpty()?QByteArray("null"):json(invocation);
+        if(!canvas_gesture_invocation(tool.toUtf8().constData(),wire.constData())){
+            fail("Invalid gesture invocation");return;
+        }
+        m_gestureInvocation=invocation;
         m_zoomPreview=false;m_rasterInteractive=false;m_zoomSettle.stop();
         m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
         m_gestureTool = tool;
@@ -3010,6 +3017,8 @@ private:
                 setParameter(tool.key(),parameter.key(),parameter.value());
     }
     void cancel() {
+        if(m_open)canvas_gesture_invocation(nullptr,nullptr);
+        m_gestureInvocation={};
         m_pendingParameters.clear();
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
@@ -4245,6 +4254,7 @@ private:
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
     canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};
     QString m_tool, m_gestureTool, m_error;
+    QJsonObject m_gestureInvocation;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
