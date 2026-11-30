@@ -3,6 +3,11 @@
 #include <QQuickItem>
 #include <QSGGeometryNode>
 #include <QSGTransformNode>
+#include <QSGOpacityNode>
+#include <QRectF>
+#include <QTransform>
+#include <cmath>
+#include <algorithm>
 #include <QMatrix4x4>
 #include <memory>
 #include <vector>
@@ -65,9 +70,14 @@ public:
             return keep;
         }
     };
-    void sync(std::shared_ptr<const Chunks> chunks,const QTransform &transform){
-        setMatrix(QMatrix4x4(transform));
-        if(chunks==m_chunks)return;
+    void sync(std::shared_ptr<const Chunks> chunks,const QTransform &transform,const QRectF &viewport,bool cull=true){
+        const bool changedView=transform!=m_transform||viewport!=m_viewport||cull!=m_cull;
+        if(transform!=m_transform)setMatrix(QMatrix4x4(transform));
+        m_transform=transform;m_viewport=viewport;m_cull=cull;
+        if(chunks==m_chunks){
+            if(changedView)for(auto &chunk:m_nodes)updateVisibility(chunk);
+            return;
+        }
         static const QSGGeometry::Attribute attributes[]={
             QSGGeometry::Attribute::create(0,2,QSGGeometry::FloatType,true),
             QSGGeometry::Attribute::create(1,3,QSGGeometry::FloatType),
@@ -78,7 +88,7 @@ public:
         static const QSGGeometry::AttributeSet layout={5,sizeof(CanvasTexturedVertex),attributes};
         const size_t keep=chunks->sharedPrefix(m_chunks);
         while(m_nodes.size()>chunks->meshes.size()){
-            auto *node=m_nodes.back();removeChildNode(node);delete node;m_nodes.pop_back();
+            auto *node=m_nodes.back().wrapper;removeChildNode(node);delete node;m_nodes.pop_back();
         }
         for(size_t i=keep;i<chunks->meshes.size();++i){
             const auto mesh=canvas_contact_chunk_view(chunks->meshes[i].get());
@@ -87,7 +97,7 @@ public:
             if(i<m_nodes.size()){
                 // The live suffix usually changes on every input frame;
                 // preserve the node/material and resize only when needed.
-                node=m_nodes[i];
+                node=m_nodes[i].geometry;
                 allocated=node->geometry()->vertexCount()!=int(mesh.vertex_count)||node->geometry()->indexCount()!=int(mesh.index_count);
                 if(allocated)
                     node->geometry()->allocate(int(mesh.vertex_count),int(mesh.index_count));
@@ -100,9 +110,24 @@ public:
                 node->geometry()->setDrawingMode(QSGGeometry::DrawTriangles);
                 node->geometry()->setVertexDataPattern(QSGGeometry::StaticPattern);
                 node->geometry()->setIndexDataPattern(QSGGeometry::StaticPattern);
-                appendChildNode(node);m_nodes.push_back(node);
+                auto *wrapper=new QSGOpacityNode;
+                wrapper->appendChildNode(node);appendChildNode(wrapper);
+                m_nodes.push_back({wrapper,node,{},false});
             }
-            if(mesh.vertex_count)std::memcpy(node->geometry()->vertexData(),mesh.vertices,mesh.vertex_count*sizeof(CanvasTexturedVertex));
+            auto &chunk=m_nodes[i];
+            chunk.hasBounds=false;
+            if(mesh.vertex_count){
+                std::memcpy(node->geometry()->vertexData(),mesh.vertices,mesh.vertex_count*sizeof(CanvasTexturedVertex));
+                // Use actual emitted vertex positions rather than a separate
+                // brush model. The affine shader cannot paint outside these triangles.
+                double l=mesh.vertices[0].position[0],t=mesh.vertices[0].position[1],r=l,b=t;
+                for(size_t j=1;j<mesh.vertex_count;++j){
+                    const double x=mesh.vertices[j].position[0],y=mesh.vertices[j].position[1];
+                    l=std::min(l,x);r=std::max(r,x);t=std::min(t,y);b=std::max(b,y);
+                }
+                chunk.hasBounds=std::isfinite(l)&&std::isfinite(t)&&std::isfinite(r)&&std::isfinite(b);
+                chunk.bounds=QRectF(QPointF(l,t),QPointF(r,b));
+            }
             node->geometry()->markVertexDataDirty();
             // Reuse topology when the core returns the same immutable
             // index view. Never infer topology from brush-specific data.
@@ -113,12 +138,37 @@ public:
                 node->geometry()->markIndexDataDirty();
             }
             node->markDirty(QSGNode::DirtyGeometry);
+            updateVisibility(chunk);
         }
+        if(changedView)for(size_t i=0;i<keep;++i)updateVisibility(m_nodes[i]);
         m_chunks=std::move(chunks);
     }
+    size_t visibleChunks()const{
+        return std::count_if(m_nodes.begin(),m_nodes.end(),[](const auto &chunk){return chunk.wrapper->opacity()>0.;});
+    }
 private:
-    std::vector<QSGGeometryNode*> m_nodes;
+    struct ChunkNode{
+        QSGOpacityNode *wrapper;
+        QSGGeometryNode *geometry;
+        QRectF bounds;
+        bool hasBounds;
+    };
+    void updateVisibility(ChunkNode &chunk){
+        bool visible=true;
+        if(m_cull&&chunk.hasBounds&&m_transform.isAffine()&&!m_viewport.isEmpty()){
+            // A conservative logical-pixel margin covers raster rounding.
+            const auto b=m_transform.mapRect(chunk.bounds).adjusted(-4.,-4.,4.,4.);
+            if(std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom()))
+                visible=b.intersects(m_viewport);
+        }
+        const qreal opacity=visible?1.:0.;
+        if(chunk.wrapper->opacity()!=opacity)chunk.wrapper->setOpacity(opacity);
+    }
+    std::vector<ChunkNode> m_nodes;
     std::shared_ptr<const Chunks> m_chunks;
+    QTransform m_transform;
+    QRectF m_viewport;
+    bool m_cull=true;
 };
 class TexturedMeshItem final : public QQuickItem {
 public:
