@@ -56,6 +56,7 @@ public:
         size_t retainedPrefix=0;
         size_t sharedPrefix(const std::shared_ptr<const Chunks> &previous)const{
             if(!previous)return 0;
+            if(previous.get()==this)return meshes.size();
             if(predecessor.lock()==previous)return retainedPrefix;
             // The scene graph may skip GUI updates. In that case compare
             // immutable chunk identities against the actual rendered version.
