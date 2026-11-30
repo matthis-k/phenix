@@ -515,15 +515,26 @@ pub unsafe extern "C" fn canvas_textured_free(mesh:*mut Vec<TexturedVertex>){
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
 
+/// Shared immutable compact contacts and their canonical native mesh.
+/// CPU and GPU consume the same evaluated material and geometry records.
+pub struct NativeContactChunk{
+    contacts:Vec<canvas_render::textured::Contact>,
+    mesh:canvas_render::textured::IndexedMesh,
+}
 /// Expand a bounded compact contact chunk into immutable vertex geometry.
 /// The Qt adapter never reconstructs plugin behavior.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*mut canvas_render::textured::IndexedMesh{
+pub unsafe extern "C" fn canvas_contact_chunk(values:*const f64,count:usize)->*mut NativeContactChunk{
     use canvas_render::textured::{self,Contact};
     super::guard(std::ptr::null_mut(),||{
         if count>Contact::CHUNK*Contact::WIRE_STRIDE||count%Contact::WIRE_STRIDE!=0{return Ok(std::ptr::null_mut());}
         let Some(values)=(unsafe{slice(values,count)})else{return Ok(std::ptr::null_mut());};
-        Ok(textured::indexed_wire_chunk(values).map_or(std::ptr::null_mut(),|v|Box::into_raw(Box::new(v))))
+        let mut contacts=Vec::with_capacity(count/Contact::WIRE_STRIDE);
+        for values in values.chunks_exact(Contact::WIRE_STRIDE){
+            let Some(c)=Contact::from_wire(values)else{return Ok(std::ptr::null_mut());};
+            contacts.push(c);
+        }
+        Ok(textured::indexed_chunk(&contacts).map_or(std::ptr::null_mut(),|mesh|Box::into_raw(Box::new(NativeContactChunk{contacts,mesh}))))
     })
 }
 #[repr(C)]
@@ -534,15 +545,15 @@ pub struct ContactChunkView{
 /// # Safety
 /// Mesh is null or a live handle; the borrowed view expires on free.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_contact_chunk_view(mesh:*const canvas_render::textured::IndexedMesh)->ContactChunkView{
-    if let Some(m)=unsafe{mesh.as_ref()}{
+pub unsafe extern "C" fn canvas_contact_chunk_view(mesh:*const NativeContactChunk)->ContactChunkView{
+    if let Some(m)=unsafe{mesh.as_ref()}.map(|chunk|&chunk.mesh){
         ContactChunkView{vertices:m.vertices.as_ptr(),vertex_count:m.vertices.len(),indices:m.indices.as_ptr(),index_count:m.indices.len()}
     }else{ContactChunkView{vertices:std::ptr::null(),vertex_count:0,indices:std::ptr::null(),index_count:0}}
 }
 /// # Safety
 /// Mesh is null or an unfreed handle from canvas_contact_chunk.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut canvas_render::textured::IndexedMesh){
+pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut NativeContactChunk){
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
 
@@ -569,6 +580,23 @@ pub unsafe extern "C" fn canvas_contact_paint_tile(values:*const f64,count:usize
         }
         let pixels=if pixel_count==0{&mut [][..]}else{unsafe{std::slice::from_raw_parts_mut(rgba,pixel_count)}};
         Ok(textured::paint_contact_affine(&contacts,paper_from_pixel,width,height,pixels).is_ok())
+    })
+}
+
+/// Paint the same retained contact chunk consumed by the GPU.
+/// # Safety
+/// chunk is live. rgba points to pixel_count initialized, exclusively
+/// writable four-float pixels, disjoint from the chunk.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_contact_chunk_paint_tile(chunk:*const NativeContactChunk,
+    paper_from_pixel:Affine,width:usize,height:usize,rgba:*mut [f32;4],pixel_count:usize)->bool{
+    super::guard(false,||{
+        if width.checked_mul(height)!=Some(pixel_count)||
+           pixel_count>isize::MAX as usize/std::mem::size_of::<[f32;4]>()||
+           (pixel_count!=0&&(rgba.is_null()||!rgba.is_aligned())){return Ok(false);}
+        let Some(chunk)=(unsafe{chunk.as_ref()})else{return Ok(false);};
+        let pixels=if pixel_count==0{&mut [][..]}else{unsafe{std::slice::from_raw_parts_mut(rgba,pixel_count)}};
+        Ok(canvas_render::textured::paint_contact_affine(&chunk.contacts,paper_from_pixel,width,height,pixels).is_ok())
     })
 }
 
@@ -600,6 +628,12 @@ mod contact_chunk_tests{
         unsafe{
             assert!(canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,pixels.as_mut_ptr(),64));
             assert_eq!(pixels,expected);
+            let handle=canvas_contact_chunk(wire.as_ptr(),wire.len());
+            assert!(!handle.is_null());
+            let mut retained=[[0.;4];64];
+            assert!(canvas_contact_chunk_paint_tile(handle,Affine::IDENTITY,8,8,retained.as_mut_ptr(),64));
+            assert_eq!(retained,expected);
+            canvas_contact_chunk_free(handle);
             assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len()-1,Affine::IDENTITY,8,8,pixels.as_mut_ptr(),64));
             assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,pixels.as_mut_ptr(),63));
             assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,std::ptr::null_mut(),64));

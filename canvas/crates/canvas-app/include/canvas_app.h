@@ -172,6 +172,7 @@ typedef struct CanvasRenderAffine { double xx,xy,yx,yy,tx,ty; } CanvasRenderAffi
 // Ordered CPU contact paint; initialized premultiplied RGBA float pixels.
 // Pixel coordinates map to local paper via paper_from_pixel.
 bool canvas_contact_paint_tile(const double *values,size_t count,CanvasRenderAffine paper_from_pixel,size_t width,size_t height,float (*rgba)[4],size_t pixel_count);
+bool canvas_contact_chunk_paint_tile(const CanvasContactChunk *chunk,CanvasRenderAffine paper_from_pixel,size_t width,size_t height,float (*rgba)[4],size_t pixel_count);
 typedef struct CanvasTileKey { int32_t x,y; } CanvasTileKey;
 typedef struct CanvasTileWork {
     CanvasTileKey key;
