@@ -156,3 +156,112 @@ mod tests{
         assert!(c.bytes()<=4096);
     }
 }
+
+/// A bounded, mergeable summary of complete per-pixel stroke deposits.
+/// Only combine deposits within a compatible material/paper/color domain.
+/// Preserve ordinary ordered composition across incompatible materials.
+/// Do NOT push individual contact segments: their dose is additive within
+/// a stroke and their subdivision is not a physical new pass.
+#[derive(Clone,Copy,Debug,Default,PartialEq)]
+pub struct PigmentDeposit{peak:f64,total:f64}
+impl PigmentDeposit{
+    pub fn push(&mut self,coverage:f64)->Result<(),&'static str>{
+        if !coverage.is_finite()||!(0.0..=1.0).contains(&coverage){return Err("invalid stroke coverage");}
+        self.peak=self.peak.max(coverage);
+        self.total=(self.total+coverage).min(64.);
+        Ok(())
+    }
+    /// Constant-size summaries allow tile prefixes and spatial reductions.
+    /// The sum is bounded far beyond the useful response range.
+    pub fn merge(self,other:Self)->Self{
+        Self{peak:self.peak.max(other.peak),total:(self.total+other.total).min(64.)}
+    }
+    pub fn peak(self)->f64{self.peak}
+    pub fn excess(self)->f64{(self.total-self.peak).max(0.)}
+    /// Peak dominance plus diminishing buildup. At most half the square
+    /// of the remaining headroom is available to repeated passes.
+    /// The policy is a response curve, not embedded in contact evaluation.
+    pub fn coverage(self,response:PigmentResponse)->f64{
+        let headroom=1.-self.peak;
+        self.peak+response.buildup*headroom*headroom*
+            -(-response.rate*self.excess()).exp_m1()
+    }
+}
+/// Prototype material response; expose these coefficients through the
+/// material contract before enabling this in the application. Constraining
+/// buildup to half the squared headroom preserves monotonic peak response.
+#[derive(Clone,Copy,Debug,PartialEq)]
+pub struct PigmentResponse{buildup:f64,rate:f64}
+impl PigmentResponse{
+    pub const DEFAULT:Self=Self{buildup:0.5,rate:1.5};
+    pub fn new(buildup:f64,rate:f64)->Option<Self>{
+        (buildup.is_finite()&&(0.0..=0.5).contains(&buildup)&&rate.is_finite()&&(0.01..=16.).contains(&rate))
+            .then_some(Self{buildup,rate})
+    }
+}
+/// Merge one completed stroke's transparent premultiplied pixel buffer
+/// into a compatible pigment target. Validate before mutating so a bad
+/// backend result cannot partially corrupt a retained prefix.
+pub fn merge_pigment_stroke(target:&mut [PigmentDeposit],stroke:&[[f32;4]])->Result<(),&'static str>{
+    if target.len()!=stroke.len(){return Err("invalid pigment tile length");}
+    if stroke.iter().any(|p|!p[3].is_finite()||!(0.0..=1.0).contains(&p[3])){return Err("invalid stroke coverage");}
+    for (state,pixel) in target.iter_mut().zip(stroke){state.push(f64::from(pixel[3]))?;}
+    Ok(())
+}
+
+#[cfg(test)]
+mod pigment_tests{
+    use super::*;
+    fn deposit(values:&[f64])->PigmentDeposit{
+        let mut d=PigmentDeposit::default();for &v in values{d.push(v).unwrap();}d
+    }
+    fn coverage(values:&[f64])->f64{deposit(values).coverage(PigmentResponse::DEFAULT)}
+    #[test]fn first_pass_is_exact_and_strong_pass_dominates(){
+        for n in 0..=100{
+            let p=n as f64/100.;
+            assert_eq!(coverage(&[p]),p);
+        }
+        let heavy=coverage(&[0.85]);
+        assert!(coverage(&[0.85,0.2])-heavy<0.004);
+        assert!(coverage(&[0.85,0.85])-heavy<0.012);
+        assert!(coverage(&[0.25,0.25])-0.25>0.08);
+        assert_eq!(coverage(&[1.,0.2,0.8]),1.);
+    }
+    #[test]fn repetitions_are_monotonic_and_diminishing(){
+        for p in [0.05,0.25,0.5,0.85,0.99]{
+            let mut d=deposit(&[p]);let mut last=p;let mut delta=1.;
+            for _ in 0..100{
+                d.push(p).unwrap();
+                let next=d.coverage(PigmentResponse::DEFAULT);
+                assert!(next>=last-1e-12&&next<=1.);
+                assert!(next-last<=delta+1e-12);
+                delta=next-last;last=next;
+            }
+        }
+        for n in 0..=100{
+            let mut d=deposit(&[0.2,0.4]);let last=d.coverage(PigmentResponse::DEFAULT);
+            d.push(n as f64/100.).unwrap();
+            assert!(d.coverage(PigmentResponse::DEFAULT)>=last);
+        }
+    }
+    #[test]fn prefix_and_partition_reuse_matches_full_reduction(){
+        let values=[0.1,0.3,0.8,0.6,0.3,0.2];
+        let reference=coverage(&values);
+        for i in 0..=values.len(){
+            let merged=deposit(&values[..i]).merge(deposit(&values[i..]));
+            assert!((merged.coverage(PigmentResponse::DEFAULT)-reference).abs()<1e-12);
+        }
+        assert!((coverage(&[0.8,0.6,0.3,0.1,0.2,0.3])-reference).abs()<1e-12);
+    }
+    #[test]fn invalid_tile_does_not_mutate_retained_state(){
+        let mut target=[deposit(&[0.4]);2];
+        let old=target;
+        assert!(merge_pigment_stroke(&mut target,&[[0.,0.,0.,0.2],[0.,0.,0.,f32::NAN]]).is_err());
+        assert_eq!(target,old);
+        assert!(merge_pigment_stroke(&mut target,&[[0.,0.,0.,0.2]]).is_err());
+        assert_eq!(target,old);
+        merge_pigment_stroke(&mut target,&[[0.,0.,0.,0.2],[0.,0.,0.,0.9]]).unwrap();
+        assert_eq!(target[0].peak(),0.4);
+        assert!((target[1].peak()-0.9).abs()<1e-7);
+    }
+}
