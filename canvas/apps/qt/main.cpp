@@ -8,6 +8,57 @@
 #include <QEventLoop>
 #include <QTimer>
 
+#ifdef CANVAS_NATIVE_ACCUMULATION
+#include "contact_accumulation.h"
+#ifndef Q_OS_ANDROID
+#include <rhi/qrhi_platform.h>
+#include <QOffscreenSurface>
+
+// Exercise the same native fragment shader in two persistent render
+// passes and compare against one uninterrupted pass. Readback is only
+// for verification, never part of the production accumulation target.
+static bool accumulationProbe(){
+    QRhiGles2InitParams params;
+    std::unique_ptr<QOffscreenSurface> surface(QRhiGles2InitParams::newFallbackSurface());
+    params.fallbackSurface=surface.get();
+    std::unique_ptr<QRhi> rhi(QRhi::create(QRhi::OpenGLES2,&params));
+    if(!rhi)return false;
+    const QSize size(128,128);
+    ContactAccumulationTarget incremental,reference;
+    if(!incremental.create(rhi.get(),size,1024*1024)||!reference.create(rhi.get(),size,1024*1024))return false;
+    QMatrix4x4 matrix;
+    matrix.ortho(0.f,float(size.width()),float(size.height()),0.f,-1.f,1.f);
+    matrix=rhi->clipSpaceCorrMatrix()*matrix;
+    const double first[]={15,64,105,64,10,8,1,0,0.8,0.2,0.7,0.2,0.25,0.4,0,0,0.9,0.1,0.2,1};
+    const double second[]={64,15,64,105,10,8,1,0,0.8,0.2,0.7,0.2,0.25,0.4,0,0,0.1,0.2,0.9,1};
+    std::unique_ptr<CanvasContactChunk,decltype(&canvas_contact_chunk_free)> a(canvas_contact_chunk(first,20),canvas_contact_chunk_free),b(canvas_contact_chunk(second,20),canvas_contact_chunk_free);
+    if(!a||!b)return false;
+    const auto av=canvas_contact_chunk_view(a.get()),bv=canvas_contact_chunk_view(b.get());
+    auto frame=[&](ContactAccumulationTarget &target,bool clear,const std::vector<CanvasContactChunkView>& chunks,QByteArray *pixels){
+        QRhiCommandBuffer *cb=nullptr;
+        if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
+        const bool recorded=target.record(cb,matrix,clear,chunks);
+        QRhiReadbackResult readback;
+        if(recorded&&pixels){
+            auto *batch=rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription(target.texture()),&readback);
+            cb->resourceUpdate(batch);
+        }
+        const bool ended=rhi->endOffscreenFrame()==QRhi::FrameOpSuccess;
+        if(recorded&&ended&&pixels)*pixels=readback.data;
+        return recorded&&ended;
+    };
+    QByteArray prefix,actual,expected,reset;
+    if(!frame(incremental,true,{av},&prefix)||!frame(incremental,false,{bv},&actual)||
+       !frame(reference,true,{av,bv},&expected)||!frame(incremental,true,{av},&reset))return false;
+    const bool nonempty=std::any_of(prefix.begin(),prefix.end(),[](char v){return v!=0;});
+    const bool ok=prefix.size()==size.width()*size.height()*4&&nonempty&&actual!=prefix&&actual==expected&&reset==prefix;
+    std::fprintf(stderr,"native contact accumulation: %s (ordered append and reset parity)\n",ok?"PASS":"FAIL");
+    return ok;
+}
+#endif
+#endif
+
 // Nix/Qt logging filters may suppress qWarning. Preserve the actual QML
 // component error regardless of logging configuration.
 static void diagnostics(QtMsgType type,const QMessageLogContext &,const QString &message) {
@@ -44,6 +95,13 @@ int main(int argc,char **argv) {
     QCoreApplication::setApplicationName("Canvas");
     QQuickStyle::setStyle("Material");
     const auto args=app.arguments();
+    if(args.contains("--contact-accumulation-probe")){
+#if defined(CANVAS_NATIVE_ACCUMULATION) && !defined(Q_OS_ANDROID)
+        return accumulationProbe()?0:9;
+#else
+        std::fprintf(stderr,"Native accumulation probe unavailable: Qt RHI headers or desktop OpenGL missing\n");return 9;
+#endif
+    }
     // Diagnostic opt-in only: keep the default accelerated backend on real
     // devices. Compare emulator screenshots using the software scenegraph.
     if(args.contains("--software-scenegraph")){
