@@ -2165,6 +2165,25 @@ public:
             }
             if(coverage.pixelColor(40,50)==coverage.pixelColor(70,50)||coverage.pixelColor(70,35)==coverage.pixelColor(70,50))return false;
             if(!artifactDir.isEmpty()&&(!QDir().mkpath(artifactDir)||!coverage.save(artifactDir+"/highlighter-coverage.png")))return false;
+            // Keep overlapping strokes (including different opacities)
+            // together, while distant content never enters their union.
+            const auto strong=marker(QColor(244,207,45,150),70,20,70,90);
+            auto fixture=[&](bool remote){
+                QImage image(160,120,QImage::Format_ARGB32_Premultiplied);image.fill(paper);
+                QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);
+                std::vector<CoverageColor> colors;
+                collectCoverage(horizontal,QTransform(),colors);
+                if(remote)for(int j=0;j<320;++j)
+                    collectCoverage(horizontal,QTransform::fromTranslate(4096.+j*200.,4096.+(j%7)*300.),colors);
+                collectCoverage(strong,QTransform(),colors);
+                collectCoverage(vertical,QTransform(),colors);
+                const auto groups=coverageComponents(colors.front().shapes,p.deviceTransform());
+                if(groups.size()!=(remote?321u:1u))return QImage{};
+                paintCoverage(&p,colors);p.end();return image;
+            };
+            const auto local=fixture(false),remote=fixture(true);
+            if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
+               local.pixelColor(70,50)==local.pixelColor(40,50))return false;
         }
         // Render a synthetic wire scene independently of plugin state. The
         // transform and fill-rule tests protect the Android/Qt adapter contract.
@@ -3597,9 +3616,10 @@ private:
     // in document space, by color and opacity, before drawing each color.
     // Normal content retains its order; annotation coverage is composited
     // above ordinary content of the same layer.
+    struct CoverageShape { int alpha; QPainterPath path; };
     struct CoverageColor {
         QRgb rgb;
-        QMap<int,QPainterPath> byAlpha;
+        std::vector<CoverageShape> shapes;
     };
     static void addCoveragePath(QPainterPath &combined,const QPainterPath &shape){
         if(shape.isEmpty())return;
@@ -3626,20 +3646,73 @@ private:
         const auto rgb=color.rgb();
         auto found=std::find_if(colors.begin(),colors.end(),[&](const auto &entry){return entry.rgb==rgb;});
         if(found==colors.end()){colors.push_back({rgb,{}});found=std::prev(colors.end());}
-        addCoveragePath(found->byAlpha[color.alpha()],transform.map(shape));
+        found->shapes.push_back({color.alpha(),transform.map(shape)});
         return true;
+    }
+    // Partition a color's coverage into independent physical-pixel
+    // support components before doing expensive vector boolean operations.
+    // Components separated by a two-pixel margin cannot share AA pixels.
+    // Keep input order inside each component and color order globally.
+    // Partitioning is independent of clip/damage and integer tile offsets.
+    static std::vector<std::vector<size_t>> coverageComponents(const std::vector<CoverageShape> &shapes,const QTransform &device){
+        const size_t n=shapes.size();
+        if(!n)return {};
+        std::vector<size_t> parent(n),order(n);
+        std::vector<QRectF> bounds(n);
+        bool valid=device.isAffine();
+        for(size_t i=0;i<n;++i){
+            parent[i]=order[i]=i;
+            bounds[i]=device.mapRect(shapes[i].path.controlPointRect()).adjusted(-2.,-2.,2.,2.);
+            const auto &b=bounds[i];
+            valid=valid&&std::isfinite(b.left())&&std::isfinite(b.right())&&std::isfinite(b.top())&&std::isfinite(b.bottom());
+        }
+        if(!valid)return {std::move(order)};
+        const auto root=[&](size_t i){
+            while(parent[i]!=i){parent[i]=parent[parent[i]];i=parent[i];}
+            return i;
+        };
+        std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return bounds[a].left()<bounds[b].left();});
+        std::vector<size_t> active;
+        for(auto i:order){
+            const auto &b=bounds[i];
+            active.erase(std::remove_if(active.begin(),active.end(),[&](size_t j){return bounds[j].right()<b.left();}),active.end());
+            for(auto j:active){
+                const auto &a=bounds[j];
+                if(a.bottom()<b.top()||b.bottom()<a.top())continue;
+                const auto x=root(i),y=root(j);
+                if(x!=y)parent[std::max(x,y)]=std::min(x,y);
+            }
+            active.push_back(i);
+        }
+        std::vector<std::vector<size_t>> components;
+        std::vector<size_t> componentOf(n,n);
+        // Original encounter order, not spatial sort order.
+        for(size_t i=0;i<n;++i){
+            const auto r=root(i);
+            if(componentOf[r]==n){componentOf[r]=components.size();components.emplace_back();}
+            components[componentOf[r]].push_back(i);
+        }
+        return components;
     }
     static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors){
         p->save();p->setPen(Qt::NoPen);
         for(auto &entry:colors){
-            QPainterPath stronger;
-            for(auto it=entry.byAlpha.constEnd();it!=entry.byAlpha.constBegin();){
-                --it;
-                const auto &shape=it.value();
-                const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
-                QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
-                p->fillPath(visible,color);
-                addCoveragePath(stronger,shape);
+            const auto components=coverageComponents(entry.shapes,p->deviceTransform());
+            for(const auto &component:components){
+                QMap<int,QPainterPath> byAlpha;
+                for(auto index:component){
+                    const auto &shape=entry.shapes[index];
+                    addCoveragePath(byAlpha[shape.alpha],shape.path);
+                }
+                QPainterPath stronger;
+                for(auto it=byAlpha.constEnd();it!=byAlpha.constBegin();){
+                    --it;
+                    const auto &shape=it.value();
+                    const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
+                    QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
+                    p->fillPath(visible,color);
+                    addCoveragePath(stronger,shape);
+                }
             }
         }
         p->restore();colors.clear();
@@ -3659,9 +3732,9 @@ private:
             const bool visible=groupVisible(p,transform,g.hasBounds,g.bounds,dirty);
             for(size_t i=0;i<g.primitives.size();++i){
                 const auto &d=g.primitives[i];
-                // Keep the union's input sequence identical for full and
-                // dirty paints. Removing offscreen members can change Qt's
-                // boolean path simplification and color stacking order.
+                // Retain the same coverage input sequence for full and
+                // dirty paints; the compositor partitions disjoint support
+                // before performing the local path unions.
                 if(i<g.coverageCount&&collectCoverage(d,transform,colors))continue;
                 if(!visible||preview)continue; // guide overlays are drawn later
                 p->save();p->setWorldTransform(transform,true);paintPrepared(p,d,dirty);p->restore();
