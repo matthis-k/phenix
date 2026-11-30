@@ -73,6 +73,46 @@
 #include <cmath>
 
 namespace canvas_detail {
+// Qt tilt uses degrees projected onto each axis. Android Qt 6.10
+// forwards zeroes instead; recover the original platform inclination and
+// orientation by exact device ID and event time, without injecting events.
+inline void tabletTilt(const QTabletEvent &event,CanvasPointerSample &sample){
+    double inclination=0.,azimuth=0.;
+    bool available=false,direction=false;
+    const auto *device=event.pointingDevice();
+    const auto capabilities=device->capabilities();
+    const double x=event.xTilt(),y=event.yTilt();
+    if(std::isfinite(x)&&std::isfinite(y)&&
+        (x!=0.||y!=0.||(capabilities.testFlag(QInputDevice::Capability::XTilt)&&capabilities.testFlag(QInputDevice::Capability::YTilt)))){
+        const double tx=std::tan(std::clamp(x,-89.999,89.999)*3.14159265358979323846/180.);
+        const double ty=std::tan(std::clamp(y,-89.999,89.999)*3.14159265358979323846/180.);
+        inclination=std::atan(std::hypot(tx,ty));azimuth=std::atan2(tx,-ty);
+        available=true;direction=inclination>1e-6;
+    }
+#ifdef Q_OS_ANDROID
+    // Android device id is carried in Qt's tablet uniqueId, not systemId.
+    // Always consume a matched record, including when a newer Qt provides
+    // native tilt. Do not retain or reuse metadata from another event.
+    if(device->uniqueId().isValid()){
+        const auto packed=QJniObject::callStaticMethod<jlong>(
+            "dev/phenix/canvas/qtpreview/CanvasActivity","takeTilt","(JJ)J",
+            jlong(device->uniqueId().numericId()),jlong(event.timestamp()));
+        if(!available&&packed!=jlong(-1)){
+            const auto bits=quint64(packed);
+            const quint32 a=quint32(bits>>32),b=quint32(bits);
+            float tilt=0.f,orientation=0.f;
+            std::memcpy(&tilt,&a,sizeof(float));std::memcpy(&orientation,&b,sizeof(float));
+            if(std::isfinite(tilt)&&tilt>=0.f&&tilt<=3.14159265358979323846/2.+1e-6){
+                inclination=std::min(double(tilt),3.14159265358979323846/2.);
+                azimuth=orientation;available=true;
+                direction=inclination>1e-6&&std::isfinite(azimuth)&&std::abs(azimuth)<=3.14159265358979323846+1e-6;
+            }
+        }
+    }
+#endif
+    if(available){sample.flags|=CANVAS_SAMPLE_TILT;sample.inclination=inclination;}
+    if(direction){sample.flags|=CANVAS_SAMPLE_AZIMUTH;sample.azimuth=std::clamp(azimuth,-3.14159265358979323846,3.14159265358979323846);}
+}
 inline QJsonObject object(char *raw) {
     if (!raw) return {};
     const QByteArray bytes(raw);
@@ -2673,12 +2713,7 @@ protected:
             e->accept();return true;
         }
         auto s=pointerSample(pos,e->pressure(),e->timestamp());
-        const double tx = std::tan(e->xTilt()*3.141592653589793/180);
-        const double ty = std::tan(e->yTilt()*3.141592653589793/180);
-        if(std::isfinite(tx)&&std::isfinite(ty)){
-            s.flags|=CANVAS_SAMPLE_TILT|CANVAS_SAMPLE_AZIMUTH;
-            s.inclination=std::atan(std::hypot(tx,ty));s.azimuth=std::atan2(tx,-ty);
-        }
+        canvas_detail::tabletTilt(*e,s);
         if (event->type() == QEvent::TabletPress) {
             if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
