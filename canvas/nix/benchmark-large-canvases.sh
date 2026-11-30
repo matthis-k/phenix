@@ -40,6 +40,33 @@ for file in "$out"/large-canvas-*-summary.tsv; do
     [[ -f "$file" ]] || continue
     cat "$file"
 done
+# Surface the worst observed frames with their work deltas directly in
+# the CI log; the complete per-frame table is retained in the artifact.
+for mode in "${modes[@]}"; do
+    file="$out/large-canvas-$mode-frame-work.tsv"
+    if [[ ! -s "$file" ]] || ! awk 'END {exit NR<2}' "$file"; then
+        echo "Missing frame work attribution: $mode/$group" >&2
+        status=1
+        continue
+    fi
+    echo "Slowest frames: $mode/$group (work attribution)"
+    head -n 1 "$file"
+    tail -n +2 "$file" | LC_ALL=C sort -t 
+    {
+        echo '### Large canvas benchmarks (observational; Mesa software OpenGL)'
+        echo "Shard: $mode_filter/$group. Exit status: $status. Raw samples, summaries, images and environment are retained as artifacts."
+        echo 'Same local content, changing remote object count; no performance thresholds.'
+        echo '| Backend | Fixture | Local | Remote | Stage | Median ms | P95 ms |'
+        echo '|---|---|---:|---:|---|---:|---:|'
+        for file in "$out"/large-canvas-*-summary.tsv; do
+            [[ -f "$file" ]] || continue
+            awk -F '\t' 'NR>1 && ($9=="small_pan_frame_readback" || $9=="small_pan_navigation" || $9=="phenix.ink.pencil_preview" || $9=="open_and_prepare") {printf "| %s | %s | %s | %s | %s | %s | %s |\n",$1,$2,$4,$5,$9,$11,$12}' "$file"
+        done
+    } >> "$GITHUB_STEP_SUMMARY"
+fi
+exit "$status"
+\t' -k11,11gr | awk 'NR<=12'
+done
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         echo '### Large canvas benchmarks (observational; Mesa software OpenGL)'
