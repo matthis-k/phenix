@@ -57,7 +57,7 @@ impl Texture{
         let (recruitment,loss,mass)=self.transfer(pressure);
         let Some(h)=self.hardness else{return (recruitment,loss,mass);};
         let load=pressure.clamp(0.,1.).powi(2)*(1.-h).powi(2);
-        (recruitment,loss,mass*(1.+8.*load))
+        (recruitment,loss,mass*(1.+5.5*load))
     }
     pub(super) fn transfer(self,pressure:f64)->(f64,f64,f64){
         let p=pressure.clamp(0.,1.);
@@ -451,7 +451,7 @@ mod tests{
     fn swept_graphite_mass_responds_to_soft_lead_and_pressure(){
         let soft=Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
         let hard=Texture{hardness:Some(1.),..soft};
-        assert!(soft.swept_transfer(1.).2>=8.);
+        assert!((soft.swept_transfer(1.).2-6.5).abs()<1e-12);
         assert!(soft.swept_transfer(0.2).2<2.);
         assert_eq!(hard.swept_transfer(1.),hard.transfer(1.));
         let ungraded=Texture{hardness:None,..soft};
@@ -464,7 +464,8 @@ mod tests{
         // saturated after a complete centerline pass, relative to pigment.
         let (r,l,m)=soft.swept_transfer(1.);
         let pigment=soft.coverage*r*(1.-0.5*l)*(1.-0.5*soft.variation);
-        assert!(1.-(-m*pigment).exp()>0.95);
+        let coverage=1.-(-m*pigment).exp();
+        assert!((0.95..0.99).contains(&coverage));
     }
     #[test] fn optical_coverage_saturates(){
         assert_eq!(accumulate(0.,0.2,1.),0.2);
