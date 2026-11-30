@@ -1012,7 +1012,7 @@ fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_re
     }
     // Bounds of edited payload must be computed from the same proposed object.
     if let Some(provider)=provider(ctx,&o){
-        if let Some(paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{p.paths.extend(paths);}
+        if let Some(paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{p.reference_overrides.insert(o.id);p.paths.extend(paths);}
     }
     if let Some(frame)=object_frame(ctx,&o)?{draw_adjustment(ctx,&o,frame,&mut p.paths)?;}
     Ok(p)

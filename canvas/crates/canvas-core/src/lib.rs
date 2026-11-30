@@ -779,6 +779,8 @@ impl Editor {
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
     pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
+        let selection_references=self.contributions.tools.get(id).is_some_and(|t|t.0.selection_reference_overlay())
+            &&self.read(id).selection_references_visible()?;
         if let Some(hit)=self.control_at(id,a)?{
             let mut result=GesturePreview::new(self.view);
             if hit.previews() {
@@ -797,6 +799,7 @@ impl Editor {
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
                     let read=ToolRead{profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
+                    if selection_references{read.reference_overlay(&mut result.paths)?;}
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
                 }
@@ -818,6 +821,15 @@ impl Editor {
         }
         }
         preview_geometry_transforms(&self.contributions,&self.document,&mut result,self.screen_extent)?;
+        if selection_references&&result.replace_overlay{
+            // Rebuild the reference layer from the proposed transforms.
+            // Explicit payload/dependency replacements own their new paths.
+            let mut excluded=result.hidden_objects.clone();
+            excluded.extend(result.reference_overrides.iter().copied());
+            let mut refs=vec![];
+            self.read(id).reference_overlay_transformed(&mut refs,&excluded,&result.object_transforms)?;
+            refs.append(&mut result.paths);result.paths=refs;
+        }
         result.view.validate()?;
         Ok(result)
     }
@@ -827,7 +839,11 @@ impl Editor {
     pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
         let mut out = vec![];
         if let Some(tool) = self.contributions.tools.get(id) {
-            tool.0.overlay(&self.read(id), &mut out)?;
+            let read=self.read(id);
+            if tool.0.selection_reference_overlay()&&read.selection_references_visible()?{
+                read.reference_overlay(&mut out)?;
+            }
+            tool.0.overlay(&read, &mut out)?;
         }
         if self.controls_enabled(id){draw_controls(&self.read(id),&mut out)?;}
         Ok(out)

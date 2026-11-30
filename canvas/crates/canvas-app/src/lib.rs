@@ -1037,6 +1037,36 @@ mod reference_preview_regression {
     use canvas_core::{Document,Editor,PathCommand,Point,PointerSample,Primitive,Transform};
 
     #[test]
+    fn selected_guideline_move_preserves_other_guides_in_both_editors() -> Result<()> {
+        const GUIDE:&str="phenix.geometry.guide.line";
+        const CONSTRUCT:&str="phenix.geometry.construct.line";
+        const SELECT:&str="phenix.selection.select";
+        for tool in [CONSTRUCT,SELECT] {
+            let mut document=Document::default();
+            let edited=document.insert_placed(0,GUIDE,1,json!({"start":{"x":40.,"y":40.},"end":{"x":140.,"y":100.}}),vec![],Transform::default())?;
+            let other=document.insert_placed(0,GUIDE,1,json!({"start":{"x":300.,"y":140.},"end":{"x":420.,"y":140.}}),vec![],Transform::default())?;
+            let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+            editor.apply(CONSTRUCT,0,json!({"construction":{"kind":"select","id":edited}}))?;
+            let before=editor.document().objects().to_vec();
+            let other_paths:Vec<_>=editor.overlay(tool)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(Point::new(300.,140.)),PathCommand::Line(Point::new(420.,140.))])).collect();
+            assert_eq!(other_paths.len(),1,"{tool}: settled guide visibility");
+            let samples=[PointerSample::new(Point::new(90.,70.),0.5),PointerSample::new(Point::new(110.,105.),0.5)];
+            let preview=editor.preview(tool,&samples)?;
+            assert!(preview.replace_overlay,"{tool}: expected move preview");
+            assert_eq!(preview.paths.iter().filter(|p|*p==&other_paths[0]).count(),1,"{tool}: unaffected guide must remain visible exactly once");
+            assert!(!preview.hidden_objects.contains(&other)&&!preview.object_transforms.contains_key(&other));
+            assert_eq!(editor.document().objects(),before.as_slice());
+            editor.apply_gesture(tool,0,&samples)?;
+            assert_ne!(editor.document().object(edited).unwrap().transform,before[0].transform,"{tool}: guideline must actually move");
+            assert_eq!(editor.document().object(other),Some(&before[1]));
+            assert!(editor.overlay(tool)?.contains(&other_paths[0]));
+            assert!(editor.undo());
+            assert_eq!(editor.document().objects(),before.as_slice());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
         const GUIDE:&str="phenix.paths.guide.cubic";
         const TOOL:&str="phenix.paths.construct.cubic";
