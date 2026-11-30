@@ -46,7 +46,22 @@ fn validate_ink(ink:&Ink)->Result<()>{
         // Analytic contacts do not expand into explicit grain candidates.
         // Do not reject valid document data using the old dab-work estimate.
         // The portable dab renderer still enforces its own allocation guard.
-        if !analytic_contact_material(t){texture::validate_samples(t,ink.width,&ink.samples)?;}
+        if analytic_contact_material(t){
+            // Bound spatial footprint, not total traversed distance. A
+            // million overlapping passes do not occupy a million tiles.
+            // Retain a conservative document-space extent guard until
+            // region-based portable evaluation can handle arbitrary extents.
+            let first=ink.samples[0].position;
+            let (mut l,mut r,mut top,mut bottom)=(first.x,first.x,first.y,first.y);
+            for s in &ink.samples{
+                l=l.min(s.position.x);r=r.max(s.position.x);
+                top=top.min(s.position.y);bottom=bottom.max(s.position.y);
+            }
+            const MAX_SPATIAL_EXTENT:f64=1_000_000.;
+            if (r-l).max(bottom-top).max(ink.width*(1.+t.tilt_gain))>MAX_SPATIAL_EXTENT{
+                return Err("analytic stroke exceeds supported spatial extent".into());
+            }
+        }else{texture::validate_samples(t,ink.width,&ink.samples)?;}
     }
     Ok(())
 }
