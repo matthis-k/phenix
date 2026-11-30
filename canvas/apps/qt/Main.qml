@@ -891,14 +891,15 @@ ApplicationWindow {
                     onClicked: root.openLibrary()
                 }
                 ScrollView {
+                    id:rootRailScroll
                     visible: true
                     Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
                     Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,toolRow.implicitHeight):root.touchTarget
                     Layout.minimumHeight:root.touchTarget
                     Layout.fillHeight:dock.fullHeight
                     clip: true
+                    Binding {target:rootRailScroll.contentItem;property:"flickableDirection";value:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick}
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                    contentItem.flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
                     ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
                     Grid {
                         id: toolRow
@@ -950,8 +951,8 @@ ApplicationWindow {
                 clip:true
                 contentWidth:familyTools.implicitWidth
                 contentHeight:familyTools.implicitHeight
+                Binding {target:familyRail.contentItem;property:"flickableDirection";value:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick}
                 ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                    contentItem.flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
                 ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
                 Grid {
                     id:familyTools
