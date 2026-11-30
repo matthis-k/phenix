@@ -221,7 +221,7 @@ int main(int argc,char **argv) {
                 samples.append(QJsonObject{{"position",QJsonObject{{"x",40.+10.*i},{"y",y+8.*std::sin(i*0.15)}}},{"pressure",pressure},
                     {"tilt",QJsonObject{{"inclination",tilt},{"azimuth",1.0}}}});
             }
-            const QJsonObject texture{{"strength",1.},{"grain",softBlack?.32:1.2},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
+            const QJsonObject texture{{"strength",1.},{"grain",.32},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
                 {"tilt_gain",2.8},{"pressure_width",.15},{"accumulation",1.},{"hardness",softBlack?0.:.25}};
             const QJsonObject ink{{"samples",samples},{"width",24.},{"smoothing",.35},{"color",softBlack?QJsonArray{0,0,0}:QJsonArray{90,90,90}},{"opacity",softBlack?1.:.95},{"pressure",false},{"pressure_opacity",1.},{"flow",softBlack?1.:.9},{"texture",texture}};
             return item->appendPayload(QJsonDocument(ink).toJson(QJsonDocument::Compact));
@@ -269,6 +269,31 @@ int main(int argc,char **argv) {
         };
         coverage(90,90,"light");coverage(180,90,"heavy");coverage(360,90,"repeat");
         const double soft=coverage(450,0,"6B_max_one_pass"),softRepeat=coverage(550,0,"6B_max_five_passes");
+        // Adjacent-pixel contrast in a narrow central strip, with neither
+        // the footprint edge nor antialiased boundary in the measurement.
+        // The default .32 document-unit grain is smaller than one pixel.
+        // Verify that ordinary zoom retains visible paper texture rather
+        // than collapsing to spatially uniform material transfer.
+        auto toothContrast=[&](int y){
+            const double sx=double(image.width())/640.,sy=double(image.height())/640.;
+            double sum=0.,squared=0.;size_t n=0;
+            for(int x=100;x<499;++x){
+                const auto at=[&](int u,int dy){
+                    const double center=y+8.*std::sin((u-40.)*.015);
+                    return qGray(image.pixel(qRound(u*sx),qRound((center+dy)*sy)));
+                };
+                for(int dy=-2;dy<=2;++dy){
+                    const double difference=at(x,dy)-at(x+1,dy);
+                    sum+=std::abs(difference);squared+=difference*difference;++n;
+                }
+            }
+            const double rms=std::sqrt(squared/double(n));
+            std::fprintf(stderr,"graphite-tooth row=%d mean_neighbor_contrast=%.4f rms=%.4f samples=%zu\n",y,sum/double(n),rms,n);
+            return rms;
+        };
+        const double lightTooth=toothContrast(90),heavyTooth=toothContrast(180);
+        toothContrast(450);
+        std::fprintf(stderr,"graphite-default-grain overview contrast light=%.4f heavy=%.4f\n",lightTooth,heavyTooth);
         for(int dy=-16;dy<=16;++dy){
             double total=0.;
             for(int x=100;x<500;++x){
@@ -277,8 +302,10 @@ int main(int argc,char **argv) {
             }
             std::fprintf(stderr,"graphite-profile 6B offset=%d coverage=%.4f\n",dy,total/400.);
         }
-        std::fprintf(stderr,"graphite-reference proposed_95pct_center_target %s (observational)\n",soft>=.95?"PASS":"FAIL");
-        return light>0.&&heavy>light&&repeat>heavy&&soft>0.&&softRepeat>=soft?0:9;
+        std::fprintf(stderr,"graphite-reference 95pct_center_target %s\n",soft>=.95?"PASS":"FAIL");
+        // This is a material-regression gate, not a claim that the
+        // material matches an artist's graphite reference.
+        return light>0.&&heavy>light&&repeat>heavy&&soft>=.95&&softRepeat>=soft&&lightTooth>0.5&&heavyTooth>0.5?0:9;
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");
