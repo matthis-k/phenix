@@ -362,8 +362,17 @@ int main(int argc,char **argv) {
             return rms;
         };
         const double lightTooth=toothContrast(90),heavyTooth=toothContrast(180);
-        toothContrast(450);
+        const double softTooth=toothContrast(450),softRepeatTooth=toothContrast(550);
         std::fprintf(stderr,"graphite-default-grain overview contrast light=%.4f heavy=%.4f\n",lightTooth,heavyTooth);
+        // Inspect the darkest residual paper valley, not merely the mean.
+        int maxResidual=0;
+        for(int x=100;x<500;++x){
+            const double center=550.+8.*std::sin((x-40.)*.015);
+            for(int dy=-3;dy<=3;++dy)maxResidual=std::max(maxResidual,qGray(image.pixel(
+                qRound(x*image.width()/640.),qRound((center+dy)*image.height()/640.))));
+        }
+        std::fprintf(stderr,"graphite-saturation five_pass_max_residual=%d neighbor_rms=%.4f one_pass_rms=%.4f\n",
+            maxResidual,softRepeatTooth,softTooth);
         for(int dy=-16;dy<=16;++dy){
             double total=0.;
             for(int x=100;x<500;++x){
@@ -375,7 +384,8 @@ int main(int argc,char **argv) {
         std::fprintf(stderr,"graphite-reference 95pct_center_target %s\n",soft>=.95?"PASS":"FAIL");
         // This is a material-regression gate, not a claim that the
         // material matches an artist's graphite reference.
-        return light>0.&&heavy>light&&repeat>heavy&&soft>=.95&&softRepeat>=soft&&lightTooth>0.5&&heavyTooth>0.5?0:9;
+        return light>0.&&heavy>light&&repeat>heavy&&soft>=.95&&softRepeat>=soft&&lightTooth>0.5&&heavyTooth>0.5
+            &&maxResidual<=3&&softRepeatTooth<=softTooth+0.01?0:9;
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");

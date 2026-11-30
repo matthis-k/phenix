@@ -282,6 +282,8 @@ impl<'a> CpuContact<'a>{
             let broad=paper_noise([cell[0]*0.18+43.1,cell[1]*0.18+83.7]);
             pigment*=1.+0.65*c.grain[1]*(2.*broad-1.)*(1.-broad_lod);
         }
+        // Match the native shader's post-band valley transfer floor.
+        pigment=pigment.max(mean*(0.25+0.65*mean));
         let rim=smoothstep(0.85,1.,edge);
         let mass=c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment;
         let alpha=1.-(-dose*mass*c.material[3]).exp();
@@ -386,6 +388,29 @@ mod cpu_contact_tests{
         assert_eq!(contact_pixel(&c,[8.,10.],0.4),Some([0.;4]));
         let tap=Contact{end:c.start,grain:[0.4,0.6,0.,1.],..c};
         assert!(contact_pixel(&tap,c.start,0.4).unwrap()[3]>0.);
+    }
+    #[test]fn wide_loaded_graphite_fills_valleys_at_each_resolution(){
+        // Wide, high-recruitment contact, like a shaded region rather than
+        // the earlier narrow centerline fixture. Measure all central
+        // samples, including the lowest-transfer sites, not just mean.
+        let base=Contact{start:[-160.,0.],end:[160.,0.],axes:[48.,48.,1.,0.],
+            transfer:[0.92,0.15,6.5,0.25],grain:[0.32,0.55,0.,0.],material:[0.35,0.35,0.35,1.]};
+        for fwidth in [0.025,0.10,0.32,1.,4.]{
+            let mut min_one=1_f32;let mut max_one=0_f32;
+            let mut min_five=1_f32;let mut max_five=0_f32;
+            for y in -12..=12{for x in -60..=60{
+                let p=[x as f32*0.137,y as f32*0.193];
+                let a=contact_pixel(&base,p,fwidth).unwrap()[3];
+                let five=1.-(1.-a).powi(5);
+                min_one=min_one.min(a);max_one=max_one.max(a);
+                min_five=min_five.min(five);max_five=max_five.max(five);
+            }}
+            assert!(min_five>=0.999,"unfilled valley at {fwidth}: {min_five}");
+            assert!(max_five-min_five<=max_one-min_one+1e-6);
+            let light=Contact{transfer:[0.4,0.65,0.4,0.25],..base};
+            let a=contact_pixel(&light,[0.,0.],fwidth).unwrap()[3];
+            assert!(a>0.&&a<0.4);
+        }
     }
     #[test]fn tiled_replay_append_and_full_pixel_reference_agree(){
         let c=contact();let d=Contact{material:[0.8,0.2,0.1,0.6],..c};

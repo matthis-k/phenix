@@ -77,6 +77,12 @@ void main(){
         float broad=paperNoise(cell*0.18+vec2(43.1,83.7));
         pigment*=1.0+0.65*vGrain.y*(2.0*broad-1.0)*(1.0-broadLod);
     }
+    // Valleys have a load-dependent minimum transfer AFTER every
+    // paper-frequency modulation. The old floor applied only to the
+    // fine band, so the broad band could keep suppressing those sites.
+    // Preserve light-pressure texture; dense deposits converge to the
+    // selected pigment color through ordinary exponential source-over.
+    pigment=max(pigment,meanCoverage*(0.25+0.65*meanCoverage));
     // Edge attenuation is confined to the contact boundary, not
     // the whole cross-section. Grain modulates pigment, not geometry.
     float rim=smoothstep(0.85,1.0,edge);
