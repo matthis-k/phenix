@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 // Returned strings belong to Rust; release them with canvas_free_string.
+// Consume the last synchronous native error on this thread, or null.
+char *canvas_take_error(void);
 bool canvas_open(const char *path);
 // Negotiate an alternate contact mesh in typed scene and preview packets.
 bool canvas_contact_rendering(bool enabled);
@@ -115,6 +117,12 @@ typedef struct CanvasTileLease CanvasTileLease;
 typedef struct CanvasTileCreated { void *value; size_t bytes; } CanvasTileCreated;
 typedef CanvasTileCreated (*CanvasTileCreate)(void *context);
 CanvasTileLease *canvas_tile_cache_acquire(CanvasTileCache *cache,CanvasNativeTileKey key,void *context,CanvasTileCreate create,CanvasTileRelease release,bool *hit);
+// Stable composition key + authoritative ordered member revisions.
+// The callback loads the immutable prior resource (if non-null) and
+// executes the indicated suffix, returning a distinct complete resource.
+typedef struct CanvasCompositionMember { uint64_t id,revision; } CanvasCompositionMember;
+typedef CanvasTileCreated (*CanvasTileCompose)(void *context,const void *base,size_t first,size_t count);
+CanvasTileLease *canvas_tile_cache_compose(CanvasTileCache *cache,CanvasNativeTileKey key,const CanvasCompositionMember *members,size_t count,bool append,void *context,CanvasTileCompose compose,CanvasTileRelease release,uint8_t *kind);
 const void *canvas_tile_lease_value(const CanvasTileLease *lease);
 void canvas_tile_lease_free(CanvasTileLease *lease);
 void canvas_tile_cache_remove(CanvasTileCache *cache,CanvasNativeTileKey key);

@@ -41,9 +41,31 @@ fn validate_ink(ink:&Ink)->Result<()>{
     let [lo,hi]=ink.pressure_range;
     if !(0. ..=1.).contains(&lo)||!(lo..=1.).contains(&hi){return Err("invalid pressure range".into());}
     if ink.uniform_coverage&&(ink.texture.is_some()||ink.pressure||ink.pressure_opacity!=0.){return Err("uniform coverage requires constant-width, constant-opacity ink".into());}
-    if let Some(t)=ink.texture{t.validate()?;texture::validate_samples(t,ink.width,&ink.samples)?;}
+    if let Some(t)=ink.texture{
+        t.validate()?;
+        // Analytic contacts do not expand into explicit grain candidates.
+        // Do not reject valid document data using the old dab-work estimate.
+        // The portable dab renderer still enforces its own allocation guard.
+        if analytic_contact_material(t){
+            // Bound spatial footprint, not total traversed distance. A
+            // million overlapping passes do not occupy a million tiles.
+            // Retain a conservative document-space extent guard until
+            // region-based portable evaluation can handle arbitrary extents.
+            let first=ink.samples[0].position;
+            let (mut l,mut r,mut top,mut bottom)=(first.x,first.x,first.y,first.y);
+            for s in &ink.samples{
+                l=l.min(s.position.x);r=r.max(s.position.x);
+                top=top.min(s.position.y);bottom=bottom.max(s.position.y);
+            }
+            const MAX_SPATIAL_EXTENT:f64=1_000_000.;
+            if (r-l).max(bottom-top).max(ink.width*(1.+t.tilt_gain))>MAX_SPATIAL_EXTENT{
+                return Err("analytic stroke exceeds supported spatial extent".into());
+            }
+        }else{texture::validate_samples(t,ink.width,&ink.samples)?;}
+    }
     Ok(())
 }
+fn analytic_contact_material(t:Texture)->bool{t.base==0.&&t.accumulation>0.}
 pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
@@ -484,7 +506,7 @@ impl Brush for InkBrush{
     fn contact_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<canvas_core::PreviewState>)>>{
         if self.texture.is_none(){return Ok(None);}
         let ink=self.ink(samples,settings)?;
-        if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
+        if !ink.texture.is_some_and(analytic_contact_material){return Ok(None);}
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
         let contacts=contacts_for_geometry(&ink,&mut geometry,true)?;
         Ok(contacts.map(|contacts|(contacts,Some(canvas_core::PreviewState::new(geometry)))))
@@ -757,7 +779,7 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
         // negotiated representation as the committed object and keep its
         // layer/stack position. Empty fragment lists need no geometry.
         if pieces.is_empty(){continue;}
-        if accelerated&&o.outline.is_none()&&pieces.iter().all(|ink|ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.)){
+        if accelerated&&o.outline.is_none()&&pieces.iter().all(|ink|ink.texture.is_some_and(analytic_contact_material)){
             if !state.contacts.contains_key(id){
                 let mut contacts=vec![];
                 for ink in pieces.iter(){
@@ -955,14 +977,14 @@ pub fn textured_contacts(schema:u32,payload:&Value)->Result<Option<Vec<canvas_re
     contacts_for_ink(&decode(schema,payload)?)
 }
 fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contact>>>{
-    if !ink.texture.is_some_and(|t|t.base==0.&&t.accumulation>0.){return Ok(None);}
+    if !ink.texture.is_some_and(analytic_contact_material){return Ok(None);}
     contacts_for_geometry(ink,&mut InkGeometry::update(ink,None),false)
 }
 fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let Some(texture)=ink.texture else{return Ok(None);};
     // Until base pigment and non-accumulating blends are supported by the
     // shader, retain the reference renderer for these configurations.
-    if texture.base>0.||texture.accumulation<=0.{return Ok(None);}
+    if !analytic_contact_material(texture){return Ok(None);}
     let style=InkStyle{ink,profile:None};
     let samples=geometry.samples.values();
     let segments=geometry.segments.values();
@@ -1075,6 +1097,35 @@ fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
             4=>ink.samples=vec![Sample::new(Point::new(2.,4.),0.7);3],
             _=>{}
         }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn long_analytic_zigzag_is_not_rejected_by_dab_allocation_budget()->Result<()>{
+    let samples=(0..4096).map(|i|{
+        let mut s=Sample::new(Point::new(if i%2==0{60.}else{580.},120.+(i%31) as f64),0.7);
+        s.tilt=Some(canvas_core::PenTilt{inclination:0.8,azimuth:Some(0.6)});
+        s
+    }).collect::<Vec<_>>();
+    let mut settings=canvas_core::resolve_parameters(&GRAPHITE.parameters(),&Value::Null)?;
+    settings["width"]=serde_json::json!(24.);
+    settings["smoothing"]=serde_json::json!(0.);
+    let ink=GRAPHITE.ink(&samples,&settings)?;
+    assert!(texture::validate_samples(ink.texture.unwrap(),ink.width,&samples).is_err(),
+        "fixture crosses the old explicit dab budget");
+    let payload=serde_json::to_value(&ink)?;
+    INK_TYPE.validate(1,&payload)?;
+    let full=INK_TYPE.contact_segments(1,&payload)?.ok_or("missing analytic contacts")?;
+    assert_eq!(full.len(),samples.len()-1);
+    let mut previous=None;
+    for n in [1024,2048,4096]{
+        let prefix=GRAPHITE.ink(&samples[..n],&settings)?;
+        let mut geometry=InkGeometry::update(&prefix,previous.as_ref());
+        let actual=contacts_for_geometry(&prefix,&mut geometry,true)?.unwrap();
+        assert_eq!(actual,full[..n-1]);
+        previous=Some(geometry);
     }
     Ok(())
 }

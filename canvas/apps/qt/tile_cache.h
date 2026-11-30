@@ -70,6 +70,24 @@ public:
     const Value *get(std::string_view identity){return get({0,0},identity);}
     void put(std::string_view identity,Value value,std::size_t bytes){put({0,0},std::move(value),bytes,identity);}
     void remove(std::string_view identity){remove({0,0},identity);}
+    // Ordered incremental composition uses the same native cache and
+    // budget as ordinary resources. The core owns prefix verification.
+    template<class Producer>
+    std::optional<Value> compose(Key key,std::string_view scope,const std::vector<CanvasCompositionMember> &members,bool append,Producer producer,uint8_t *kind=nullptr){
+        auto create=[](void *context,const void *base,size_t first,size_t count) noexcept -> CanvasTileCreated{
+            try{
+                auto result=(*static_cast<Producer*>(context))(static_cast<const Value*>(base),first,count);
+                if(!result)return {};
+                const auto bytes=result->second;
+                return {new Value(std::move(result->first)),bytes};
+            }catch(...){return {};}
+        };
+        std::unique_ptr<CanvasTileLease,decltype(&canvas_tile_lease_free)> lease(
+            canvas_tile_cache_compose(cache.get(),native(key,scope),members.data(),members.size(),append,&producer,create,release,kind),canvas_tile_lease_free);
+        const auto *value=static_cast<const Value*>(canvas_tile_lease_value(lease.get()));
+        if(!value)return std::nullopt;
+        return *value;
+    }
     // The backend closure returns an optional (resource, byte cost).
     // Rust owns hit/miss control flow and lifetime, even for rejected tiles.
     template<class Producer>

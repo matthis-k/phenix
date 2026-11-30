@@ -72,10 +72,18 @@ pub unsafe extern "C" fn canvas_raster_batches_free(batches:*mut RasterBatches){
 }
 /// Native backend resource. Its destructor remains backend-defined; all
 /// lifetime transitions are synchronous on the calling cache-owner thread.
-pub struct NativeTile{value:*mut std::ffi::c_void,release:unsafe extern "C" fn(*mut std::ffi::c_void)}
+pub struct NativeTile{value:*mut std::ffi::c_void,release:unsafe extern "C" fn(*mut std::ffi::c_void),bytes:usize}
 impl Drop for NativeTile{fn drop(&mut self){unsafe{(self.release)(self.value);}}}
 type NativeTileResource=std::rc::Rc<NativeTile>;
-type NativeTileCache=tiles::Cache<NativeTileResource>;
+use canvas_render::composition::{self,Member,Capability,State,Update};
+#[derive(Clone)]
+enum NativeEntry{Plain(NativeTileResource),Composed(State<NativeTileResource>)}
+impl NativeEntry{
+    fn resource(&self)->&NativeTileResource{
+        match self{Self::Plain(r)=>r,Self::Composed(s)=>s.resource()}
+    }
+}
+type NativeTileCache=tiles::Cache<NativeEntry>;
 #[repr(C)]
 #[derive(Clone,Copy)]
 pub struct NativeTileKey{x:i64,y:i64,scope:*const u8,scope_len:usize}
@@ -128,7 +136,7 @@ pub unsafe extern "C" fn canvas_tile_cache_contains(cache:*const NativeTileCache
 pub unsafe extern "C" fn canvas_tile_cache_get(cache:*mut NativeTileCache,key:NativeTileKey)->*const std::ffi::c_void{
     super::guard(std::ptr::null(),||{
         let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)})else{return Ok(std::ptr::null());};
-        Ok(c.get(&k).map_or(std::ptr::null(),|v|v.value.cast_const()))
+        Ok(c.get(&k).map_or(std::ptr::null(),|v|v.resource().value.cast_const()))
     })
 }
 /// Takes ownership of value even when the cache declines the insertion.
@@ -136,7 +144,7 @@ pub unsafe extern "C" fn canvas_tile_cache_get(cache:*mut NativeTileCache,key:Na
 #[no_mangle]
 pub unsafe extern "C" fn canvas_tile_cache_put(cache:*mut NativeTileCache,key:NativeTileKey,value:*mut std::ffi::c_void,bytes:usize,release:unsafe extern "C" fn(*mut std::ffi::c_void)){
     if value.is_null(){return;}
-    let value=std::rc::Rc::new(NativeTile{value,release});
+    let value=NativeEntry::Plain(std::rc::Rc::new(NativeTile{value,release,bytes}));
     super::guard((),||{
         if let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)}){c.put(k,value,bytes);}
         Ok(())
@@ -151,12 +159,12 @@ struct NativeBackend{
     release:unsafe extern "C" fn(*mut std::ffi::c_void),bytes:usize,
 }
 impl canvas_render::cache::ResourceBackend<CacheKey> for NativeBackend{
-    type Resource=NativeTileResource;type Error=();
+    type Resource=NativeEntry;type Error=();
     fn create(&mut self,_:&CacheKey)->std::result::Result<Self::Resource,()>{
         let created=unsafe{(self.create)(self.context)};
         if created.value.is_null(){return Err(());}
         self.bytes=created.bytes;
-        Ok(std::rc::Rc::new(NativeTile{value:created.value,release:self.release}))
+        Ok(NativeEntry::Plain(std::rc::Rc::new(NativeTile{value:created.value,release:self.release,bytes:created.bytes})))
     }
     fn memory_cost(&self,_:&Self::Resource)->usize{self.bytes}
 }
@@ -170,6 +178,47 @@ pub unsafe extern "C" fn canvas_tile_cache_acquire(cache:*mut NativeTileCache,ke
         let mut backend=NativeBackend{context,create,release,bytes:0};
         let Ok((resource,was_hit))=c.acquire(k,&mut backend)else{return Ok(std::ptr::null_mut());};
         if let Some(h)=unsafe{hit.as_mut()}{*h=was_hit;}
+        Ok(Box::into_raw(Box::new(resource.resource().clone())))
+    })
+}
+type ComposeTile=unsafe extern "C" fn(*mut std::ffi::c_void,*const std::ffi::c_void,usize,usize)->NativeTileCreated;
+struct NativeComposition{
+    context:*mut std::ffi::c_void,compose:ComposeTile,
+    release:unsafe extern "C" fn(*mut std::ffi::c_void),
+    capability:Capability,count:usize,
+}
+impl composition::Backend for NativeComposition{
+    type Resource=NativeTileResource;type Error=();
+    fn capability(&self)->Capability{self.capability}
+    fn compose(&mut self,base:Option<&Self::Resource>,members:&[Member])->Result<Self::Resource,()>{
+        let prefix=base.map_or(std::ptr::null(),|v|v.value.cast_const());
+        let created=unsafe{(self.compose)(self.context,prefix,self.count-members.len(),members.len())};
+        if created.value.is_null(){return Err(());}
+        Ok(std::rc::Rc::new(NativeTile{value:created.value,release:self.release,bytes:created.bytes}))
+    }
+    fn memory_cost(&self,r:&Self::Resource)->usize{r.bytes}
+}
+/// The key names a stable composition domain and resolution, NOT its
+/// changing member sequence. The callback receives a borrowed immutable
+/// prefix (or null for replay) and the range of new members to execute.
+/// It must not reenter the cache, mutate the prefix or unwind. On failure
+/// the previously published tile is retained. Kind: 0 reuse, 1 append, 2 replay.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_tile_cache_compose(
+    cache:*mut NativeTileCache,key:NativeTileKey,members:*const Member,count:usize,append:bool,
+    context:*mut std::ffi::c_void,compose:ComposeTile,release:unsafe extern "C" fn(*mut std::ffi::c_void),kind:*mut u8
+)->*mut NativeTileResource{
+    super::guard(std::ptr::null_mut(),||{
+        let Some((c,k))=unsafe{cache.as_mut()}.zip(unsafe{native_tile_key(key)})else{return Ok(std::ptr::null_mut());};
+        let Some(members)=(unsafe{slice(members,count)})else{return Ok(std::ptr::null_mut());};
+        let previous=match c.get(&k){Some(NativeEntry::Composed(s))=>Some(s),_=>None};
+        let mut backend=NativeComposition{context,compose,release,count,
+            capability:if append{Capability::OrderedAppend}else{Capability::ReplayOnly}};
+        let Ok((state,plan,bytes))=composition::prepare(previous,members.into(),&mut backend)else{return Ok(std::ptr::null_mut());};
+        let resource=state.resource().clone();
+        let code=match plan{Update::Reuse=>0,Update::Append(_)=>1,Update::Replay(_)=>2};
+        if code!=0{c.put(k,NativeEntry::Composed(state),bytes);}
+        if let Some(out)=unsafe{kind.as_mut()}{*out=code;}
         Ok(Box::into_raw(Box::new(resource)))
     })
 }
@@ -263,6 +312,45 @@ mod tests{
             assert_eq!(canvas_tile_cache_bytes(c),8);
             canvas_tile_cache_free(c);
             assert_eq!(drops.load(Ordering::Relaxed),5);
+        }
+    }
+    #[test]
+    fn native_incremental_composition_uses_same_cache_and_preserves_leases(){
+        struct Work{members:Vec<Member>,counts:Vec<usize>,fail:bool}
+        unsafe extern "C" fn release(p:*mut std::ffi::c_void){drop(unsafe{Box::from_raw(p.cast::<Vec<Member>>())});}
+        unsafe extern "C" fn compose(context:*mut std::ffi::c_void,base:*const std::ffi::c_void,first:usize,count:usize)->NativeTileCreated{
+            let w=unsafe{&mut *context.cast::<Work>()};
+            w.counts.push(count);
+            if w.fail{return NativeTileCreated{value:std::ptr::null_mut(),bytes:0};}
+            let mut result=unsafe{base.cast::<Vec<Member>>().as_ref()}.cloned().unwrap_or_default();
+            result.extend_from_slice(&w.members[first..first+count]);
+            let bytes=result.len()*std::mem::size_of::<Member>();
+            NativeTileCreated{value:Box::into_raw(Box::new(result)).cast(),bytes}
+        }
+        let mut w=Work{members:vec![Member{id:1,revision:0}],counts:vec![],fail:false};
+        let key=NativeTileKey{x:0,y:0,scope:std::ptr::null(),scope_len:0};
+        unsafe{
+            let c=canvas_tile_cache_new(4096,256,1);
+            let mut run=|w:&mut Work,kind:&mut u8|{
+                canvas_tile_cache_compose(c,key,w.members.as_ptr(),w.members.len(),true,
+                    (w as *mut Work).cast(),compose,release,kind)
+            };
+            let mut kind=255;
+            let a=run(&mut w,&mut kind);assert!(!a.is_null());assert_eq!(kind,2);
+            w.members.push(Member{id:2,revision:0});
+            let b=run(&mut w,&mut kind);assert!(!b.is_null());assert_eq!(kind,1);
+            let old=&*canvas_tile_lease_value(a).cast::<Vec<Member>>();
+            let current=&*canvas_tile_lease_value(b).cast::<Vec<Member>>();
+            assert_eq!(old.len(),1);assert_eq!(current,&w.members);
+            w.members.push(Member{id:3,revision:0});w.fail=true;
+            assert!(run(&mut w,&mut kind).is_null());
+            w.members.pop();w.fail=false;
+            let hit=run(&mut w,&mut kind);assert!(!hit.is_null());assert_eq!(kind,0);
+            assert_eq!(w.counts,vec![1,1,1]);
+            assert_eq!(canvas_tile_cache_get(c,key),canvas_tile_lease_value(b));
+            canvas_tile_cache_free(c);
+            assert_eq!(current.len(),2);assert_eq!(old.len(),1);
+            canvas_tile_lease_free(hit);canvas_tile_lease_free(b);canvas_tile_lease_free(a);
         }
     }
     #[test]
