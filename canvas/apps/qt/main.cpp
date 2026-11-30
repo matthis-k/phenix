@@ -305,16 +305,17 @@ int main(int argc,char **argv) {
                 // Send real pointer events through the QQuickWindow, not just
                 // invoke QML signals. Check opening and reversal from the
                 // root on the left-docked desktop/tablet layout.
+                auto event=[&](QEvent::Type type,QPointF position,Qt::MouseButton button,Qt::MouseButtons buttons){
+                    QMouseEvent e(type,position,QPointF(window->mapToGlobal(position.toPoint())),button,buttons,Qt::NoModifier);
+                    QCoreApplication::sendEvent(window,&e);
+                    QCoreApplication::processEvents();
+                };
                 auto pointerSwipe=[&](const char *name,std::initializer_list<QPointF> offsets){
                     settle();
                     auto *item=qobject_cast<QQuickItem*>(findUi(name));
                     if(!item||!item->isVisible())return false;
                     const auto start=item->mapToScene(QPointF(item->width()/2,item->height()/2));
-                    auto event=[&](QEvent::Type type,QPointF position,Qt::MouseButton button,Qt::MouseButtons buttons){
-                        QMouseEvent e(type,position,QPointF(window->mapToGlobal(position.toPoint())),button,buttons,Qt::NoModifier);
-                        QCoreApplication::sendEvent(window,&e);
-                        QCoreApplication::processEvents();
-                    };
+
                     event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
                     QPointF end=start;
                     for(const auto &offset:offsets){
@@ -339,6 +340,42 @@ int main(int argc,char **argv) {
                    visible("toolFamilyRail")){
                     std::fprintf(stderr,"Root swipe reversal or hold toggle failed\n");return 8;
                 }
+                // A held pointer reveals the family provisionally, but must
+                // not change the active tool until it is released over a choice.
+                auto centerOf=[&](const char *name){
+                    auto *item=qobject_cast<QQuickItem*>(findUi(name));
+                    return item?item->mapToScene(QPointF(item->width()/2,item->height()/2)):QPointF(-1,-1);
+                };
+                auto start=centerOf("dockTool-phenix.ink.pen");
+                if(start.x()<0)return 8;
+                event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,start+QPointF(18,0),Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseMove,start+QPointF(38,0),Qt::NoButton,Qt::LeftButton);
+                settle();
+                if(!visible("toolFamilyRail")||canvas->tool()!="phenix.ink.pen"||
+                   !window->property("openDockBranch").toString().isEmpty()||
+                   window->property("dockPreviewBranch").toString().isEmpty()){
+                    std::fprintf(stderr,"Continuous swipe did not expose a provisional family\n");return 8;
+                }
+                const auto graphite=centerOf("familyTool-phenix.ink.pencil");
+                if(graphite.x()<0)return 8;
+                event(QEvent::MouseMove,graphite,Qt::NoButton,Qt::LeftButton);
+                settle();
+                if(window->property("dockPreviewTarget").toString()!="phenix.ink.pencil"||
+                   canvas->tool()!="phenix.ink.pen"||
+                   !capture("qt-dock-continuous-preview"))return 8;
+                event(QEvent::MouseButtonRelease,graphite,Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(canvas->tool()!="phenix.ink.pencil"||!visible("toolFamilyRail")||
+                   !window->property("dockPreviewBranch").toString().isEmpty()||
+                   !capture("qt-dock-continuous-commit")||
+                   !invoke("familyTool-phenix.ink.pen","clicked")||
+                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail"))return 8;
+                // Reverse a provisional opening gesture: no tool selection
+                // and no permanently opened branch.
+                if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
+                   visible("toolFamilyRail")||canvas->tool()!="phenix.ink.pen"||
+                   !window->property("dockPreviewBranch").toString().isEmpty())return 8;
                 // Navigation signals also exercise transitions independently
                 // of the pointer event recognizers.
                 const auto swipe=[&](const char *name,double distance){
