@@ -1068,6 +1068,34 @@ public:
             if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
             report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);report(count,"growing_frame_readback",growingFrames);
         }
+        // Isolate graphite zoom from mixed raster-tile navigation. Use the
+        // already committed long horizontal graphite stroke, keeping the
+        // view anchored on its center. Vary scale for every measured frame.
+        if(expectGpu){
+            const auto graphiteBase=m_view;
+            for(int scale:{1,2,4,8}){
+                std::vector<double> nav,frames,total;
+                QImage last;
+                for(int i=0;i<13;++i){
+                    timer.restart();
+                    if(!navigate(graphiteBase,{320,150},{320,150},scale*(1.+.004*i),true))return false;
+                    const double navigation=timer.nsecsElapsed()/1e6;
+                    timer.restart();last=capture();
+                    const double frameMs=timer.nsecsElapsed()/1e6;
+                    if(last.isNull())return false;
+                    if(i){nav.push_back(navigation);frames.push_back(frameMs);total.push_back(navigation+frameMs);}
+                }
+                const auto tag=QString::number(scale)+"x";
+                report(scale,"graphite_zoom_"+tag+"_navigation",nav);
+                report(scale,"graphite_zoom_"+tag+"_frame_readback",frames);
+                report(scale,"graphite_zoom_"+tag+"_combined",total);
+                if(!last.save(artifactDir+"/graphite-zoom-"+tag+".png"))return false;
+            }
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;
+            if(!navigate(graphiteBase,{320,150},{320,150},1.,false))return false;
+            update();
+            if(!check(capture()==committed,"graphite zoom restores original pixels"))return false;
+        }
         if(expectGpu){
             // New, empty layer underneath existing content. Verify the
             // preview is obscured by upper-layer ink, just like the commit.
