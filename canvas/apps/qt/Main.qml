@@ -32,12 +32,13 @@ ApplicationWindow {
     property string openDockBranch: ""
     property var dockBranches: ({})
     property bool dockActivating: false
+    property bool directDockAccess: false
     function dockMembers(t) { return related(t).filter(x=>x.gesture) }
     function dockKey(t) {
         return t && t.id ? (t.gesture && t.group && dockMembers(t).length>1 ? "group:"+t.group.id : "tool:"+t.id) : ""
     }
     function branchState(key) { return dockBranches[key] || ({family:false,settings:false,tool:""}) }
-    readonly property var visibleBranch: branchState(openDockBranch)
+    readonly property var visibleBranch: directDockAccess ? ({family:false,settings:true,tool:branchState(openDockBranch).tool}) : branchState(openDockBranch)
     readonly property bool familyVisible: openDockBranch!=="" && visibleBranch.family
     readonly property bool settingsVisible: openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
     readonly property var familyMembers: {
@@ -52,6 +53,7 @@ ApplicationWindow {
     }
     function setBranch(key,state) {
         if(key)rememberBranch(key,state)
+        directDockAccess=false
         openDockBranch=key
         syncToolSettings()
     }
@@ -84,7 +86,12 @@ ApplicationWindow {
         let key=dockKey(t)
         let member=rememberedMember(t,branchState(key))
         activateDockMember(member)
-        setBranch(member.menu?key:"",{family:false,settings:!!member.menu,tool:member.id})
+        let saved=branchState(key)
+        let grouped=dockMembers(t).length>1
+        rememberBranch(key,{family:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.family:grouped,settings:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.settings:!grouped&&!!member.menu,tool:member.id})
+        directDockAccess=!!member.menu
+        openDockBranch=member.menu?key:""
+        syncToolSettings()
         canvas.forceActiveFocus()
     }
     function tapDockMember(t) {
@@ -101,7 +108,11 @@ ApplicationWindow {
         let t=activeToolDescriptor, key=dockKey(t)
         let previous=visibleBranch
         let saved=branchState(key)
-        if(openDockBranch && (previous.settings || openDockBranch===key)){
+        if(directDockAccess){
+            rememberBranch(key,{family:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.family:dockMembers(t).length>1,settings:saved.settings,tool:t.id})
+            directDockAccess=!!t.menu
+            openDockBranch=t.menu?key:""
+        }else if(openDockBranch && (previous.settings || openDockBranch===key)){
             // A visible inspector follows keyboard/library activation; a
             // closed branch never opens as a side effect of a shortcut.
             setBranch(key,{family:previous.family&&dockMembers(t).length>1,settings:previous.settings&&!!t.menu,tool:t.id})
@@ -217,6 +228,7 @@ ApplicationWindow {
         try { dockBranches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({}) }
         catch(e) { dockBranches=({}) }
         openDockBranch=""
+        directDockAccess=false
         expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
         dockOrientation=String(canvas.uiPreference("dockOrientation","auto"))
         dockX=Number(canvas.uiPreference("dockX",0)); dockY=Number(canvas.uiPreference("dockY",1))
@@ -824,7 +836,7 @@ ApplicationWindow {
                                     label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
-                                    toolColor:root.toolColor(toolSlot.modelData.id,root.colorRevision)
+                                    toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
                                     Accessible.description:(hasVariants?"Tap to toggle branch; hold for last tool settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
                                     onClicked: root.tapDockRoot(toolSlot.modelData)
                                     onPressAndHold: root.holdDockRoot(toolSlot.modelData)
