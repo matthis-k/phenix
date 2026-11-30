@@ -161,6 +161,11 @@ public:
     size_t visibleChunks()const{
         return std::count_if(m_nodes.begin(),m_nodes.end(),[](const auto &chunk){return chunk.wrapper->opacity()>0.;});
     }
+    // Geometric visibility is independent of the accumulated prefix.
+    // Both direct drawing and native accumulation use the same support.
+    bool chunkInViewport(size_t index)const{
+        return index>=m_nodes.size()||intersectsViewport(m_nodes[index]);
+    }
 private:
     struct ChunkNode{
         QSGOpacityNode *wrapper;
@@ -168,15 +173,17 @@ private:
         QRectF bounds;
         bool hasBounds;
     };
-    void updateVisibility(ChunkNode &chunk,size_t index){
-        bool visible=true;
+    bool intersectsViewport(const ChunkNode &chunk)const{
         if(m_cull&&chunk.hasBounds&&m_transform.isAffine()&&!m_viewport.isEmpty()){
             // A conservative logical-pixel margin covers raster rounding.
             const auto b=m_transform.mapRect(chunk.bounds).adjusted(-4.,-4.,4.,4.);
             if(std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom()))
-                visible=b.intersects(m_viewport);
+                return b.intersects(m_viewport);
         }
-        const qreal opacity=visible&&index>=m_accumulated?1.:0.;
+        return true;
+    }
+    void updateVisibility(ChunkNode &chunk,size_t index){
+        const qreal opacity=intersectsViewport(chunk)&&index>=m_accumulated?1.:0.;
         if(chunk.wrapper->opacity()!=opacity)chunk.wrapper->setOpacity(opacity);
     }
     std::vector<ChunkNode> m_nodes;
@@ -193,7 +200,8 @@ private:
 // BeforeRendering records offscreen passes before Qt's main pass begins.
 class AccumulatedContactNode final : public QSGNode {
 public:
-    explicit AccumulatedContactNode(QQuickWindow *window,std::shared_ptr<std::atomic<size_t>> checkpoint):m_window(window),m_reportedCheckpoint(std::move(checkpoint)){
+    explicit AccumulatedContactNode(QQuickWindow *window,std::shared_ptr<std::atomic<size_t>> checkpoint,
+                                    std::shared_ptr<std::atomic<size_t>> culled):m_window(window),m_reportedCheckpoint(std::move(checkpoint)),m_reportedCulled(std::move(culled)){
         m_mesh=new TexturedContactNode;
         appendChildNode(m_mesh);
         m_connection=QObject::connect(window,&QQuickWindow::beforeRendering,window,[this]{prepare();},Qt::DirectConnection);
@@ -209,7 +217,7 @@ public:
         m_mesh->setAccumulatedPrefix(0);
         m_mesh->sync(chunks,transform,viewport,cull);
         m_chunks=std::move(chunks);
-        m_transform=transform;m_viewport=viewport;m_dpr=dpr;m_referenceReplay=referenceReplay;
+        m_transform=transform;m_viewport=viewport;m_dpr=dpr;m_referenceReplay=referenceReplay;m_cull=cull;
     }
     size_t visibleChunks()const{return m_mesh->visibleChunks();}
     size_t checkpoint()const{return m_checkpoint;}
@@ -237,7 +245,7 @@ private:
         auto *cb=swapchain?swapchain->currentFrameCommandBuffer():static_cast<QRhiCommandBuffer*>(iface->getResource(m_window,QSGRendererInterface::RhiRedirectCommandBuffer));
         if(!rhi||!cb){dropTarget();return;}
         const bool live=bool(m_reportedCheckpoint);
-        const bool same=m_display&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr;
+        const bool same=m_display&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr&&m_cull==m_cachedCull;
         if(!same){
             dropTarget();
             if(live)m_target=std::make_unique<ContactAccumulationTarget>();
@@ -255,7 +263,7 @@ private:
             m_image->setRect(m_viewport);
             if(rhi->isYUpInFramebuffer())m_image->setTextureCoordinatesTransform(QSGSimpleTextureNode::MirrorVertically);
             prependChildNode(m_image);
-            m_rhi=rhi;m_size=size;m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;
+            m_rhi=rhi;m_size=size;m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;m_cachedCull=m_cull;
         }
         const auto count=m_chunks->meshes.size();
         if(same&&m_cached==m_chunks&&!m_referenceReplay&&!m_lastReference){
@@ -264,28 +272,38 @@ private:
         // Last chunk is mutable even when it is exactly full.
         const auto plan=canvas_contact_accumulation_plan(bool(m_cached),m_checkpoint,same,m_chunks->sharedPrefix(m_cached),count-1,count);
         std::vector<CanvasContactChunkView> views;
-        views.reserve(plan.end-plan.first);
-        for(size_t i=plan.first;i<plan.end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
+        // Skip only chunks wholly outside this exact target viewport.
+        // The logical checkpoint still advances across skipped chunks:
+        // any view/culling change invalidates the entire cached prefix.
+        size_t culled=0;
+        const auto collect=[&](size_t first,size_t end){
+            views.clear();views.reserve(end-first);
+            for(size_t i=first;i<end;++i){
+                if(m_mesh->chunkInViewport(i))
+                    views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
+                else ++culled;
+            }
+        };
         QMatrix4x4 matrix;
         matrix.ortho(float(m_viewport.left()),float(m_viewport.right()),float(m_viewport.bottom()),float(m_viewport.top()),-1.f,1.f);
         matrix=rhi->clipSpaceCorrMatrix()*matrix*QMatrix4x4(m_transform);
         if(!live||m_referenceReplay){
             // Committed content and test-only full replay use the same high-precision target,
             // shader, transform and final Qt texture compositor.
-            views.clear();
-            for(const auto &mesh:m_chunks->meshes)views.push_back(canvas_contact_chunk_view(mesh.get()));
+            collect(0,count);
             if(!m_display->record(cb,matrix,true,views)){dropTarget();return;}
             if(!live)m_cached=m_chunks;
         }else{
+            collect(plan.first,plan.end);
             if(!m_target->record(cb,matrix,plan.clear,views)||!m_display->copyPrefix(cb,*m_target)){dropTarget();return;}
-            views.clear();
-            for(size_t i=plan.live_first;i<plan.live_end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
+            collect(plan.live_first,plan.live_end);
             if(!m_display->record(cb,matrix,false,views)){dropTarget();return;}
             if(m_checkpoint==0&&plan.checkpoint>0)
                 qInfo("Canvas native contact accumulation: active (%zu stable chunks, %dx%d RGBA16F)",plan.checkpoint,size.width(),size.height());
             m_checkpoint=plan.checkpoint;m_cached=m_chunks;
             if(m_reportedCheckpoint)m_reportedCheckpoint->store(m_checkpoint);
         }
+        if(m_reportedCulled&&culled)m_reportedCulled->fetch_add(culled,std::memory_order_relaxed);
         m_lastReference=m_referenceReplay;
         // No remaining contacts are blended into the lower precision
         // window framebuffer; all pigment is in the display target.
@@ -293,12 +311,12 @@ private:
         m_image->markDirty(QSGNode::DirtyMaterial);
     }
     QPointer<QQuickWindow> m_window;
-    std::shared_ptr<std::atomic<size_t>> m_reportedCheckpoint;
+    std::shared_ptr<std::atomic<size_t>> m_reportedCheckpoint,m_reportedCulled;
     QMetaObject::Connection m_connection;
     TexturedContactNode *m_mesh=nullptr;
     QSGSimpleTextureNode *m_image=nullptr;
     std::unique_ptr<ContactAccumulationTarget> m_target,m_display;
-    bool m_referenceReplay=false,m_lastReference=false;
+    bool m_referenceReplay=false,m_lastReference=false,m_cull=true,m_cachedCull=true;
     std::shared_ptr<const TexturedContactNode::Chunks> m_chunks,m_cached;
     size_t m_checkpoint=0;
     QRhi *m_rhi=nullptr;

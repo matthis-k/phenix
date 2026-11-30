@@ -1127,6 +1127,22 @@ public:
                 if(!check(capture()==committed,"long stroke undo restores scene"))return false;
                 redo();
                 if(!check(capture()==finalStroke,"long stroke redo restores pigment"))return false;
+                // Force the native accumulation path to rebuild at deep
+                // zoom. Compare identical half-float targets, not direct
+                // window blending, to isolate geometric culling.
+                const auto overview=m_view;
+                m_contactCull=false;
+                if(!navigate(overview,{40,280},{320,240},8.,false))return false;
+                timer.restart();const auto exhaustive=capture();const double exhaustiveMs=timer.nsecsElapsed()/1e6;
+                const auto beforeCull=m_contactAccumulationCulled->load();
+                m_contactCull=true;update();
+                timer.restart();const auto culled=capture();const double culledMs=timer.nsecsElapsed()/1e6;
+                const auto skipped=m_contactAccumulationCulled->load()-beforeCull;
+                if(!check(!exhaustive.isNull()&&culled==exhaustive,"native accumulation culling pixel parity")||
+                   !check(skipped>0,"native accumulation omits offscreen chunks"))return false;
+                std::fprintf(stderr,"native accumulation culling skipped=%zu exhaustive_ms=%.4f culled_ms=%.4f\n",skipped,exhaustiveMs,culledMs);
+                if(!navigate(overview,{0,0},{0,0},1.,false)||
+                   !check(capture()==finalStroke,"native accumulation zoom restores pigment"))return false;
                 undo();
             }
             cancel();
@@ -3982,7 +3998,7 @@ private:
             const bool admit=!live&&visible&&g.contact->meshes.size()>=4&&bytes>0;
             if(live||admit){
                 if(admit)committedTargetBudget-=bytes;
-                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),live?m_contactAccumulationCheckpoint:nullptr);}));
+                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),live?m_contactAccumulationCheckpoint:nullptr,m_contactAccumulationCulled);}));
                 node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull,live&&m_contactReferenceReplay);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
                 return;
@@ -4125,6 +4141,7 @@ private:
     // Application rendering always uses automatic accumulation admission.
     bool m_contactReferenceReplay=false;
     std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCheckpoint=std::make_shared<std::atomic<size_t>>(0);
+    std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCulled=std::make_shared<std::atomic<size_t>>(0);
     std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
