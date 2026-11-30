@@ -4,6 +4,7 @@ use std::{ops::Range,sync::Arc};
 
 /// Exact content identity. The producer MUST change revision whenever
 /// geometry, transform, material, clip, or any other evaluated input changes.
+#[repr(C)]
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Member { pub id:u64, pub revision:u64 }
 
