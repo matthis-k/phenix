@@ -75,9 +75,8 @@ ApplicationWindow {
         dockPreviewTarget=""
         dockPreviewBranch=""
         if(!target)return false
-        let saved=branchState(key)
         activateDockMember(target)
-        setBranch(key,{family:true,settings:saved.settings&&!!target.menu,tool:target.id})
+        setBranch(key,{family:true,settings:false,tool:target.id})
         canvas.forceActiveFocus()
         return true
     }
@@ -123,13 +122,12 @@ ApplicationWindow {
         syncToolSettings()
         canvas.forceActiveFocus()
     }
-    function expandDockRoot(t, toggle) {
-        if(!t.gesture || (t.file_input && t.file_input.length))return
+    function expandDockRoot(t) {
+        if(!t.gesture || (t.file_input && t.file_input.length) || dockMembers(t).length<=1)return
         let key=dockKey(t), saved=branchState(key)
-        let member=rememberedMember(t,saved), grouped=dockMembers(t).length>1
-        if(toggle && openDockBranch===key && !directDockAccess){setBranch("",null);return}
-        activateDockMember(member)
-        setBranch(key,{family:grouped,settings:!!member.menu&&(!grouped||saved.settings),tool:member.id})
+        let member=rememberedMember(t,saved)
+        // Navigation does not activate tools or reveal their inspector.
+        setBranch(key,{family:true,settings:false,tool:member.id})
         canvas.forceActiveFocus()
     }
     function toggleDockSettings(t, fromRoot, toggle) {
@@ -151,18 +149,14 @@ ApplicationWindow {
     }
     function dockSwipe(t, fromRoot, distance) {
         if(distance>0){
-            if(fromRoot)expandDockRoot(t,false)
-            else toggleDockSettings(t,false,false)
+            if(fromRoot)expandDockRoot(t)
         }else if(openDockBranch===dockKey(t)){
-            if(fromRoot)setBranch("",null)
-            else {
-                let saved=branchState(openDockBranch)
-                setBranch(openDockBranch,{family:true,settings:false,tool:saved.tool})
-            }
+            setBranch("",null)
+            canvas.forceActiveFocus()
         }
     }
     function dockInward(dx,dy) {
-        return sideDock?(dockX>0.5?-dx:dx):-dy
+        return dockX>0.5?-dx:dx
     }
     function followExternalTool() {
         if(dockActivating || !activeToolDescriptor.id)return
@@ -184,7 +178,7 @@ ApplicationWindow {
     // Presentation preferences belong to stable tool IDs, not instances
     // of repeater delegates or to a global settings visibility switch.
     property var expandedToolSettings: ({})
-    readonly property bool fullSettings: settings.visible && settings.dockMode
+    readonly property bool fullSettings: settings.opened && settings.dockMode
     function setToolExpanded(id, expanded) {
         let next=Object.assign({},expandedToolSettings)
         if(expanded) next[id]=true
@@ -198,15 +192,15 @@ ApplicationWindow {
         let wanted=settingsVisible && active && active.menu && expandedToolSettings[active.id]===true
         // A temporary contextual settings dialog has priority; restore
         // the remembered dock state when it closes.
-        if(settings.visible && !settings.dockMode) return
+        if(settings.opened && !settings.dockMode) return
         if(!wanted){
-            if(settings.dockMode && settings.visible)settings.close()
+            if(settings.dockMode && settings.opened)settings.close()
             return
         }
         settings.dockMode=true
         settings.toolId=active.id
         settings.menuData=canvas.menu(active.id)
-        if(!settings.visible)settings.open()
+        if(!settings.opened)settings.open()
     }
     function toggleFullSettings() {
         if(!canvas.tool)return
@@ -217,14 +211,13 @@ ApplicationWindow {
         if(fullSettings && settings.toolId===canvas.tool)
             settings.menuData=canvas.menu(canvas.tool)
     }
-    property string dockOrientation: "auto"
-    readonly property bool sideDock: dockOrientation==="side" || (dockOrientation==="auto" && width>=720 && height>=480 && width>height)
-    function changeDockOrientation() {
-        dockOrientation=sideDock?"bottom":"side"
-        canvas.setUiPreference("dockOrientation",dockOrientation)
-    }
+    // The dock is anchored, never draggable. Left/right is a preference.
+    readonly property bool sideDock: true
     property real dockX: 0
-    property real dockY: 1
+    function changeDockSide() {
+        dockX=dockX>0.5?0:1
+        canvas.setUiPreference("dockX",dockX)
+    }
     property var pins: []
     property var recentColors: []
     // Palette collections are shared; selected colors live only in tool settings.
@@ -291,8 +284,7 @@ ApplicationWindow {
         openDockBranch=""
         directDockAccess=false
         expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
-        dockOrientation=String(canvas.uiPreference("dockOrientation","auto"))
-        dockX=Number(canvas.uiPreference("dockX",0)); dockY=Number(canvas.uiPreference("dockY",1))
+        dockX=Number(canvas.uiPreference("dockX",0))>0.5?1:0
         preferencesReady=true
         refreshDockModel()
         Qt.callLater(root.syncToolSettings)
@@ -359,8 +351,8 @@ ApplicationWindow {
         quickPopup.toolId=id
         quickPopup.parameter=p
         quickPopup.menuData=canvas.menu(id)
-        quickPopup.anchorBox=fromSettings?popupRect(settings):anchorRect(dock)
-        quickPopup.originX=fromSettings?settings.x:anchorRect(anchor).x
+        quickPopup.anchorBox=fromSettings?anchorRect(settings):anchorRect(dock)
+        quickPopup.originX=fromSettings?quickPopup.anchorBox.x:anchorRect(anchor).x
         quickPopup.fromSettings=!!fromSettings
         quickPopup.open()
     }
@@ -674,9 +666,6 @@ ApplicationWindow {
                 if(mouse.button===Qt.RightButton)gestureButton.settingsRequested()
                 else gestureButton.clicked()
             }
-            onDoubleClicked:mouse=>{
-                if(!moved&&!held&&mouse.button===Qt.LeftButton)gestureButton.settingsRequested()
-            }
             onPressAndHold:mouse=>{
                 if(!moved&&mouse.button===Qt.LeftButton){
                     held=true
@@ -857,7 +846,7 @@ ApplicationWindow {
         id: canvas
         objectName: "canvasSurface"
         inputExclusion: dock
-        secondaryInputExclusion: root.fullSettings ? settings.background : null
+        secondaryInputExclusion: root.fullSettings ? settings : null
         auxiliaryInputExclusion:interactionStrip
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
@@ -880,26 +869,40 @@ ApplicationWindow {
         onAccepted: { canvas.importFile(toolId,selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
     }
-    // Full canvas; the dock floats above it and never changes the document viewport.
+    // Full canvas remains stable; edge-anchored chrome excludes its own input.
     Rectangle {
         id: dock
-        objectName: "floatingDock"
+        objectName: "anchoredDock"
         z: 5
-        x: 8 + Math.max(0,parent.width-width-16)*root.dockX
-        readonly property bool fullHeight:root.sideDock
-        y: fullHeight?root.safeMargin:root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
-        // Side rails are sized only by their controls, never by guidance text.
-        width: root.sideDock?Math.min(parent.width-16,12+root.compactRailWidth+
-            (familyRail.visible?4+root.compactRailWidth:0)+(compactPanel.visible?4+compactPanel.railWidth:0)):
-            Math.min(parent.width-16,dockContent.implicitWidth+12)
-        height: fullHeight?root.safeHeight:dockContent.implicitHeight+12
-        radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
+        x: root.dockX>0.5?parent.width-width:0
+        y:0
+        readonly property bool fullHeight:true
+        width: root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
+        height:parent.height
+        color:root.uiSurface
+        Rectangle {
+            visible:familyRail.visible
+            x:dockContent.x+familyRail.x
+            width:root.compactRailWidth
+            height:dock.height
+            color:root.uiContainer
+        }
+        Rectangle {
+            visible:settingsSlot.visible
+            x:dockContent.x+settingsSlot.x
+            width:settingsSlot.panelWidth
+            height:dock.height
+            color:root.uiSurface
+        }
         GridLayout {
             id: dockContent
-            anchors.fill: parent; anchors.margins: 6
-            columns:root.sideDock?3:1
-            layoutDirection:root.sideDock&&root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
-            columnSpacing:4;rowSpacing:3
+            anchors.fill:parent
+            // System insets protect controls; chrome itself reaches the edge.
+            anchors.topMargin:root.safeMargin
+            anchors.bottomMargin:root.safeBottomMargin
+            columns:3
+            layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
+            columnSpacing:0;rowSpacing:3
             GridLayout {
                 objectName:"mainToolRail"
                 Layout.row:root.sideDock?0:2
@@ -916,27 +919,6 @@ ApplicationWindow {
                     glyph: canvas.constructionMode ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14" : "M 3 17 Q 7 3 13 12 T 21 6"
                     checked: canvas.constructionMode
                     onClicked: canvas.constructionMode=!canvas.constructionMode
-                }
-                Item {
-                    visible: true
-                    implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-                    ToolGlyph {anchors.centerIn: parent; svg: "M 8 5 L 8 7 M 16 5 L 16 7 M 8 11 L 8 13 M 16 11 L 16 13 M 8 17 L 8 19 M 16 17 L 16 19"}
-                    MouseArea {
-                        anchors.fill: parent
-                        property real startX
-                        property real startY
-                        property real originX
-                        property real originY
-                        onPressed: mouse=>{let p=mapToItem(root.contentItem,mouse.x,mouse.y);startX=p.x;startY=p.y;originX=dock.x;originY=dock.y}
-                        onPositionChanged: mouse=>{
-                            if(!pressed)return
-                            let p=mapToItem(root.contentItem,mouse.x,mouse.y)
-                            root.dockX=Math.max(0,Math.min(1,(originX+p.x-startX-8)/Math.max(1,root.contentItem.width-dock.width-16)))
-                            if(!dock.fullHeight)
-                                root.dockY=Math.max(0,Math.min(1,(originY+p.y-startY-root.safeMargin)/Math.max(1,root.contentItem.height-dock.height-root.safeMargin-root.safeBottomMargin)))
-                        }
-                        onReleased: {canvas.setUiPreference("dockX",root.dockX);canvas.setUiPreference("dockY",root.dockY)}
-                    }
                 }
                 IconButton {
                     visible: true
@@ -981,9 +963,9 @@ ApplicationWindow {
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
-                                    Accessible.description:(hasVariants?"Tap to select; swipe inward or hold for variants; double tap for settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
+                                    Accessible.description:(hasVariants?"Tap to select; swipe inward for variants; hold for active settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
                                     onClicked: root.selectDockRoot(toolSlot.modelData)
-                                    onPressAndHold: root.expandDockRoot(toolSlot.modelData,true)
+                                    onPressAndHold: root.toggleDockSettings(toolSlot.modelData,true,true)
                                     onSettingsRequested:root.toggleDockSettings(toolSlot.modelData,true,true)
                                     onNavigationSwiped:distance=>root.dockSwipe(toolSlot.modelData,true,distance)
                                 }
@@ -1032,7 +1014,7 @@ ApplicationWindow {
                             label:modelData.label
                             checked:canvas.tool===modelData.id
                             toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            Accessible.description:"Tap to select; swipe inward, hold or double tap for settings"
+                            Accessible.description:"Tap to select; swipe outward to close family; hold for settings"
                             onClicked:root.selectDockLeaf(modelData)
                             onPressAndHold:root.toggleDockSettings(modelData,false,true)
                             onSettingsRequested:root.toggleDockSettings(modelData,false,true)
@@ -1041,21 +1023,22 @@ ApplicationWindow {
                     }
                 }
             }
-            GridLayout {
+            Item {
+                id:settingsSlot
+                objectName:"dockSettingsContainer"
+                Layout.row:0;Layout.column:2;Layout.fillHeight:true
+                readonly property bool compactWanted:root.settingsVisible && !settings.opened
+                readonly property real panelWidth:root.fullSettings?settings.panelWidth:compactPanel.railWidth
+                visible:compactWanted||root.fullSettings
+                Layout.minimumWidth:panelWidth;Layout.preferredWidth:panelWidth;Layout.maximumWidth:panelWidth
+                GridLayout {
                 id:compactPanel
                 objectName:"compactSettingsPanel"
-                Layout.row:0
-                Layout.column:root.sideDock?2:0
-                visible: root.settingsVisible && !settings.visible && (root.activeColorParameter!==null || root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
-                Layout.alignment:Qt.AlignTop
-                Layout.fillHeight:dock.fullHeight
-                columns:root.sideDock?1:2
+                anchors.fill:parent
+                visible:settingsSlot.compactWanted
+                columns:1
                 columnSpacing:2;rowSpacing:2
-                // Pack top-to-bottom, adding narrow lanes only when the current
-                // lane is full. Beyond three lanes, scroll horizontally.
                 readonly property real railWidth:Math.max(root.compactRailWidth,Math.min(root.compactRailWidth*3,quickRow.implicitWidth+4))
-                Layout.preferredWidth:root.sideDock?railWidth:Math.min(root.width-28,quickRow.implicitWidth+48)
-                Layout.maximumWidth:root.sideDock?railWidth:root.width-28
                 ScrollView {
                 id:quickScroll
                 objectName:"quickSettingsScroll"
@@ -1320,6 +1303,7 @@ ApplicationWindow {
                     focusPolicy:Qt.NoFocus
                     onClicked:root.toggleFullSettings()
                 }
+                }
             }
         }
     }
@@ -1380,7 +1364,7 @@ ApplicationWindow {
             }
             Button{text:"Undo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.undo()}}
             Button{text:"Redo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.redo()}}
-            Button{text:root.sideDock?"Use bottom dock":"Use side dock";Layout.fillWidth:true;onClicked:{fileMenu.close();root.changeDockOrientation()}}
+            Button{text:root.dockX>0.5?"Dock on left":"Dock on right";Layout.fillWidth:true;onClicked:{fileMenu.close();root.changeDockSide()}}
             Button{text:"Input bindings";Layout.fillWidth:true;onClicked:{fileMenu.close();inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings));inputSettings.open()}}
             CheckBox {
                 text:"Finger drawing";checked:canvas.fingerDraw
@@ -2158,12 +2142,47 @@ ApplicationWindow {
             settings.applyAction(action)
         }
     }
-    Dialog {
-        id: settings
-        objectName: "toolSettingsPopup"
+    // Context-only actions may still use a transient host; the dock's
+    // quick and full presentations share one permanently anchored slot.
+    Popup {
+        id:contextSettingsHost
         parent:root.contentItem
+        modal:false;focus:true;z:30;padding:0
+        width:settings.panelWidth
+        height:Math.min(root.safeHeight,Math.max(140,settingsBody.implicitHeight+84))
+        x:root.popupX(root.anchorRect(dock),width,height,true)
+        y:root.popupY(root.anchorRect(dock),width,height,true)
+        closePolicy:(quickPopup.visible&&quickPopup.fromSettings)?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        contentItem:Item {}
+        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
+        onClosed:{
+            if(!settings.dockMode){
+                settings.opened=false
+                settings.advancedExpanded=false
+                canvas.forceActiveFocus()
+                Qt.callLater(root.syncToolSettings)
+            }
+        }
+    }
+    Pane {
+        id: settings
+        objectName: "toolSettingsPanel"
+        parent:dockMode?settingsSlot:contextSettingsHost.contentItem
+        anchors.fill:parent
         property bool dockMode:false
-        onClosed: {advancedExpanded=false;dockMode=false;canvas.forceActiveFocus();Qt.callLater(root.syncToolSettings)}
+        property bool opened:false
+        visible:opened
+        function open(){
+            opened=true
+            if(!dockMode)contextSettingsHost.open()
+        }
+        function close(){
+            opened=false
+            advancedExpanded=false
+            if(!dockMode)contextSettingsHost.close()
+            dockMode=false
+            canvas.forceActiveFocus()
+        }
         property string toolId
         property var menuData: ({})
         property var descriptorParameters:[]
@@ -2187,44 +2206,16 @@ ApplicationWindow {
             if (canvas.action(toolId, action.input))
                 menuData = canvas.menu(toolId)
         }
-        modal:false;focus:!dockMode;z:30
-        closePolicy:dockMode||(quickPopup.visible&&quickPopup.fromSettings)?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        // Position after geometry settles instead of binding y to Dialog's
-        // implicit height, which is adjusted by Qt's popup positioner.
-        function reposition(){
-            if(!visible)return
-            let anchor=root.anchorRect(dock)
-            x=root.popupX(anchor,width,height,root.sideDock)
-            y=root.popupY(anchor,width,height,root.sideDock)
-        }
-        onOpened:Qt.callLater(reposition)
-        onWidthChanged:Qt.callLater(reposition)
-        onHeightChanged:Qt.callLater(reposition)
-        Connections {
-            target:dock
-            function onXChanged(){Qt.callLater(settings.reposition)}
-            function onYChanged(){Qt.callLater(settings.reposition)}
-            function onWidthChanged(){Qt.callLater(settings.reposition)}
-            function onHeightChanged(){Qt.callLater(settings.reposition)}
-        }
-        Connections {
-            target:root
-            function onWidthChanged(){Qt.callLater(settings.reposition)}
-            function onHeightChanged(){Qt.callLater(settings.reposition)}
-        }
-        // A local inspector, never a stretching pane. The viewport cap
-        // keeps it near a quarter of a wide tablet/desktop canvas, while
-        // small screens still have enough space for usable controls.
         readonly property real preferredPanelWidth:root.preferredSettingsWidth(menuData)
-        // Keep the expanded portrait inspector entirely clear of the dock.
-        readonly property real availablePanelHeight:root.sideDock||!dockMode?root.safeHeight:Math.max(
-            0,dock.y-root.safeMargin-6,root.height-root.safeBottomMargin-dock.y-dock.height-6)
-        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-24,340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
-        width:Math.min(preferredPanelWidth,maximumPanelWidth)
+        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-root.compactRailWidth*3,340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
+        readonly property real panelWidth:Math.min(preferredPanelWidth,maximumPanelWidth)
+        readonly property real availablePanelHeight:root.safeHeight
         padding:12
-        title: toolDescriptor.label || menuData.title || "Tool settings"
-        standardButtons: dockMode ? Dialog.NoButton : Dialog.Close
-        header: RowLayout {
+        topPadding:root.touchTarget+12
+        property string title:toolDescriptor.label || menuData.title || "Tool settings"
+        property Item header:RowLayout {
+            parent:settings
+            x:12;y:4;width:Math.max(0,settings.width-24);height:root.touchTarget
             spacing:6
             ToolGlyph {
                 Layout.leftMargin:12
@@ -2255,8 +2246,14 @@ ApplicationWindow {
                 focusPolicy:Qt.NoFocus
                 onClicked:root.toggleFullSettings()
             }
+            IconButton {
+                visible:!settings.dockMode
+                label:"Close settings"
+                glyph:"M 6 6 L 18 18 M 18 6 L 6 18"
+                onClicked:settings.close()
+            }
         }
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
+        background:Rectangle{radius:settings.dockMode?0:root.panelRadius;color:root.uiSurface}
         contentItem:ScrollView {
             id:settingsScroll
             objectName:"fullSettingsScroll"
