@@ -16,13 +16,11 @@
 #include <QVector>
 #include <cstring>
 #include <limits>
-#ifdef CANVAS_NATIVE_ACCUMULATION
 #include "contact_accumulation.h"
 #include <QSGSimpleTextureNode>
 #include <QSGRendererInterface>
 #include <QPointer>
 #include <atomic>
-#endif
 
 // Generic Qt adapter for swept-contact shader geometry. Plugin-specific
 // pressure, tilt, and material policy is evaluated by Rust.
@@ -188,8 +186,6 @@ private:
     bool m_cull=true;
     size_t m_accumulated=0;
 };
-
-#ifdef CANVAS_NATIVE_ACCUMULATION
 // One render-thread-owned target for a single live stroke. The texture is
 // in canvas logical coordinates, a sibling of the transformed mesh.
 // BeforeRendering records offscreen passes before Qt's main pass begins.
@@ -282,7 +278,6 @@ private:
     QRectF m_viewport,m_cachedViewport;
     double m_dpr=1.,m_cachedDpr=1.;
 };
-#endif
 
 class TexturedMeshItem final : public QQuickItem {
 public:
