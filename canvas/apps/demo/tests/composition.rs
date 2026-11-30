@@ -2296,3 +2296,44 @@ fn accelerated_partial_erase_reuses_fragment_material_and_matches_commit()->Resu
     assert_eq!(expected,preview.contact_groups[0].contacts);
     Ok(())
 }
+
+#[test]
+fn shared_selection_pivot_is_transient_and_rotates_single_and_group()->Result<()>{
+    use canvas_core::{group_frame,selection_rotation_pivot,Transform};
+    let select="phenix.selection.select";
+    for group in [false,true]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        e.apply_gesture(canvas_ink::TOOL,0,&gesture((40.,40.),(140.,40.)))?;
+        if group{e.apply_gesture(canvas_ink::TOOL,0,&gesture((40.,100.),(140.,100.)))?;}
+        e.apply(select,0,json!({"context":"all"}))?;
+        e.apply(select,0,json!({"settings":{"rotation_step":0.,"rotation_follow_guides":false}}))?;
+        let frame=group_frame(&e.read(select))?.unwrap();
+        let center=frame.pivot();
+        let a=Point::new(center.x+10.,center.y);
+        let b=Point::new(a.x+30.,a.y+20.);
+        let before=e.document().clone();let revision=e.document_revision();
+        let g=gesture((a.x,a.y),(b.x,b.y));
+        assert!(e.control_hit(select,a)?);
+        let p=e.preview(select,&g)?;
+        assert!(p.replace_overlay&&p.object_transforms.is_empty());
+        assert_eq!(e.document(),&before);
+        assert!(!e.apply_gesture(select,0,&g)?);
+        assert_eq!(e.document_revision(),revision);
+        let pivot=Point::new(center.x+30.,center.y+20.);
+        assert_eq!(selection_rotation_pivot(&e.read(select),frame),pivot);
+        let a=frame.rotation_handle(e.read(select).view);
+        let b=Transform::rotation_about(pivot,std::f64::consts::FRAC_PI_2).apply(a);
+        let g=gesture((a.x,a.y),(b.x,b.y));
+        let p=e.preview(select,&g)?;
+        assert_eq!(p.object_transforms.len(),if group{2}else{1});
+        assert!(e.apply_gesture(select,0,&g)?);
+        for o in e.document().objects(){
+            let expected=Transform::rotation_about(pivot,std::f64::consts::FRAC_PI_2);
+            assert!((o.transform.0[4]-expected.0[4]).abs()<1e-6);
+            assert!((o.transform.0[5]-expected.0[5]).abs()<1e-6);
+        }
+        assert!(e.undo());assert_eq!(e.document(),&before);
+        assert!(e.selection().is_empty());
+    }
+    Ok(())
+}

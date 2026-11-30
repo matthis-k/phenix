@@ -1,4 +1,4 @@
-use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, PointerSample, Primitive, Result, Stroke, Tool, ToolContext, ToolContribution, ToolRead, Viewport, Transform};
+use canvas_core::{Color, GesturePreview, GestureTool, PathCommand, Point, PointerSample, Primitive, Result, Stroke, Tool, ToolContext, ToolContribution, ToolRead, Transform};
 use serde_json::{Value,json};
 use std::collections::BTreeSet;
 pub const SELECT:&str="phenix.selection.select";
@@ -190,7 +190,7 @@ impl Tool for Select {
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
         if ctx.selection.len()>1{
-            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);}
+            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);}
         }else{for id in ctx.selection{canvas_core::adjustment_overlay(ctx,*id,out)?;}}
         Ok(())
     }
@@ -308,6 +308,7 @@ pub struct Lasso;
 impl Tool for Lasso{
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)->&'static str{LASSO}
+    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::SelectionFrame>>{canvas_core::group_frame(ctx)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(true))}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(true))}
     fn label(&self)->&'static str{"Lasso"}
@@ -343,19 +344,16 @@ fn rotation(ctx:&ToolRead<'_>,a:Point,b:Point)->Result<Option<(u64,Point,Transfo
     let Some(id)=rotation_target(ctx,a)? else{return Ok(None);};
     let object=ctx.document.object(id).ok_or("unknown object")?;
     let Some(frame)=canvas_core::object_frame(ctx,object)?else{return Ok(None);};
-    let pivot=frame.pivot();
+    let pivot=canvas_core::selection_rotation_pivot(ctx,frame);
     let angle=if (a.x-b.x).hypot(a.y-b.y)*ctx.view.scale<=3.{0.}
-        else{canvas_core::snapped_rotation(ctx,frame,a,b,Some(id),ctx.settings)?};
+        else{canvas_core::snapped_rotation_about(ctx,frame,pivot,a,b,Some(id),ctx.settings)?};
     let transform=if angle==0.{object.transform}else{object.transform.then(Transform::rotation_about(pivot,angle))};
     Ok(Some((id,pivot,transform)))
-}
-fn pivot_marker(p:Point,view:Viewport)->Primitive{
-    let r=5./view.scale;
-    Primitive::Path{commands:vec![PathCommand::Move(Point::new(p.x-r,p.y)),PathCommand::Line(Point::new(p.x+r,p.y)),PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x,p.y+r))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale,opacity:1.})}
 }
 impl Tool for Rotate {
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)->&'static str{ROTATE}
+    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::SelectionFrame>>{canvas_core::group_frame(ctx)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("rotate-object"),ScenarioMethod::pointer("rotate-group")])}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
         let mut out=vec![];
@@ -401,12 +399,12 @@ impl Tool for Rotate {
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         if ctx.selection.len()>1{
-            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);out.push(pivot_marker(frame.pivot(),ctx.view));}
+            if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);}
         }else if let Some(id)=ctx.selection.iter().next(){
             if let Some(object)=ctx.document.object(*id){
                 if let Some(frame)=canvas_core::object_frame(ctx,object)?{
                     frame.draw(ctx.view,out);
-                    out.push(pivot_marker(frame.pivot(),ctx.view));
+                    canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);
                 }
             }
         }
@@ -418,16 +416,13 @@ impl GestureTool for Rotate{
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let (a,b)=decode(input)?;
         if let Some((frame,change))=canvas_core::group_adjustment(ctx,a,b,true)?{
-            let pivot=frame.pivot();
-            let mut preview=canvas_core::preview_group_adjustment(ctx,frame,change)?;
-            preview.paths.push(pivot_marker(pivot,ctx.view));
-            return Ok(preview);
+            return canvas_core::preview_group_adjustment(ctx,frame,change);
         }
         let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
         if let Some((id,pivot,transform))=rotation(ctx,a,b)?{
             p.object_transforms.insert(id,transform);
             if let Some(o)=ctx.document.object(id){let mut o=o.clone();o.transform=transform;if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw(ctx.view,&mut p.paths);}}
-            p.paths.push(pivot_marker(pivot,ctx.view));
+            canvas_core::draw_selection_pivot(pivot,ctx.view,&mut p.paths);
         }
         Ok(p)
     }

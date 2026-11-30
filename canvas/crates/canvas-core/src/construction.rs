@@ -462,6 +462,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if !points.is_empty()&&self.needs_confirm(ctx.settings,ctx.profile)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings,ctx.profile).ok().map(|_|json!({"construction":Command::Confirm}))}));}
         Ok(None)
     }
+    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
+        if !points(ctx)?.is_empty()||ctx.selection.len()!=1{return Ok(None);}
+        let Some(o)=ctx.selection.iter().find_map(|id|editable(ctx,*id)).filter(|o|o.type_id==self.0.object().id())else{return Ok(None);};
+        object_frame(ctx,o)
+    }
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
@@ -666,6 +671,45 @@ fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
 fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
     ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
 }
+/// A selection-owned, transient pivot anchored in the first selected root's
+/// local coordinates. It follows group transformations and is reset when
+/// membership changes; no document payload or undo entry is required.
+#[derive(Clone,Debug)]
+pub(crate) struct SelectionPivot{
+    selection:BTreeSet<u64>,anchor:u64,local:Point,
+}
+fn rotation_pivot_for(ctx:&ToolRead<'_>,frame:SelectionFrame,proposed:Option<&Object>)->Point{
+    if let Some(p)=ctx.selection_pivot.filter(|p|&p.selection==ctx.selection){
+        if let Some(o)=proposed.filter(|o|o.id==p.anchor).or_else(||editable(ctx,p.anchor)){
+            return o.transform.apply(p.local);
+        }
+    }
+    frame.pivot()
+}
+pub fn selection_rotation_pivot(ctx:&ToolRead<'_>,frame:SelectionFrame)->Point{
+    rotation_pivot_for(ctx,frame,None)
+}
+/// The ring is a distinct hit region; keep its interior available for
+/// translating the selection or editing a semantic handle.
+pub(crate) fn selection_pivot_drag(ctx:&ToolRead<'_>,frame:SelectionFrame,a:Point,b:Point)->Result<Option<SelectionPivot>>{
+    let pivot=selection_rotation_pivot(ctx,frame);
+    let radius=dist(a,pivot)*ctx.view.scale;
+    if !(7.0..=13.0).contains(&radius)||!finite(b){return Ok(None);}
+    let Some(anchor)=ctx.selection_roots(ctx.selection).iter().copied().find(|id|editable(ctx,*id).is_some())else{return Ok(None);};
+    let inverse=editable(ctx,anchor).and_then(|o|o.transform.inverse()).ok_or("invalid pivot anchor")?;
+    let local=inverse.apply(Point::new(pivot.x+b.x-a.x,pivot.y+b.y-a.y));
+    if !finite(local){return Err("invalid selection pivot".into());}
+    Ok(Some(SelectionPivot{selection:ctx.selection.clone(),anchor,local}))
+}
+pub fn draw_selection_pivot(p:Point,view:Viewport,out:&mut Vec<Primitive>){
+    let r=10./view.scale;
+    let commands=(0..=32).map(|i|{
+        let angle=i as f64*std::f64::consts::TAU/32.;
+        let q=Point::new(p.x+r*angle.cos(),p.y+r*angle.sin());
+        if i==0{PathCommand::Move(q)}else{PathCommand::Line(q)}
+    }).chain(std::iter::once(PathCommand::Close)).collect();
+    out.push(stroke(Color(223,153,68),1.5/view.scale,commands));
+}
 /// Oriented frame is expressed in its local coordinates. The rotation
 /// affordance is offset in screen units, even on scaled placements.
 #[derive(Clone,Copy,Debug)]
@@ -797,8 +841,10 @@ pub fn quantized_rotation(base:f64,delta:f64,step:f64)->f64{
 /// midpoints and corners, excluding the moving selection itself. Magnetic
 /// alignment takes precedence over quantization and preserves exact tangents.
 pub fn snapped_rotation(ctx:&ToolRead<'_>,frame:SelectionFrame,a:Point,b:Point,exclude:Option<u64>,settings:&Value)->Result<f64>{
+    snapped_rotation_about(ctx,frame,frame.pivot(),a,b,exclude,settings)
+}
+pub fn snapped_rotation_about(ctx:&ToolRead<'_>,frame:SelectionFrame,pivot:Point,a:Point,b:Point,exclude:Option<u64>,settings:&Value)->Result<f64>{
     if dist(a,b)*ctx.view.scale<=3.{return Ok(0.);}
-    let pivot=frame.pivot();
     let Some(raw)=Transform::angle_between(pivot,a,b)else{return Ok(0.);};
     let [x,y,u,w,_,_]=frame.transform.0;
     let base=y.atan2(x);
@@ -840,7 +886,7 @@ pub fn group_adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_a
     if !rotating&&!frame.contains(a){return Ok(None);}
     let mut feedback=AdjustmentFeedback::default();
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
-        let pivot=frame.pivot();Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,None,ctx.settings.get("style").unwrap_or(ctx.settings))?)
+        let pivot=selection_rotation_pivot(ctx,frame);Transform::rotation_about(pivot,snapped_rotation_about(ctx,frame,pivot,a,b,None,ctx.settings.get("style").unwrap_or(ctx.settings))?)
     }else{let aligned=ctx.translation_alignment(&ctx.selection_roots(ctx.selection),delta(a,b))?;feedback.guides=aligned.guides;Transform::translation(aligned.delta)};
     Ok(Some((frame,change,feedback)))
 }
@@ -856,11 +902,12 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
     for id in ctx.selection_roots(ctx.selection){
         if let Some(o)=editable(ctx,id){p.object_transforms.insert(id,o.transform.then(change));}
     }
+    let pivot=change.apply(selection_rotation_pivot(ctx,frame));
     if frame_mode(ctx)=="axis"{
         let objects:Vec<_>=ctx.selection_roots(ctx.selection).iter().filter_map(|id|editable(ctx,*id).cloned()).map(|mut o|{o.transform=o.transform.then(change);o}).collect();
         if let Some(next)=hull_frame(ctx,&objects,true)?{frame=next;}
     }else{frame.transform=frame.transform.then(change);}
-    frame.draw(ctx.view,&mut p.paths);Ok(p)
+    frame.draw(ctx.view,&mut p.paths);draw_selection_pivot(pivot,ctx.view,&mut p.paths);Ok(p)
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
@@ -876,13 +923,13 @@ pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opti
         let Some(o)=editable(ctx,id)else{continue;};
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         let Some(frame)=object_frame(ctx,o)?else{continue;};
-        let pivot=frame.pivot();let rotation=frame.rotation_handle(ctx.view);
+        let pivot=selection_rotation_pivot(ctx,frame);let rotation=frame.rotation_handle(ctx.view);
         let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let mut feedback=AdjustmentFeedback::default();
         let moving=dist(a,b)*ctx.view.scale>3.;
         if dist(a,rotation)<=tolerance{
-            if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,snapped_rotation(ctx,frame,a,b,Some(id),ctx.settings.get("style").unwrap_or(ctx.settings))?));}
+            if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,snapped_rotation_about(ctx,frame,pivot,a,b,Some(id),ctx.settings.get("style").unwrap_or(ctx.settings))?));}
             return Ok(Some((edit,feedback)));
         }
         let handles=handle_positions(ctx,o)?;
@@ -952,6 +999,7 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
 }
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);frame.draw(ctx.view,out);
+    draw_selection_pivot(rotation_pivot_for(ctx,frame,Some(o)),ctx.view,out);
     if let Some(edit)=provider(ctx,o).and_then(|p|p.editing()){
         for (a,b) in edit.method_guides(o.schema,&o.payload,o.construction.as_ref())?{
             let a=o.transform.apply(a);let b=o.transform.apply(b);let len=dist(a,b);
@@ -987,7 +1035,7 @@ fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_re
         reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
         preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
-        let read=ToolRead{profile:ctx.profile,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
+        let read=ToolRead{profile:ctx.profile,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,selection_pivot:ctx.selection_pivot,clipboard:ctx.clipboard};
         if show_references{
             // The delta already includes the proposed paths of hidden
             // (replaced) objects; use the reconciled document for the rest.
