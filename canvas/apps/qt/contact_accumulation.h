@@ -10,6 +10,8 @@
 #include <QMatrix4x4>
 #include <QColor>
 #include <QSize>
+#include <QQuickWindow>
+#include <QSGTexture>
 #include <memory>
 #include <vector>
 #include <cstddef>
@@ -19,12 +21,13 @@
 class ContactAccumulationTarget {
 public:
     bool create(QRhi *rhi,QSize size,size_t budget){
-        if(m_texture||!rhi||size.width()<=0||size.height()<=0)return false;
+        if(m_textureView||m_texture||!rhi||size.width()<=0||size.height()<=0)return false;
         if(size_t(size.width())>budget/4/size_t(size.height()))return false;
         if(size.width()>rhi->resourceLimit(QRhi::TextureSizeMax)||size.height()>rhi->resourceLimit(QRhi::TextureSizeMax))return false;
         m_rhi=rhi;m_size=size;
         m_texture.reset(rhi->newTexture(QRhiTexture::RGBA8,size,1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
         if(!m_texture->create())return false;
+        m_textureView=m_texture.get();
         const QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(m_texture.get())};
         m_clear.reset(rhi->newTextureRenderTarget(desc));
         m_load.reset(rhi->newTextureRenderTarget(desc,QRhiTextureRenderTarget::PreserveColorContents));
@@ -46,7 +49,20 @@ public:
         m_ready=bool(m_clearPipeline&&m_loadPipeline);
         return m_ready;
     }
-    QRhiTexture *texture()const{return m_ready&&m_initialized?m_texture.get():nullptr;}
+    QRhiTexture *texture()const{return m_ready&&m_initialized?m_textureView:nullptr;}
+    // Qt's wrapper takes ownership of the native texture. Transfer once,
+    // keeping the wrapper alive until both render targets are destroyed.
+    // The display node must borrow (not own) this wrapper.
+    QSGTexture *sceneTexture(QQuickWindow *window){
+        if(!m_ready||!window)return nullptr;
+        if(!m_sceneTexture){
+            auto *wrapper=window->createTextureFromRhiTexture(m_texture.get(),QQuickWindow::TextureHasAlphaChannel);
+            if(!wrapper)return nullptr;
+            m_texture.release();
+            m_sceneTexture.reset(wrapper);
+        }
+        return m_sceneTexture.get();
+    }
     // Existing mesh order and material coefficients are authoritative.
     // A fixed-view matrix maps original paper coordinates to clip space,
     // including the backend's clip-space correction. Opacity is applied
@@ -124,7 +140,9 @@ private:
     bool m_ready=false,m_initialized=false;
     // Reverse destruction order: pipelines and bindings before buffers,
     // render targets before pass descriptors, texture last.
+    QRhiTexture *m_textureView=nullptr;
     std::unique_ptr<QRhiTexture> m_texture;
+    std::unique_ptr<QSGTexture> m_sceneTexture;
     std::unique_ptr<QRhiRenderPassDescriptor> m_clearPass,m_loadPass;
     std::unique_ptr<QRhiTextureRenderTarget> m_clear,m_load;
     std::unique_ptr<QRhiBuffer> m_uniform,m_vertices;
