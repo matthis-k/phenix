@@ -21,6 +21,7 @@
 #include <QSGSimpleTextureNode>
 #include <QSGRendererInterface>
 #include <QPointer>
+#include <atomic>
 #endif
 
 // Generic Qt adapter for swept-contact shader geometry. Plugin-specific
@@ -194,7 +195,7 @@ private:
 // BeforeRendering records offscreen passes before Qt's main pass begins.
 class AccumulatedContactNode final : public QSGNode {
 public:
-    explicit AccumulatedContactNode(QQuickWindow *window):m_window(window){
+    explicit AccumulatedContactNode(QQuickWindow *window,std::shared_ptr<std::atomic<size_t>> checkpoint):m_window(window),m_reportedCheckpoint(std::move(checkpoint)){
         m_mesh=new TexturedContactNode;
         appendChildNode(m_mesh);
         m_connection=QObject::connect(window,&QQuickWindow::beforeRendering,window,[this]{prepare();},Qt::DirectConnection);
@@ -219,6 +220,7 @@ private:
         m_mesh->setAccumulatedPrefix(0);
         if(m_image){removeChildNode(m_image);delete m_image;m_image=nullptr;}
         m_target.reset();m_cached.reset();m_checkpoint=0;
+        m_reportedCheckpoint->store(0);
     }
     void prepare(){
         m_mesh->setAccumulatedPrefix(0);
@@ -262,10 +264,12 @@ private:
         matrix=rhi->clipSpaceCorrMatrix()*matrix*QMatrix4x4(m_transform);
         if(!m_target->record(cb,matrix,plan.clear,views)){dropTarget();return;}
         m_checkpoint=plan.checkpoint;m_cached=m_chunks;
+        m_reportedCheckpoint->store(m_checkpoint);
         m_mesh->setAccumulatedPrefix(m_checkpoint);
         m_image->markDirty(QSGNode::DirtyMaterial);
     }
     QPointer<QQuickWindow> m_window;
+    std::shared_ptr<std::atomic<size_t>> m_reportedCheckpoint;
     QMetaObject::Connection m_connection;
     TexturedContactNode *m_mesh=nullptr;
     QSGSimpleTextureNode *m_image=nullptr;
