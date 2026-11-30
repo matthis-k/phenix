@@ -253,6 +253,7 @@ impl<S:Construction> ConstructionTool<S>{
                     let value=if profile.is_construction()&&choices.iter().any(|(_,v)|v=="angle"){"angle"}else{"off"};
                     if choices.iter().any(|(_,v)|v==value){parameter.default=json!(value);}
                 }
+                "lock_snaps"=>parameter.default=json!(profile.is_construction()),
                 "rotation_step"=>parameter.default=json!(profile.angle_step()),
                 "rotation_guide_angle"=>parameter.default=json!(profile.alignment_angle()),
                 _=>{}
