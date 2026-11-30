@@ -2296,3 +2296,34 @@ fn accelerated_partial_erase_reuses_fragment_material_and_matches_commit()->Resu
     assert_eq!(expected,preview.contact_groups[0].contacts);
     Ok(())
 }
+
+#[test]
+fn completed_reference_accepts_outside_tap_and_rigid_move_snaps_both_ends()->Result<()>{
+    let tool="phenix.geometry.construct.line";
+    for (target,dx) in [(Point::new(103.,80.),83.),(Point::new(143.,80.),83.)]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        e.apply("phenix.geometry.construct.point",0,json!({"x":target.x,"y":target.y}))?;
+        e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
+        e.apply_gesture(tool,0,&gesture((20.,20.),(60.,20.)))?;
+        let id=e.document().objects().last().unwrap().id;
+        assert!(e.selection().contains(&id));
+        let before=e.document_revision();
+        // Raw displacement 80,59: the chosen endpoint is three units
+        // short and one unit high. The other end remains rigidly attached.
+        let g=gesture((40.,20.),(120.,79.));
+        let p=e.preview(tool,&g)?;
+        assert!(p.replace_overlay);
+        assert!(e.apply_gesture(tool,0,&g)?);
+        let o=e.document().object(id).unwrap();
+        assert!((o.transform.0[4]-dx).abs()<1e-6);
+        assert!((o.transform.0[5]-60.).abs()<1e-6);
+        let revision=e.document_revision();
+        assert!(revision>before);
+        let tap=gesture((250.,250.),(250.,250.));
+        assert!(!e.apply_gesture(tool,0,&tap)?);
+        assert!(e.selection().is_empty());
+        assert_eq!(e.document_revision(),revision);
+        assert!(!e.interaction_status(tool)?.is_some_and(|s|s.pending));
+    }
+    Ok(())
+}
