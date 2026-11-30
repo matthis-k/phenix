@@ -19,9 +19,22 @@ fi
 printf 'rotating_seed=%s\n' "$CANVAS_BENCH_SEED" > "$out/seed.txt"
 CANVAS_BENCH_SUITE=large-canvases bash nix/performance-metadata.sh "$out/environment.txt"
 status=0
-for mode in cpu gpu; do
-    xvfb-run -a -s '-screen 0 1280x800x24' timeout 420 "$exe" --large-canvas-bench "$mode" > "$out/$mode.log" 2>&1 || status=1
+mode_filter="${3:-both}"
+group="${4:-all}"
+case "$mode_filter" in cpu|gpu) modes=("$mode_filter");; both) modes=(cpu gpu);; *) exit 2;; esac
+case "$group" in all) expected=10;; scale|workload) expected=4;; mixed) expected=2;; *) exit 2;; esac
+export CANVAS_BENCH_GROUP="$group"
+for mode in "${modes[@]}"; do
+    # Isolated CI shards avoid accumulating work and allocator high-water
+    # marks across unrelated workloads; retain full local runs when requested.
+    rc=0
+    xvfb-run -a -s '-screen 0 1280x800x24' timeout "${CANVAS_BENCH_TIMEOUT:-900}" "$exe" --large-canvas-bench "$mode" > "$out/$mode.log" 2>&1 || rc=$?
     cat "$out/$mode.log"
+    complete="$(grep -c "^large canvas fixture complete: $mode " "$out/$mode.log" || true)"
+    if [[ "$rc" != 0 || "$complete" != "$expected" ]]; then
+        echo "Incomplete benchmark: $mode/$group exit=$rc completed=$complete expected=$expected" >&2
+        status=1
+    fi
 done
 for file in "$out"/large-canvas-*-summary.tsv; do
     [[ -f "$file" ]] || continue
@@ -30,7 +43,7 @@ done
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         echo '### Large canvas benchmarks (observational; Mesa software OpenGL)'
-        echo 'Raw samples, full per-stage summaries, screenshots, seed and environment are in contact-render-performance/large-canvases.'
+        echo "Shard: $mode_filter/$group. Exit status: $status. Raw samples, summaries, images and environment are retained as artifacts."
         echo 'Same local content, changing remote object count; no performance thresholds.'
         echo '| Backend | Fixture | Local | Remote | Stage | Median ms | P95 ms |'
         echo '|---|---|---:|---:|---|---:|---:|'

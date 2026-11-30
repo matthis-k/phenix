@@ -1379,6 +1379,9 @@ public:
             {"random-mixed-rotating",128,1000,24,seedOk?rotatingSeed:uint64_t(987654321),true,true}
         };
         const QString mode=expectGpu?"gpu":"cpu";
+        const auto suite=qEnvironmentVariable("CANVAS_BENCH_GROUP","all");
+        if(suite!="all"&&suite!="scale"&&suite!="workload"&&suite!="mixed")return false;
+        size_t completed=0;
         QElapsedTimer clock;
         auto capture=[&]{
             QCoreApplication::processEvents();
@@ -1393,6 +1396,8 @@ public:
         QImage baseline;
         for(const auto &c:cases){
             const QString name=QString::fromLatin1(c.name);
+            const QString group=name.startsWith("scale-")?"scale":name.startsWith("random-")?"mixed":"workload";
+            if(suite!="all"&&suite!=group)continue;
             const auto prefix=QString("%1\t%2\t%3\t%4\t%5\t%6\t%7\t%8\t").arg(mode).arg(name)
                 .arg(qulonglong(c.seed)).arg(qulonglong(c.local)).arg(qulonglong(c.remote)).arg(qulonglong(c.detail)).arg(int(c.random)).arg(int(c.mixed));
             QMap<QString,std::vector<double>> timings;
@@ -1417,11 +1422,11 @@ public:
             if(!timed("first_frame_readback",0,[&]{initial=capture();return !initial.isNull();}))return false;
             if(m_order.size()!=qsizetype(c.local+c.remote))return false;
             if(name=="scale-128")baseline=initial;
-            // Equality is logged (not a speed gate); the same local
-            // objects should remain visible despite remote document growth.
+            // Correctness is mandatory; timing thresholds remain observational.
             if(name.startsWith("scale-")){
                 const bool same=initial==baseline;
                 std::fprintf(stderr,"large canvas %s visible-prefix parity: %s\n",qPrintable(name),same?"match":"DIFF");
+                if(!same)return false;
             }
             std::fprintf(stderr,"large canvas %s backend=%s seed=%llu objects=%lld RSS=%s\n",qPrintable(name),qPrintable(mode),
                 static_cast<unsigned long long>(c.seed),static_cast<long long>(m_order.size()),qPrintable(rss()));
@@ -1484,9 +1489,12 @@ public:
                 stats<<prefix<<it.key()<<'\t'<<values.size()<<'\t'<<at(.5)<<'\t'<<at(.95)<<'\t'<<values.back()<<'\n';
             }
             rows.flush();stats.flush();
+            ++completed;
+            std::fprintf(stderr,"large canvas fixture complete: %s %s\n",qPrintable(mode),qPrintable(name));
         }
         m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
-        return true;
+        const size_t expected=suite=="all"?10:suite=="mixed"?2:4;
+        return completed==expected;
     }
     bool benchmark(const QString &path,const QString &artifactDir) {
         if(!open(QUrl::fromLocalFile(path))||!installBindings(InputAdapter::defaults()))return false;
