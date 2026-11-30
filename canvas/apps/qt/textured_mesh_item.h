@@ -62,6 +62,10 @@ public:
     using Mesh=CanvasContactChunk;
     struct Chunks{
         size_t contacts=0;
+        // Process-local immutable identities; never reuse an address as a cache key.
+        uint64_t streamIdentity=0;
+        bool live=false;
+        std::vector<uint64_t> chunkIdentities;
         std::vector<std::shared_ptr<const Mesh>> meshes;
         // Actual triangle support, computed once per immutable chunk.
         std::vector<std::optional<QRectF>> meshBounds;

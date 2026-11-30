@@ -1165,6 +1165,19 @@ public:
                     }
                 }
             }
+            if(!expectGpu&&count==4096){
+                const auto reuses=m_cpuContactPrefixReuses,sceneReuses=m_cpuContactSceneReuses;
+                update();const auto accumulated=capture();
+                if(!check(!accumulated.isNull()&&m_cpuContactPrefixReuses>reuses&&m_cpuContactSceneReuses>sceneReuses,
+                    "CPU live stroke reuses stable pigment and committed scene"))return false;
+                m_contactReferenceReplay=true;update();const auto direct=capture();
+                m_contactReferenceReplay=false;update();const auto rebuilt=capture();
+                if(!check(direct==accumulated&&rebuilt==accumulated,"CPU live prefix matches full replay"))return false;
+                if(!check(m_cpuContactPrefixTiles.bytes()<=8u*1024u*1024u,"CPU prefix cache budget"))return false;
+                std::fprintf(stderr,"CPU contact stable chunk draws=%zu prefix hits=%zu scene hits=%zu\n",
+                    m_cpuContactStableDraws,m_cpuContactPrefixReuses,m_cpuContactSceneReuses);
+                if(!accumulated.save(artifactDir+"/contact-cpu-accum-live.png"))return false;
+            }
             if(expectGpu&&count==4096){
                 const auto accumulated=capture();
                 const auto checkpoint=m_contactAccumulationCheckpoint->load();
@@ -2508,6 +2521,12 @@ public:
         const bool unionPreview=coveragePreview();
         const bool contactPreview=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
         const bool replacements=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return !g.replacement.isEmpty();});
+        // A contact-only suffix on the last visible layer, with no union
+        // coverage or edits, has exactly the committed append order.
+        const bool appendContact=contactPreview&&stable&&!unionPreview&&!replacements&&!m_uniformCoverage&&
+            !m_layerOrder.isEmpty()&&std::all_of(m_preparedPreview.begin(),m_preparedPreview.end(),[&](const auto &g){
+                return !g.contact||g.layer==key(m_layerOrder.last());
+            });
         if(unionPreview||replacements||contactPreview){
             // Match the committed renderer's transparent intermediate.
             // Drawing translucent fragments directly onto opaque paper
@@ -2520,7 +2539,10 @@ public:
                 backing.setRenderHint(QPainter::Antialiasing);
                 backing.setRenderHint(QPainter::SmoothPixmapTransform);
                 backing.setWorldTransform(p->deviceTransform());
-                drawCoverageScene(&backing,hidden,transforms,nullptr,true);
+                if(appendContact&&drawCached(&backing)){
+                    for(const auto &g:m_preparedPreview)if(g.contact)drawPreparedGroup(&backing,g);
+                    ++m_cpuContactSceneReuses;
+                }else drawCoverageScene(&backing,hidden,transforms,nullptr,true);
                 backing.end();
                 blitDevice(p,intermediate,QPoint(0,0));
             }else drawCoverageScene(p,hidden,transforms,nullptr,true);
@@ -3141,7 +3163,7 @@ private:
         m_gestureInvocation={};
         m_pendingParameters.clear();
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
-        m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
+        m_samples.clear(); m_preview = {};m_preparedPreview.clear();m_cpuContactPrefixTiles.clear(); m_hover = {}; update();
     }
     void hover(QPointF pos,const QString &resolved={},const CanvasPointerSample *sample=nullptr) {
         if (m_open && !m_drawing && !m_tool.isEmpty()) {
@@ -3557,6 +3579,9 @@ private:
             constexpr size_t stride=20,chunk=128;
             if(offset<0||count<0||uint64_t(offset)>size||uint64_t(count)>size-size_t(offset)||size_t(count)%stride||(count&&!data))return false;
             auto chunks=std::make_shared<TexturedContactNode::Chunks>();
+            static std::atomic<uint64_t> nextContactIdentity{1};
+            chunks->streamIdentity=nextContactIdentity.fetch_add(1,std::memory_order_relaxed);
+            chunks->live=live;
             const auto patch=wire.value("contact_patch").toObject();
             size_t keep=0;
             if(!patch.isEmpty()){
@@ -3566,6 +3591,7 @@ private:
                 if(keep/chunk>prior->contact->meshes.size())return false;
                 chunks->predecessor=prior->contact;
                 chunks->retainedPrefix=keep/chunk;
+                chunks->streamIdentity=prior->contact->streamIdentity;
             }
             if(size_t(count)/stride>std::numeric_limits<size_t>::max()-keep)return false;
             chunks->contacts=keep+size_t(count)/stride;
@@ -3576,6 +3602,7 @@ private:
                 chunks->meshes.reserve(chunks->contacts/chunk+(chunks->contacts%chunk!=0));
                 if(!patch.isEmpty()){
                     chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
+                    chunks->chunkIdentities.assign(prior->contact->chunkIdentities.begin(),prior->contact->chunkIdentities.begin()+keep/chunk);
                     chunks->meshBounds.assign(prior->contact->meshBounds.begin(),prior->contact->meshBounds.begin()+keep/chunk);
                 }
                 for(size_t i=0;i<size_t(count);i+=chunk*stride){
@@ -3588,6 +3615,7 @@ private:
                     std::shared_ptr<const TexturedContactNode::Mesh> mesh(handle,canvas_contact_chunk_free);
                     chunks->meshBounds.push_back(TexturedContactNode::Chunks::bounds(canvas_contact_chunk_view(mesh.get())));
                     chunks->meshes.push_back(std::move(mesh));
+                    chunks->chunkIdentities.push_back(nextContactIdentity.fetch_add(1,std::memory_order_relaxed));
                 }
                 out.contact=std::move(chunks);
             }
@@ -3734,6 +3762,12 @@ private:
         }
         p->restore();
     }
+    using CpuContactPixel=float[4];
+    struct CpuContactTile{
+        std::unique_ptr<CpuContactPixel[]> pixels;
+        explicit CpuContactTile(size_t count):pixels(new CpuContactPixel[count]{}){}
+    };
+    using CpuContactResource=std::shared_ptr<const CpuContactTile>;
     // Rasterize only visible physical tiles. Retain pigment in float
     // through all chunks of one object, then composite once into the
     // existing QPainter scene. Cache admission/damage stay in its owner.
@@ -3753,7 +3787,7 @@ private:
            !std::isfinite(extent.right())||!std::isfinite(extent.bottom()))return false;
         const QRect area=extent.toAlignedRect().intersected(viewport);
         constexpr int side=128;
-        using Pixel=float[4];
+        using Pixel=CpuContactPixel;
         std::unique_ptr<Pixel[]> pixels(new Pixel[side*side]{});
         const auto byte=[](float v){return qBound(0,qRound(v*255.f),255);};
         for(int y=area.top()/side*side;y<=area.bottom();y+=side){
@@ -3764,10 +3798,50 @@ private:
                 std::memset(pixels.get(),0,n*sizeof(Pixel));
                 const auto origin=inverse.map(QPointF(tile.topLeft()));
                 const CanvasRenderAffine paper{inverse.m11(),inverse.m12(),inverse.m21(),inverse.m22(),origin.x(),origin.y()};
-                for(size_t i=0;i<g.contact->meshes.size();++i){
-                    if(i<g.contact->meshBounds.size()&&g.contact->meshBounds[i]&&
-                       !device.mapRect(*g.contact->meshBounds[i]).adjusted(-2,-2,2,2).intersects(QRectF(tile)))continue;
-                    if(!canvas_contact_chunk_paint_tile(g.contact->meshes[i].get(),paper,size_t(tile.width()),size_t(tile.height()),pixels.get(),n))return false;
+                const auto visible=[&](size_t i){
+                    return i>=g.contact->meshBounds.size()||!g.contact->meshBounds[i]||
+                        device.mapRect(*g.contact->meshBounds[i]).adjusted(-2,-2,2,2).intersects(QRectF(tile));
+                };
+                const auto shade=[&](size_t i,Pixel *target){
+                    return canvas_contact_chunk_paint_tile(g.contact->meshes[i].get(),paper,
+                        size_t(tile.width()),size_t(tile.height()),target,n);
+                };
+                const size_t count=g.contact->meshes.size();
+                size_t first=0;
+                // The last chunk is mutable. Cache only the stable prefix
+                // using the shared core's ordered composition policy.
+                if(g.contact->live&&!m_contactReferenceReplay&&count>1&&g.contact->chunkIdentities.size()==count){
+                    const size_t stable=count-1;
+                    std::vector<CanvasCompositionMember> identities;
+                    std::vector<size_t> indices;
+                    for(size_t i=0;i<stable;++i)if(visible(i)){
+                        identities.push_back({g.contact->chunkIdentities[i],0});indices.push_back(i);
+                    }
+                    if(!indices.empty()){
+                        QString scope=QString::number(qulonglong(g.contact->streamIdentity))+":"+QString::number(tile.width())+":"+QString::number(tile.height());
+                        for(double v:{paper.xx,paper.xy,paper.yx,paper.yy,paper.tx,paper.ty})scope+=":"+QString::number(v,'g',17);
+                        uint8_t kind=255;
+                        auto resource=m_cpuContactPrefixTiles.compose({tile.x(),tile.y()},scope.toStdString(),identities,true,
+                            [&](const CpuContactResource *base,size_t start,size_t length)
+                                ->std::optional<std::pair<CpuContactResource,size_t>>{
+                                if(start>indices.size()||length>indices.size()-start)return std::nullopt;
+                                auto next=std::make_shared<CpuContactTile>(n);
+                                if(base&&*base)std::memcpy(next->pixels.get(),(*base)->pixels.get(),n*sizeof(Pixel));
+                                for(size_t j=start;j<start+length;++j){
+                                    if(!shade(indices[j],next->pixels.get()))return std::nullopt;
+                                    ++m_cpuContactStableDraws;
+                                }
+                                return std::make_pair(CpuContactResource(next),sizeof(CpuContactTile)+n*sizeof(Pixel));
+                            },&kind);
+                        if(resource&&*resource){
+                            std::memcpy(pixels.get(),(*resource)->pixels.get(),n*sizeof(Pixel));
+                            if(kind==0)++m_cpuContactPrefixReuses;
+                            first=stable;
+                        }
+                    }else first=stable;
+                }
+                for(size_t i=first;i<count;++i)if(visible(i)){
+                    if(!shade(i,pixels.get()))return false;
                 }
                 QImage image(tile.size(),QImage::Format_ARGB32_Premultiplied);
                 if(image.isNull())return false;
@@ -4500,6 +4574,10 @@ private:
     QImage m_cache,m_referenceEdit;
     canvas_tiles::Cache<QImage> m_viewCache{24u*1024u*1024u,int(canvas_tiles::side),8};
     canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
+    // Transient live checkpoints only. Committed content uses m_cache and
+    // m_worldTiles; no second committed renderer or persistent cache.
+    canvas_tiles::Cache<CpuContactResource> m_cpuContactPrefixTiles{8u*1024u*1024u,128};
+    size_t m_cpuContactStableDraws=0,m_cpuContactPrefixReuses=0,m_cpuContactSceneReuses=0;
     QTransform m_tileAnchor;
     bool m_tileAnchorValid=false,m_reuseTiles=true;
     quint64 m_worldTileReuses=0,m_worldTileInvalidations=0;
