@@ -9,6 +9,11 @@ impl Viewport {
     pub fn to_document(self, p: Point) -> Point {
         Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
     }
+    /// Forward projection paired with to_document; presentation uses
+    /// logical screen units, independent of the renderer's device scale.
+    pub fn to_screen(self,p:Point)->Point{
+        Point::new(p.x*self.scale+self.offset.x,p.y*self.scale+self.offset.y)
+    }
     /// Keep the document coordinate at the old screen anchor under the new
     /// screen anchor. Used for pan, pinch, wheel and explicit zoom tools.
     pub fn reanchor(self,from:Point,to:Point,factor:f64)->Result<Self>{

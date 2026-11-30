@@ -721,12 +721,20 @@ impl ToolRead<'_> {
     /// Pick an editable reference of the requested type, including anchors
     /// with no curve representation.
     pub fn nearest_reference(&self,type_id:&str,query:Point,tolerance:f64)->Result<Option<u64>>{
+        self.nearest_reference_matching(Some(type_id),query,tolerance)
+    }
+    /// Cross-tool selection is restricted to actual reference providers.
+    pub fn nearest_editable_reference(&self,query:Point,tolerance:f64)->Result<Option<u64>>{
+        self.nearest_reference_matching(None,query,tolerance)
+    }
+    fn nearest_reference_matching(&self,type_id:Option<&str>,query:Point,tolerance:f64)->Result<Option<u64>>{
         if !query.x.is_finite()||!query.y.is_finite()||!tolerance.is_finite()||tolerance<0.{return Err("invalid reference query".into());}
         let mut best:Option<(f64,u64)>=None;
         let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
         for o in self.semantic_candidates(bounds){
-            if o.type_id!=type_id||self.document.editable_object(o.id).is_none(){continue;}
+            if type_id.is_some_and(|ty|o.type_id!=ty)||self.document.editable_object(o.id).is_none(){continue;}
             let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+            if type_id.is_none()&&(provider.0.editing().is_none()||provider.0.reference_paths(o.schema,&o.payload)?.is_none()){continue;}
             let Some(geometry)=provider.0.geometry()else{continue;};
             let curves=geometry.curves(o.schema,&o.payload)?;
             for distance in geometry.anchors(o.schema,&o.payload)?.into_iter().map(|p|{

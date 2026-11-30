@@ -263,6 +263,10 @@ impl<S:Construction> ConstructionTool<S>{
         p.push(Parameter::number("geometry_snap_distance","Geometry capture distance (px)",profile.snap_distance(),0.,32.,&[0.,3.,5.,8.,12.,20.]).advanced());
         p
     }
+    fn editable_target(&self,ctx:&ToolRead<'_>,o:&Object)->Result<bool>{
+        if o.type_id==self.0.object().id(){return Ok(true);}
+        Ok(self.0.shows_references()&&is_editable_reference(ctx,o)?)
+    }
     fn settings_for(&self,s:&Value,profile:InteractionProfile)->Result<Value>{resolve_parameters(&self.parameters_for(profile),s.get("style").unwrap_or(&Value::Null))}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
     fn captures(&self,s:&Value,profile:InteractionProfile)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings_for(s,profile)?))}
@@ -469,7 +473,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
         if !points(ctx)?.is_empty()||ctx.selection.len()!=1{return Ok(None);}
-        let Some(o)=ctx.selection.iter().find_map(|id|editable(ctx,*id)).filter(|o|o.type_id==self.0.object().id())else{return Ok(None);};
+        let Some(o)=ctx.selection.iter().find_map(|id|editable(ctx,*id))else{return Ok(None);};
+        if !self.editable_target(ctx,o)?{return Ok(None);}
         object_frame(ctx,o)
     }
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
@@ -479,7 +484,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         let prior=points(ctx)?;
         if prior.is_empty(){
             for &id in ctx.selection{
-                if let Some(o)=editable(ctx,id).filter(|o|o.type_id==self.0.object().id()){
+                if let Some(o)=editable(ctx,id){
+                    if !self.editable_target(ctx,o)?{continue;}
                     let handles=handle_positions(ctx,o)?;
                     if let Some((_,at))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,sample.position,ctx.view,ctx.input_precision)).min_by(|a,b|a.0.total_cmp(&b.0)){
                         SnapHit{point:at,distance:dist(at,sample.position),kind:SnapKind::Anchor}.draw(ctx.view,out);
@@ -498,9 +504,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if self.profile(ctx.profile).is_construction()&&!complete{ctx.reference_overlay(out)?;}
         if points.is_empty(){
             for &id in ctx.selection{
-                if let Some(o)=ctx.document.objects().iter().find(|o|o.id==id&&o.type_id==self.0.object().id()){
+                if let Some(o)=editable(ctx,id){
+                    if !self.editable_target(ctx,o)?{continue;}
                     adjustment_overlay(ctx,id,out)?;
-                    if self.profile(ctx.profile).is_construction(){present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}
+                    if self.profile(ctx.profile).is_construction(){if let Some(p)=provider(ctx,o){present_details(p,PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}}
                 }
             }
         }else if complete{
@@ -562,13 +569,21 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     Ok(())
                 }
                 Command::Select{id}|Command::Remove{id}=>{
-                    if !self.0.shows_references()||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){return Err("not an editable reference".into());}
+                    {
+                        let read=ctx.read();
+                        let Some(o)=editable(&read,id)else{return Err("not an editable reference".into());};
+                        if !self.0.shows_references()||!is_editable_reference(&read,o)?{return Err("not an editable reference".into());}
+                    }
                     if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();}
                     else{ctx.selection.clear();ctx.selection.insert(id);}
                     Ok(())
                 }
                 Command::Adjust{edit,..}=>{
-                    if !ctx.document.objects().iter().any(|o|o.id==edit.id&&o.type_id==self.0.object().id()){return Err("wrong adjustment type".into());}
+                    {
+                        let read=ctx.read();
+                        let Some(o)=editable(&read,edit.id)else{return Err("wrong adjustment type".into());};
+                        if !self.editable_target(&read,o)?{return Err("wrong adjustment type".into());}
+                    }
                     apply_adjustment(ctx,&edit)
                 }
                 Command::Capture{points,anchors,..}=>{
@@ -626,13 +641,17 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         }
         if prior.is_empty(){
             let (a,b)=gesture_points(samples,ctx)?;
-            if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,Some(self.0.object().id()),self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
-            if dist(a,b)*ctx.view.scale<=3.&&self.0.accept_on_outside_tap()&&ctx.selection.iter().any(|id|
-                editable(ctx,*id).is_some_and(|o|o.type_id==self.0.object().id())){
-                return Ok(Some(json!({"construction":Command::Cancel})));
+            let only_type=if self.0.shows_references(){None}else{Some(self.0.object().id())};
+            if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
+            if dist(a,b)*ctx.view.scale<=3.&&self.0.accept_on_outside_tap(){
+                for &id in ctx.selection{
+                    if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
+                        return Ok(Some(json!({"construction":Command::Cancel})));
+                    }}
+                }
             }
             if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
-                if let Some(id)=ctx.nearest_reference(self.0.object().id(),a,8./ctx.view.scale)?{
+                if let Some(id)=ctx.nearest_editable_reference(a,8./ctx.view.scale)?{
                     return Ok(Some(json!({"construction":Command::Select{id}})));
                 }
             }
@@ -658,7 +677,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 let mut p=preview_adjustment_with_references(ctx,&edit,self.profile(ctx.profile).is_construction())?;
                 feedback.draw(ctx.view,&mut p.paths);
                 if self.profile(ctx.profile).is_construction(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
-                    present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
+                    if let Some(provider)=provider(ctx,o){present_details(provider,PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;}
                 }}return Ok(p);
             },
             Command::Cancel=>{
@@ -708,6 +727,10 @@ fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
 }
 fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
     ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
+}
+fn is_editable_reference(ctx:&ToolRead<'_>,o:&Object)->Result<bool>{
+    let Some(p)=provider(ctx,o)else{return Ok(false);};
+    Ok(p.editing().is_some()&&p.reference_paths(o.schema,&o.payload)?.is_some())
 }
 /// A selection-owned, transient pivot anchored in the first selected root's
 /// local coordinates. It follows group transformations and is reset when
@@ -981,6 +1004,7 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
     for &id in ctx.selection{
         let Some(o)=editable(ctx,id)else{continue;};
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
+        if snap_anchors&&only_type.is_none()&&!is_editable_reference(ctx,o)?{continue;}
         let Some(frame)=object_frame(ctx,o)?else{continue;};
         let pivot=selection_rotation_pivot(ctx,frame);let rotation=frame.rotation_handle(ctx.view);
         let tolerance=ctx.control_tolerance(6.);

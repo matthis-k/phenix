@@ -2431,3 +2431,26 @@ fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     assert_eq!(last.transform.apply(start),Point::new(100.,100.));
     Ok(())
 }
+
+#[test]
+fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let line="phenix.geometry.construct.line";
+    let point="phenix.geometry.construct.point";
+    e.apply(line,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
+    e.apply_gesture(line,0,&gesture((20.,20.),(100.,100.)))?;
+    let id=e.document().objects().last().unwrap().id;
+    e.apply_gesture(point,0,&gesture((200.,200.),(200.,200.)))?;
+    assert!(e.selection().is_empty());
+    e.apply_gesture(point,0,&gesture((60.,60.),(60.,60.)))?;
+    assert!(e.selection().contains(&id));
+    let g=gesture((100.,100.),(130.,90.));
+    let p=e.preview(point,&g)?;
+    assert!(p.replace_overlay);
+    e.apply_gesture(point,0,&g)?;
+    let o=e.document().object(id).unwrap();
+    let end:Point=serde_json::from_value(o.payload["end"].clone())?;
+    assert_eq!(o.transform.apply(end),Point::new(130.,90.));
+    assert_eq!(e.document().objects().len(),1);
+    Ok(())
+}
