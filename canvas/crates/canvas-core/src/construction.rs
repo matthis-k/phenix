@@ -446,9 +446,13 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
         let mut choices=parameter_choices(&self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?;
         if points(ctx)?.is_empty(){
-            for &id in ctx.selection{if let Some(o)=editable(ctx,id){if o.type_id==self.0.object().id(){
+            for &id in ctx.selection{if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
                 for handle in o.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
-                for (label,method) in self.0.representations(){let method=resolve_parameters(&self.0.construction_parameters(),&method)?;if o.construction.as_ref()!=Some(&method){choices.push(MenuChoice{label:format!("Convert selected {}: {}",self.0.label(),label),input:json!({"construction":Command::Convert{id,method}})});}}
+                // Representation conversion remains owned by the active
+                // shape provider; removing a binding is generic.
+                if o.type_id==self.0.object().id(){
+                    for (label,method) in self.0.representations(){let method=resolve_parameters(&self.0.construction_parameters(),&method)?;if o.construction.as_ref()!=Some(&method){choices.push(MenuChoice{label:format!("Convert selected {}: {}",self.0.label(),label),input:json!({"construction":Command::Convert{id,method}})});}}
+                }
             }}}}
         choices.push(MenuChoice{label:"Cancel pending construction / selection".into(),input:json!({"construction":Command::Cancel})});
         Ok(Some(ToolMenu{title:format!("{} construction",self.0.label()),choices}))
@@ -544,7 +548,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if let Some(command)=input.get("construction"){
             match serde_json::from_value::<Command>(command.clone())?{
                 Command::Unlock{id,handle}=>{
-                    if !ctx.selection.contains(&id)||!ctx.document.object(id).is_some_and(|o|o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
+                    {
+                        let read=ctx.read();
+                        let Some(o)=editable(&read,id)else{return Err("not a selected compatible object".into());};
+                        if !points(&read)?.is_empty()||!read.selection.contains(&id)||!self.editable_target(&read,o)?{return Err("not a selected compatible object".into());}
+                    }
                     ctx.document.unbind_geometry(id,&handle)?;Ok(())
                 }
                 Command::Convert{id,method}=>{
