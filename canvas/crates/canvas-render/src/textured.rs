@@ -297,53 +297,62 @@ pub fn contact_pixel(contact:&Contact,paper:[f32;2],paper_fwidth:f32)->Option<[f
     Some(CpuContact::new(contact)?.sample(paper,paper_fwidth/contact.grain[0].max(0.0001)))
 }
 /// Paint an ordered suffix into a caller-owned, axis-aligned paper tile.
-/// The origin denotes the top-left pixel corner, pixel_size is positive
-/// document units per physical pixel. Existing premultiplied pixels are
-/// retained for source-over appends. The caller owns tile allocation and
-/// cache policy; this executor allocates no per-stroke or per-dab storage.
-/// A rotated/skewed output grid needs a separate affine adapter.
+/// Origin denotes the top-left pixel corner; pixel size is positive.
 pub fn paint_contact_tile(contacts:&[Contact],origin:[f64;2],pixel_size:[f64;2],
     width:usize,height:usize,pixels:&mut [[f32;4]])->Result<(),&'static str>{
-    if width.checked_mul(height)!=Some(pixels.len())||
-       !origin.iter().all(|v|v.is_finite())||
-       !pixel_size.iter().all(|v|v.is_finite()&&*v>0.)||
-       !(pixel_size[0].max(pixel_size[1]) as f32).is_finite()||
-       pixel_size[0].max(pixel_size[1]) as f32==0.{
-        return Err("invalid contact tile");
-    }
-    // Reject invalid input before changing any destination pixel.
-    for i in 0..2{
-        let end=origin[i]+pixel_size[i]*([width,height][i] as f64);
-        if !(origin[i] as f32).is_finite()||!(end as f32).is_finite(){return Err("invalid contact tile extent");}
+    if !pixel_size.iter().all(|v|v.is_finite()&&*v>0.){return Err("invalid contact pixel size");}
+    paint_contact_affine(contacts,crate::plan::Affine{
+        xx:pixel_size[0],xy:0.,yx:0.,yy:pixel_size[1],tx:origin[0],ty:origin[1]
+    },width,height,pixels)
+}
+/// The affine maps physical pixel coordinates to local paper coordinates.
+/// Existing premultiplied pixels are retained for ordered source-over.
+/// No intermediate allocations proportional to stroke length or tile area.
+/// Rotations, reflection, nonuniform scaling and skew use the same material.
+pub fn paint_contact_affine(contacts:&[Contact],paper_from_pixel:crate::plan::Affine,
+    width:usize,height:usize,pixels:&mut [[f32;4]])->Result<(),&'static str>{
+    if width.checked_mul(height)!=Some(pixels.len()){return Err("invalid contact tile length");}
+    let pixel_from_paper=paper_from_pixel.inverse().ok_or("invalid contact tile transform")?;
+    let t=paper_from_pixel;
+    // fwidth is the sum of absolute derivatives per paper component,
+    // then max across components, exactly as in the fragment shader.
+    let fwidth=(t.xx.abs()+t.yx.abs()).max(t.xy.abs()+t.yy.abs()) as f32;
+    if !fwidth.is_finite()||fwidth<=0.{return Err("invalid contact tile footprint");}
+    for (x,y) in [(0.,0.),(width as f64,0.),(0.,height as f64),(width as f64,height as f64)]{
+        let (px,py)=t.point(x,y);
+        if !(px as f32).is_finite()||!(py as f32).is_finite(){return Err("invalid contact tile extent");}
     }
     if contacts.iter().any(|c|CpuContact::new(c).is_none()){return Err("invalid analytic contact");}
     if width==0||height==0{return Ok(());}
-    let fwidth=pixel_size[0].max(pixel_size[1]) as f32;
     for contact in contacts{
         let evaluator=CpuContact::new(contact).expect("prevalidated contact");
-        // Conservative support for the tolerated nonunit ellipse basis;
-        // account for f32 world-coordinate rounding before clipping.
         let [major,minor,ux,uy]=contact.axes.map(f64::from);
         let radius=major.max(minor)/ux.hypot(uy);
-        let a=contact.start.map(f64::from);let b=if evaluator.frame.tap{a}else{contact.end.map(f64::from)};
-        let range=|axis:usize,limit:usize|{
-            let lo=a[axis].min(b[axis])-radius;let hi=a[axis].max(b[axis])+radius;
-            let pad=lo.abs().max(hi.abs()).max(radius)*4.*f64::from(f32::EPSILON);
-            let first=((lo-pad-origin[axis])/pixel_size[axis]).floor().clamp(0.,limit as f64) as usize;
-            let end=((hi+pad-origin[axis])/pixel_size[axis]).ceil().clamp(0.,limit as f64) as usize;
-            first..end
+        let a=contact.start.map(f64::from);
+        let b=if evaluator.frame.tap{a}else{contact.end.map(f64::from)};
+        // Conservative local support with f32 rounding margin; map all
+        // four corners to device pixels using the core affine geometry.
+        let pad=a.iter().chain(&b).map(|v|v.abs()).fold(radius,f64::max)*8.*f64::from(f32::EPSILON);
+        let r=radius+pad;
+        let bounds=pixel_from_paper.bounds(crate::damage::Rect{
+            left:a[0].min(b[0])-r,top:a[1].min(b[1])-r,
+            right:a[0].max(b[0])+r,bottom:a[1].max(b[1])+r
+        });
+        let range=|lo:f64,hi:f64,limit:usize|{
+            // If inversion overflows for remote geometry, conservatively
+            // visit the bounded tile instead of dropping possible pixels.
+            if !lo.is_finite()||!hi.is_finite(){return 0..limit;}
+            lo.floor().clamp(0.,limit as f64) as usize..hi.ceil().clamp(0.,limit as f64) as usize
         };
-        let xs=range(0,width);let ys=range(1,height);
+        let xs=range(bounds.left,bounds.right,width);
+        let ys=range(bounds.top,bounds.bottom,height);
         let footprint=fwidth/contact.grain[0].max(0.0001);
-        for y in ys{
-            let py=(origin[1]+(y as f64+0.5)*pixel_size[1]) as f32;
-            for x in xs.clone(){
-                let px=(origin[0]+(x as f64+0.5)*pixel_size[0]) as f32;
-                let source=evaluator.sample([px,py],footprint);
-                let dest=&mut pixels[y*width+x];
-                for i in 0..4{dest[i]=source[i]+dest[i]*(1.-source[3]);}
-            }
-        }
+        for y in ys{for x in xs.clone(){
+            let (px,py)=t.point(x as f64+0.5,y as f64+0.5);
+            let source=evaluator.sample([px as f32,py as f32],footprint);
+            let dest=&mut pixels[y*width+x];
+            for i in 0..4{dest[i]=source[i]+dest[i]*(1.-source[3]);}
+        }}
     }
     Ok(())
 }
@@ -397,6 +406,33 @@ mod cpu_contact_tests{
         let mut reverse=vec![[0.;4];16*8];
         paint_contact_tile(&[d,c],[0.,0.],[1.,1.],16,8,&mut reverse).unwrap();
         assert_ne!(reverse,full);
+    }
+    #[test]fn affine_tiles_match_unclipped_pixel_reference(){
+        use crate::plan::Affine;
+        let c=contact();
+        let contacts=[c,Contact{end:c.start,grain:[0.4,0.6,0.,1.],..c}];
+        for t in [
+            Affine{xx:0.,xy:0.5,yx:-0.5,yy:0.,tx:16.,ty:0.},
+            Affine{xx:-0.5,xy:0.1,yx:0.2,yy:0.8,tx:14.,ty:-2.},
+            Affine{xx:0.3,xy:0.2,yx:0.4,yy:0.9,tx:0.,ty:-3.},
+        ]{
+            let mut pixels=vec![[0.;4];32*32];
+            paint_contact_affine(&contacts,t,32,32,&mut pixels).unwrap();
+            let footprint=(t.xx.abs()+t.yx.abs()).max(t.xy.abs()+t.yy.abs()) as f32;
+            assert!(pixels.iter().any(|p|p[3]>0.));
+            for y in 0..32{for x in 0..32{
+                let (px,py)=t.point(x as f64+0.5,y as f64+0.5);
+                let mut expected=[0.;4];
+                for c in contacts{
+                    let p=contact_pixel(&c,[px as f32,py as f32],footprint).unwrap();
+                    for i in 0..4{expected[i]=p[i]+expected[i]*(1.-p[3]);}
+                }
+                assert_eq!(pixels[y*32+x],expected);
+            }}
+            let before=pixels.clone();
+            assert!(paint_contact_affine(&contacts,Affine{xx:0.,xy:0.,..t},32,32,&mut pixels).is_err());
+            assert_eq!(pixels,before);
+        }
     }
     #[test]fn long_overlap_does_not_expand_dabs_or_discard_data(){
         let c=contact();let strokes=vec![c;20_001];

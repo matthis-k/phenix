@@ -8,12 +8,21 @@ use crate::{coverage::{Tile,Triangle,Vertex},damage::Rect,ribbon::{Chunk,Ribbon,
 pub struct Affine{pub xx:f64,pub xy:f64,pub yx:f64,pub yy:f64,pub tx:f64,pub ty:f64}
 impl Affine{
     pub const IDENTITY:Self=Self{xx:1.,xy:0.,yx:0.,yy:1.,tx:0.,ty:0.};
-    fn point(self,x:f64,y:f64)->(f64,f64){(self.xx*x+self.yx*y+self.tx,self.xy*x+self.yy*y+self.ty)}
+    pub(crate) fn point(self,x:f64,y:f64)->(f64,f64){(self.xx*x+self.yx*y+self.tx,self.xy*x+self.yy*y+self.ty)}
+    pub(crate) fn inverse(self)->Option<Self>{
+        if ![self.xx,self.xy,self.yx,self.yy,self.tx,self.ty].iter().all(|v|v.is_finite()){return None;}
+        let det=self.xx*self.yy-self.xy*self.yx;
+        if !det.is_finite()||det==0.{return None;}
+        let xx=self.yy/det;let xy=-self.xy/det;
+        let yx=-self.yx/det;let yy=self.xx/det;
+        let tx=-(xx*self.tx+yx*self.ty);let ty=-(xy*self.tx+yy*self.ty);
+        [xx,xy,yx,yy,tx,ty].iter().all(|v|v.is_finite()).then_some(Self{xx,xy,yx,yy,tx,ty})
+    }
     fn vertex(self,s:Section,right:bool)->Vertex{
         let (x,y)=if right{self.point(s.right_x,s.right_y)}else{self.point(s.left_x,s.left_y)};
         Vertex{x,y,alpha:s.alpha}
     }
-    fn bounds(self,b:Rect)->Rect{
+    pub(crate) fn bounds(self,b:Rect)->Rect{
         let (x,y)=self.point(b.left,b.top);
         [(b.right,b.top),(b.left,b.bottom),(b.right,b.bottom)].into_iter().fold(Rect{left:x,top:y,right:x,bottom:y},|r,(x,y)|{
             let (x,y)=self.point(x,y);r.union(Rect{left:x,top:y,right:x,bottom:y})

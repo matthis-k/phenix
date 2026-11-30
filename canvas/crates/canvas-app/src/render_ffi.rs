@@ -546,6 +546,32 @@ pub unsafe extern "C" fn canvas_contact_chunk_free(mesh:*mut canvas_render::text
     if !mesh.is_null(){drop(unsafe{Box::from_raw(mesh)});}
 }
 
+/// Paint one bounded compact contact chunk into an initialized float RGBA
+/// tile. All geometry and output validation precedes pixel mutation.
+/// # Safety
+/// values holds count initialized doubles; rgba holds pixel_count initialized
+/// four-float pixels, exclusively writable, and disjoint from values.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_contact_paint_tile(values:*const f64,count:usize,
+    paper_from_pixel:Affine,width:usize,height:usize,rgba:*mut [f32;4],pixel_count:usize)->bool{
+    use canvas_render::textured::{self,Contact};
+    super::guard(false,||{
+        if count>Contact::CHUNK*Contact::WIRE_STRIDE||count%Contact::WIRE_STRIDE!=0||
+           width.checked_mul(height)!=Some(pixel_count)||
+           pixel_count>isize::MAX as usize/std::mem::size_of::<[f32;4]>()||
+           (pixel_count!=0&&(rgba.is_null()||!rgba.is_aligned())){return Ok(false);}
+        let Some(values)=(unsafe{slice(values,count)})else{return Ok(false);};
+        // Bounded chunk allocation: no allocation per dab or full stroke.
+        let mut contacts=Vec::with_capacity(count/Contact::WIRE_STRIDE);
+        for record in values.chunks_exact(Contact::WIRE_STRIDE){
+            let Some(contact)=Contact::from_wire(record)else{return Ok(false);};
+            contacts.push(contact);
+        }
+        let pixels=if pixel_count==0{&mut [][..]}else{unsafe{std::slice::from_raw_parts_mut(rgba,pixel_count)}};
+        Ok(textured::paint_contact_affine(&contacts,paper_from_pixel,width,height,pixels).is_ok())
+    })
+}
+
 /// C ABI projection of the core stable-prefix accumulation plan.
 #[repr(C)]
 pub struct ContactAccumulationPlan{
@@ -565,6 +591,21 @@ pub extern "C" fn canvas_contact_accumulation_bytes(width:u32,height:u32,bytes_p
 mod contact_chunk_tests{
     use super::*;
     use canvas_render::textured::Contact;
+    #[test]
+    fn native_cpu_tile_matches_core_and_rejects_bad_buffers(){
+        let c=Contact{start:[0.,0.],end:[10.,4.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
+        let wire:Vec<_>=c.wire().collect();
+        let mut pixels=[[0.;4];64];let mut expected=pixels;
+        canvas_render::textured::paint_contact_affine(&[c],Affine::IDENTITY,8,8,&mut expected).unwrap();
+        unsafe{
+            assert!(canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,pixels.as_mut_ptr(),64));
+            assert_eq!(pixels,expected);
+            assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len()-1,Affine::IDENTITY,8,8,pixels.as_mut_ptr(),64));
+            assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,pixels.as_mut_ptr(),63));
+            assert!(!canvas_contact_paint_tile(wire.as_ptr(),wire.len(),Affine::IDENTITY,8,8,std::ptr::null_mut(),64));
+            assert_eq!(pixels,expected);
+        }
+    }
     #[test]
     fn immutable_chunk_views_survive_other_chunk_lifetimes(){
         let c=Contact{start:[0.,0.],end:[10.,4.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.1,0.5,0.,0.],material:[0.,0.,0.,1.]};
