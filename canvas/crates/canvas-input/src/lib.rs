@@ -43,6 +43,11 @@ pub enum Effect { Select { target:String }, Action { target:String,input:Value }
 pub struct Resolution {
     pub tool:String,
     pub hold:Vec<String>,
+    /// Optional invocation payload from the winning hold binding. The
+    /// host latches it at gesture start; it is not a persistent setting
+    /// mutation and release must not change an in-flight invocation.
+    #[serde(default)]
+    pub hold_input:Value,
     pub effects:Vec<Effect>,
     pub consumed:bool,
     pub consumed_signals:Vec<String>,
@@ -87,7 +92,7 @@ impl Router {
             (device&&tool&&chord&&modifiers).then_some(i)
         }).collect();
         let consumed_signals:BTreeSet<_>=matched.iter().flat_map(|i|self.bindings[*i].chord.iter().cloned()).collect();
-        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],effects:vec![],
+        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],hold_input:Value::Null,effects:vec![],
             consumed:!matched.is_empty(),consumed_signals:consumed_signals.into_iter().collect()};
         // Holds and command edges are separate channels: holding a pen barrel
         // or mouse button must not suppress an independent cancel shortcut.
@@ -127,7 +132,7 @@ impl Router {
                 *higher<**i && b.mode!=Mode::Hold && b.chord.iter().any(|s|h.chord.contains(s))
             })
         }) {
-            let b=&self.bindings[*i]; out.tool=b.target.clone(); out.hold=b.chord.clone();
+            let b=&self.bindings[*i]; out.tool=b.target.clone(); out.hold=b.chord.clone(); out.hold_input=b.input.clone();
         }
         self.pressed=matched;
         self.signals=frame.signals.clone();
@@ -205,6 +210,31 @@ mod tests {
         assert_eq!(r.update(&frame("pen",&["mod.shift"],"select",false)).tool,"add");
         assert_eq!(r.update(&frame("touch",&["mod.shift"],"select",false)).tool,"select");
         assert_eq!(r.update(&frame("mouse",&["mod.shift","mod.ctrl"],"select",false)).tool,"select");
+    }
+    #[test] fn contextual_holds_carry_invocation_data_without_changing_tool_identity() {
+        let mut add=binding(&["mod.shift"],&["mouse","pen"],Mode::Hold,"select",10);
+        add.tools=vec!["select".into()]; add.exact_modifiers=true;
+        add.input=serde_json::json!({"settings":{"operation":"add"}});
+        let mut subtract=binding(&["mod.ctrl"],&["mouse","pen"],Mode::Hold,"select",10);
+        subtract.tools=vec!["select".into()]; subtract.exact_modifiers=true;
+        subtract.input=serde_json::json!({"settings":{"operation":"subtract"}});
+        let mut undo=binding(&["mod.ctrl","key.z"],&[],Mode::Action,"undo",40);
+        undo.exact_modifiers=true;
+        let mut r=Router::new(vec![add,subtract,undo]).unwrap();
+        for device in ["mouse","pen"]{
+            r.reset();
+            let held=r.update(&frame(device,&["mod.shift"],"select",false));
+            assert_eq!(held.tool,"select");
+            assert_eq!(held.hold_input["settings"]["operation"],"add");
+            assert!(held.effects.is_empty());
+            let next=r.update(&frame(device,&["mod.ctrl"],"select",false));
+            assert_eq!(next.hold_input["settings"]["operation"],"subtract");
+            assert!(r.update(&frame(device,&[],"select",false)).hold_input.is_null());
+            assert!(r.update(&frame(device,&["mod.shift"],"ink",false)).hold_input.is_null());
+            let cmd=r.update(&frame(device,&["mod.ctrl","key.z"],"select",false));
+            assert!(cmd.hold_input.is_null());
+            assert!(matches!(cmd.effects.as_slice(),[Effect::Action{target,..}] if target=="undo"));
+        }
     }
     #[test] fn invalid_duplicates_rejected() {
         let a=binding(&["a","b"],&[],Mode::Hold,"x",0);
