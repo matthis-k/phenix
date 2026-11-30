@@ -2098,6 +2098,7 @@ fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result
     e.apply(line,0,json!({"settings":{"angle_step":10.}}))?;
     e.set_interaction_profile(InteractionProfile::Construction)?;
     assert_eq!(panel(&e,line)["snap_property"],json!("angle"));
+    assert_eq!(panel(&e,line)["lock_snaps"],json!(true));
     assert_eq!(panel(&e,line)["angle_step"],json!(10.));
     assert_eq!(panel(&e,rotate)["rotation_step"],json!(5.));
     assert_eq!(panel(&e,line)["geometry_snap_distance"],json!(8.));
@@ -2105,6 +2106,13 @@ fn interaction_profiles_preserve_preferences_and_change_unset_defaults()->Result
     assert_eq!(panel(&e,line)["snap_property"],json!("off"));
     assert_eq!(panel(&e,line)["angle_step"],json!(10.));
     assert_eq!(panel(&e,line)["geometry_snap_distance"],json!(5.));
+    assert_eq!(panel(&e,line)["lock_snaps"],json!(false));
+    let guide="phenix.geometry.construct.line";
+    assert_eq!(panel(&e,guide)["lock_snaps"],json!(true));
+    e.apply(line,0,json!({"settings":{"lock_snaps":false}}))?;
+    e.set_interaction_profile(InteractionProfile::Construction)?;
+    assert_eq!(panel(&e,line)["lock_snaps"],json!(false));
+    assert_eq!(panel(&e,guide)["lock_snaps"],json!(true));
     assert_eq!(e.document_revision(),0);
     Ok(())
 }
@@ -2503,5 +2511,25 @@ fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
     assert!(e.document().object(child).unwrap().geometry_bindings.is_empty());
     assert!(e.undo());
     assert_eq!(e.document().object(child).unwrap().geometry_bindings["start"].object_id,parent);
+    Ok(())
+}
+
+#[test]
+fn construction_default_lock_binds_and_explicit_off_does_not()->Result<()>{
+    for locked in [true,false]{
+        let mut doc=Document::default();
+        let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":0.},"end":{"x":90.,"y":0.}}))?;
+        let mut e=Editor::new(doc,standard())?;
+        let tool="phenix.geometry.construct.line";
+        if !locked{e.apply(tool,0,json!({"settings":{"lock_snaps":false}}))?;}
+        e.apply_gesture(tool,0,&gesture((60.,1.),(60.,80.)))?;
+        let child=e.document().objects().last().unwrap();
+        assert_ne!(child.id,parent);
+        assert_eq!(child.geometry_bindings.contains_key("start"),locked);
+        if locked{
+            assert_eq!(child.geometry_bindings["start"].object_id,parent);
+            assert!((child.geometry_bindings["start"].feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-10);
+        }
+    }
     Ok(())
 }
