@@ -40,10 +40,16 @@ void main(){
     }
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
-    float lod=smoothstep(0.35,1.5,max(fwidth(cell.x),fwidth(cell.y)));
+    float footprint=max(fwidth(cell.x),fwidth(cell.y));
+    float lod=smoothstep(0.35,1.5,footprint);
+    // Paper has structure at more than one length scale. The broad tooth
+    // remains resolved at normal tablet zoom even when the finest grain
+    // averages out. Fade each physical frequency independently, rather
+    // than replacing the entire material by a smooth wash at once.
+    float broadLod=smoothstep(0.35,1.5,footprint*0.18);
     if(dose<=0.0){discard;}
-    // Subpixel grain takes the inexpensive average path. This is critical
-    // on tablets at ordinary zoom: no hash evaluation per tiny grain.
+    // Fully unresolved bands use their mean. At ordinary zoom only the
+    // broad band needs hash evaluation; the fine field stays inexpensive.
     float meanCoverage=clamp(vTransfer.x*(1.0-0.5*vTransfer.y),0.0,1.0);
     float pigment=meanCoverage*(1.0-0.5*vGrain.y);
     if(lod<0.999){
@@ -62,6 +68,14 @@ void main(){
         float coverageSquared=meanCoverage*meanCoverage;
         float floorDose=0.025+0.35*coverageSquared*coverageSquared;
         pigment=mix(mix(floorDose,1.0,recruited)*rough,pigment,lod);
+    }
+    // Modulate deposited mass, not the footprint or final composited
+    // opacity. This allows successive passes to fill paper valleys and
+    // retains the additive finite-sweep law. The field is independent of
+    // stroke origin, camera position, pressure, and target tile.
+    if(broadLod<0.999){
+        float broad=paperNoise(cell*0.18+vec2(43.1,83.7));
+        pigment*=1.0+0.65*vGrain.y*(2.0*broad-1.0)*(1.0-broadLod);
     }
     // Edge attenuation is confined to the contact boundary, not
     // the whole cross-section. Grain modulates pigment, not geometry.

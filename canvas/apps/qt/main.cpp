@@ -91,10 +91,18 @@ static bool accumulationProbe(){
     ContactTileResource old;
     ContactTileWork work;
     uint8_t kind=255;
+    std::vector<size_t> visitedMembers;
     auto tileFrame=[&](canvas_tiles::Key tile,std::string_view domain,QByteArray &pixels,ContactTileResource *lease=nullptr){
         QRhiCommandBuffer *cb=nullptr;
         if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
-        const auto result=composeContactTile(tiles,tile,domain,members,groups,
+        visitedMembers.clear();
+        const auto visit=[&](size_t i,const auto &accept){
+            visitedMembers.push_back(i);
+            if(i>=groups.size())return false;
+            for(const auto &chunk:groups[i])if(!accept(chunk))return false;
+            return true;
+        };
+        const auto result=composeContactTile(tiles,tile,domain,members,visit,
             rhi.get(),cb,size,matrix,true,1024*1024,&kind,&work);
         QRhiReadbackResult readback;
         if(result){
@@ -110,19 +118,19 @@ static bool accumulationProbe(){
     };
     QByteArray tilePrefix,tileAppend,tileReuse,tileRemove,tileOther;
     if(!tileFrame(key,scope,tilePrefix,&old)||kind!=2||tilePrefix!=prefix||
-       work.members!=1||work.copies!=0)return false;
+       work.members!=1||work.copies!=0||visitedMembers!=std::vector<size_t>{0})return false;
     members.push_back({2,1});groups.push_back({bv});work={};
     if(!tileFrame(key,scope,tileAppend)||kind!=1||tileAppend!=expected||
-       work.members!=1||work.chunks!=1||work.copies!=1)return false;
+       work.members!=1||work.chunks!=1||work.copies!=1||visitedMembers!=std::vector<size_t>{1})return false;
     // No target update on a warm same-resolution revisit.
     work={};
     if(!tileFrame(key,scope,tileReuse)||kind!=0||tileReuse!=expected||
-       work.members||work.chunks||work.copies)return false;
+       work.members||work.chunks||work.copies||!visitedMembers.empty())return false;
     // A different tile/level does not inherit the previous tile's prefix.
-    if(!tileFrame({1,0},scope,tileOther)||kind!=2||tileOther!=expected||work.members!=2)return false;
+    if(!tileFrame({1,0},scope,tileOther)||kind!=2||tileOther!=expected||work.members!=2||visitedMembers!=std::vector<size_t>{0,1})return false;
     members.pop_back();groups.pop_back();work={};
     if(!tileFrame(key,scope,tileRemove)||kind!=2||tileRemove!=prefix||
-       work.members!=1||work.copies)return false;
+       work.members!=1||work.copies||visitedMembers!=std::vector<size_t>{0})return false;
     // An existing scene lease remains immutable even after append/replay.
     QRhiCommandBuffer *cb=nullptr;
     if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
@@ -224,7 +232,7 @@ int main(int argc,char **argv) {
                 samples.append(QJsonObject{{"position",QJsonObject{{"x",40.+10.*i},{"y",y+8.*std::sin(i*0.15)}}},{"pressure",pressure},
                     {"tilt",QJsonObject{{"inclination",tilt},{"azimuth",1.0}}}});
             }
-            const QJsonObject texture{{"strength",1.},{"grain",softBlack?.32:1.2},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
+            const QJsonObject texture{{"strength",1.},{"grain",.32},{"coverage",.92},{"base",0.},{"edge",.25},{"variation",.55},{"seed",0},
                 {"tilt_gain",2.8},{"pressure_width",.15},{"accumulation",1.},{"hardness",softBlack?0.:.25}};
             const QJsonObject ink{{"samples",samples},{"width",24.},{"smoothing",.35},{"color",softBlack?QJsonArray{0,0,0}:QJsonArray{90,90,90}},{"opacity",softBlack?1.:.95},{"pressure",false},{"pressure_opacity",1.},{"flow",softBlack?1.:.9},{"texture",texture}};
             return item->appendPayload(QJsonDocument(ink).toJson(QJsonDocument::Compact));
@@ -272,6 +280,31 @@ int main(int argc,char **argv) {
         };
         coverage(90,90,"light");coverage(180,90,"heavy");coverage(360,90,"repeat");
         const double soft=coverage(450,0,"6B_max_one_pass"),softRepeat=coverage(550,0,"6B_max_five_passes");
+        // Adjacent-pixel contrast in a narrow central strip, with neither
+        // the footprint edge nor antialiased boundary in the measurement.
+        // The default .32 document-unit grain is smaller than one pixel.
+        // Verify that ordinary zoom retains visible paper texture rather
+        // than collapsing to spatially uniform material transfer.
+        auto toothContrast=[&](int y){
+            const double sx=double(image.width())/640.,sy=double(image.height())/640.;
+            double sum=0.,squared=0.;size_t n=0;
+            for(int x=100;x<499;++x){
+                const auto at=[&](int u,int dy){
+                    const double center=y+8.*std::sin((u-40.)*.015);
+                    return qGray(image.pixel(qRound(u*sx),qRound((center+dy)*sy)));
+                };
+                for(int dy=-2;dy<=2;++dy){
+                    const double difference=at(x,dy)-at(x+1,dy);
+                    sum+=std::abs(difference);squared+=difference*difference;++n;
+                }
+            }
+            const double rms=std::sqrt(squared/double(n));
+            std::fprintf(stderr,"graphite-tooth row=%d mean_neighbor_contrast=%.4f rms=%.4f samples=%zu\n",y,sum/double(n),rms,n);
+            return rms;
+        };
+        const double lightTooth=toothContrast(90),heavyTooth=toothContrast(180);
+        toothContrast(450);
+        std::fprintf(stderr,"graphite-default-grain overview contrast light=%.4f heavy=%.4f\n",lightTooth,heavyTooth);
         for(int dy=-16;dy<=16;++dy){
             double total=0.;
             for(int x=100;x<500;++x){
@@ -280,8 +313,10 @@ int main(int argc,char **argv) {
             }
             std::fprintf(stderr,"graphite-profile 6B offset=%d coverage=%.4f\n",dy,total/400.);
         }
-        std::fprintf(stderr,"graphite-reference proposed_95pct_center_target %s (observational)\n",soft>=.95?"PASS":"FAIL");
-        return light>0.&&heavy>light&&repeat>heavy&&soft>0.&&softRepeat>=soft?0:9;
+        std::fprintf(stderr,"graphite-reference 95pct_center_target %s\n",soft>=.95?"PASS":"FAIL");
+        // This is a material-regression gate, not a claim that the
+        // material matches an artist's graphite reference.
+        return light>0.&&heavy>light&&repeat>heavy&&soft>=.95&&softRepeat>=soft&&lightTooth>0.5&&heavyTooth>0.5?0:9;
     }
     const bool smoke=args.contains("--smoke-test");
     const bool bench=args.contains("--benchmark");

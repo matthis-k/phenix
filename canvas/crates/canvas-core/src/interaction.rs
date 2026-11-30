@@ -137,6 +137,16 @@ pub trait Tool: Send + Sync {
     /// The number of leading preview primitives opting into uniform coverage.
     fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
+    /// Optional flat parameter overrides for one gesture invocation.
+    /// These keys are read-only invocation inputs, not persistent edits.
+    /// Plugins opt in and validate the merged values.
+    fn validate_gesture_settings(&self,_ctx:&ToolRead<'_>,_patch:&Value)->Result<()>{
+        Err("tool does not support temporary gesture settings".into())
+    }
+    /// Opt in only when the corresponding selected frame is visible.
+    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
+        if self.selection_editor(){group_frame(ctx)}else{Ok(None)}
+    }
     /// Editing tools may keep construction references visible without making them document paint.
     fn selection_reference_overlay(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
@@ -238,12 +248,13 @@ pub struct ToolContext<'a> {
     pub settings:&'a mut Value,
     pub focus:&'a mut Option<Attachment>,
     pub control_state:&'a mut BTreeMap<u64,Value>,
+    pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:&'a mut Option<ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,selection_pivot:self.selection_pivot,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
@@ -258,6 +269,7 @@ pub struct ToolRead<'a> {
     pub settings:&'a Value,
     pub focus:Option<&'a Attachment>,
     pub control_state:&'a BTreeMap<u64,Value>,
+    pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:Option<&'a ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }

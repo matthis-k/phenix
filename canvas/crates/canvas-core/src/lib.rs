@@ -573,12 +573,12 @@ impl Contributions {
 
 /// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, profile:InteractionProfile, input_precision:f64, screen_extent:[f64;2], document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, profile:InteractionProfile, input_precision:f64, screen_extent:[f64;2], document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, selection_pivot:Option<SelectionPivot>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, profile:InteractionProfile::default(), input_precision:1., screen_extent:[1280.,800.], document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
+        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, profile:InteractionProfile::default(), input_precision:1., screen_extent:[1280.,800.], document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),selection_pivot:None,requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     /// Runtime-only revision; changes on every successful document mutation,
@@ -621,7 +621,7 @@ impl Editor {
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
     /// Read-only tool context, also available for host queries and diagnostics.
-    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { profile:self.profile,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
+    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { profile:self.profile,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:self.clipboard.as_ref() } }
     pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
         viewport.validate()?;
         // Settings illustrations have their own reference camera, not the
@@ -724,7 +724,7 @@ impl Editor {
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
+        edit(tool.0.as_ref(),&mut ToolContext { profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard })?;
         // Pure viewport/selection/settings operations do not change the
         // already-validated document. Avoid attachment scans, envelope
         // validation and provider lookups in these frequent transactions.
@@ -746,6 +746,7 @@ impl Editor {
             self.redo.clear();
         }
         self.view = view;
+        if self.selection!=selection{self.selection_pivot=None;}
         self.selection = selection;
         self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.object(f.parent).is_some());
         control_state.retain(|id,_|self.selection.contains(id));
@@ -756,11 +757,43 @@ impl Editor {
         self.reconcile_layer();
         Ok(changed)
     }
+    pub fn validate_gesture_settings(&self,id:&str,patch:&Value)->Result<()>{
+        if patch.is_null(){return Ok(());}
+        if !patch.is_object(){return Err("invalid temporary gesture settings".into());}
+        let tool=self.contributions.tools.get(id).ok_or("unknown tool")?;
+        tool.0.validate_gesture_settings(&self.read(id),patch)
+    }
+    /// Scope invocation parameters across preview or commit, restoring the
+    /// original values even on error or unwind. Unrelated tool state changes
+    /// survive; a gesture cannot persist edits to the overridden keys.
+    pub fn with_gesture_settings<T>(&mut self,id:&str,patch:&Value,run:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        if patch.is_null(){return run(self);}
+        self.validate_gesture_settings(id,patch)?;
+        let patch=patch.as_object().ok_or("invalid temporary gesture settings")?;
+        if patch.is_empty(){return run(self);}
+        let original=self.settings.get(id).cloned();
+        if original.as_ref().is_some_and(|v|!v.is_object()){return Err("temporary settings require a flat object".into());}
+        let mut effective=original.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        effective.extend(patch.clone());
+        self.settings.insert(id.into(),Value::Object(effective));
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(self)));
+        let mut after=self.settings.remove(id).and_then(|v|v.as_object().cloned()).unwrap_or_default();
+        for key in patch.keys(){
+            if let Some(value)=original.as_ref().and_then(|v|v.get(key)){after.insert(key.clone(),value.clone());}
+            else{after.remove(key);}
+        }
+        if !after.is_empty()||original.is_some(){self.settings.insert(id.into(),Value::Object(after));}
+        match result{Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)}
+    }
     pub fn apply_gesture(&mut self,id:&str,layer:u64,samples:&[PointerSample])->Result<bool>{self.apply_gesture_incremental(id,layer,samples,None)}
     /// Previous preview state is valid only for the exact prefix of the
     /// current gesture and an unchanged document/viewport.
     pub fn apply_gesture_incremental(&mut self,id:&str,layer:u64,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<bool>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(pivot)=self.pivot_drag(id,a,b)?{
+            self.selection_pivot=Some(pivot);
+            return Ok(false);
+        }
         if let Some(hit)=self.control_at(id,a)?{
             let command=hit.command(a,b,self.view);
             if let Some(command)=command{
@@ -773,12 +806,18 @@ impl Editor {
     }
     pub fn contact_preview(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
         let (a,_)=gesture_points(samples,&self.read(id))?;
-        if self.control_at(id,a)?.is_some(){return Ok(None);}
+        if self.pivot_drag(id,a,a)?.is_some()||self.control_at(id,a)?.is_some(){return Ok(None);}
         self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples,previous)
     }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
     pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(pivot)=self.pivot_drag(id,a,b)?{
+            let mut read=self.read(id);read.selection_pivot=Some(&pivot);
+            let mut p=GesturePreview::new(self.view);p.replace_overlay=true;
+            p.paths=self.overlay_for(id,&read)?;
+            return Ok(p);
+        }
         let selection_references=self.contributions.tools.get(id).is_some_and(|t|t.0.selection_reference_overlay())
             &&self.read(id).selection_references_visible()?;
         if let Some(hit)=self.control_at(id,a)?{
@@ -787,7 +826,7 @@ impl Editor {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
-                if apply_control(&mut ToolContext{profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
+                if apply_control(&mut ToolContext{profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard},&hit,command).is_ok()
                     && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok()
                     && reconcile_geometry_bindings(&self.contributions,&self.document,&mut next).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
@@ -798,7 +837,7 @@ impl Editor {
                     let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
+                    let read=ToolRead{profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:clipboard.as_ref()};
                     if selection_references{read.reference_overlay(&mut result.paths)?;}
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
@@ -837,16 +876,24 @@ impl Editor {
         match self.contributions.tools.get(id){Some(t)=>t.0.interaction_status(&self.read(id)),None=>Ok(None)}
     }
     pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
+        self.overlay_for(id,&self.read(id))
+    }
+    fn overlay_for(&self,id:&str,read:&ToolRead<'_>)->Result<Vec<Primitive>>{
         let mut out = vec![];
         if let Some(tool) = self.contributions.tools.get(id) {
-            let read=self.read(id);
             if tool.0.selection_reference_overlay()&&read.selection_references_visible()?{
                 read.reference_overlay(&mut out)?;
             }
-            tool.0.overlay(&read, &mut out)?;
+            tool.0.overlay(read, &mut out)?;
         }
-        if self.controls_enabled(id){draw_controls(&self.read(id),&mut out)?;}
+        if self.controls_enabled(id){draw_controls(read,&mut out)?;}
         Ok(out)
+    }
+    fn pivot_drag(&self,id:&str,a:Point,b:Point)->Result<Option<SelectionPivot>>{
+        let Some(tool)=self.contributions.tools.get(id)else{return Ok(None);};
+        let read=self.read(id);
+        let Some(frame)=tool.0.selection_pivot_frame(&read)?else{return Ok(None);};
+        selection_pivot_drag(&read,frame,a,b)
     }
     fn controls_enabled(&self,id:&str)->bool{
         self.contributions.tools.get(id).is_some_and(|t|t.0.object_controls())
@@ -857,7 +904,8 @@ impl Editor {
     }
     /// Pointer coordinates are screen-space, just like gesture samples.
     pub fn control_hit(&self,id:&str,screen:Point)->Result<bool>{
-        Ok(self.control_at(id,self.view.to_document(screen))?.is_some())
+        let at=self.view.to_document(screen);
+        Ok(self.pivot_drag(id,at,at)?.is_some()||self.control_at(id,at)?.is_some())
     }
     /// A host may route finger contact to an explicit editing affordance or
     /// tool-defined interaction region instead of the navigation gesture.
@@ -885,14 +933,14 @@ impl Editor {
         let reverse=std::sync::Arc::new(change.rebased(self.document_revision,true));
         reverse.apply(&mut self.document);
         self.record_changes(reverse);self.redo.push(change);
-        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
+        self.selection.clear();self.selection_pivot=None;self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn redo(&mut self)->bool{
         let Some(change)=self.redo.pop()else{return false;};
         let forward=std::sync::Arc::new(change.rebased(self.document_revision,false));
         forward.apply(&mut self.document);
         self.record_changes(forward);self.undo.push(change);
-        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
+        self.selection.clear();self.selection_pivot=None;self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
     pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{

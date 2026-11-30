@@ -14,6 +14,7 @@ struct Session {
     published_order:Vec<u64>,
     published_live:Vec<u64>,
     live:Option<LivePreview>,
+    invocation:Option<(String,Value)>,
     contact_rendering:bool,
 }
 
@@ -25,14 +26,16 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,contact_rendering:false,
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,invocation:None,contact_rendering:false,
             file,
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
         let live=self.live.take();
         let history=live.as_ref().filter(|l|l.tool==id&&samples.starts_with(&l.samples)).and_then(|l|l.history.as_ref());
-        self.dirty |= self.editor.apply_gesture_incremental(id,self.editor.active_layer(),samples,history)?;
+        let invocation=self.invocation.take().filter(|(tool,_)|tool==id).map_or(Value::Null,|(_,v)|v);
+        self.dirty |= self.editor.with_gesture_settings(id,&invocation,|editor|
+            editor.apply_gesture_incremental(id,editor.active_layer(),samples,history))?;
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
@@ -480,10 +483,12 @@ impl TryFrom<CanvasPointerSample> for PointerSample{
     }
 }
 unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
-    if count>20000{return Err("too many pointer samples".into());}
     if count==0{return Ok(vec![]);}
-    if ptr.is_null()||!ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
-    unsafe{std::slice::from_raw_parts(ptr,count)}.iter().copied().map(PointerSample::try_from).collect()
+    if count>isize::MAX as usize/std::mem::size_of::<CanvasPointerSample>() || ptr.is_null() || !ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
+    let mut samples=Vec::new();
+    samples.try_reserve_exact(count)?;
+    for &record in unsafe{std::slice::from_raw_parts(ptr,count)}{samples.push(PointerSample::try_from(record)?);}
+    Ok(samples)
 }
 /// # Safety
 /// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
@@ -495,6 +500,26 @@ pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const 
         let samples=unsafe{typed_samples(samples,count)}?;
         preview_samples_packet(&id,samples,epoch,start,true)
     })
+}
+/// Latch the validated invocation at pointer-down, independent of preview
+/// availability. A null tool clears the invocation and retained history.
+/// Safety: non-null strings are valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_gesture_invocation(id:*const c_char,input:*const c_char)->bool{
+    guard(false,||session(|s|{
+        s.invocation=None;s.live=None;
+        if id.is_null(){return Ok(true);}
+        let id=unsafe{string(id)}?;
+        let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
+        let patch=if input.is_null(){Value::Null}else{
+            let fields=input.as_object().ok_or("invalid invocation")?;
+            if fields.len()!=1||!fields.contains_key("settings"){return Err("invalid gesture invocation".into());}
+            input["settings"].clone()
+        };
+        s.editor.validate_gesture_settings(&id,&patch)?;
+        if !patch.is_null(){s.invocation=Some((id,patch));}
+        Ok(true)
+    }))
 }
 /// Owned, immutable geometry packet. The consumer borrows both views
 /// until freeing the packet. No Qt or platform-specific types enter Rust.
@@ -575,20 +600,32 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
 fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
     preview_samples_packet_with(id,samples,epoch,start,compact,&mut None)
 }
+fn replace_sample_tail(current:&mut Vec<PointerSample>,start:usize,tail:Vec<PointerSample>)->Result<()>{
+    if start>current.len(){return Err("invalid preview sample offset".into());}
+    let len=start.checked_add(tail.len()).ok_or("pointer sample count overflow")?;
+    // Reserve before truncating so allocation failure cannot discard the old prefix.
+    current.try_reserve(len.saturating_sub(current.len()))?;
+    current.truncate(start);current.extend(tail);
+    Ok(())
+}
 fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         session(|s| {
             if start==0{
                 s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None,contacts:BTreeMap::new()});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
-            if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
-            if start!=live.samples.len(){live.history=None;live.wire=None;live.contacts.clear();}
-            live.samples.truncate(start);live.samples.extend(samples);
-            let alternate=if s.contact_rendering&&buffer.is_some(){s.editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
-            let preview=match alternate{
-                Some(p)=>p,
-                None=>s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?,
-            };
+            let rewrite=start!=live.samples.len();
+            replace_sample_tail(&mut live.samples,start,samples)?;
+            if rewrite{live.history=None;live.wire=None;live.contacts.clear();}
+            let invocation=s.invocation.as_ref().filter(|(tool,_)|tool==id).map_or(&Value::Null,|(_,v)|v);
+            let accelerated=s.contact_rendering&&buffer.is_some();
+            let preview=s.editor.with_gesture_settings(id,invocation,|editor|{
+                let alternate=if accelerated{editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
+                match alternate{
+                    Some(p)=>Ok(p),
+                    None=>editor.preview_incremental(id,&live.samples,live.history.as_ref()),
+                }
+            })?;
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
@@ -651,6 +688,26 @@ mod preview_wire_tests{
             drop(CString::from_raw(error));
             assert!(canvas_take_error().is_null());
         }
+    }
+    #[test]
+    fn long_pointer_stream_preserves_every_sample_and_rewrites_tail()->Result<()>{
+        let records=(0..20001).map(|i|CanvasPointerSample{x:i as f64,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:i as f64,input_speed:42.,flags:15}).collect::<Vec<_>>();
+        let expected=unsafe{typed_samples(records.as_ptr(),records.len())}?;
+        assert_eq!(expected.len(),20001);
+        assert_eq!(expected.last().unwrap().position,Point::new(20000.,5.));
+        let mut current=vec![];
+        for chunk in records.chunks(1024){
+            let start=current.len();
+            replace_sample_tail(&mut current,start,unsafe{typed_samples(chunk.as_ptr(),chunk.len())}?)?;
+        }
+        assert_eq!(current,expected);
+        let start=19999;
+        replace_sample_tail(&mut current,start,vec![expected[20000]])?;
+        assert_eq!(current.len(),20000);
+        assert_eq!(current[19999],expected[20000]);
+        assert!(replace_sample_tail(&mut current,20001,vec![]).is_err());
+        assert!(unsafe{typed_samples(records.as_ptr(),usize::MAX)}.is_err());
+        Ok(())
     }
     #[test]
     fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{

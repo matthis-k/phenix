@@ -73,6 +73,49 @@
 #include <cmath>
 
 namespace canvas_detail {
+// Qt tilt uses degrees projected onto each axis. Android Qt 6.10
+// forwards zeroes instead; recover the original platform inclination and
+// orientation by exact device ID and event time, without injecting events.
+inline void tabletTilt(const QTabletEvent &event,CanvasPointerSample &sample){
+    double inclination=0.,azimuth=0.;
+    bool available=false,direction=false;
+    const auto *device=event.pointingDevice();
+    const auto capabilities=device->capabilities();
+    const double x=event.xTilt(),y=event.yTilt();
+    if(std::isfinite(x)&&std::isfinite(y)&&
+        (x!=0.||y!=0.||(capabilities.testFlag(QInputDevice::Capability::XTilt)&&capabilities.testFlag(QInputDevice::Capability::YTilt)))){
+        const double tx=std::tan(std::clamp(x,-89.999,89.999)*3.14159265358979323846/180.);
+        const double ty=std::tan(std::clamp(y,-89.999,89.999)*3.14159265358979323846/180.);
+        inclination=std::atan(std::hypot(tx,ty));azimuth=std::atan2(tx,-ty);
+        available=true;direction=inclination>1e-6;
+    }
+#ifdef Q_OS_ANDROID
+    // Android device id is carried in Qt's tablet uniqueId, not systemId.
+    // Always consume a matched record, including when a newer Qt provides
+    // native tilt. Do not retain or reuse metadata from another event.
+    if(device->uniqueId().isValid()){
+        const auto packed=QJniObject::callStaticMethod<jlong>(
+            "dev/phenix/canvas/qtpreview/CanvasActivity","takeTilt","(JJ)J",
+            jlong(device->uniqueId().numericId()),jlong(event.timestamp()));
+        // Some Android Qt builds advertise tilt capability but still return
+        // zero on both axes. Prefer a matched native record in that case;
+        // retain real nonzero Qt tilt when the bridge supplies it.
+        if((!available||(x==0.&&y==0.))&&packed!=jlong(-1)){
+            const auto bits=quint64(packed);
+            const quint32 a=quint32(bits>>32),b=quint32(bits);
+            float tilt=0.f,orientation=0.f;
+            std::memcpy(&tilt,&a,sizeof(float));std::memcpy(&orientation,&b,sizeof(float));
+            if(std::isfinite(tilt)&&tilt>=0.f&&tilt<=3.14159265358979323846/2.+1e-6){
+                inclination=std::min(double(tilt),3.14159265358979323846/2.);
+                azimuth=orientation;available=true;
+                direction=inclination>1e-6&&std::isfinite(azimuth)&&std::abs(azimuth)<=3.14159265358979323846+1e-6;
+            }
+        }
+    }
+#endif
+    if(available){sample.flags|=CANVAS_SAMPLE_TILT;sample.inclination=inclination;}
+    if(direction){sample.flags|=CANVAS_SAMPLE_AZIMUTH;sample.azimuth=std::clamp(azimuth,-3.14159265358979323846,3.14159265358979323846);}
+}
 inline QJsonObject object(char *raw) {
     if (!raw) return {};
     const QByteArray bytes(raw);
@@ -742,9 +785,11 @@ public:
             mouse(QEvent::MouseButtonRelease,{55,44},Qt::LeftButton,Qt::NoButton);
             keyEvent(Qt::Key_Shift,Qt::ShiftModifier,true);
             mouse(QEvent::MouseButtonPress,{55,100},Qt::LeftButton,Qt::LeftButton,Qt::ShiftModifier);
-            ok &= check(m_gestureTool=="phenix.selection.add","Shift resolves additive selection");
-            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton,Qt::ShiftModifier);
+            ok &= check(m_gestureTool=="phenix.selection.select"&&
+                m_gestureInvocation.value("settings").toObject().value("operation").toString()=="add",
+                "Shift invokes additive selection without switching tools");
             keyEvent(Qt::Key_Shift,Qt::NoModifier,false);
+            mouse(QEvent::MouseButtonRelease,{55,100},Qt::LeftButton,Qt::NoButton);
             keyEvent(Qt::Key_Delete,Qt::NoModifier,true);
             keyEvent(Qt::Key_Delete,Qt::NoModifier,false);
             ok &= check(m_order.isEmpty(),"Delete removes both selected objects");
@@ -797,6 +842,13 @@ public:
             tablet(QEvent::TabletMove,{55,55},0.8,Qt::NoButton,Qt::LeftButton|Qt::RightButton);
             tablet(QEvent::TabletRelease,{55,55},0.8,Qt::LeftButton,Qt::NoButton);
             ok &= check(m_order.isEmpty(),"eraser removes stroke");
+            // Exercise the real append path without timing a 20k-event
+            // platform dispatch loop or committing an unrelated test stroke.
+            auto longSample=canvas_detail::pointerSample(QPointF(30,40),0.5,0);
+            begin(longSample);
+            for(size_t i=1;i<=20000;++i){longSample.x=30.+double(i%200);longSample.time_ms=double(i);append(longSample);}
+            ok &= check(m_samples.size()==20001 && m_samples.back().time_ms==20000.,"long gesture retains final sample");
+            cancel();
         }else if(name=="touch"){
             setFingerDraw(false);
             const auto before=m_view;
@@ -2038,7 +2090,7 @@ public:
             measure("mixed_cold_culled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             ok &= benchCheck(bool(full==image),"full==image",__LINE__);
             measure("mixed_cached_1080p",count,0,31,[&](int){frame();});
-            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.selection.lasso","phenix.ink.eraser"}){
+            for(const auto &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.highlighter","phenix.geometry.rectangle-tool","phenix.selection.select","phenix.ink.eraser"}){
                 setTool(tool);
                 measure("mixed_preview/"+tool,count,64,21,[&](int){
                     begin(sample({35,35},.2,0));
@@ -2523,7 +2575,7 @@ protected:
         if (e->button()!=Qt::LeftButton && !hold.contains(button)) { if(e->button()==Qt::RightButton && showContext(e->position()))e->accept();else e->ignore(); return; }
         m_mouseButton=e->button();
         m_pointerDeviceId=e->pointingDevice()->systemId();
-        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool));
+        begin(pointerSample(e->position(),1,e->timestamp()),route.value("tool").toString(m_tool),route.value("hold_input").toObject());
         e->accept();
     }
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -2604,7 +2656,7 @@ protected:
             m_hold.start();
             if(fingerGesture(tool,points.first())){
                 m_touchDrawing=true;
-                begin(pointerSample(points.first(),1,timestamp),tool);
+                begin(pointerSample(points.first(),1,timestamp),tool,route.value("hold_input").toObject());
                 return;
             }
         }
@@ -2695,12 +2747,7 @@ protected:
             e->accept();return true;
         }
         auto s=pointerSample(pos,e->pressure(),e->timestamp());
-        const double tx = std::tan(e->xTilt()*3.141592653589793/180);
-        const double ty = std::tan(e->yTilt()*3.141592653589793/180);
-        if(std::isfinite(tx)&&std::isfinite(ty)){
-            s.flags|=CANVAS_SAMPLE_TILT|CANVAS_SAMPLE_AZIMUTH;
-            s.inclination=std::atan(std::hypot(tx,ty));s.azimuth=std::atan2(tx,-ty);
-        }
+        canvas_detail::tabletTilt(*e,s);
         if (event->type() == QEvent::TabletPress) {
             if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
@@ -2711,7 +2758,7 @@ protected:
             m_navigating = false;
             m_tablet = true;
             m_pointerDeviceId=e->pointingDevice()->systemId();
-            begin(s,route.value("tool").toString(m_tool));
+            begin(s,route.value("tool").toString(m_tool),route.value("hold_input").toObject());
         } else if (m_tablet && m_drawing) {
             m_input.pen(e); routeInput();
             if(m_drawing) {
@@ -2947,9 +2994,14 @@ private:
         update();
     }
     void begin(const QJsonObject &s,const QString &resolved={}){begin(typedSample(s),resolved);}
-    void begin(const CanvasPointerSample &s,const QString &resolved={}){
+    void begin(const CanvasPointerSample &s,const QString &resolved={},const QJsonObject &invocation={}){
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
+        const auto wire=invocation.isEmpty()?QByteArray("null"):json(invocation);
+        if(!canvas_gesture_invocation(tool.toUtf8().constData(),wire.constData())){
+            fail("Invalid gesture invocation");return;
+        }
+        m_gestureInvocation=invocation;
         m_zoomPreview=false;m_rasterInteractive=false;m_zoomSettle.stop();
         m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
         m_gestureTool = tool;
@@ -2966,7 +3018,7 @@ private:
     }
     void append(const QJsonObject &s){append(typedSample(s));}
     void append(const CanvasPointerSample &s){
-        if(m_samples.size()>=20000)return;
+        // Retain every delivered sample; never silently truncate a gesture.
         m_samples.push_back(s);
         if (!m_frame.isActive()) m_frame.start();
     }
@@ -3075,6 +3127,8 @@ private:
                 setParameter(tool.key(),parameter.key(),parameter.value());
     }
     void cancel() {
+        if(m_open)canvas_gesture_invocation(nullptr,nullptr);
+        m_gestureInvocation={};
         m_pendingParameters.clear();
         m_frame.stop(); m_hold.stop(); m_navCount=0; m_drawing = false; m_tablet = false; m_navigating = false; m_touchDrawing = false; m_mouseButton=Qt::NoButton;
         m_samples.clear(); m_preview = {};m_preparedPreview.clear(); m_hover = {}; update();
@@ -4351,6 +4405,7 @@ private:
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
     canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};
     QString m_tool, m_gestureTool, m_error;
+    QJsonObject m_gestureInvocation;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
@@ -4387,7 +4442,7 @@ private:
     double m_precision=1.;
     bool m_cull=true;
     qint64 m_epoch=0;
-    qsizetype m_sent=0;
+    size_t m_sent=0;
     QJsonObject m_navBase;
     QPointF m_navCenter;
     double m_navSpan=1;

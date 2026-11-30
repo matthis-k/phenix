@@ -37,7 +37,7 @@ fn decode(schema: u32, value: &Value) -> Result<Ink> {
     Ok(ink)
 }
 fn validate_ink(ink:&Ink)->Result<()>{
-    if ink.samples.is_empty() || ink.samples.len()>20000 || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
+    if ink.samples.is_empty() || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     let [lo,hi]=ink.pressure_range;
     if !(0. ..=1.).contains(&lo)||!(lo..=1.).contains(&hi){return Err("invalid pressure range".into());}
     if ink.uniform_coverage&&(ink.texture.is_some()||ink.pressure||ink.pressure_opacity!=0.){return Err("uniform coverage requires constant-width, constant-opacity ink".into());}
@@ -1104,7 +1104,7 @@ fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
 #[cfg(test)]
 #[test]
 fn long_analytic_zigzag_is_not_rejected_by_dab_allocation_budget()->Result<()>{
-    let samples=(0..4096).map(|i|{
+    let samples=(0..20001).map(|i|{
         let mut s=Sample::new(Point::new(if i%2==0{60.}else{580.},120.+(i%31) as f64),0.7);
         s.tilt=Some(canvas_core::PenTilt{inclination:0.8,azimuth:Some(0.6)});
         s
@@ -1120,7 +1120,7 @@ fn long_analytic_zigzag_is_not_rejected_by_dab_allocation_budget()->Result<()>{
     let full=INK_TYPE.contact_segments(1,&payload)?.ok_or("missing analytic contacts")?;
     assert_eq!(full.len(),samples.len()-1);
     let mut previous=None;
-    for n in [1024,2048,4096]{
+    for n in [1024,2048,4096,19999,20000,20001]{
         let prefix=GRAPHITE.ink(&samples[..n],&settings)?;
         let mut geometry=InkGeometry::update(&prefix,previous.as_ref());
         let actual=contacts_for_geometry(&prefix,&mut geometry,true)?.unwrap();
