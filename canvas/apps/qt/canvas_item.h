@@ -162,7 +162,7 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
     Q_PROPERTY(bool gpuTexturesActive READ gpuTexturesActive CONSTANT)
     Q_PROPERTY(QString graphitePath READ graphitePath NOTIFY graphitePathChanged)
-    Q_PROPERTY(bool gpuTexturesRequested READ gpuTexturesRequested WRITE setGpuTexturesRequested NOTIFY gpuTexturesRequestedChanged)
+    Q_PROPERTY(QString rendererVersion READ rendererVersion CONSTANT)
 public:
     explicit CanvasItem(QQuickItem *parent = nullptr) : QQuickPaintedItem(parent) {
         setAcceptedMouseButtons(Qt::LeftButton|Qt::MiddleButton|Qt::RightButton|Qt::BackButton|Qt::ForwardButton);
@@ -221,19 +221,12 @@ public:
     QQuickItem *auxiliaryInputExclusion() const{return m_auxiliaryInputExclusion.data();}
     void setAuxiliaryInputExclusion(QQuickItem *item){m_auxiliaryInputExclusion=item;}
     bool gpuTexturesActive()const{return m_hybrid;}
-    QString graphitePath()const{return m_graphitePath.isEmpty()?(m_hybrid?"GPU ready — draw to verify":"CPU renderer — enable GPU in Notebooks and actions, restart"):m_graphitePath;}
+    QString rendererVersion()const{return QStringLiteral("Contact accumulation / ") + QStringLiteral(CANVAS_BUILD_REVISION);}
+    QString graphitePath()const{return m_graphitePath.isEmpty()?(m_hybrid?"Accelerated backend":"Software backend"):m_graphitePath;}
     void updateGraphitePath(const QString &path){
         if(m_graphitePath==path)return;
         m_graphitePath=path;emit graphitePathChanged();
         qInfo("Graphite stroke path: %s",qPrintable(path));
-    }
-    bool gpuTexturesRequested()const{return QSettings().value("render/contactTextures",true).toBool();}
-    void setGpuTexturesRequested(bool value){
-        if(value==gpuTexturesRequested())return;
-        QSettings settings;
-        settings.setValue("render/contactTextures",value);
-        settings.sync();
-        emit gpuTexturesRequestedChanged();
     }
     QVariantList tools() const { return m_tools; }
     QString tool() const { return m_tool; }
@@ -945,7 +938,7 @@ public:
     bool contactSceneBench(const QString &path,const QString &artifactDir,bool expectGpu){
         if(m_hybrid!=expectGpu||!open(QUrl::fromLocalFile(path))||!window())return false;
         QDir().mkpath(artifactDir);
-        const QString mode=expectGpu?(m_contactAccumulation?"gpu-accum":"gpu"):"cpu";
+        const QString mode=expectGpu?"gpu-accum":"cpu";
         auto capture=[&]{
             QCoreApplication::processEvents();
             return window()->grabWindow();
@@ -1094,13 +1087,13 @@ public:
                     }
                 }
             }
-            if(expectGpu&&m_contactAccumulation&&count==4096){
+            if(expectGpu&&count==4096){
                 const auto accumulated=capture();
                 const auto checkpoint=m_contactAccumulationCheckpoint->load();
                 if(!check(checkpoint>0,"live native accumulation publishes stable chunks"))return false;
-                m_contactAccumulation=false;update();
+                m_contactReferenceReplay=true;update();
                 const auto direct=capture();
-                m_contactAccumulation=true;update();
+                m_contactReferenceReplay=false;update();
                 const auto rebuilt=capture();
                 if(!check(!direct.isNull()&&direct.size()==accumulated.size()&&rebuilt==accumulated,"live accumulation rebuild parity"))return false;
                 const auto a=accumulated.convertToFormat(QImage::Format_RGB32);
@@ -1122,7 +1115,7 @@ public:
                 if(!check(mean<=0.5&&maximum<=16,"live accumulation bounded compositing error"))return false;
             }
             cancel();
-            if(expectGpu&&m_contactAccumulation&&!check(capture()==committed&&m_contactAccumulationCheckpoint->load()==0,"live accumulation cancel restores scene"))return false;
+            if(expectGpu&&!check(capture()==committed&&m_contactAccumulationCheckpoint->load()==0,"live accumulation cancel restores scene"))return false;
             if(expectGpu&&count>=1024&&!check(retainedChunkUpdates>0,"growing preview retains GPU chunks"))return false;
             report(count,"preview_prepare",prepare);report(count,"frame_readback",frame);report(count,"commit",commit);report(count,"growing_preview_prepare",growing);report(count,"growing_frame_readback",growingFrames);
         }
@@ -2196,7 +2189,6 @@ signals:
     void constructionModeChanged();
     void bindingsChanged();
     void viewScaleChanged();
-    void gpuTexturesRequestedChanged();
     void graphitePathChanged();
 protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
@@ -2732,7 +2724,7 @@ private:
             m_preview=next;m_sent=m_samples.size();
             if(m_gestureTool=="phenix.ink.pencil"){
                 const bool shader=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.contact&&!g.contact->meshes.empty();});
-                updateGraphitePath(shader?"GPU shader — active stroke":m_hybrid?"CPU fallback — current stroke settings":"CPU renderer — enable GPU and restart");
+                updateGraphitePath(shader?"GPU contact shader — automatic accumulation":"Software brush evaluation");
             }
         }
         transientDamage(damage,m_preview);
@@ -3758,10 +3750,10 @@ private:
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
 #ifdef CANVAS_NATIVE_ACCUMULATION
-            // Opt-in until scene-level parity and physical GPU timings are
-            // established. Only the ordinary live brush group gets a target;
-            // committed objects and eraser fragments use direct geometry.
-            if(m_contactAccumulation&&key.startsWith("preview:")){
+            // Automatically accumulate stable live geometry. The same
+            // backend uses direct geometry for short strokes, committed
+            // objects and eraser fragments, or unavailable native targets.
+            if(!m_contactReferenceReplay&&key.startsWith("preview:")){
                 auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),m_contactAccumulationCheckpoint);}));
                 node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
@@ -3894,18 +3886,17 @@ private:
         for(auto *node:previous){root->removeChildNode(node);delete node;}
         return root;
     }
-    // The rendering strategy is fixed for the item's lifetime: replacing a
-    // QQuickPaintedItem's private scene node with a different node type
-    // mid-frame would be unsafe. Persistent changes apply on next launch.
-    const bool m_hybrid=(qEnvironmentVariableIsSet("PHENIX_CANVAS_GPU_TEXTURES")
-        ?qEnvironmentVariableIntValue("PHENIX_CANVAS_GPU_TEXTURES")==1
-        :gpuTexturesRequested())&&qEnvironmentVariable("QT_QUICK_BACKEND")!="software"
+    // Select the native backend from Qt's graphics capabilities, once per
+    // item lifetime. There is no persisted renderer selection or feature flag.
+    const bool m_hybrid=qEnvironmentVariable("QT_QUICK_BACKEND")!="software"
         &&QQuickWindow::sceneGraphBackend()!="software"
         &&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
     bool m_hybridTiles=true;
     bool m_contactCull=true,m_measureContactCull=false;
-    bool m_contactAccumulation=qEnvironmentVariableIntValue("PHENIX_CANVAS_CONTACT_ACCUMULATION")!=0;
+    // Only the in-process parity benchmark can force direct reference replay.
+    // Application rendering always uses automatic accumulation admission.
+    bool m_contactReferenceReplay=false;
     std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCheckpoint=std::make_shared<std::atomic<size_t>>(0);
     std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
