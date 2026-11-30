@@ -144,7 +144,15 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-// Diagnostic replay uses the very same plugin fixtures as scenario-matrix.
+mod construction_scenarios;
+// Composed workflows complement plugin-owned scenarios, without adding
+// a runtime tool or a separate rendering path.
+fn gallery_cases(tool:&dyn canvas_core::Tool)->Result<Vec<canvas_core::ToolScenario>>{
+    let mut cases=tool.scenarios()?;
+    if tool.id()==canvas_ink::TOOL{cases.extend(construction_scenarios::cases());}
+    Ok(cases)
+}
+// Diagnostic replay uses plugin fixtures and composed workflows.
 // No fixture-specific rendering or persistent user notebook is involved.
 #[no_mangle]
 pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
@@ -152,7 +160,7 @@ pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
         let composition=canvas_standard::contributions()?;
         let mut rows=Vec::new();
         for tool in composition.tools(){
-            for (index,case) in tool.scenarios()?.iter().enumerate(){
+            for (index,case) in gallery_cases(tool)?.iter().enumerate(){
                 rows.push(json!({"tool":tool.id(),"method":case.method,"device":case.device,"index":index}));
             }
         }
@@ -169,7 +177,7 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         let path=PathBuf::from(unsafe{string(path)}?);
         let composition=canvas_standard::contributions()?;
         let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
-        let cases=provider.scenarios()?;
+        let cases=gallery_cases(provider)?;
         let case=cases.get(index).ok_or("unknown scenario index")?;
         let mut s=Session::open(path)?;
         canvas_core::run_tool_scenario(&mut s.editor,&id,case)?;
