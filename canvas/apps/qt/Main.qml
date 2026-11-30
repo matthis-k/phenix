@@ -519,13 +519,13 @@ ApplicationWindow {
         readonly property string signature:{
             let v=Object.assign({},contextValues)
             if(!sample)delete v[descriptor.key]
-            return toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)+"|"+canvas.viewScale+"|"+JSON.stringify(v)
+            return toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)+"|"+JSON.stringify(v)
         }
         property string rendered:""
         property real previewScale:1
-        readonly property bool fitted:rendered.length>0 && previewScale<canvas.viewScale-0.0001
+        readonly property bool fitted:rendered.length>0 && previewScale<1-0.0001
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
-        Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at canvas scale; reference input"
+        Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at fixed reference scale; reference input"
         function schedule(){
             if((visible || sample) && previewEnabled && (sample || (descriptor.kind && descriptor.kind.type==="number")) && toolId)
                 root.requestPreview(previewTrack)
