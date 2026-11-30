@@ -594,21 +594,21 @@ ApplicationWindow {
             yAxis.enabled:!root.sideDock
             property real distance:0
             property int direction:0
-            property bool canceledGesture:false
             onActiveTranslationChanged:{
                 if(!active)return
                 distance=root.dockInward(activeTranslation.x,activeTranslation.y)
                 if(direction===0 && Math.abs(distance)>=root.touchTarget*0.5)
                     direction=distance>0?1:-1
             }
-            onCanceled:{canceledGesture=true;distance=0;direction=0}
-            onActiveChanged:{
-                if(active){distance=0;direction=0;canceledGesture=false}
-                else {
-                    // Returning across the origin cancels, rather than
-                    // converting an opening gesture into a closing gesture.
+            onGrabChanged:(transition,point)=>{
+                if(transition===PointerDevice.GrabExclusive){
+                    distance=0;direction=0
+                }else if(transition===PointerDevice.CancelGrabExclusive){
+                    distance=0;direction=0
+                }else if(transition===PointerDevice.UngrabExclusive){
+                    // A canceled grab or reversed swipe must not commit.
                     let delta=distance
-                    let commit=!canceledGesture && direction*delta>=root.touchTarget*0.5
+                    let commit=direction*delta>=root.touchTarget*0.5
                     distance=0;direction=0
                     if(commit)gestureButton.navigationSwiped(delta)
                 }
