@@ -242,9 +242,10 @@ private:
             dropTarget();
             if(live)m_target=std::make_unique<ContactAccumulationTarget>();
             m_display=std::make_unique<ContactAccumulationTarget>();
-            // At most 48 MiB of RGBA16F textures for the single active
-            // stroke. Both targets must be available before publishing.
-            constexpr size_t perTarget=24u*1024u*1024u;
+            // At most 64 MiB of RGBA16F textures for the single active
+            // stroke. Supports 2560x1600 tablet framebuffers at native
+            // resolution (31.25 MiB per target). Both targets must exist.
+            constexpr size_t perTarget=32u*1024u*1024u;
             if((live&&!m_target->create(rhi,size,perTarget))||!m_display->create(rhi,size,perTarget)){dropTarget();return;}
             auto *texture=m_display->sceneTexture(m_window);
             if(!texture){dropTarget();return;}
@@ -280,6 +281,8 @@ private:
             views.clear();
             for(size_t i=plan.live_first;i<plan.live_end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
             if(!m_display->record(cb,matrix,false,views)){dropTarget();return;}
+            if(m_checkpoint==0&&plan.checkpoint>0)
+                qInfo("Canvas native contact accumulation: active (%zu stable chunks, %dx%d RGBA16F)",plan.checkpoint,size.width(),size.height());
             m_checkpoint=plan.checkpoint;m_cached=m_chunks;
             if(m_reportedCheckpoint)m_reportedCheckpoint->store(m_checkpoint);
         }
