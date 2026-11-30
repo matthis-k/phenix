@@ -64,10 +64,21 @@ ApplicationWindow {
         if(Math.abs(parallel)>=14)dockPreviewExplored=true
         let local=familyRail.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
         let beyond=dockX>0.5?local.x<0:local.x>=familyRail.width
+        // Resolve the row from the current parallel coordinate, even when
+        // sparse pointer events jump directly across the child rail. The
+        // near-side gutter is also navigable after an intentional turn.
+        let row=null
+        if(local.y>=0&&local.y<familyRail.height){
+            for(let child of familyTools.children){
+                if(!child.visible||!child.modelData)continue
+                let p=child.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
+                if(p.y>=0&&p.y<child.height){row=child.modelData;break}
+            }
+        }
         if(beyond){
-            // The last highlighted row owns the inward crossing. Opening
-            // settings is an explicit activation, even before pen-up.
-            let target=familyMembers.find(t=>t.id===dockPreviewTarget)
+            // A plain root swipe opens only the family. An explored
+            // crossing uses the current row, not a stale highlighted row.
+            let target=row&&(dockPreviewExplored||dockPreviewTarget===row.id)?row:null
             if(target&&target.menu){
                 let key=dockPreviewBranch
                 dockPreviewTarget=""
@@ -79,16 +90,9 @@ ApplicationWindow {
             }
             return false
         }
-        dockPreviewTarget=""
-        if(local.x<0||local.y<0||local.x>=familyRail.width||local.y>=familyRail.height)return false
-        for(let child of familyTools.children){
-            if(!child.visible||!child.modelData)continue
-            let p=child.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
-            if(p.x>=0&&p.y>=0&&p.x<child.width&&p.y<child.height){
-                dockPreviewTarget=child.modelData.id
-                return false
-            }
-        }
+        let inside=local.x>=0&&local.x<familyRail.width
+        let near=dockX>0.5?local.x<familyRail.width+root.touchTarget*0.5:local.x>=-root.touchTarget*0.5
+        dockPreviewTarget=row&&(inside||(dockPreviewExplored&&near))?row.id:""
         return false
     }
     function endDockPreview(commit) {
