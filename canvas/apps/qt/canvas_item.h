@@ -1434,6 +1434,21 @@ public:
             m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
             if(!check(capture()==exactFinal,"interactive zoom settles to exact pixels"))return false;
             report(48,"hybrid_zoom_exact",exactZoom);report(48,"hybrid_zoom_interactive",interactiveZoom);
+            // A genuinely cold zoom bucket must populate reusable tiles
+            // rather than repeatedly falling back to exact whole-run paint.
+            const auto coldZoomFallbacks=m_hybridBudgetFallbacks.load();
+            const auto coldZoomRasters=m_hybridTileRasters.load();
+            if(!navigate(base,{320,240},{320,240},2.3,true)||capture().isNull())return false;
+            const auto coldZoomHits=m_hybridTileHits.load();
+            if(!navigate(base,{320,240},{320,240},2.301,true)||capture().isNull())return false;
+            if(!check(m_hybridBudgetFallbacks.load()==coldZoomFallbacks&&
+                m_hybridTileRasters.load()>coldZoomRasters&&m_hybridTileHits.load()>coldZoomHits,
+                "cold zoom populates and reuses raster bucket without budget fallback"))return false;
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
+            const auto coldZoomSettled=capture();
+            m_hybridTiles=false;update();
+            if(!check(!coldZoomSettled.isNull()&&capture()==coldZoomSettled,"cold zoom settles to exact reference"))return false;
+            m_hybridTiles=true;
             // A distant pan detaches all original raster nodes. Returning
             // must reuse the texture resource rather than raster or upload.
             if(!pan(0))return false;
@@ -4284,11 +4299,16 @@ private:
                     const auto &identity=identities.back();
                     cold.push_back(!previous.contains(identity.node)&&!root->tiles.contains(identity.key,identity.scope)&&!root->prefetched.contains(identity.key,identity.scope));
                 }
+                // A zoom bucket is required paint, not speculative work:
+                // declining its cold tiles repaints the complete run at
+                // every exact view and never warms that bucket. Keep the
+                // optional admission policy for pan-only navigation.
+                const bool budgetedRun=optionalBudget&&!m_zoomPreview;
                 // Paint each cold strip once, then extract guttered tiles.
                 // The core decides membership, batching and ordering;
                 // QPainter only executes the resulting raster work.
                 std::unique_ptr<CanvasRasterBatches,decltype(&canvas_raster_batches_free)> batches(
-                    optionalBudget?nullptr:canvas_raster_batches(plan.get(),cold.data(),cold.size()),canvas_raster_batches_free);
+                    budgetedRun?nullptr:canvas_raster_batches(plan.get(),cold.data(),cold.size()),canvas_raster_batches_free);
                 const auto batchView=canvas_raster_batches_view(batches.get());
                 auto paintStrip=[&](const CanvasRasterTile &tile,size_t count,const size_t *members,size_t memberCount){
                     QImage image(int(count)*side+2*gutter,side+2*gutter,QImage::Format_ARGB32_Premultiplied);
@@ -4348,18 +4368,17 @@ private:
                     if(texture)if(auto *raster=std::get_if<RasterTexture>(&*texture))return std::optional<RasterTexture>{*raster};
                     return std::optional<RasterTexture>{};
                 };
-                // During navigation, stage only admitted resources before
-                // publishing nodes. Incomplete runs are rendered in full
-                // by the existing fallback, never as a mixture with holes
-                // or duplicated translucent paint. Cache progress survives
-                // into the next navigation frame; no obsolete queue exists.
+                // Stage all required resources before publishing nodes.
+                // A budget refusal or allocation failure falls back to
+                // complete paint, never holes or duplicated translucent
+                // paint. Cold zoom tiles are batched and cached for reuse.
                 std::vector<RasterTexture> ready;
-                if(tiled&&optionalBudget){
+                if(tiled){
                     ready.resize(work.count);
                     for(size_t i=0;i<work.count;++i){
                         const auto &identity=identities[i];
                         if(previous.contains(identity.node))continue;
-                        if(!root->tiles.contains(identity.key,identity.scope)&&!root->prefetched.contains(identity.key,identity.scope)){
+                        if(budgetedRun&&!root->tiles.contains(identity.key,identity.scope)&&!root->prefetched.contains(identity.key,identity.scope)){
                             if(!canvas_render_optional_work_allowed(uint64_t(optionalClock.nsecsElapsed()),optionalCompleted,1)){
                                 tiled=false;++m_hybridBudgetFallbacks;break;
                             }
@@ -4374,9 +4393,8 @@ private:
                     const auto &tile=work.work[i].tile;const auto &identity=identities[i];
                     if(previous.contains(identity.node))++m_hybridTileHits;
                     auto *node=static_cast<QSGSimpleTextureNode*>(retain(identity.node,[&]()->QSGNode*{
-                        auto texture=optionalBudget?std::optional<RasterTexture>{ready[i]}:acquireTexture(i);
-                        if(!texture||!*texture)return nullptr;
-                        auto *node=new RasterTileNode(*texture);
+                        if(!ready[i])return nullptr;
+                        auto *node=new RasterTileNode(ready[i]);
                         node->setSourceRect(QRectF(gutter,gutter,side,side));
                         return node;
                     }));
