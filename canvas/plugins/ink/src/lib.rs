@@ -1006,8 +1006,9 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
     // evaluated pressure, tilt and material coefficients as well as curves.
     // LocalSequence invalidates the left neighbor when a sample changes.
     let mut contacts:Vec<_>=if retain{
-        let cache=canvas_core::LocalSequence::update_independent(
-            geometry.gpu_contacts.as_deref(),polyline,polyline.len().saturating_sub(1),1,
+        let flat=geometry.gpu_flattened.as_deref().ok_or("missing flattened contact sequence")?;
+        let cache=canvas_core::LocalSequence::update_independent_flattened(
+            geometry.gpu_contacts.as_deref(),flat,polyline.len().saturating_sub(1),1,
             |i|pair_contact(polyline[i],polyline[i+1]));
         let contacts=cache.values().iter().copied().flatten().collect();
         geometry.gpu_contacts=Some(std::sync::Arc::new(cache));
