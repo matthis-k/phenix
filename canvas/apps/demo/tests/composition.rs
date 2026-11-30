@@ -2485,6 +2485,7 @@ fn construction_context_menu_targets_editable_guides_across_tools()->Result<()>{
 
 #[test]
 fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
+    use canvas_core::{FeatureCoordinate,GeometryAnchor};
     let mut doc=Document::default();
     let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":0.},"end":{"x":90.,"y":0.}}))?;
     let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":60.,"y":0.},"end":{"x":60.,"y":80.}}))?;
