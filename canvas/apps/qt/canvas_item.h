@@ -1135,11 +1135,13 @@ public:
                 if(!navigate(overview,{40,280},{320,240},8.,false))return false;
                 timer.restart();const auto exhaustive=capture();const double exhaustiveMs=timer.nsecsElapsed()/1e6;
                 const auto beforeCull=m_contactAccumulationCulled->load();
+                const auto beforeAllocations=m_contactTargetAllocations->load();
                 m_contactCull=true;update();
                 timer.restart();const auto culled=capture();const double culledMs=timer.nsecsElapsed()/1e6;
                 const auto skipped=m_contactAccumulationCulled->load()-beforeCull;
                 if(!check(!exhaustive.isNull()&&culled==exhaustive,"native accumulation culling pixel parity")||
-                   !check(skipped>0,"native accumulation omits offscreen chunks"))return false;
+                   !check(skipped>0,"native accumulation omits offscreen chunks")||
+                   !check(m_contactTargetAllocations->load()==beforeAllocations,"native accumulation reuses compatible target after invalidation"))return false;
                 std::fprintf(stderr,"native accumulation culling skipped=%zu exhaustive_ms=%.4f culled_ms=%.4f\n",skipped,exhaustiveMs,culledMs);
                 if(!navigate(overview,{0,0},{0,0},1.,false)||
                    !check(capture()==finalStroke,"native accumulation zoom restores pigment"))return false;
@@ -1196,6 +1198,7 @@ public:
             for(int scale:{1,2,4,8}){
                 std::vector<double> nav,frames,total;
                 QImage last;
+                const auto allocations=m_contactTargetAllocations->load();
                 for(int i=0;i<13;++i){
                     timer.restart();
                     if(!navigate(graphiteBase,{320,150},{320,150},scale*(1.+.004*i),true))return false;
@@ -1205,6 +1208,7 @@ public:
                     if(last.isNull())return false;
                     if(i){nav.push_back(navigation);frames.push_back(frameMs);total.push_back(navigation+frameMs);}
                 }
+                std::fprintf(stderr,"dense graphite target allocations scale=%d count=%zu\n",scale,m_contactTargetAllocations->load()-allocations);
                 const auto tag=QString::number(scale)+"x";
                 report(33,"graphite_dense_zoom_"+tag+"_navigation",nav);
                 report(33,"graphite_dense_zoom_"+tag+"_frame_readback",frames);
@@ -3998,7 +4002,7 @@ private:
             const bool admit=!live&&visible&&g.contact->meshes.size()>=4&&bytes>0;
             if(live||admit){
                 if(admit)committedTargetBudget-=bytes;
-                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),live?m_contactAccumulationCheckpoint:nullptr,m_contactAccumulationCulled);}));
+                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),live?m_contactAccumulationCheckpoint:nullptr,m_contactAccumulationCulled,m_contactTargetAllocations);}));
                 node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull,live&&m_contactReferenceReplay);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
                 return;
@@ -4142,6 +4146,7 @@ private:
     bool m_contactReferenceReplay=false;
     std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCheckpoint=std::make_shared<std::atomic<size_t>>(0);
     std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCulled=std::make_shared<std::atomic<size_t>>(0);
+    std::shared_ptr<std::atomic<size_t>> m_contactTargetAllocations=std::make_shared<std::atomic<size_t>>(0);
     std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};

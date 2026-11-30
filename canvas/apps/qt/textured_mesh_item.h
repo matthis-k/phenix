@@ -201,7 +201,8 @@ private:
 class AccumulatedContactNode final : public QSGNode {
 public:
     explicit AccumulatedContactNode(QQuickWindow *window,std::shared_ptr<std::atomic<size_t>> checkpoint,
-                                    std::shared_ptr<std::atomic<size_t>> culled):m_window(window),m_reportedCheckpoint(std::move(checkpoint)),m_reportedCulled(std::move(culled)){
+                                    std::shared_ptr<std::atomic<size_t>> culled,
+                                    std::shared_ptr<std::atomic<size_t>> allocations):m_window(window),m_reportedCheckpoint(std::move(checkpoint)),m_reportedCulled(std::move(culled)),m_reportedAllocations(std::move(allocations)){
         m_mesh=new TexturedContactNode;
         appendChildNode(m_mesh);
         m_connection=QObject::connect(window,&QQuickWindow::beforeRendering,window,[this]{prepare();},Qt::DirectConnection);
@@ -245,8 +246,12 @@ private:
         auto *cb=swapchain?swapchain->currentFrameCommandBuffer():static_cast<QRhiCommandBuffer*>(iface->getResource(m_window,QSGRendererInterface::RhiRedirectCommandBuffer));
         if(!rhi||!cb){dropTarget();return;}
         const bool live=bool(m_reportedCheckpoint);
-        const bool same=m_display&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr&&m_cull==m_cachedCull;
-        if(!same){
+        // Resource identity is independent of cached pigment identity.
+        // View changes invalidate the contents, not the texture, pipeline,
+        // render-pass descriptors, or upload buffers of a compatible target.
+        const bool compatible=m_display&&rhi==m_rhi&&size==m_size;
+        const bool same=compatible&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr&&m_cull==m_cachedCull;
+        if(!compatible){
             dropTarget();
             if(live)m_target=std::make_unique<ContactAccumulationTarget>();
             m_display=std::make_unique<ContactAccumulationTarget>();
@@ -263,7 +268,16 @@ private:
             m_image->setRect(m_viewport);
             if(rhi->isYUpInFramebuffer())m_image->setTextureCoordinatesTransform(QSGSimpleTextureNode::MirrorVertically);
             prependChildNode(m_image);
-            m_rhi=rhi;m_size=size;m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;m_cachedCull=m_cull;
+            m_rhi=rhi;m_size=size;
+            if(m_reportedAllocations)m_reportedAllocations->fetch_add(live?2:1,std::memory_order_relaxed);
+        }
+        if(!same){
+            // A failed recording drops the target below; no stale pigment
+            // can be displayed. The next valid recording clears the target.
+            m_cached.reset();m_checkpoint=0;
+            if(m_reportedCheckpoint)m_reportedCheckpoint->store(0);
+            m_image->setRect(m_viewport);
+            m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;m_cachedCull=m_cull;
         }
         const auto count=m_chunks->meshes.size();
         if(same&&m_cached==m_chunks&&!m_referenceReplay&&!m_lastReference){
@@ -311,7 +325,7 @@ private:
         m_image->markDirty(QSGNode::DirtyMaterial);
     }
     QPointer<QQuickWindow> m_window;
-    std::shared_ptr<std::atomic<size_t>> m_reportedCheckpoint,m_reportedCulled;
+    std::shared_ptr<std::atomic<size_t>> m_reportedCheckpoint,m_reportedCulled,m_reportedAllocations;
     QMetaObject::Connection m_connection;
     TexturedContactNode *m_mesh=nullptr;
     QSGSimpleTextureNode *m_image=nullptr;
