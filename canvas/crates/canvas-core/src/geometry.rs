@@ -892,12 +892,68 @@ impl Document {
 
 /// Shape-independent object dependency graph. Repeated edges to different
 /// handles are deduplicated; no recursive stack or shape-specific dispatch.
+/// Logical definitions survive unavailable evaluations. An unavailable
+/// dependency is not an error and must never be replaced by stale geometry.
+#[derive(Clone,Debug,PartialEq)]
+pub enum GeometryEvaluation<T>{Available(T),Unavailable}
+
+/// Shared dependency topology for shape bindings and first-class geometric
+/// definitions. Parent edges point from the input to its dependent.
 #[derive(Default)]
-struct GeometryDependencies{
+pub struct GeometryDependencies{
+    nodes:BTreeSet<u64>,
     incoming:BTreeMap<u64,BTreeSet<u64>>,
     outgoing:BTreeMap<u64,BTreeSet<u64>>,
 }
 impl GeometryDependencies{
+    /// Include isolated definitions, validate every edge and reject cycles.
+    pub fn from_edges(nodes:impl IntoIterator<Item=u64>,edges:impl IntoIterator<Item=(u64,u64)>)->Result<Self>{
+        let mut graph=Self{nodes:nodes.into_iter().collect(),..Default::default()};
+        for (parent,child) in edges{
+            if !graph.nodes.contains(&parent)||!graph.nodes.contains(&child){return Err("unknown geometry dependency".into());}
+            graph.connect(parent,child);
+        }
+        graph.order(&graph.nodes)?;
+        Ok(graph)
+    }
+    fn connect(&mut self,parent:u64,child:u64){
+        self.nodes.insert(parent);self.nodes.insert(child);
+        self.incoming.entry(child).or_default().insert(parent);
+        self.outgoing.entry(parent).or_default().insert(child);
+    }
+    /// Evaluate only the dirty dependency closure in topological order.
+    /// The callback is pure with respect to the retained value map; it
+    /// receives available parent values and may return None for an
+    /// ordinary geometric degeneracy (e.g. disjoint intersections).
+    /// Do not evaluate a dependent with unavailable parents. Commit the
+    /// staged results only after every affected evaluation succeeds.
+    pub fn evaluate<T>(
+        &self,dirty:BTreeSet<u64>,values:&mut BTreeMap<u64,GeometryEvaluation<T>>,
+        mut evaluate:impl FnMut(u64,&BTreeMap<u64,&T>)->Result<Option<T>>,
+    )->Result<BTreeSet<u64>>{
+        if !dirty.is_subset(&self.nodes){return Err("unknown dirty geometry definition".into());}
+        let affected=self.affected(dirty);
+        let mut staged=BTreeMap::new();
+        for id in self.order(&affected)?{
+            let mut parents=BTreeMap::new();
+            let mut available=true;
+            if let Some(inputs)=self.incoming.get(&id){
+                for parent in inputs{
+                    match staged.get(parent).or_else(||values.get(parent)).ok_or("missing geometry evaluation")?{
+                        GeometryEvaluation::Available(value)=>{parents.insert(*parent,value);}
+                        GeometryEvaluation::Unavailable=>available=false,
+                    }
+                }
+            }
+            let value=if available{
+                evaluate(id,&parents)?.map_or(GeometryEvaluation::Unavailable,GeometryEvaluation::Available)
+            }else{GeometryEvaluation::Unavailable};
+            staged.insert(id,value);
+        }
+        values.extend(staged);
+        Ok(affected)
+    }
+
     fn from_document(d:&Document)->Result<Self>{
         let mut graph=Self::default();
         for o in d.objects().iter().filter(|o|!o.geometry_bindings.is_empty()){
@@ -908,8 +964,7 @@ impl GeometryDependencies{
                 if handle.is_empty()||a.feature.feature.is_empty()||d.object(a.object_id).is_none(){
                     return Err("invalid geometry binding".into());
                 }
-                graph.incoming.entry(o.id).or_default().insert(a.object_id);
-                graph.outgoing.entry(a.object_id).or_default().insert(o.id);
+                graph.connect(a.object_id,o.id);
             }
         }
         Ok(graph)
@@ -942,8 +997,7 @@ impl GeometryDependencies{
 pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
     if !d.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
     let graph=GeometryDependencies::from_document(d)?;
-    let nodes=graph.incoming.keys().chain(graph.outgoing.keys()).copied().collect();
-    graph.order(&nodes)?;
+    graph.order(&graph.nodes)?;
     Ok(())
 }
 /// Apply each affected receiver once, after all affected parents. The
@@ -951,8 +1005,7 @@ pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
 pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&mut Document)->Result<()>{
     if !next.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
     let graph=GeometryDependencies::from_document(next)?;
-    let nodes:BTreeSet<_>=graph.incoming.keys().chain(graph.outgoing.keys()).copied().collect();
-    let dirty=nodes.iter().filter_map(|&id|{
+    let dirty=graph.nodes.iter().filter_map(|&id|{
         let after=next.object(id)?;
         let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings);
         changed.then_some(id)
@@ -1082,4 +1135,58 @@ fn kurbo_adapter_preserves_affine_convention_and_exact_line_projection(){
     let p=c.project(Point::new(4.,3.),Transform::default()).unwrap();
     assert!((p.parameter-0.4).abs()<1e-9&&(p.distance-3.).abs()<1e-9);
     assert!((c.arc_length(0.2,0.8,Transform::default())-6.).abs()<1e-9);
+}
+
+#[cfg(test)]
+mod associative_dependency_tests{
+    use super::*;
+    use GeometryEvaluation::{Available,Unavailable};
+    #[test]
+    fn unavailable_chain_recovers_without_replacing_definitions(){
+        // Two independent line parameters feed an intersection, then a
+        // dependent point. An unrelated branch must never be reevaluated.
+        let graph=GeometryDependencies::from_edges([1,2,3,4,5,6],[(1,3),(2,3),(3,4),(5,6)]).unwrap();
+        let mut slope=1.0_f64;
+        let mut values=BTreeMap::new();
+        let mut calls=Vec::new();
+        let mut run=|dirty:BTreeSet<u64>,values:&mut BTreeMap<u64,GeometryEvaluation<f64>>,slope:f64,calls:&mut Vec<u64>|{
+            graph.evaluate(dirty,values,|id,p|{
+                calls.push(id);
+                Ok(match id{
+                    1=>Some(slope),2=>Some(8.),
+                    3=>(*p[&1]!=0.).then(||*p[&2]/ *p[&1]),
+                    4=>Some(*p[&3]+2.),5=>Some(10.),6=>Some(*p[&5]*2.),
+                    _=>unreachable!(),
+                })
+            })
+        };
+        run([1,2,3,4,5,6].into_iter().collect(),&mut values,slope,&mut calls).unwrap();
+        assert_eq!(values[&4],Available(10.));
+        slope=0.;calls.clear();
+        let changed=run([1].into_iter().collect(),&mut values,slope,&mut calls).unwrap();
+        assert_eq!(changed,[1,3,4].into_iter().collect());
+        assert_eq!(calls,vec![1,3]); // downstream math not called on invalid input
+        assert_eq!(values[&3],Unavailable);
+        assert_eq!(values[&4],Unavailable);
+        assert_eq!(values[&6],Available(20.));
+        slope=2.;calls.clear();
+        run([1].into_iter().collect(),&mut values,slope,&mut calls).unwrap();
+        assert_eq!(calls,vec![1,3,4]);
+        assert_eq!(values[&3],Available(4.));
+        assert_eq!(values[&4],Available(6.));
+    }
+    #[test]
+    fn failed_evaluation_is_atomic_and_topology_is_checked(){
+        assert!(GeometryDependencies::from_edges([1,2],[(1,2),(2,1)]).is_err());
+        assert!(GeometryDependencies::from_edges([1],[(1,2)]).is_err());
+        let graph=GeometryDependencies::from_edges([1,2],[(1,2)]).unwrap();
+        let mut values=BTreeMap::from([(1,Available(1)),(2,Available(2))]);
+        let old=values.clone();
+        assert!(graph.evaluate([1].into_iter().collect(),&mut values,|id,_|{
+            if id==2{Err("provider evaluation failed".into())}else{Ok(Some(3))}
+        }).is_err());
+        assert_eq!(values,old);
+        assert!(graph.evaluate([99].into_iter().collect(),&mut values,|_,_|Ok(Some(0))).is_err());
+        assert_eq!(values,old);
+    }
 }
