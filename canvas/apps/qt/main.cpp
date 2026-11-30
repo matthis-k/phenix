@@ -1072,26 +1072,21 @@ int main(int argc,char **argv) {
                    !invoke("collapseFullSettings","clicked")){
                     std::fprintf(stderr,"Selection side-dock invariant failed: width=%.1f\n",dockItem->width());return 8;
                 }
-                if(visible("quickPaletteSection")||!visible("quick-strategy")||!visible("quick-operation")||
+                if(visible("quickPaletteSection")||!visible("quick-segments-strategy")||!visible("quick-segments-operation")||
                    !visible("quick-contained")||!capture("qt-selection-new-rectangle"))return 8;
-                if(!invoke("quick-strategy","clicked")||selectionValue("strategy").toString()!="lasso"||
-                   !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="add"||
+                if(!invoke("quick-segment-strategy-1","clicked")||selectionValue("strategy").toString()!="lasso"||
+                   !invoke("quick-segment-operation-1","clicked")||selectionValue("operation").toString()!="add"||
                    !invoke("quick-contained","clicked")||!selectionValue("contained").toBool()||
                    !capture("qt-selection-add-contained-lasso"))return 8;
-                if(!invoke("quick-operation","clicked")||selectionValue("operation").toString()!="subtract"||
+                if(!invoke("quick-segment-operation-2","clicked")||selectionValue("operation").toString()!="subtract"||
                    selectionValue("strategy").toString()!="lasso"||!selectionValue("contained").toBool()||
                    !capture("qt-selection-subtract-lasso")||
-                   !invoke("quick-operation","clicked")||selectionValue("operation").toString()!="new")return 8;
-                if(!invoke("quick-strategy","pressAndHold")||!visible("quickSettingsPopup")||
-                   !capture("qt-selection-strategy-choices"))return 8;
-                for(const auto *choice:{"preset-strategy-0","preset-strategy-1"}){
-                    auto *item=findUi(choice);
-                    if(!item||!item->property("labelFits").toBool()){
-                        std::fprintf(stderr,"Selection chooser label clipped: %s\n",choice);return 8;
-                    }
+                   !invoke("quick-segment-operation-0","clicked")||selectionValue("operation").toString()!="new")return 8;
+                for(const auto *choice:{"quick-segment-strategy-0","quick-segment-strategy-1","quick-segment-operation-0","quick-segment-operation-1","quick-segment-operation-2"}){
+                    if(!visible(choice))return 8;
                 }
-                if(!invoke("preset-strategy-0","clicked")||selectionValue("strategy").toString()!="rectangle")return 8;
-                if(visible("quickSettingsPopup")&&!invoke("quickSettingsPopup","close"))return 8;
+                if(!invoke("quick-segment-strategy-0","clicked")||selectionValue("strategy").toString()!="rectangle"||
+                   !capture("qt-selection-strategy-choices"))return 8;
                 // Real settings panels use the contributed icon assets.
                 for(const auto &entry:std::vector<std::pair<const char*,int>>{
                     {"phenix.geometry.circle-tool",3},{"phenix.geometry.rectangle-tool",3},
