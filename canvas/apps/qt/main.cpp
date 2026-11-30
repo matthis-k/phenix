@@ -562,7 +562,7 @@ int main(int argc,char **argv) {
                         qPrintable(window->property("openDockBranch").toString()));return 8;
                 }
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(48,0),QPointF(2,0)})||
-                   !visible("toolFamilyRail")||!pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !visible("toolFamilyRail")||!pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||
                    visible("toolFamilyRail")){
                     std::fprintf(stderr,"Root swipe reversal or hold toggle failed\n");return 8;
                 }
@@ -584,7 +584,10 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Continuous swipe did not expose a provisional family\n");return 8;
                 }
                 const auto graphite=centerOf("familyTool-phenix.ink.pencil");
-                if(graphite.x()<0)return 8;
+                auto *graphiteLabel=qobject_cast<QQuickItem*>(findUi("variantLabel-familyTool-phenix.ink.pencil"));
+                auto *family=qobject_cast<QQuickItem*>(findUi("toolFamilyRail"));
+                if(graphite.x()<0||!graphiteLabel||!graphiteLabel->isVisible()||
+                   graphiteLabel->property("truncated").toBool()||!family||family->width()>148.||family->width()<108.)return 8;
                 // The graphite row can align with the root after removing the drag handle.
                 // Explore along the child rail before returning to that row.
                 event(QEvent::MouseMove,graphite+QPointF(0,-24),Qt::NoButton,Qt::LeftButton);
@@ -602,7 +605,7 @@ int main(int argc,char **argv) {
                    !window->property("dockPreviewBranch").toString().isEmpty()||
                    !capture("qt-dock-continuous-commit")||
                    !invoke("familyTool-phenix.ink.pen","clicked")||
-                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||visible("toolFamilyRail"))return 8;
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||visible("toolFamilyRail"))return 8;
                 // One pointer may descend into settings before release.
                 start=centerOf("dockTool-phenix.ink.pen");
                 event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
@@ -611,14 +614,19 @@ int main(int argc,char **argv) {
                 const auto nextGraphite=centerOf("familyTool-phenix.ink.pencil");
                 if(nextGraphite.x()<0)return 8;
                 event(QEvent::MouseMove,nextGraphite,Qt::NoButton,Qt::LeftButton);
-                event(QEvent::MouseMove,nextGraphite+QPointF(40,0),Qt::NoButton,Qt::LeftButton);
+                const auto beyondFamily=[&](QPointF row){
+                    auto *rail=qobject_cast<QQuickItem*>(findUi("toolFamilyRail"));
+                    return QPointF(rail->mapToScene(QPointF(rail->width()+8,0)).x(),row.y());
+                };
+                const auto graphiteSettings=beyondFamily(nextGraphite);
+                event(QEvent::MouseMove,graphiteSettings,Qt::NoButton,Qt::LeftButton);
                 settle();
                 if(canvas->tool()!="phenix.ink.pencil"||!visible("compactSettingsPanel")||
                    !capture("qt-dock-continuous-settings"))return 8;
-                event(QEvent::MouseButtonRelease,nextGraphite+QPointF(40,0),Qt::LeftButton,Qt::NoButton);
+                event(QEvent::MouseButtonRelease,graphiteSettings,Qt::LeftButton,Qt::NoButton);
                 settle();
                 if(!visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
-                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||
                    visible("toolFamilyRail"))return 8;
                 // Tablet feedback: enter pen family, move parallel to the
                 // highlighter row while still near the root-side gutter,
@@ -630,13 +638,14 @@ int main(int argc,char **argv) {
                 const auto highlighter=centerOf("familyTool-phenix.ink.highlighter");
                 if(highlighter.x()<0)return 8;
                 event(QEvent::MouseMove,QPointF(start.x()+26,highlighter.y()),Qt::NoButton,Qt::LeftButton);
-                event(QEvent::MouseMove,highlighter+QPointF(48,0),Qt::NoButton,Qt::LeftButton);
-                event(QEvent::MouseButtonRelease,highlighter+QPointF(48,0),Qt::LeftButton,Qt::NoButton);
+                const auto highlighterSettings=beyondFamily(highlighter);
+                event(QEvent::MouseMove,highlighterSettings,Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseButtonRelease,highlighterSettings,Qt::LeftButton,Qt::NoButton);
                 settle();
                 if(canvas->tool()!="phenix.ink.highlighter"||!visible("compactSettingsPanel")||
                    !capture("qt-dock-highlighter-continuous-settings")||
                    !invoke("familyTool-phenix.ink.pen","clicked")||
-                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||
                    visible("toolFamilyRail"))return 8;
                 // The construction family replaces the global profile toggle
                 // and remains available without activating a guide first.
@@ -646,7 +655,7 @@ int main(int argc,char **argv) {
                 if(!invoke("familyTool-phenix.geometry.construct.point","clicked")||
                    canvas->tool()!="phenix.geometry.construct.point"||
                    !capture("qt-dock-construction-family")||
-                   !pointerSwipe("familyTool-phenix.geometry.construct.point",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !pointerSwipe("familyTool-phenix.geometry.construct.point",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||
                    !invoke("dockTool-phenix.ink.pen","clicked"))return 8;
                 // Reverse a provisional opening gesture: no tool selection
                 // and no permanently opened branch.
@@ -658,13 +667,13 @@ int main(int argc,char **argv) {
                 settle();
                 auto *rightDock=qobject_cast<QQuickItem*>(findUi("anchoredDock"));
                 if(!rightDock||std::abs(rightDock->x()+rightDock->width()-window->width())>1.||
-                   !pointerSwipe("dockTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !pointerSwipe("dockTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-100,0)})||
                    !visible("toolFamilyRail")||visible("compactSettingsPanel"))return 8;
                 auto *rightRoot=qobject_cast<QQuickItem*>(findUi("mainToolRail"));
                 auto *rightFamily=qobject_cast<QQuickItem*>(findUi("toolFamilyRail"));
                 if(!rightRoot||!rightFamily||std::abs(rightFamily->mapToScene(QPointF(rightFamily->width(),0)).x()-rightRoot->mapToScene(QPointF()).x())>1.||
                    !capture("qt-dock-right-anchor")||
-                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(72,0)})||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(100,0)})||
                    visible("toolFamilyRail")||
                    !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
                 settle();
