@@ -1302,6 +1302,17 @@ public:
             }
             const auto denseReference=capture();
             if(!check(m_order.size()==33&&!denseReference.isNull()&&denseReference!=committed,"dense graphite zoom fixture"))return false;
+            size_t boundGroups=0,boundChunks=0;
+            for(const auto &id:m_order){
+                const auto g=m_preparedGroups.constFind(key(id));
+                if(g==m_preparedGroups.cend()||!g->contact||!g->hasBounds)continue;
+                auto reference=g->bounds;
+                for(const auto &b:g->contact->meshBounds)if(b)reference=reference.united(*b);
+                if(!check(g->committedContactBounds==reference,"retained contact bounds match exhaustive mesh bounds"))return false;
+                ++boundGroups;boundChunks+=g->contact->meshBounds.size();
+            }
+            if(!check(boundGroups==33&&boundChunks>=boundGroups,"dense retained bounds cover committed contacts"))return false;
+            std::fprintf(stderr,"dense retained bounds groups=%zu chunks=%zu\n",boundGroups,boundChunks);
             if(!denseReference.save(artifactDir+"/graphite-dense-overview.png"))return false;
             // A committed suffix must update only its affected tiles. The
             // cold dense fixture has already populated the shared cache.
