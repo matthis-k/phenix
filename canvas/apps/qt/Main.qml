@@ -354,6 +354,15 @@ ApplicationWindow {
     }
     function computeDockTools() {
         let ids=pins.slice()
+        // The construction family is permanent. Its representative is
+        // stable across activation; dockBranches remembers the last tool.
+        const guides=canvas.tools.filter(t=>t.gesture&&t.group&&t.group.id==="canvas.construction.references")
+        if(guides.length){
+            const guide=guides.find(t=>t.id==="phenix.geometry.construct.line")||guides[0]
+            ids=ids.filter(id=>!guides.some(t=>t.id===id))
+            const eraser=ids.indexOf("phenix.ink.eraser")
+            ids.splice(eraser<0?ids.length:eraser+1,0,guide.id)
+        }
         if(canvas.tool && !ids.includes(canvas.tool)) ids.push(canvas.tool)
         let seen=new Set()
         return ids.map(id=>canvas.tools.find(t=>t.id===id)).filter(t=>{
@@ -997,13 +1006,6 @@ ApplicationWindow {
                 Layout.preferredWidth:root.compactRailWidth
                 Layout.maximumWidth:root.compactRailWidth
                 IconButton {
-                    objectName: "interactionProfileButton"
-                    label: canvas.constructionMode ? "Construction mode · switch to Normal" : "Normal mode · switch to Construction"
-                    glyph: canvas.constructionMode ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14" : "M 3 17 Q 7 3 13 12 T 21 6"
-                    checked: canvas.constructionMode
-                    onClicked: canvas.constructionMode=!canvas.constructionMode
-                }
-                IconButton {
                     visible: true
                     label: "Notebooks and actions"
                     glyph: "M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z"
@@ -1041,7 +1043,9 @@ ApplicationWindow {
                                     id: dockToolButton
                                     previewFamily:toolSlot.modelData.gesture?toolSlot.modelData:null
                                     objectName: "dockTool-"+toolSlot.modelData.id
-                                    glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
+                                    glyph: toolSlot.modelData.group && toolSlot.modelData.group.id==="canvas.construction.references"
+                                        ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14"
+                                        : root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
                                     label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:root.dockMembers(toolSlot.modelData).length>1
