@@ -988,7 +988,7 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
         let (x,y)=sample.tilt.and_then(|t|t.azimuth).map_or((1.,0.),|a|(a.sin(),-a.cos()));
-        let (recruitment,tooth_loss,mass)=texture.transfer(sample.pressure);
+        let (recruitment,tooth_loss,mass)=texture.swept_transfer(sample.pressure);
         let side=1.+texture.tilt_gain*sample.tilt.map_or(0.,|t|t.inclination.sin().powi(2));
         let color=ink.color.map(|c|c as f32/255.);
         canvas_render::textured::Contact{
