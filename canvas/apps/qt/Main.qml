@@ -67,41 +67,66 @@ ApplicationWindow {
         let members=dockMembers(t)
         return members.find(x=>x.id===state.tool) || members.find(x=>x.id===canvas.tool) || t
     }
-    function tapDockRoot(t) {
+    function selectDockRoot(t) {
         if(!t.gesture || (t.file_input && t.file_input.length)){openTool(t);return}
-        let key=dockKey(t)
-        if(openDockBranch===key){setBranch("",null);return}
-        let state=branchState(key)
-        let member=rememberedMember(t,state)
-        let grouped=dockMembers(t).length>1
-        if(!Object.prototype.hasOwnProperty.call(dockBranches,key)){
-            state={family:grouped,settings:!grouped&&!!member.menu,tool:member.id}
-        }
-        if(!grouped || state.settings)activateDockMember(member)
-        setBranch(key,{family:state.family&&grouped,settings:state.settings&&!!member.menu,tool:member.id})
+        let key=dockKey(t), saved=branchState(key)
+        let member=rememberedMember(t,saved)
+        activateDockMember(member)
+        rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
+        // Selecting the already active family is idempotent: double taps
+        // can add a settings action without the first tap closing it.
+        if(openDockBranch!==key)setBranch("",null)
+        else syncToolSettings()
         canvas.forceActiveFocus()
     }
-    function holdDockRoot(t) {
-        if(!t.gesture || (t.file_input && t.file_input.length)){openTool(t);return}
-        let key=dockKey(t)
-        let member=rememberedMember(t,branchState(key))
-        activateDockMember(member)
-        let saved=branchState(key)
-        let grouped=dockMembers(t).length>1
-        rememberBranch(key,{family:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.family:grouped,settings:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.settings:!grouped&&!!member.menu,tool:member.id})
-        directDockAccess=!!member.menu
-        openDockBranch=member.menu?key:""
+    function selectDockLeaf(t) {
+        if(t.file_input && t.file_input.length){openTool(t);return}
+        let key=dockKey(t), saved=branchState(key)
+        activateDockMember(t)
+        rememberBranch(key,{family:saved.family,settings:saved.settings&&!!t.menu,tool:t.id})
         syncToolSettings()
         canvas.forceActiveFocus()
     }
-    function tapDockMember(t) {
-        let key=dockKey(t)
-        let state=branchState(key)
-        let toggleOff=state.settings && state.tool===t.id && canvas.tool===t.id
-        if(t.file_input && t.file_input.length){openTool(t);return}
-        activateDockMember(t)
-        setBranch(key,{family:true,settings:!!t.menu&&!toggleOff,tool:t.id})
+    function expandDockRoot(t, toggle) {
+        if(!t.gesture || (t.file_input && t.file_input.length))return
+        let key=dockKey(t), saved=branchState(key)
+        let member=rememberedMember(t,saved), grouped=dockMembers(t).length>1
+        if(toggle && openDockBranch===key && !directDockAccess){setBranch("",null);return}
+        activateDockMember(member)
+        setBranch(key,{family:grouped,settings:!!member.menu&&(!grouped||saved.settings),tool:member.id})
         canvas.forceActiveFocus()
+    }
+    function toggleDockSettings(t, fromRoot, toggle) {
+        if(!t.gesture || (t.file_input && t.file_input.length))return
+        let key=dockKey(t), saved=branchState(key)
+        let member=fromRoot?rememberedMember(t,saved):t
+        if(!member.menu)return
+        let already=openDockBranch===key && settingsVisible && canvas.tool===member.id
+        activateDockMember(member)
+        if(!fromRoot || (openDockBranch===key && familyVisible)){
+            setBranch(key,{family:true,settings:!(toggle&&already),tool:member.id})
+        }else{
+            rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
+            directDockAccess=!(toggle&&already)
+            openDockBranch=directDockAccess?key:""
+            syncToolSettings()
+        }
+        canvas.forceActiveFocus()
+    }
+    function dockSwipe(t, fromRoot, distance) {
+        if(distance>0){
+            if(fromRoot)expandDockRoot(t,false)
+            else toggleDockSettings(t,false,false)
+        }else if(openDockBranch===dockKey(t)){
+            if(fromRoot)setBranch("",null)
+            else {
+                let saved=branchState(openDockBranch)
+                setBranch(openDockBranch,{family:true,settings:false,tool:saved.tool})
+            }
+        }
+    }
+    function dockInward(dx,dy) {
+        return sideDock?(dockX>0.5?-dx:dx):-dy
     }
     function followExternalTool() {
         if(dockActivating || !activeToolDescriptor.id)return
@@ -276,7 +301,7 @@ ApplicationWindow {
     function openToolOptions(t,anchor) {
         if(t.gesture){
             if(t.menu){
-                holdDockRoot(t)
+                toggleDockSettings(t,true,false)
             } else if(root.related(t).length>1){
                 canvas.activate(t.id)
                 openSettings(t)
@@ -546,6 +571,40 @@ ApplicationWindow {
         sourceSize.width:144;sourceSize.height:144
         cache:true
         fillMode:Image.PreserveAspectFit
+    }
+    // Pointer handlers use Qt's own tap counting and drag arbitration.
+    // Perpendicular drags compete with the rail's parallel scrolling.
+    component DockGestureButton: IconButton {
+        id:gestureButton
+        signal settingsRequested()
+        signal navigationSwiped(real distance)
+        TapHandler {
+            acceptedButtons:Qt.LeftButton
+            gesturePolicy:TapHandler.DragThreshold
+            onDoubleTapped:gestureButton.settingsRequested()
+        }
+        TapHandler {
+            acceptedButtons:Qt.RightButton
+            onTapped:gestureButton.settingsRequested()
+        }
+        DragHandler {
+            id:railDrag
+            target:null
+            xAxis.enabled:root.sideDock
+            yAxis.enabled:!root.sideDock
+            property real distance:0
+            property bool canceledGesture:false
+            onActiveTranslationChanged:if(active)distance=root.dockInward(activeTranslation.x,activeTranslation.y)
+            onCanceled:{canceledGesture=true;distance=0}
+            onActiveChanged:{
+                if(active){distance=0;canceledGesture=false}
+                else if(!canceledGesture && Math.abs(distance)>=root.touchTarget*0.5){
+                    let delta=distance
+                    distance=0
+                    gestureButton.navigationSwiped(delta)
+                }
+            }
+        }
     }
     component IconButton: ToolButton {
         id: iconButton
@@ -829,21 +888,19 @@ ApplicationWindow {
                                 id: toolSlot
                                 required property var modelData
                                 spacing: 0
-                                IconButton {
+                                DockGestureButton {
                                     id: dockToolButton
                                     objectName: "dockTool-"+toolSlot.modelData.id
-                                    glyph: toolSlot.modelData.icon || ""
+                                    glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
                                     label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
-                                    Accessible.description:(hasVariants?"Tap to toggle branch; hold for last tool settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
-                                    onClicked: root.tapDockRoot(toolSlot.modelData)
-                                    onPressAndHold: root.holdDockRoot(toolSlot.modelData)
-                                    TapHandler {
-                                        acceptedButtons:Qt.RightButton
-                                        onTapped:root.holdDockRoot(toolSlot.modelData)
-                                    }
+                                    Accessible.description:(hasVariants?"Tap to select; swipe inward or hold for variants; double tap for settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
+                                    onClicked: root.selectDockRoot(toolSlot.modelData)
+                                    onPressAndHold: root.expandDockRoot(toolSlot.modelData,true)
+                                    onSettingsRequested:root.toggleDockSettings(toolSlot.modelData,true,true)
+                                    onNavigationSwiped:distance=>root.dockSwipe(toolSlot.modelData,true,distance)
                                 }
                             }
                         }
@@ -879,15 +936,18 @@ ApplicationWindow {
                     spacing:2
                     Repeater {
                         model:root.familyMembers
-                        delegate:IconButton {
+                        delegate:DockGestureButton {
                             required property var modelData
                             objectName:"familyTool-"+modelData.id
                             glyph:modelData.icon||""
                             label:modelData.label
                             checked:canvas.tool===modelData.id
                             toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            Accessible.description:"Tap to select or toggle tool settings"
-                            onClicked:root.tapDockMember(modelData)
+                            Accessible.description:"Tap to select; swipe inward, hold or double tap for settings"
+                            onClicked:root.selectDockLeaf(modelData)
+                            onPressAndHold:root.toggleDockSettings(modelData,false,true)
+                            onSettingsRequested:root.toggleDockSettings(modelData,false,true)
+                            onNavigationSwiped:distance=>root.dockSwipe(modelData,false,distance)
                         }
                     }
                 }
