@@ -140,6 +140,9 @@ typedef struct CanvasContactChunkView { const CanvasTexturedVertex *vertices; si
 CanvasContactChunk *canvas_contact_chunk(const double *values,size_t count);
 CanvasContactChunkView canvas_contact_chunk_view(const CanvasContactChunk *mesh);
 void canvas_contact_chunk_free(CanvasContactChunk *mesh);
+typedef struct CanvasContactAccumulationPlan { bool clear; size_t first,end,live_first,live_end,checkpoint; } CanvasContactAccumulationPlan;
+CanvasContactAccumulationPlan canvas_contact_accumulation_plan(bool has_cache,size_t cached,bool same_target,size_t common,size_t stable,size_t count);
+size_t canvas_contact_accumulation_bytes(uint32_t width,uint32_t height,size_t bytes_per_pixel,size_t budget);
 const CanvasTexturedVertex *canvas_textured_vertices(const CanvasTexturedMesh *mesh,size_t *count);
 void canvas_textured_free(CanvasTexturedMesh *mesh);
 // Local-space geometry is retained independently of the chosen renderer.
