@@ -1436,18 +1436,23 @@ public:
             report(48,"hybrid_zoom_exact",exactZoom);report(48,"hybrid_zoom_interactive",interactiveZoom);
             // A genuinely cold zoom bucket must populate reusable tiles
             // rather than repeatedly falling back to exact whole-run paint.
+            // Use an integral device origin for comparison against the
+            // untiled path (fractional translations resample world tiles).
+            const auto coldBase=QJsonObject{{"scale",1.},{"offset",QJsonObject{{"x",0.},{"y",0.}}}};
+            if(!navigate(coldBase,{0,0},{0,0},2.301,false))return false;
+            const auto exactColdReference=capture();
             const auto coldZoomFallbacks=m_hybridBudgetFallbacks.load();
             const auto coldZoomRasters=m_hybridTileRasters.load();
-            if(!navigate(base,{320,240},{320,240},2.3,true)||capture().isNull())return false;
+            if(!navigate(coldBase,{0,0},{0,0},2.3,true)||capture().isNull())return false;
             const auto coldZoomHits=m_hybridTileHits.load();
-            if(!navigate(base,{320,240},{320,240},2.301,true)||capture().isNull())return false;
+            if(!navigate(coldBase,{0,0},{0,0},2.301,true)||capture().isNull())return false;
             if(!check(m_hybridBudgetFallbacks.load()==coldZoomFallbacks&&
                 m_hybridTileRasters.load()>coldZoomRasters&&m_hybridTileHits.load()>coldZoomHits,
                 "cold zoom populates and reuses raster bucket without budget fallback"))return false;
             m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
             const auto coldZoomSettled=capture();
             m_hybridTiles=false;update();
-            if(!check(!coldZoomSettled.isNull()&&capture()==coldZoomSettled,"cold zoom settles to exact reference"))return false;
+            if(!check(!coldZoomSettled.isNull()&&coldZoomSettled==exactColdReference&&capture()==coldZoomSettled,"cold zoom settles to exact reference at integral origin"))return false;
             m_hybridTiles=true;
             // A distant pan detaches all original raster nodes. Returning
             // must reuse the texture resource rather than raster or upload.
@@ -1527,7 +1532,7 @@ public:
         const QString fields="backend\tfixture\tseed\tvisible_objects\tremote_objects\tsamples_per_stroke\trandomized\tmixed_remote\tstage";
         rows<<fields<<"\titeration\tms\n";
         stats<<fields<<"\titerations\tp50_ms\tp95_ms\tmax_ms\n";
-        workRows<<fields<<"\titeration\tms\traster_hits\traster_builds\ttexture_uploads\tbudget_fallbacks\tfull_raster_builds\tfull_raster_paint_ms\tcontact_reuses\tcontact_appends\tcontact_replays\tcontact_members\tcontact_fallbacks\tcontact_target_allocations\n";
+        workRows<<fields<<"\titeration\tms\traster_hits\traster_builds\ttexture_uploads\tbudget_fallbacks\tfull_raster_builds\tfull_raster_paint_ms\tcontact_reuses\tcontact_appends\tcontact_replays\tcontact_members\tcontact_fallbacks\tcontact_target_allocations\tcoverage_compiles\tcoverage_reuses\n";
         struct Case{const char *name;size_t local,remote,detail;uint64_t seed;bool random,mixed;};
         bool seedOk=false;
         const auto rotatingSeed=qEnvironmentVariable("CANVAS_BENCH_SEED").toULongLong(&seedOk);
@@ -1575,19 +1580,20 @@ public:
             // not around navigation packet preparation. Preserve the timing
             // schema consumed by existing CI and write attribution separately.
             auto snapshotWork=[&]{
-                return std::array<quint64,12>{
+                return std::array<quint64,14>{
                     m_hybridTileHits.load(),m_hybridTileRasters.load(),
                     m_hybridTextureUploads.load(),m_hybridBudgetFallbacks.load(),
                     m_hybridFullRasterBuilds.load(),m_hybridFullRasterPaintNs.load(),
                     quint64(m_contactRunCounters->reused.load()),quint64(m_contactRunCounters->appended.load()),
                     quint64(m_contactRunCounters->replayed.load()),quint64(m_contactRunCounters->members.load()),
-                    quint64(m_contactRunCounters->fallbacks.load()),quint64(m_contactTargetAllocations->load())};
+                    quint64(m_contactRunCounters->fallbacks.load()),quint64(m_contactTargetAllocations->load()),
+                    m_hybridCoverageCompiles.load(),m_hybridCoverageReuses.load()};
             };
             auto timed=[&](const QString &stage,int i,auto work){
                 const bool frame=stage.endsWith("_frame_readback")||stage=="prefetch_idle";
-                const auto before=frame?snapshotWork():std::array<quint64,12>{};
+                const auto before=frame?snapshotWork():std::array<quint64,14>{};
                 clock.restart();const bool ok=work();const double elapsed=clock.nsecsElapsed()/1e6;
-                const auto after=frame?snapshotWork():std::array<quint64,12>{};
+                const auto after=frame?snapshotWork():std::array<quint64,14>{};
                 record(stage,elapsed,i);
                 if(frame){
                     workRows<<prefix<<stage<<'\t'<<i<<'\t'<<elapsed;
@@ -4045,10 +4051,17 @@ private:
         }
         return components;
     }
-    static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors){
-        p->save();p->setPen(Qt::NoPen);
-        for(auto &entry:colors){
-            const auto components=coverageComponents(entry.shapes,p->deviceTransform());
+    using CoverageFills=std::vector<std::pair<QColor,QPainterPath>>;
+    static QTransform coverageDevice(const QTransform &device){
+        // Translation changes neither AA-support overlap nor the vector
+        // union itself. Normalize it so neighboring tiles share a plan.
+        if(!device.isAffine())return device;
+        return QTransform(device.m11(),device.m12(),device.m21(),device.m22(),0.,0.);
+    }
+    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const QTransform &device){
+        CoverageFills fills;
+        for(const auto &entry:colors){
+            const auto components=coverageComponents(entry.shapes,coverageDevice(device));
             for(const auto &component:components){
                 QMap<int,QPainterPath> byAlpha;
                 for(auto index:component){
@@ -4061,12 +4074,21 @@ private:
                     const auto &shape=it.value();
                     const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
                     QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
-                    p->fillPath(visible,color);
+                    fills.emplace_back(color,visible);
                     addCoveragePath(stronger,shape);
                 }
             }
         }
-        p->restore();colors.clear();
+        return fills;
+    }
+    static void paintCoverageFills(QPainter *p,const CoverageFills &fills){
+        p->save();p->setPen(Qt::NoPen);
+        for(const auto &[color,path]:fills)p->fillPath(path,color);
+        p->restore();
+    }
+    static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors){
+        paintCoverageFills(p,prepareCoverage(colors,p->deviceTransform()));
+        colors.clear();
     }
     bool coveragePreview()const{
         return std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return g.coverageCount>0;});
@@ -4485,13 +4507,26 @@ private:
             QRectF bounds;
             for(const auto &[g,t]:coverage)bounds=bounds.united(extendBounds(*g,t));
             if(coverageStable)stable.emplace_back(bounds,"coverage:"+coverageKey);
-            run.push_back([this,items=std::move(coverage)](QPainter *p){
-                std::vector<CoverageColor> colors;
-                for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
-                    if(!collectCoverage(g->primitives[i],t,colors)){
-                        p->save();p->setWorldTransform(t,true);paintPrepared(p,g->primitives[i]);p->restore();
-                    }
-                paintCoverage(p,colors);
+            // The same coverage operation may be requested by several
+            // cold strips/tiles. Compile its ordered vector union once per
+            // device linear transform within this frame. Keep unsupported
+            // primitives on the ordinary paint path, in original order.
+            run.push_back([this,items=std::move(coverage),compiled=std::optional<QTransform>{},
+                fills=CoverageFills{},fallback=std::vector<std::pair<const PreparedPrimitive*,QTransform>>{}](QPainter *p) mutable {
+                const auto device=coverageDevice(p->deviceTransform());
+                if(!compiled||*compiled!=device){
+                    std::vector<CoverageColor> colors;
+                    fallback.clear();
+                    for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
+                        if(!collectCoverage(g->primitives[i],t,colors))fallback.emplace_back(&g->primitives[i],t);
+                    fills=prepareCoverage(colors,device);
+                    compiled=device;
+                    ++m_hybridCoverageCompiles;
+                }else ++m_hybridCoverageReuses;
+                for(const auto &[primitive,t]:fallback){
+                    p->save();p->setWorldTransform(t,true);paintPrepared(p,*primitive);p->restore();
+                }
+                paintCoverageFills(p,fills);
             });
             coverage.clear();coverageKey.clear();coverageStable=true;
         };
@@ -4639,6 +4674,7 @@ private:
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
     std::atomic<quint64> m_hybridFullRasterBuilds{0},m_hybridFullRasterPaintNs{0};
+    std::atomic<quint64> m_hybridCoverageCompiles{0},m_hybridCoverageReuses{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
     QString m_graphitePath;
     InputAdapter m_input;
