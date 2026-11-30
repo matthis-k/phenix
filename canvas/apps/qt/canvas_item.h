@@ -52,6 +52,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QHash>
+#include <QCache>
 #include <QSet>
 #include <QImage>
 #include <QImageReader>
@@ -2394,6 +2395,22 @@ public:
                 if(groups.size()!=(remote?321u:1u))return QImage{};
                 paintCoverage(&p,colors);p.end();return image;
             };
+            // The cache identity is insensitive to translation and to
+            // scale changes preserving the exact partition. Different
+            // membership or committed content must never reuse a plan.
+            std::vector<CoverageColor> cacheColors;
+            collectCoverage(horizontal,QTransform(),cacheColors);
+            collectCoverage(vertical,QTransform(),cacheColors);
+            const auto partitions=coveragePartitions(cacheColors,QTransform());
+            const auto planKey=coveragePlanKey("committed-1",partitions);
+            if(planKey!=coveragePlanKey("committed-1",coveragePartitions(cacheColors,QTransform::fromScale(2.,2.)))||
+                planKey==coveragePlanKey("committed-2",partitions))return false;
+            auto changed=partitions;changed.front().clear();
+            if(planKey==coveragePlanKey("committed-1",changed))return false;
+            CoveragePlanCache cache;
+            const auto plan=std::make_shared<const CoverageFills>(prepareCoverage(cacheColors,partitions));
+            cache.put(planKey,plan);
+            if(cache.get(planKey)!=plan||cache.get(coveragePlanKey("committed-2",partitions)))return false;
             const auto local=fixture(false),remote=fixture(true);
             if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
                local.pixelColor(70,50)==local.pixelColor(40,50))return false;
@@ -4069,11 +4086,32 @@ private:
         if(!device.isAffine())return device;
         return QTransform(device.m11(),device.m12(),device.m21(),device.m22(),0.,0.);
     }
-    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const QTransform &device){
+    using CoveragePartitions=std::vector<std::vector<std::vector<size_t>>>;
+    static CoveragePartitions coveragePartitions(const std::vector<CoverageColor> &colors,const QTransform &device){
+        CoveragePartitions result;result.reserve(colors.size());
+        for(const auto &entry:colors)result.push_back(coverageComponents(entry.shapes,coverageDevice(device)));
+        return result;
+    }
+    static QString coveragePlanKey(const QString &identity,const CoveragePartitions &partitions){
+        // The vector union depends on membership and input order, not
+        // physical scale itself. Reuse across scales only if the exact
+        // conservative AA-support partition is unchanged.
+        QString result=QString::number(identity.size())+":"+identity;
+        for(const auto &color:partitions){
+            result+="|";
+            for(const auto &component:color){
+                result+="[";
+                for(auto i:component)result+=QString::number(qulonglong(i))+",";
+                result+="]";
+            }
+        }
+        return result;
+    }
+    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const CoveragePartitions &partitions){
         CoverageFills fills;
-        for(const auto &entry:colors){
-            const auto components=coverageComponents(entry.shapes,coverageDevice(device));
-            for(const auto &component:components){
+        for(size_t colorIndex=0;colorIndex<colors.size();++colorIndex){
+            const auto &entry=colors[colorIndex];
+            for(const auto &component:partitions[colorIndex]){
                 QMap<int,QPainterPath> byAlpha;
                 for(auto index:component){
                     const auto &shape=entry.shapes[index];
@@ -4092,6 +4130,31 @@ private:
         }
         return fills;
     }
+    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const QTransform &device){
+        return prepareCoverage(colors,coveragePartitions(colors,device));
+    }
+    // Native immutable geometry, not a document or plugin cache. Charge
+    // conservative estimated path storage and key bytes in a bounded LRU.
+    using CoveragePlan=std::shared_ptr<const CoverageFills>;
+    struct CoveragePlanCache{
+        QCache<QString,CoveragePlan> entries{8*1024*1024};
+        CoveragePlan get(const QString &key)const{
+            if(const auto *entry=entries.object(key))return *entry;
+            return {};
+        }
+        void put(const QString &key,const CoveragePlan &plan){
+            constexpr qsizetype budget=8*1024*1024;
+            if(key.size()>budget/2)return;
+            qsizetype cost=key.size()*2+128;
+            for(const auto &[color,path]:*plan){
+                Q_UNUSED(color);
+                const qsizetype n=path.elementCount();
+                if(cost>budget-128||n>(budget-cost-128)/64)return;
+                cost+=128+n*64;
+            }
+            if(cost<=budget)entries.insert(key,new CoveragePlan(plan),cost);
+        }
+    };
     static void paintCoverageFills(QPainter *p,const CoverageFills &fills){
         p->save();p->setPen(Qt::NoPen);
         for(const auto &[color,path]:fills)p->fillPath(path,color);
@@ -4227,6 +4290,7 @@ private:
         // Separate probationary pool: speculative entries cannot evict
         // demand entries. Same generic cache, keys and resource handles.
         canvas_tiles::Cache<RasterTexture> prefetched{4u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
+        CoveragePlanCache coveragePlans;
     };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
@@ -4534,22 +4598,30 @@ private:
             // cold strips/tiles. Compile its ordered vector union once per
             // device linear transform within this frame. Keep unsupported
             // primitives on the ordinary paint path, in original order.
-            run.push_back([this,items=std::move(coverage),compiled=std::optional<QTransform>{},
-                fills=CoverageFills{},fallback=std::vector<std::pair<const PreparedPrimitive*,QTransform>>{}](QPainter *p) mutable {
+            run.push_back([this,root,identity=coverageKey,persistent=coverageStable,items=std::move(coverage),compiled=std::optional<QTransform>{},
+                fills=CoveragePlan{},fallback=std::vector<std::pair<const PreparedPrimitive*,QTransform>>{}](QPainter *p) mutable {
                 const auto device=coverageDevice(p->deviceTransform());
                 if(!compiled||*compiled!=device){
                     std::vector<CoverageColor> colors;
                     fallback.clear();
                     for(const auto &[g,t]:items)for(size_t i=0;i<g->coverageCount&&i<g->primitives.size();++i)
                         if(!collectCoverage(g->primitives[i],t,colors))fallback.emplace_back(&g->primitives[i],t);
-                    fills=prepareCoverage(colors,device);
+                    const auto partitions=coveragePartitions(colors,device);
+                    const auto key=persistent?coveragePlanKey(identity,partitions):QString{};
+                    fills=persistent?root->coveragePlans.get(key):CoveragePlan{};
+                    if(fills){
+                        ++m_hybridCoverageReuses;
+                    }else{
+                        fills=std::make_shared<const CoverageFills>(prepareCoverage(colors,partitions));
+                        if(persistent)root->coveragePlans.put(key,fills);
+                        ++m_hybridCoverageCompiles;
+                    }
                     compiled=device;
-                    ++m_hybridCoverageCompiles;
                 }else ++m_hybridCoverageReuses;
                 for(const auto &[primitive,t]:fallback){
                     p->save();p->setWorldTransform(t,true);paintPrepared(p,*primitive);p->restore();
                 }
-                paintCoverageFills(p,fills);
+                paintCoverageFills(p,*fills);
             });
             coverage.clear();coverageKey.clear();coverageStable=true;
         };
