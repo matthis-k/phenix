@@ -623,7 +623,13 @@ impl Editor {
     /// Read-only tool context, also available for host queries and diagnostics.
     pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { profile:self.profile,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
     pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
-        self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_sweep(&self.read(id),key,values,viewport)
+        viewport.validate()?;
+        // Settings illustrations have their own reference camera, not the
+        // document camera. Plugins still receive the requested widget extent.
+        let mut context=self.read(id);
+        context.view=Viewport::default();
+        context.screen_extent=[viewport.width,viewport.height];
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_sweep(&context,key,values,viewport)
     }
     /// Independent read-only requests share the editor revision. Bound
     /// worker count and preserve ordering; one unsupported property or
