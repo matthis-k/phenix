@@ -473,6 +473,25 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         object_frame(ctx,o)
     }
     fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
+    fn pointer_hover(&self,ctx:&ToolRead<'_>,sample:PointerSample,out:&mut Vec<Primitive>)->Result<()>{
+        // Hover uses the same document-space semantic query and tolerance
+        // as capture. Selected edit controls take precedence over capture.
+        let prior=points(ctx)?;
+        if prior.is_empty(){
+            for &id in ctx.selection{
+                if let Some(o)=editable(ctx,id).filter(|o|o.type_id==self.0.object().id()){
+                    let handles=handle_positions(ctx,o)?;
+                    if let Some((_,at))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,sample.position,ctx.view,ctx.input_precision)).min_by(|a,b|a.0.total_cmp(&b.0)){
+                        SnapHit{point:at,distance:dist(at,sample.position),kind:SnapKind::Anchor}.draw(ctx.view,out);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        if tolerance>0.{if let Some(hit)=ctx.snap_hit(sample.position,tolerance)?{hit.draw(ctx.view,out);}}
+        Ok(())
+    }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         let points=points(ctx)?;
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings,ctx.profile)?&&self.needs_confirm(ctx.settings,ctx.profile)?;
@@ -575,6 +594,13 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 return Ok(Some(json!({"construction":Command::RotateDraft{transform:t.then(Transform::rotation_about(pivot,angle))}})));
             }}
             let controls=self.draft_controls(&prior,ctx,t)?;
+            // A completed draft can be accepted with a tap away from its
+            // adjustment affordances, without requiring the confirm button.
+            if self.profile(ctx.profile).is_construction()&&dist(a,b)*ctx.view.scale<=3.
+                &&draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision).is_none()
+                &&self.shape(&prior,ctx.settings,ctx.profile).is_ok(){
+                return Ok(Some(json!({"construction":Command::Confirm})));
+            }
             let mut snap=None;
             let next=if let Some((control,anchor))=draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision){
                 if let Some(mut motion)=control.command(Transform::default(),anchor,a,b,ctx.view){
@@ -1018,7 +1044,16 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
             }
             return Ok(Some((edit,feedback)));
         }
-        if frame.contains(a){
+        // A reference's axis-aligned frame can contain vast empty regions
+        // (e.g. a diagonal line). Only its actual curve or defining point
+        // is a translation target. Ordinary selection retains frame hits.
+        let body_hit=if snap_anchors{
+            if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+                g.curves(o.schema,&o.payload)?.iter().any(|c|c.project(a,o.transform).is_some_and(|p|p.distance<=tolerance))
+                ||g.anchors(o.schema,&o.payload)?.iter().any(|p|dist(a,o.transform.apply(*p))<=tolerance)
+            }else{frame.contains(a)}
+        }else{frame.contains(a)};
+        if body_hit{
             if moving{
                 let raw=delta(a,b);
                 if let Some((shift,hit))=if snap_anchors{anchor_translation(ctx,o,raw,anchor_pixels/ctx.view.scale)?}else{None}{

@@ -2407,3 +2407,27 @@ fn completed_reference_accepts_outside_tap_and_rigid_move_snaps_both_ends()->Res
     }
     Ok(())
 }
+
+#[test]
+fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
+    let tool="phenix.geometry.construct.line";
+    let mut e=Editor::new(Document::default(),standard())?;
+    e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
+    e.apply_gesture(tool,0,&gesture((20.,20.),(100.,100.)))?;
+    let first=e.document().objects().last().unwrap().id;
+    assert!(e.selection().contains(&first));
+    // Inside the old rectangular frame, but far from the actual line,
+    // handles, and pivot: this is an acceptance tap, not a translation.
+    let tap=gesture((30.,90.),(30.,90.));
+    assert!(!e.apply_gesture(tool,0,&tap)?);
+    assert!(e.selection().is_empty());
+    assert!(!e.hover_overlay(tool,Point::new(102.,100.))?.is_empty());
+    let p=e.preview(tool,&gesture((102.,100.),(170.,130.)))?;
+    assert!(!p.groups.is_empty()||!p.paths.is_empty());
+    e.apply_gesture(tool,0,&gesture((102.,100.),(170.,130.)))?;
+    assert_eq!(e.document().objects().len(),2);
+    let last=e.document().objects().last().unwrap();
+    let start:Point=serde_json::from_value(last.payload["start"].clone())?;
+    assert_eq!(last.transform.apply(start),Point::new(100.,100.));
+    Ok(())
+}

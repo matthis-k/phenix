@@ -694,7 +694,26 @@ impl ToolRead<'_> {
             for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!excluded.contains(&o.id)){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
                 let transform=transforms.get(&o.id).copied().unwrap_or(o.transform);
-                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,transform,self.view,self.screen_extent,0.55)?{out.extend(paths);}
+                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,transform,self.view,self.screen_extent,0.55)?{
+                    out.extend(paths);
+                    // Show provider-defined anchors, not arbitrary samples of
+                    // a curve. This does not create independent point objects.
+                    // Selected objects already display their editing handles.
+                    if !self.selection.contains(&o.id){
+                        if let Some(g)=provider.0.geometry(){
+                            let r=2.5/self.view.scale;
+                            for p in g.anchors(o.schema,&o.payload)?{
+                                let p=transform.apply(p);
+                                let screen=self.view.to_screen(p);
+                                if screen.x < -5.||screen.y < -5.||screen.x > self.screen_extent[0]+5.||screen.y > self.screen_extent[1]+5.{continue;}
+                                out.push(Primitive::Path{commands:vec![
+                                    PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x+r,p.y)),
+                                    PathCommand::Line(Point::new(p.x,p.y+r)),PathCommand::Line(Point::new(p.x-r,p.y)),PathCommand::Close
+                                ],fill:None,stroke:Some(Stroke{color:Color(36,107,93),width:1./self.view.scale,opacity:0.8})});
+                            }
+                        }
+                    }
+                }
             }
         }
         Ok(())
