@@ -2973,6 +2973,13 @@ private:
             update(QRect(rect.x,rect.y,rect.width,rect.height));
         }
     }
+    static QString nativeGestureError(const QString &stage,const QString &fallback){
+        auto *raw=canvas_take_error();
+        if(!raw)return stage+": "+fallback;
+        const auto detail=QString::fromUtf8(raw);
+        canvas_free_string(raw);
+        return stage+": "+detail;
+    }
     void preview() {
         if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
         canvas_damage::FrameDamage damage;
@@ -2987,7 +2994,10 @@ private:
             if(meta)next=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
         }
         if(!packet||!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),m_sent!=0)){
-            m_sent=0;m_preview={};m_preparedPreview.clear();fail("Preview failed");
+            // The previous prepared packet is immutable until a complete
+            // replacement succeeds. Keep it visible and retry from zero.
+            m_sent=0;
+            fail(nativeGestureError("Preview failed",packet?"invalid native geometry packet":"no native preview packet"));
         }else{
             m_preview=next;m_sent=m_samples.size();
             if(m_gestureTool=="phenix.ink.pencil"){
@@ -3003,8 +3013,9 @@ private:
         m_frame.stop();
         const auto pending=std::exchange(m_pendingParameters,{});
         const bool ok=canvas_commit_samples(m_gestureTool.toUtf8().constData(),m_samples.data(),m_samples.size());
+        const auto error=ok?QString():nativeGestureError("Gesture failed","native commit returned false");
         cancel();
-        if (ok) changed(); else fail("Gesture failed");
+        if (ok) changed(); else fail(error);
         for(auto tool=pending.cbegin();tool!=pending.cend();++tool)
             for(auto parameter=tool.value().cbegin();parameter!=tool.value().cend();++parameter)
                 setParameter(tool.key(),parameter.key(),parameter.value());

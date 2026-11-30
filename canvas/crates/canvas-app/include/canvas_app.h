@@ -7,6 +7,8 @@
 extern "C" {
 #endif
 // Returned strings belong to Rust; release them with canvas_free_string.
+// Consume the last synchronous native error on this thread, or null.
+char *canvas_take_error(void);
 bool canvas_open(const char *path);
 // Negotiate an alternate contact mesh in typed scene and preview packets.
 bool canvas_contact_rendering(bool enabled);
