@@ -258,15 +258,26 @@ ApplicationWindow {
         dockOrientation=String(canvas.uiPreference("dockOrientation","auto"))
         dockX=Number(canvas.uiPreference("dockX",0)); dockY=Number(canvas.uiPreference("dockY",1))
         preferencesReady=true
+        refreshDockModel()
         Qt.callLater(root.syncToolSettings)
     }
     function togglePin(id) {
         let next=pins.slice()
         if(next.includes(id)) next=next.filter(x=>x!==id); else next.push(id)
         pins=next
+        refreshDockModel()
         canvas.setUiPreference("pins",JSON.stringify(pins))
     }
-    function dockTools() {
+    // Replacing a Repeater's array destroys its delegates, including a
+    // pending double-click recognizer. Keep the root model stable on
+    // ordinary tool activation within pinned families.
+    property var dockModel:[]
+    function dockTools() { return dockModel }
+    function refreshDockModel() {
+        let next=computeDockTools()
+        if(JSON.stringify(next)!==JSON.stringify(dockModel))dockModel=next
+    }
+    function computeDockTools() {
         let ids=pins.slice()
         if(canvas.tool && !ids.includes(canvas.tool)) ids.push(canvas.tool)
         let seen=new Set()
@@ -753,8 +764,8 @@ ApplicationWindow {
     }
     Connections {
         target: canvas
-        function onToolsChanged() { root.loadPreferences();root.colorRevision++ }
-        function onToolChanged() { root.refreshQuick();root.followExternalTool();root.syncToolSettings() }
+        function onToolsChanged() { root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
+        function onToolChanged() { root.refreshDockModel();root.refreshQuick();root.followExternalTool();root.syncToolSettings() }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
