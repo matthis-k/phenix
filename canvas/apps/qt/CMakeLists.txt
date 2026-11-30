@@ -70,6 +70,7 @@ if(NOT ANDROID)
     target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
 endif()
 if(ANDROID)
+    set(CANVAS_ANDROID_VERSION_CODE 1 CACHE STRING "Monotonic Android build number")
     target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
     set_target_properties(phenix-canvas PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
@@ -77,7 +78,7 @@ if(ANDROID)
         QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
         QT_ANDROID_TARGET_SDK_VERSION 35
         QT_ANDROID_VERSION_NAME "0.1.0-${CANVAS_BUILD_SHORT}"
-        QT_ANDROID_VERSION_CODE 1
+        QT_ANDROID_VERSION_CODE "${CANVAS_ANDROID_VERSION_CODE}"
     )
     target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(UNIX AND NOT APPLE)
