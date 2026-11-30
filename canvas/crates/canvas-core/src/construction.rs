@@ -615,7 +615,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit,feedback}=>{
-                let mut p=preview_adjustment(ctx,&edit)?;
+                let mut p=preview_adjustment_with_references(ctx,&edit,self.profile(ctx.profile).is_construction())?;
                 feedback.draw(ctx.view,&mut p.paths);
                 if self.profile(ctx.profile).is_construction(){if let Some(o)=ctx.document.objects().iter().find(|o|o.id==edit.id){
                     present_details(self.0.object(),PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;
@@ -976,6 +976,9 @@ pub fn adjustment_overlay(ctx:&ToolRead<'_>,id:u64,out:&mut Vec<Primitive>)->Res
     Ok(())
 }
 pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePreview>{
+    preview_adjustment_with_references(ctx,edit,false)
+}
+fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_references:bool)->Result<GesturePreview>{
     let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
     if geometry_edit_relevant(ctx.document,&BTreeSet::from([edit.id])){
         let mut next=ctx.document.clone();
@@ -985,6 +988,13 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
         preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
         let read=ToolRead{profile:ctx.profile,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,clipboard:ctx.clipboard};
+        if show_references{
+            // The delta already includes the proposed paths of hidden
+            // (replaced) objects; use the reconciled document for the rest.
+            let mut retained=vec![];
+            read.reference_overlay_except(&mut retained,&p.hidden_objects)?;
+            retained.append(&mut p.paths);p.paths=retained;
+        }
         if let Some(o)=next.object(edit.id){if let Some(frame)=object_frame(&read,o)?{draw_adjustment(&read,o,frame,&mut p.paths)?;}}
         return Ok(p);
     }
@@ -997,6 +1007,9 @@ pub fn preview_adjustment(ctx:&ToolRead<'_>,edit:&Adjustment)->Result<GesturePre
         p.hidden_objects.insert(o.id);
         p.groups.push((o.transform,paths));
     }else{p.object_transforms.insert(o.id,o.transform);}
+    if show_references{
+        ctx.reference_overlay_except(&mut p.paths,&BTreeSet::from([edit.id]))?;
+    }
     // Bounds of edited payload must be computed from the same proposed object.
     if let Some(provider)=provider(ctx,&o){
         if let Some(paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{p.paths.extend(paths);}

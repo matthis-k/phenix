@@ -1030,3 +1030,42 @@ fn contact_wire_retains_only_complete_unchanged_chunks(){
         assert_eq!(cached,fresh);
     }
 }
+
+#[cfg(test)]
+mod reference_preview_regression {
+    use super::*;
+    use canvas_core::{Document,Editor,PathCommand,Point,PointerSample,Primitive,Transform};
+
+    #[test]
+    fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
+        const GUIDE:&str="phenix.paths.guide.cubic";
+        const TOOL:&str="phenix.paths.construct.cubic";
+        let payload=json!({"points":[{"x":30.,"y":80.},{"x":60.,"y":20.},{"x":100.,"y":140.},{"x":130.,"y":80.}]});
+        let mut document=Document::default();
+        let edited=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::default())?;
+        let untouched=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::translation(Point::new(240.,0.)))?;
+        let ink=document.insert_placed(0,"phenix.paths.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
+        let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+        editor.apply(TOOL,0,json!({"construction":{"kind":"select","id":edited}}))?;
+        let before=editor.document().objects().to_vec();
+        let untouched_paths:Vec<_>=editor.overlay(TOOL)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if matches!(commands.first(),Some(PathCommand::Move(p)) if p.x==270.) && commands.iter().any(|c|matches!(c,PathCommand::Cubic(..))))).collect();
+        assert_eq!(untouched_paths.len(),1,"fixture must expose the unrelated guide");
+        let samples=[PointerSample::new(Point::new(30.,80.),0.5),PointerSample::new(Point::new(40.,100.),0.5)];
+        let preview=editor.preview(TOOL,&samples)?;
+        assert!(preview.replace_overlay);
+        assert!(preview.paths.contains(&untouched_paths[0]),"unrelated guide disappeared during adjustment");
+        assert!(!preview.hidden_objects.contains(&untouched)&&!preview.hidden_objects.contains(&ink));
+        assert!(!preview.object_transforms.contains_key(&untouched)&&!preview.object_transforms.contains_key(&ink));
+        assert_eq!(editor.document().objects(),before.as_slice(),"preview must not mutate the document");
+        editor.apply_gesture(TOOL,0,&samples)?;
+        assert_ne!(editor.document().object(edited),Some(&before[0]),"gesture must actually edit the first guide");
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        assert!(editor.undo());
+        assert_eq!(editor.document().objects(),before.as_slice());
+        assert!(editor.redo());
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        Ok(())
+    }
+}

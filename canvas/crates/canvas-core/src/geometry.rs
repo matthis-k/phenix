@@ -671,8 +671,13 @@ impl ToolRead<'_> {
     /// Reference geometry is explicitly requested by a tool. Use the
     /// same local geometry and transform as normal objects, without paint.
     pub fn reference_overlay(&self,out:&mut Vec<Primitive>)->Result<()>{
+        self.reference_overlay_except(out,&BTreeSet::new())
+    }
+    // Adjustment previews already contribute proposed reference paths for
+    // changed objects. Retain the ordinary overlay for everything else.
+    pub(crate) fn reference_overlay_except(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>)->Result<()>{
         for layer in self.document.layers().iter().filter(|l|l.visible){
-            for o in self.document.objects().iter().filter(|o|o.layer==layer.id){
+            for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!excluded.contains(&o.id)){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
                 if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,self.view,self.screen_extent,0.55)?{out.extend(paths);}
             }
