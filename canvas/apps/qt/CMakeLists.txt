@@ -55,12 +55,17 @@ qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
 target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
-# QRhi has version-coupled headers. Keep the direct mesh renderer available
-# on distributions that do not package those headers.
-if(TARGET Qt6::GuiPrivate)
-    target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
-    target_compile_definitions(phenix-canvas PRIVATE CANVAS_NATIVE_ACCUMULATION=1)
+# Native accumulation is part of the renderer, not a build option.
+target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
+set(CANVAS_BUILD_REVISION "" CACHE STRING "Source revision for build identification")
+if(NOT CANVAS_BUILD_REVISION)
+    execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${REPO}" OUTPUT_VARIABLE CANVAS_BUILD_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
 endif()
+if(NOT CANVAS_BUILD_REVISION)
+    set(CANVAS_BUILD_REVISION "local")
+endif()
+string(SUBSTRING "${CANVAS_BUILD_REVISION}" 0 12 CANVAS_BUILD_SHORT)
+target_compile_definitions(phenix-canvas PRIVATE CANVAS_BUILD_REVISION="${CANVAS_BUILD_SHORT}")
 if(NOT ANDROID)
     target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
 endif()
@@ -71,7 +76,7 @@ if(ANDROID)
         QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
         QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
         QT_ANDROID_TARGET_SDK_VERSION 35
-        QT_ANDROID_VERSION_NAME "0.1.0"
+        QT_ANDROID_VERSION_NAME "0.1.0-${CANVAS_BUILD_SHORT}"
         QT_ANDROID_VERSION_CODE 1
     )
     target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
