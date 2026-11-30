@@ -2454,3 +2454,31 @@ fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()
     assert_eq!(e.document().objects().len(),1);
     Ok(())
 }
+
+
+#[test]
+fn construction_context_menu_targets_editable_guides_across_tools()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let line="phenix.geometry.construct.line";
+    let point=canvas_geometry::POINT_TOOL;
+    e.apply(line,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
+    e.apply_gesture(line,0,&gesture((20.,20.),(100.,100.)))?;
+    let line_id=e.document().objects().last().unwrap().id;
+    e.apply_gesture(point,0,&gesture((200.,200.),(200.,200.)))?;
+    let point_id=e.document().objects().last().unwrap().id;
+    assert_ne!(line_id,point_id);
+    // Each tool can delete the other provider's guide, including a point
+    // with no curve representation. The operation must remain undoable.
+    for (tool,at,id) in [(point,Point::new(60.,60.),line_id),(line,Point::new(200.,200.),point_id)]{
+        let menu=e.context_menu(tool,at)?.expect("guide context menu");
+        let delete=menu.choices.iter().find(|c|c.label=="Delete guide").unwrap().input.clone();
+        assert!(e.apply(tool,0,delete)?);
+        assert!(e.document().object(id).is_none());
+        assert!(e.undo());
+        assert!(e.document().object(id).is_some());
+    }
+    // Ordinary painted geometry is not a construction reference.
+    e.apply(canvas_geometry::TOOL,0,json!({"center":{"x":300.,"y":300.},"radius":20.}))?;
+    assert!(e.context_menu(line,Point::new(320.,300.))?.is_none());
+    Ok(())
+}
