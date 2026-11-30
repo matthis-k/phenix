@@ -60,6 +60,7 @@
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
+#include <QCoreApplication>
 #else
 #include <QPdfDocument>
 #endif
@@ -410,6 +411,20 @@ public:
         const auto origin=QPointF(width()/2.,height()/2.);
         const QVariant inputValue=QJsonObject{{"source",source},{"mime",mime},{"previews",previews},{"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}}}.toVariantMap();
         return action(id,inputValue);
+    }
+    Q_INVOKABLE void setDockGestureEdge(bool right) {
+#ifdef Q_OS_ANDROID
+        // Android View and Window mutations must run on its UI thread.
+        QNativeInterface::QAndroidApplication::runOnAndroidMainThread([right]() -> QVariant {
+            if(!QNativeInterface::QAndroidApplication::isActivityContext())return {};
+            const auto context=QNativeInterface::QAndroidApplication::context();
+            QJniObject::callStaticMethod<void>("dev/phenix/canvas/qtpreview/DockGestures","apply",
+                "(Landroid/content/Context;Z)V",context.object<jobject>(),jboolean(right));
+            return {};
+        });
+#else
+        Q_UNUSED(right);
+#endif
     }
     Q_INVOKABLE QVariant uiPreference(const QString &key,const QVariant &fallback) const {
         return QSettings().value("ui/"+key,fallback);

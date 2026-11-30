@@ -26,10 +26,7 @@ ApplicationWindow {
     readonly property color uiIndicatorTrack: "#f0f3f6"
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
-    // Keep an edge gutter on Android: system back gestures can intercept
-    // a touch before Qt receives it. This conservative fallback is not a
-    // substitute for querying device-specific system gesture insets.
-    readonly property int dockGestureInset:Qt.platform.os==="android"?32:0
+    // Android gesture exclusion belongs to the platform adapter, not layout.
     readonly property int panelRadius:16
     property string toolGroup: "All"
     // The root is permanent; branch visibility never deactivates a tool.
@@ -253,6 +250,12 @@ ApplicationWindow {
     // The dock is anchored, never draggable. Left/right is a preference.
     readonly property bool sideDock: true
     property real dockX: 0
+    function syncDockGestureEdge() {
+        if(Qt.platform.os==="android" && preferencesReady && root.active)
+            canvas.setDockGestureEdge(dockX>0.5)
+    }
+    onDockXChanged:syncDockGestureEdge()
+    onActiveChanged:syncDockGestureEdge()
     function changeDockSide() {
         dockX=dockX>0.5?0:1
         canvas.setUiPreference("dockX",dockX)
@@ -325,6 +328,7 @@ ApplicationWindow {
         expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
         dockX=Number(canvas.uiPreference("dockX",0))>0.5?1:0
         preferencesReady=true
+        syncDockGestureEdge()
         refreshDockModel()
         Qt.callLater(root.syncToolSettings)
     }
@@ -951,7 +955,7 @@ ApplicationWindow {
         x: root.dockX>0.5?parent.width-width:0
         y:0
         readonly property bool fullHeight:true
-        width: root.dockGestureInset+root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
+        width: root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
         height:parent.height
         color:root.uiSurface
         Rectangle {
@@ -974,8 +978,6 @@ ApplicationWindow {
             // System insets protect controls; chrome itself reaches the edge.
             anchors.topMargin:root.safeMargin
             anchors.bottomMargin:root.safeBottomMargin
-            anchors.leftMargin:root.dockX>0.5?0:root.dockGestureInset
-            anchors.rightMargin:root.dockX>0.5?root.dockGestureInset:0
             columns:3
             layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
             columnSpacing:0;rowSpacing:3
