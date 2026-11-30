@@ -67,6 +67,17 @@ public:
         }
         return m_sceneTexture.get();
     }
+    // Copy a completed prefix entirely on the GPU before appending a
+    // mutable tail to a separate target. Source and destination use the
+    // same format and size; neither target performs CPU pixel transfer.
+    bool copyPrefix(QRhiCommandBuffer *cb,const ContactAccumulationTarget &source){
+        if(!m_ready||!cb||!source.texture()||source.m_rhi!=m_rhi||source.m_size!=m_size||source.m_textureView==m_textureView)return false;
+        auto *batch=m_rhi->nextResourceUpdateBatch();
+        batch->copyTexture(m_textureView,source.texture());
+        cb->resourceUpdate(batch);
+        m_initialized=true;
+        return true;
+    }
     // Existing mesh order and material coefficients are authoritative.
     // A fixed-view matrix maps original paper coordinates to clip space,
     // including the backend's clip-space correction. Opacity is applied
