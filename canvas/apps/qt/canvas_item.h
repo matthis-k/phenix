@@ -1110,9 +1110,10 @@ public:
                 std::fprintf(stderr,"live accumulation chunks=%zu mean_rgb_error=%f max_rgb_error=%d\n",checkpoint,mean,maximum);
                 if(!accumulated.save(artifactDir+"/contact-accum-live.png")||
                    !direct.save(artifactDir+"/contact-accum-reference.png"))return false;
-                // RGBA8 source-over grouping is not guaranteed bit exact.
-                // Keep the experimental path subject to explicit image error limits.
-                if(!check(mean<=0.5&&maximum<=16,"live accumulation bounded compositing error"))return false;
+                // Both paths now render all pigment in the same native
+                // half-float format before the final window composite.
+                // Require exact parity, not a relaxed RGB error limit.
+                if(!check(direct==accumulated,"incremental accumulation matches full precision replay"))return false;
             }
             cancel();
             if(expectGpu&&!check(capture()==committed&&m_contactAccumulationCheckpoint->load()==0,"live accumulation cancel restores scene"))return false;
@@ -3752,9 +3753,9 @@ private:
             // Automatically accumulate stable live geometry. The same
             // backend uses direct geometry for short strokes, committed
             // objects and eraser fragments, or unavailable native targets.
-            if(!m_contactReferenceReplay&&key.startsWith("preview:")){
+            if(key.startsWith("preview:")){
                 auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window(),m_contactAccumulationCheckpoint);}));
-                node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull);
+                node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull,m_contactReferenceReplay);
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
                  return;
             }
