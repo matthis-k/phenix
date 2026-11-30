@@ -300,31 +300,47 @@ int main(int argc,char **argv) {
                 settle();
                 if(!capture("qt-material-shell")||!visible("mainToolRail")||
                    visible("toolFamilyRail")||visible("compactSettingsPanel")||visible("toolSettingsPopup"))return 8;
-                // Short tap explores; selecting a member activates it.
-                if(!invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
-                   visible("compactSettingsPanel")||!capture("qt-dock-family"))return 8;
+                // Navigation signals exercise the same transitions as
+                // pointer handlers; physical gesture arbitration still needs
+                // device validation.
+                const auto swipe=[&](const char *name,double distance){
+                    settle();
+                    auto *item=findUi(name);
+                    if(!item)return false;
+                    const bool ok=QMetaObject::invokeMethod(item,"navigationSwiped",Qt::DirectConnection,Q_ARG(double,distance));
+                    settle();
+                    return ok;
+                };
+                if(!invoke("dockTool-phenix.ink.pen","clicked")||canvas->tool()!="phenix.ink.pen"||
+                   visible("toolFamilyRail")||visible("compactSettingsPanel")||
+                   !capture("qt-dock-tap-select"))return 8;
+                if(!swipe("dockTool-phenix.ink.pen",48)||!visible("toolFamilyRail")||
+                   visible("compactSettingsPanel")||!capture("qt-dock-swipe-family"))return 8;
                 if(!invoke("familyTool-phenix.ink.pencil","clicked")||canvas->tool()!="phenix.ink.pencil"||
-                   !visible("toolFamilyRail")||!visible("compactSettingsPanel")||
-                   !capture("qt-dock-family-settings"))return 8;
-                // Tapping the selected leaf toggles just its settings.
-                if(!invoke("familyTool-phenix.ink.pencil","clicked")||!visible("toolFamilyRail")||
+                   !visible("toolFamilyRail")||visible("compactSettingsPanel")||
+                   !swipe("familyTool-phenix.ink.pencil",48)||!visible("compactSettingsPanel")||
+                   !capture("qt-dock-swipe-settings"))return 8;
+                if(!swipe("familyTool-phenix.ink.pencil",-48)||!visible("toolFamilyRail")||
                    visible("compactSettingsPanel")||canvas->tool()!="phenix.ink.pencil"||
-                   !invoke("familyTool-phenix.ink.pencil","clicked")||!visible("compactSettingsPanel"))return 8;
-                // Root toggles preserve descendants, including settings density.
+                   !invoke("familyTool-phenix.ink.pencil","settingsRequested")||
+                   !visible("compactSettingsPanel"))return 8;
+                // Closing and restoring the root branch remembers its full
+                // subtree. A single tap does not open any closed panel.
                 if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
-                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("mainToolRail")||
+                   !swipe("dockTool-phenix.ink.pen",-48)||!visible("mainToolRail")||
                    visible("toolFamilyRail")||visible("toolSettingsPopup")||visible("compactSettingsPanel")||
                    canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-branch-closed")||
-                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
-                   !visible("toolSettingsPopup")||!capture("qt-dock-branch-restored-expanded")||
+                   !invoke("dockTool-phenix.ink.pen","clicked")||visible("toolFamilyRail")||
+                   visible("toolSettingsPopup")||!invoke("dockTool-phenix.ink.pen","pressAndHold")||
+                   !visible("toolFamilyRail")||!visible("toolSettingsPopup")||
+                   !capture("qt-dock-branch-restored-expanded")||
                    !invoke("collapseFullSettings","clicked"))return 8;
-                // Direct access skips the middle rail but must not erase the
-                // normal exploratory subtree. The root never disappears.
-                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!visible("mainToolRail")||
+                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail")||
+                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||!visible("mainToolRail")||
                    visible("toolFamilyRail")||!visible("compactSettingsPanel")||
                    canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-direct-settings")||
-                   !invoke("dockTool-phenix.ink.pen","clicked")||visible("compactSettingsPanel")||
-                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
+                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||visible("compactSettingsPanel")||
+                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||!visible("toolFamilyRail")||
                    !visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
                    canvas->tool()!="phenix.ink.pen"||!visible("compactSettingsPanel"))return 8;
                 auto checkTouchTarget=[&](const char *name){
@@ -352,6 +368,7 @@ int main(int argc,char **argv) {
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail")||
+                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||
                    !visible("compactSettingsPanel")||!invoke("fullSettingsToggle","clicked")||
                    !capture("qt-brush-options")||!visible("toolSettingsPopup")||
                    visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;
