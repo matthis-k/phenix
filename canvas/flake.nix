@@ -69,6 +69,7 @@
           pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook pkgs.qt6.qtshadertools ];
         buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine pkgs.qt6.qtshadertools ];
         cmakeDir = "../apps/qt";
+        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" ];
         CARGO_NET_OFFLINE = "true";
         # Exercise the installed wrapper in a separate flake check. Do not
         # prevent installation of a diagnostic build when a scenario fails.
