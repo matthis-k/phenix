@@ -127,7 +127,7 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         Binding::new(&["key.escape"],&[],Mode::Action,"app.cancel",30),
     ];
     for b in &mut bindings {
-        if b.chord==["key.l"]{b.input=serde_json::json!({"settings":{"strategy":"lasso"}});}
+        if b.chord==["key.l"]{b.input=r#"{"settings":{"strategy":"lasso"}}"#.parse().expect("static selection strategy");}
         b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key."));
         b.allow_during_gesture=b.target=="app.cancel";
         if b.allow_during_gesture {b.input=format!(r#"{{"target":"{}","input":{{"context":"clear"}}}}"#,canvas_selection::SELECT).parse().expect("static command");}
@@ -136,7 +136,7 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
     for (signal,operation) in [("mod.shift","add"),("mod.ctrl","subtract"),("mod.meta","subtract"),("mod.alt","subtract")] {
         let mut b=Binding::new(&[signal],&["mouse","pen","trackpad","touch"],Mode::Hold,canvas_selection::SELECT,10);
         b.tools=vec![canvas_selection::SELECT.into()];b.exact_modifiers=true;
-        b.input=serde_json::json!({"settings":{"operation":operation}});
+        b.input=format!(r#"{{"settings":{{"operation":"{}"}}}}"#,operation).parse().expect("static selection operation");
         bindings.push(b);
     }
     for modifier in ["mod.ctrl","mod.meta"] {
