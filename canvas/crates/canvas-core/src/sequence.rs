@@ -43,6 +43,31 @@ impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
     pub fn values(&self)->&[O]{&self.output}
     pub fn retained(&self)->usize{self.retained}
 }
+/// Flatten variable-length sequence outputs while reusing the stable prefix.
+/// Keep one cumulative offset per piece; only changed pieces are traversed.
+/// The flat buffer is still copied for snapshot ownership. Pass the flattened
+/// snapshot corresponding to the previous LocalSequence used for this update.
+pub struct FlattenedSequence<T>{values:Vec<T>,ends:Vec<usize>}
+impl<T:Clone+PartialEq> FlattenedSequence<T>{
+    pub fn update<I,O>(previous:Option<&Self>,sequence:&LocalSequence<I,O>,head:T,items:impl Fn(&O)->&[T])->Self{
+        let retained=previous.filter(|p|p.values.first()==Some(&head))
+            .map_or(0,|p|sequence.retained.min(p.ends.len()));
+        let mut values=Vec::new();
+        let mut ends=Vec::with_capacity(sequence.output.len());
+        if retained>0{
+            let old=previous.unwrap();
+            values.extend_from_slice(&old.values[..old.ends[retained-1]]);
+            ends.extend_from_slice(&old.ends[..retained]);
+        }else{values.push(head);}
+        for piece in &sequence.output[retained..]{
+            values.extend_from_slice(items(piece));
+            ends.push(values.len());
+        }
+        Self{values,ends}
+    }
+    pub fn values(&self)->&[T]{&self.values}
+}
+
 fn worker_count(count:usize)->usize{
     // Thread startup is not free. Large independent batches are the initial
     // target; never start workers for the ordinary short live-preview tail.
@@ -124,6 +149,21 @@ mod tests{
             if step==1{assert_eq!(computed,2);}
             cache=Some(next);
             match step{0=>input.push(6),1=>input[4]=9,2=>input.truncate(3),_=>{}}
+        }
+    }
+    #[test]
+    fn variable_length_flattening_reuses_only_stable_pieces(){
+        let mut previous=None;
+        let mut flat=None;
+        for (input,head) in [(vec![1,2,0,3],9),(vec![1,2,0,3,4],9),(vec![1,2,0,5],9),(vec![1,2],9),(vec![1,2],8),(vec![],8)]{
+            let sequence=LocalSequence::update(previous.as_ref(),&input,input.len(),0,|i|vec![input[i];input[i] as usize]);
+            let calls=std::cell::Cell::new(0);
+            let next=FlattenedSequence::update(flat.as_ref(),&sequence,head,|piece|{calls.set(calls.get()+1);piece.as_slice()});
+            let expected:Vec<_>=std::iter::once(head).chain(sequence.values().iter().flatten().copied()).collect();
+            assert_eq!(next.values(),expected);
+            let retained=flat.as_ref().filter(|p:& &FlattenedSequence<i32>|p.values.first()==Some(&head)).map_or(0,|p|sequence.retained().min(p.ends.len()));
+            assert_eq!(calls.get(),input.len()-retained);
+            previous=Some(sequence);flat=Some(next);
         }
     }
     #[test]
