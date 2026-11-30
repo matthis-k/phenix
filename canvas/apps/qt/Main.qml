@@ -26,6 +26,8 @@ ApplicationWindow {
     readonly property color uiIndicatorTrack: "#f0f3f6"
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
+    // Names use only the expanded family rail, never the permanent dock.
+    readonly property int familyRailWidth:Math.min(148,Math.max(108,Math.floor(width*0.25)))
     // Android gesture exclusion belongs to the platform adapter, not layout.
     readonly property int panelRadius:16
     property string toolGroup: "All"
@@ -766,6 +768,7 @@ ApplicationWindow {
         property bool hasVariants:false
         property bool previewed:false
         property bool showVariantLabel:false
+        property bool sideVariantLabel:false
         property var toolColor:null
         readonly property string toolColorHex:root.hex(toolColor)
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
@@ -776,10 +779,10 @@ ApplicationWindow {
         contentItem:Item {
             opacity:iconButton.enabled?1:0.38
             Item {
-            anchors.horizontalCenter:parent.horizontalCenter
+            x:iconButton.sideVariantLabel?0:(parent.width-width)/2
             anchors.top:parent.top
-            width:iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
-            height:iconButton.showVariantLabel?36:parent.height
+            width:iconButton.sideVariantLabel?Math.min(36,parent.width):iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
+            height:iconButton.showVariantLabel&&!iconButton.sideVariantLabel?36:parent.height
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
             // Independent corner overlays, with no hit targets or layout width.
@@ -808,29 +811,31 @@ ApplicationWindow {
             }
             }
             Label {
-                visible:iconButton.showVariantLabel
-                anchors.left:parent.left;anchors.right:parent.right
-                anchors.top:parent.top;anchors.topMargin:37
+                objectName:"variantLabel-"+iconButton.objectName
+                visible:iconButton.showVariantLabel||iconButton.sideVariantLabel
+                x:iconButton.sideVariantLabel?40:0
+                width:Math.max(0,parent.width-x-2)
+                y:iconButton.sideVariantLabel?(parent.height-height)/2:37
                 text:iconButton.label;font.pixelSize:11
                 wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
-                horizontalAlignment:Text.AlignHCenter;color:root.uiOnSurface
+                horizontalAlignment:iconButton.sideVariantLabel?Text.AlignLeft:Text.AlignHCenter;color:root.uiOnSurface
             }
         }
         background:Item {
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:iconButton.showVariantLabel?10:20
+                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?10:20
                 color:iconButton.checked?root.uiSelected:"transparent"
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:4
-                radius:iconButton.showVariantLabel?10:20
+                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?10:20
                 color:root.uiOnSurface
                 opacity:!iconButton.enabled?0:iconButton.down?0.12:iconButton.activeFocus?0.10:iconButton.hovered?0.08:0
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:2
-                radius:iconButton.showVariantLabel?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
+                radius:(iconButton.showVariantLabel||iconButton.sideVariantLabel)?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
             }
         }
         ToolTip.text:label
@@ -968,13 +973,13 @@ ApplicationWindow {
         x: root.dockX>0.5?parent.width-width:0
         y:0
         readonly property bool fullHeight:true
-        width: root.compactRailWidth+(familyRail.visible?root.compactRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
+        width: root.compactRailWidth+(familyRail.visible?root.familyRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
         height:parent.height
         color:root.uiSurface
         Rectangle {
             visible:familyRail.visible
             x:dockContent.x+familyRail.x
-            width:root.compactRailWidth
+            width:root.familyRailWidth
             height:dock.height
             color:root.uiContainer
         }
@@ -1078,9 +1083,9 @@ ApplicationWindow {
                 visible:root.familyVisible && root.familyMembers.length>1
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
-                Layout.minimumWidth:root.compactRailWidth
-                Layout.preferredWidth:root.compactRailWidth
-                Layout.maximumWidth:root.compactRailWidth
+                Layout.minimumWidth:root.familyRailWidth
+                Layout.preferredWidth:root.familyRailWidth
+                Layout.maximumWidth:root.familyRailWidth
                 Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,familyTools.implicitHeight):root.touchTarget
                 Layout.minimumHeight:root.touchTarget
                 clip:true
@@ -1115,6 +1120,9 @@ ApplicationWindow {
                         delegate:DockGestureButton {
                             required property var modelData
                             objectName:"familyTool-"+modelData.id
+                            width:root.familyRailWidth-4
+                            height:root.touchTarget
+                            sideVariantLabel:true
                             previewed:root.dockPreviewTarget===modelData.id
                             glyph:modelData.icon||""
                             label:modelData.label
@@ -2375,7 +2383,7 @@ ApplicationWindow {
                 menuData = canvas.menu(toolId)
         }
         readonly property real preferredPanelWidth:root.preferredSettingsWidth(menuData)
-        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-root.compactRailWidth*3,340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
+        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-root.compactRailWidth*2-(familyRail.visible?root.familyRailWidth:0),340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
         readonly property real panelWidth:Math.min(preferredPanelWidth,maximumPanelWidth)
         readonly property real availablePanelHeight:root.safeHeight
         padding:12
