@@ -503,6 +503,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             }
         }
         let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        if self.0.shows_references()&&prior.is_empty(){
+            if let Some(id)=ctx.nearest_editable_reference(sample.position,8./ctx.view.scale)?{
+                if let Some(o)=editable(ctx,id){highlight_reference(ctx,o,Color(61,155,205),2.5,out)?;}
+            }
+        }
+        // Capture candidates remain separate from the reference highlight.
         if tolerance>0.{if let Some(hit)=ctx.snap_hit(sample.position,tolerance)?{hit.draw(ctx.view,out);}}
         Ok(())
     }
@@ -629,7 +635,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             let controls=self.draft_controls(&prior,ctx,t)?;
             // A completed draft can be accepted with a tap away from its
             // adjustment affordances, without requiring the confirm button.
-            if self.profile(ctx.profile).is_construction()&&dist(a,b)*ctx.view.scale<=3.
+            if self.profile(ctx.profile).is_construction()&&dist(a,b)*ctx.view.scale<=8.
                 &&draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision).is_none()
                 &&self.shape(&prior,ctx.settings,ctx.profile).is_ok(){
                 return Ok(Some(json!({"construction":Command::Confirm})));
@@ -662,14 +668,15 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             let explicit=ctx.settings["edit_reference"].as_u64().is_some_and(|id|ctx.selection.contains(&id));
             let only_type=if self.0.shows_references()&&explicit{None}else{Some(self.0.object().id())};
             if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
-            if dist(a,b)*ctx.view.scale<=3.&&self.0.accept_on_outside_tap(){
+            // A slight pen drift must not create an unintended new guide.
+            if dist(a,b)*ctx.view.scale<=8.&&self.0.accept_on_outside_tap(){
                 for &id in ctx.selection{
                     if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
                         return Ok(Some(json!({"construction":Command::Cancel})));
                     }}
                 }
             }
-            if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=3.{
+            if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=8.{
                 if let Some(id)=ctx.nearest_editable_reference(a,8./ctx.view.scale)?{
                     return Ok(Some(json!({"construction":Command::Select{id}})));
                 }
@@ -1116,9 +1123,30 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
     ctx.document.set_transform(edit.id,edit.transform)?;
     ctx.selection.clear();ctx.selection.insert(edit.id);Ok(())
 }
+// Reference selection uses its semantic shape, including view-clipped
+// infinite curves. No shape-specific bounding-box or hit-test policy.
+fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mut Vec<Primitive>)->Result<bool>{
+    let Some(provider)=provider(ctx,o)else{return Ok(false);};
+    let Some(mut paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?else{return Ok(false);};
+    for path in &mut paths{
+        if let Primitive::Path{stroke:Some(stroke),..}=path{
+            stroke.color=color;stroke.width=width/ctx.view.scale;
+        }
+    }
+    out.extend(paths);Ok(true)
+}
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
-    let blue=Color(70,140,230);frame.draw(ctx.view,out);
-    draw_selection_pivot(rotation_pivot_for(ctx,frame,Some(o)),ctx.view,out);
+    let blue=Color(70,140,230);
+    if !highlight_reference(ctx,o,blue,3.,out)?{
+        frame.draw(ctx.view,out);
+        draw_selection_pivot(rotation_pivot_for(ctx,frame,Some(o)),ctx.view,out);
+    }else{
+        // Keep the existing rotation affordance until dedicated rotation
+        // tool routing is introduced, but omit the rectangle.
+        let rotate=frame.rotation_handle(ctx.view);
+        out.push(dot(rotate,ctx.view,Color(223,153,68)));
+        draw_selection_pivot(rotation_pivot_for(ctx,frame,Some(o)),ctx.view,out);
+    }
     if let Some(edit)=provider(ctx,o).and_then(|p|p.editing()){
         for (a,b) in edit.method_guides(o.schema,&o.payload,o.construction.as_ref())?{
             let a=o.transform.apply(a);let b=o.transform.apply(b);let len=dist(a,b);
