@@ -620,6 +620,24 @@ int main(int argc,char **argv) {
                 if(!visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
                    !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
                    visible("toolFamilyRail"))return 8;
+                // Tablet feedback: enter pen family, move parallel to the
+                // highlighter row while still near the root-side gutter,
+                // then cross directly into its settings in one gesture.
+                start=centerOf("dockTool-phenix.ink.pen");
+                event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,start+QPointF(26,0),Qt::NoButton,Qt::LeftButton);
+                settle();
+                const auto highlighter=centerOf("familyTool-phenix.ink.highlighter");
+                if(highlighter.x()<0)return 8;
+                event(QEvent::MouseMove,QPointF(start.x()+26,highlighter.y()),Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseMove,highlighter+QPointF(48,0),Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseButtonRelease,highlighter+QPointF(48,0),Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(canvas->tool()!="phenix.ink.highlighter"||!visible("compactSettingsPanel")||
+                   !capture("qt-dock-highlighter-continuous-settings")||
+                   !invoke("familyTool-phenix.ink.pen","clicked")||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   visible("toolFamilyRail"))return 8;
                 // Reverse a provisional opening gesture: no tool selection
                 // and no permanently opened branch.
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
