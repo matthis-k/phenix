@@ -97,7 +97,10 @@ inline void tabletTilt(const QTabletEvent &event,CanvasPointerSample &sample){
         const auto packed=QJniObject::callStaticMethod<jlong>(
             "dev/phenix/canvas/qtpreview/CanvasActivity","takeTilt","(JJ)J",
             jlong(device->uniqueId().numericId()),jlong(event.timestamp()));
-        if(!available&&packed!=jlong(-1)){
+        // Some Android Qt builds advertise tilt capability but still return
+        // zero on both axes. Prefer a matched native record in that case;
+        // retain real nonzero Qt tilt when the bridge supplies it.
+        if((!available||(x==0.&&y==0.))&&packed!=jlong(-1)){
             const auto bits=quint64(packed);
             const quint32 a=quint32(bits>>32),b=quint32(bits);
             float tilt=0.f,orientation=0.f;
