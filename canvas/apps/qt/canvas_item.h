@@ -1020,7 +1020,7 @@ public:
                 const auto culled=capture();const auto visible=m_contactVisibleChunks.load();
                 if(!check(!reference.isNull()&&reference==culled,"contact viewport culling pixel parity"))return false;
                 if(offset.x()==8192.&&!check(all>0&&visible==0,"offscreen contact chunks excluded"))return false;
-                std::fprintf(stderr,"contact-culling all=%zu visible=%zu\\n",all,visible);
+                std::fprintf(stderr,"contact-culling all=%zu visible=%zu\n",all,visible);
             }
             m_measureContactCull=false;
             if(!check(capture()==committed,"contact culling restores visible stroke"))return false;
