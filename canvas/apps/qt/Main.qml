@@ -39,11 +39,47 @@ ApplicationWindow {
     }
     function branchState(key) { return dockBranches[key] || ({family:false,settings:false,tool:""}) }
     readonly property var visibleBranch: directDockAccess ? ({family:false,settings:true,tool:branchState(openDockBranch).tool}) : branchState(openDockBranch)
-    readonly property bool familyVisible: openDockBranch!=="" && visibleBranch.family
+    // A continuous swipe previews a family without activating a tool or
+    // overwriting its saved subtree. Only release can commit a selection.
+    property string dockPreviewBranch:""
+    property string dockPreviewTarget:""
+    readonly property bool familyVisible: dockPreviewBranch!=="" || (openDockBranch!=="" && visibleBranch.family)
     readonly property bool settingsVisible: openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
     readonly property var familyMembers: {
-        let representative=dockTools().find(t=>dockKey(t)===openDockBranch)
+        let representative=dockTools().find(t=>dockKey(t)===(dockPreviewBranch||openDockBranch))
         return representative?dockMembers(representative):[]
+    }
+    function beginDockPreview(t) {
+        if(openDockBranch!=="" || dockMembers(t).length<=1)return false
+        dockPreviewBranch=dockKey(t)
+        dockPreviewTarget=""
+        return true
+    }
+    function updateDockPreview(scenePoint,parallel) {
+        dockPreviewTarget=""
+        if(!dockPreviewBranch || Math.abs(parallel)<14)return
+        let local=familyRail.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
+        if(local.x<0||local.y<0||local.x>=familyRail.width||local.y>=familyRail.height)return
+        for(let child of familyTools.children){
+            if(!child.visible||!child.modelData)continue
+            let p=child.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
+            if(p.x>=0&&p.y>=0&&p.x<child.width&&p.y<child.height){
+                dockPreviewTarget=child.modelData.id
+                return
+            }
+        }
+    }
+    function endDockPreview(commit) {
+        let key=dockPreviewBranch
+        let target=commit?familyMembers.find(t=>t.id===dockPreviewTarget):null
+        dockPreviewTarget=""
+        dockPreviewBranch=""
+        if(!target)return false
+        let saved=branchState(key)
+        activateDockMember(target)
+        setBranch(key,{family:true,settings:saved.settings&&!!target.menu,tool:target.id})
+        canvas.forceActiveFocus()
+        return true
     }
     function rememberBranch(key, state) {
         let next=Object.assign({},dockBranches)
@@ -589,17 +625,20 @@ ApplicationWindow {
         id:gestureButton
         signal settingsRequested()
         signal navigationSwiped(real distance)
+        property var previewFamily:null
         MouseArea {
             id:railInput
             anchors.fill:parent
             acceptedButtons:Qt.LeftButton|Qt.RightButton
             preventStealing:false
             property point origin:Qt.point(0,0)
+            property bool previewing:false
             property int direction:0
             property bool moved:false
             property bool held:false
             function measure(x,y) {
-                let dx=x-origin.x,dy=y-origin.y
+                let p=mapToItem(root.contentItem,x,y)
+                let dx=p.x-origin.x,dy=p.y-origin.y
                 let inward=root.dockInward(dx,dy)
                 let parallel=root.sideDock?dy:dx
                 if(!moved && Math.max(Math.abs(inward),Math.abs(parallel))>=12){
@@ -607,21 +646,29 @@ ApplicationWindow {
                     if(Math.abs(inward)>Math.abs(parallel)*1.2)
                         direction=inward>0?1:-1
                 }
+                if(direction===1 && !held && gestureButton.previewFamily && inward>=root.touchTarget*0.5 && !previewing)
+                    previewing=root.beginDockPreview(gestureButton.previewFamily)
+                if(previewing)root.updateDockPreview(p,parallel)
                 return inward
             }
             onPressed:mouse=>{
-                origin=Qt.point(mouse.x,mouse.y)
-                direction=0;moved=false;held=false
+                origin=mapToItem(root.contentItem,mouse.x,mouse.y)
+                direction=0;moved=false;held=false;previewing=false
             }
             onPositionChanged:mouse=>{
                 if(pressed && !held)measure(mouse.x,mouse.y)
             }
             onReleased:mouse=>{
                 let inward=measure(mouse.x,mouse.y)
-                if(!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5)
-                    gestureButton.navigationSwiped(inward)
+                let commit=!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5
+                let selected=previewing&&root.endDockPreview(commit)
+                previewing=false
+                if(commit&&!selected)gestureButton.navigationSwiped(inward)
             }
-            onCanceled:{moved=true;held=true;direction=0}
+            onCanceled:{
+                if(previewing)root.endDockPreview(false)
+                previewing=false;moved=true;held=true;direction=0
+            }
             onClicked:mouse=>{
                 if(moved||held)return
                 if(mouse.button===Qt.RightButton)gestureButton.settingsRequested()
@@ -643,6 +690,7 @@ ApplicationWindow {
         property string glyph: ""
         property string label: ""
         property bool hasVariants:false
+        property bool previewed:false
         property bool showVariantLabel:false
         property var toolColor:null
         readonly property string toolColorHex:root.hex(toolColor)
@@ -708,7 +756,7 @@ ApplicationWindow {
             }
             Rectangle {
                 anchors.fill:parent;anchors.margins:2
-                radius:iconButton.showVariantLabel?12:22;color:"transparent";border.width:iconButton.activeFocus?2:0;border.color:root.uiFocus
+                radius:iconButton.showVariantLabel?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
             }
         }
         ToolTip.text:label
@@ -854,6 +902,8 @@ ApplicationWindow {
             columnSpacing:4;rowSpacing:3
             GridLayout {
                 objectName:"mainToolRail"
+                Layout.row:root.sideDock?0:2
+                Layout.column:0
                 columns:root.sideDock?1:9
                 columnSpacing:2;rowSpacing:2
                 Layout.alignment:Qt.AlignTop
@@ -924,6 +974,7 @@ ApplicationWindow {
                                 spacing: 0
                                 DockGestureButton {
                                     id: dockToolButton
+                                    previewFamily:toolSlot.modelData.gesture?toolSlot.modelData:null
                                     objectName: "dockTool-"+toolSlot.modelData.id
                                     glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
                                     label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
@@ -953,6 +1004,8 @@ ApplicationWindow {
             ScrollView {
                 id:familyRail
                 objectName:"toolFamilyRail"
+                Layout.row:root.sideDock?0:1
+                Layout.column:root.sideDock?1:0
                 visible:root.familyVisible && root.familyMembers.length>1
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
@@ -974,6 +1027,7 @@ ApplicationWindow {
                         delegate:DockGestureButton {
                             required property var modelData
                             objectName:"familyTool-"+modelData.id
+                            previewed:root.dockPreviewTarget===modelData.id
                             glyph:modelData.icon||""
                             label:modelData.label
                             checked:canvas.tool===modelData.id
@@ -990,6 +1044,8 @@ ApplicationWindow {
             GridLayout {
                 id:compactPanel
                 objectName:"compactSettingsPanel"
+                Layout.row:0
+                Layout.column:root.sideDock?2:0
                 visible: root.settingsVisible && !settings.visible && (root.activeColorParameter!==null || root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
