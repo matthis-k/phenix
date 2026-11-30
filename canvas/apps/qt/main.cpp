@@ -36,6 +36,27 @@ static bool accumulationProbe(){
     std::unique_ptr<CanvasContactChunk,decltype(&canvas_contact_chunk_free)> a(canvas_contact_chunk(first,20),canvas_contact_chunk_free),b(canvas_contact_chunk(second,20),canvas_contact_chunk_free);
     if(!a||!b)return false;
     const auto av=canvas_contact_chunk_view(a.get()),bv=canvas_contact_chunk_view(b.get());
+    // Verify packing preserves exact triangle order across real chunks.
+    ContactUpload packed;
+    if(!packed.pack({av,bv})||packed.batches.size()!=1||
+       packed.vertices.size()!=av.vertex_count+bv.vertex_count||
+       packed.indices.size()!=av.index_count+bv.index_count)return false;
+    size_t cursor=0;
+    for(const auto &chunk:{av,bv})for(size_t i=0;i<chunk.index_count;++i){
+        if(std::memcmp(&packed.vertices[packed.indices[cursor++]],&chunk.vertices[chunk.indices[i]],sizeof(CanvasTexturedVertex))!=0)return false;
+    }
+    // Cross the UInt16 boundary and exercise alignment and invalid indices.
+    std::vector<CanvasTexturedVertex> boundary(65536);
+    const uint16_t last[]={0,65535,1};
+    const CanvasContactChunkView wide{boundary.data(),boundary.size(),last,3};
+    if(!packed.pack({wide,av})||packed.batches.size()!=2||
+       packed.batches[1].vertexFirst!=65536||packed.batches[1].indexFirst!=4||
+       packed.indices[1]!=65535||packed.indices[4]!=av.indices[0])return false;
+    const uint16_t invalid[]={0,1,9};
+    if(packed.pack({CanvasContactChunkView{av.vertices,av.vertex_count,invalid,3}}))return false;
+    if(!packed.pack({})||!packed.batches.empty())return false;
+    // Actual GPU split-draw parity: the wide batch is degenerate, so the
+    // subsequent real mesh must render identically to a single-batch pass.
     auto frame=[&](ContactAccumulationTarget &target,bool clear,const std::vector<CanvasContactChunkView>& chunks,QByteArray *pixels){
         QRhiCommandBuffer *cb=nullptr;
         if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
@@ -50,9 +71,11 @@ static bool accumulationProbe(){
         if(recorded&&ended&&pixels)*pixels=readback.data;
         return recorded&&ended;
     };
-    QByteArray prefix,actual,expected,reset;
+    QByteArray prefix,actual,expected,reset,split;
     if(!frame(incremental,true,{av},&prefix)||!frame(incremental,false,{bv},&actual)||
-       !frame(reference,true,{av,bv},&expected)||!frame(incremental,true,{av},&reset))return false;
+       !frame(reference,true,{av,bv},&expected)||!frame(incremental,true,{av},&reset)||
+       !frame(reference,true,{wide,av},&split)||split!=prefix)return false;
+    std::fprintf(stderr,"native contact indexed upload: ordered packing and split-draw parity PASS\n");
     const bool nonempty=std::any_of(prefix.begin(),prefix.end(),[](char v){return v!=0;});
     const bool ok=prefix.size()==size.width()*size.height()*8&&nonempty&&actual!=prefix&&actual==expected&&reset==prefix;
     std::fprintf(stderr,"native contact accumulation: %s (ordered append and reset parity)\n",ok?"PASS":"FAIL");

@@ -671,10 +671,30 @@ impl ToolRead<'_> {
     /// Reference geometry is explicitly requested by a tool. Use the
     /// same local geometry and transform as normal objects, without paint.
     pub fn reference_overlay(&self,out:&mut Vec<Primitive>)->Result<()>{
+        self.reference_overlay_except(out,&BTreeSet::new())
+    }
+    // Adjustment previews already contribute proposed reference paths for
+    // changed objects. Retain the ordinary overlay for everything else.
+    pub(crate) fn reference_overlay_except(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>)->Result<()>{
+        self.reference_overlay_transformed(out,excluded,&BTreeMap::new())
+    }
+    pub(crate) fn selection_references_visible(&self)->Result<bool>{
+        if self.profile.is_construction(){return Ok(true);}
+        for id in self.selection{
+            if let Some(o)=self.document.object(*id){
+                if let Some(provider)=self.contributions.objects.get(&o.type_id){
+                    if provider.0.reference_paths(o.schema,&o.payload)?.is_some(){return Ok(true);}
+                }
+            }
+        }
+        Ok(false)
+    }
+    pub(crate) fn reference_overlay_transformed(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>,transforms:&BTreeMap<u64,Transform>)->Result<()>{
         for layer in self.document.layers().iter().filter(|l|l.visible){
-            for o in self.document.objects().iter().filter(|o|o.layer==layer.id){
+            for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!excluded.contains(&o.id)){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
-                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,self.view,self.screen_extent,0.55)?{out.extend(paths);}
+                let transform=transforms.get(&o.id).copied().unwrap_or(o.transform);
+                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,transform,self.view,self.screen_extent,0.55)?{out.extend(paths);}
             }
         }
         Ok(())
@@ -951,7 +971,9 @@ pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Docume
             preview.object_transforms.remove(&o.id);
             preview.hidden_objects.insert(o.id);
             preview.groups.push((o.transform,paths));
-            if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,preview.view,extent,0.65)?{preview.paths.extend(paths);}
+            if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,preview.view,extent,0.65)?{
+                preview.reference_overrides.insert(o.id);preview.paths.extend(paths);
+            }
         }else{preview.object_transforms.insert(o.id,o.transform);}
     }
     Ok(())

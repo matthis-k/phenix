@@ -100,9 +100,9 @@ pub struct ContactPreviewGroup{
     pub transform:Transform,
     pub contacts:Vec<canvas_render::textured::Contact>,
 }
-pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64> }
+pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64>, pub reference_overrides:BTreeSet<u64> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new() } }
+    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new(),reference_overrides:BTreeSet::new() } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -137,6 +137,8 @@ pub trait Tool: Send + Sync {
     /// The number of leading preview primitives opting into uniform coverage.
     fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
+    /// Editing tools may keep construction references visible without making them document paint.
+    fn selection_reference_overlay(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
     fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}

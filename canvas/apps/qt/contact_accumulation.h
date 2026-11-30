@@ -17,6 +17,51 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <cstdint>
+#include <algorithm>
+
+// Pack canonical immutable contact meshes into ordered UInt16 draw batches.
+// Vertex binding offsets avoid base-vertex and UInt32-index requirements.
+// The same bounded staging budget covers both streams.
+struct ContactUpload {
+    struct Batch { size_t vertexFirst,vertexCount,indexFirst,indexCount; };
+    std::vector<CanvasTexturedVertex> vertices;
+    std::vector<uint16_t> indices;
+    std::vector<Batch> batches;
+    static constexpr size_t MaxBytes=16u*1024u*1024u;
+    bool pack(const std::vector<CanvasContactChunkView> &chunks){
+        vertices.clear();indices.clear();batches.clear();
+        constexpr size_t maxBatchVertices=size_t(std::numeric_limits<uint16_t>::max())+1;
+        // Validate and plan sizes first; no unbounded allocation on bad input.
+        size_t nv=0,ni=0;
+        for(const auto &chunk:chunks){
+            if(!chunk.index_count)continue;
+            if(!chunk.indices||!chunk.vertices||chunk.vertex_count>maxBatchVertices||
+               chunk.index_count%3||chunk.vertex_count>(MaxBytes/sizeof(CanvasTexturedVertex))-nv)return false;
+            if(batches.empty()||chunk.vertex_count>maxBatchVertices-batches.back().vertexCount){
+                if(ni%2)++ni; // align each index binding to four bytes
+                batches.push_back({nv,0,ni,0});
+            }
+            if(chunk.index_count>MaxBytes/sizeof(uint16_t)-ni)return false;
+            for(size_t i=0;i<chunk.index_count;++i)if(chunk.indices[i]>=chunk.vertex_count)return false;
+            nv+=chunk.vertex_count;ni+=chunk.index_count;
+            if(nv*sizeof(CanvasTexturedVertex)+ni*sizeof(uint16_t)>MaxBytes)return false;
+            batches.back().vertexCount+=chunk.vertex_count;batches.back().indexCount+=chunk.index_count;
+        }
+        vertices.reserve(nv);indices.reserve(ni);
+        size_t batch=0;
+        for(const auto &chunk:chunks){
+            if(!chunk.index_count)continue;
+            if(batch+1<batches.size()&&vertices.size()==batches[batch+1].vertexFirst)++batch;
+            const auto &b=batches[batch];
+            if(indices.size()<b.indexFirst)indices.resize(b.indexFirst,0);
+            const size_t offset=vertices.size()-b.vertexFirst;
+            vertices.insert(vertices.end(),chunk.vertices,chunk.vertices+chunk.vertex_count);
+            for(size_t i=0;i<chunk.index_count;++i)indices.push_back(uint16_t(offset+chunk.indices[i]));
+        }
+        return true;
+    }
+};
 
 class ContactAccumulationTarget {
 public:
@@ -84,41 +129,36 @@ public:
     // once per contact by the existing shader.
     bool record(QRhiCommandBuffer *cb,const QMatrix4x4 &matrix,bool clear,const std::vector<CanvasContactChunkView> &chunks){
         if(!m_ready||!cb||(!clear&&!m_initialized))return false;
-        // Initial integration uses a bounded expanded upload for only
-        // newly accumulated chunks. Indexed multi-draw can follow.
-        constexpr size_t maxBytes=16u*1024u*1024u;
-        constexpr size_t maxVertices=maxBytes/sizeof(CanvasTexturedVertex);
-        size_t count=0;
-        for(const auto &chunk:chunks){
-            if(chunk.index_count>maxVertices-count)return false;
-            if(chunk.index_count&&(!chunk.indices||!chunk.vertices))return false;
-            count+=chunk.index_count;
-            for(size_t i=0;i<chunk.index_count;++i)if(chunk.indices[i]>=chunk.vertex_count)return false;
-        }
-        if(!clear&&!count)return true;
-        std::vector<CanvasTexturedVertex> vertices;
-        vertices.reserve(count);
-        for(const auto &chunk:chunks)for(size_t i=0;i<chunk.index_count;++i)vertices.push_back(chunk.vertices[chunk.indices[i]]);
-        const auto bytes=count*sizeof(CanvasTexturedVertex);
-        if(bytes&&(!m_vertices||size_t(m_vertices->size())<bytes)){
-            // Keep the previous resource on allocation failure.
-            auto next=std::unique_ptr<QRhiBuffer>(m_rhi->newBuffer(QRhiBuffer::Dynamic,QRhiBuffer::VertexBuffer,int(bytes)));
+        ContactUpload upload;
+        if(!upload.pack(chunks))return false;
+        if(!clear&&upload.indices.empty())return true;
+        const auto vertexBytes=upload.vertices.size()*sizeof(CanvasTexturedVertex);
+        const auto indexBytes=upload.indices.size()*sizeof(uint16_t);
+        const auto ensure=[&](std::unique_ptr<QRhiBuffer> &buffer,QRhiBuffer::UsageFlag usage,size_t bytes){
+            if(!bytes||(buffer&&size_t(buffer->size())>=bytes))return true;
+            auto next=std::unique_ptr<QRhiBuffer>(m_rhi->newBuffer(QRhiBuffer::Dynamic,usage,int(bytes)));
             if(!next->create())return false;
-            m_vertices=std::move(next);
-        }
+            buffer=std::move(next);
+            return true;
+        };
+        if(!ensure(m_vertices,QRhiBuffer::VertexBuffer,vertexBytes)||
+           !ensure(m_indices,QRhiBuffer::IndexBuffer,indexBytes))return false;
         auto *updates=m_rhi->nextResourceUpdateBatch();
         float uniforms[20]={};
         std::memcpy(uniforms,matrix.constData(),64);uniforms[16]=1.f;
         updates->updateDynamicBuffer(m_uniform.get(),0,sizeof(uniforms),uniforms);
-        if(bytes)updates->updateDynamicBuffer(m_vertices.get(),0,int(bytes),vertices.data());
+        if(vertexBytes)updates->updateDynamicBuffer(m_vertices.get(),0,int(vertexBytes),upload.vertices.data());
+        if(indexBytes)updates->updateDynamicBuffer(m_indices.get(),0,int(indexBytes),upload.indices.data());
         cb->beginPass(clear?m_clear.get():m_load.get(),QColor(0,0,0,0),{1.f,0},updates);
-        if(count){
+        if(!upload.batches.empty()){
             cb->setGraphicsPipeline(clear?m_clearPipeline.get():m_loadPipeline.get());
             cb->setViewport(QRhiViewport(0,0,float(m_size.width()),float(m_size.height())));
             cb->setShaderResources(m_bindings.get());
-            const QRhiCommandBuffer::VertexInput binding(m_vertices.get(),0);
-            cb->setVertexInput(0,1,&binding);
-            cb->draw(quint32(count));
+            for(const auto &batch:upload.batches){
+                const QRhiCommandBuffer::VertexInput binding(m_vertices.get(),quint32(batch.vertexFirst*sizeof(CanvasTexturedVertex)));
+                cb->setVertexInput(0,1,&binding,m_indices.get(),quint32(batch.indexFirst*sizeof(uint16_t)),QRhiCommandBuffer::IndexUInt16);
+                cb->drawIndexed(quint32(batch.indexCount));
+            }
         }
         cb->endPass();
         m_initialized=true;
@@ -160,7 +200,7 @@ private:
     std::unique_ptr<QSGTexture> m_sceneTexture;
     std::unique_ptr<QRhiRenderPassDescriptor> m_clearPass,m_loadPass;
     std::unique_ptr<QRhiTextureRenderTarget> m_clear,m_load;
-    std::unique_ptr<QRhiBuffer> m_uniform,m_vertices;
+    std::unique_ptr<QRhiBuffer> m_uniform,m_vertices,m_indices;
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;
     std::unique_ptr<QRhiGraphicsPipeline> m_clearPipeline,m_loadPipeline;
 };

@@ -90,6 +90,7 @@ fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive
 }
 
 impl Tool for Select {
+    fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Select" }
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.selection.tools",label:"Selection"})}
@@ -305,6 +306,7 @@ impl GestureTool for Select {
 pub const LASSO:&str="phenix.selection.lasso";
 pub struct Lasso;
 impl Tool for Lasso{
+    fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)->&'static str{LASSO}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(selection_methods(true))}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(selection_scenarios(true))}
@@ -352,6 +354,7 @@ fn pivot_marker(p:Point,view:Viewport)->Primitive{
     Primitive::Path{commands:vec![PathCommand::Move(Point::new(p.x-r,p.y)),PathCommand::Line(Point::new(p.x+r,p.y)),PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x,p.y+r))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale,opacity:1.})}
 }
 impl Tool for Rotate {
+    fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)->&'static str{ROTATE}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("rotate-object"),ScenarioMethod::pointer("rotate-group")])}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
@@ -462,6 +465,7 @@ fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
 }
 impl Tool for SelectionVariant{
+    fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)->&'static str{self.id}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{Ok(vec![ScenarioMethod::pointer("tap"),ScenarioMethod::pointer(if self.lasso{"lasso"}else{"rectangle"})])}
     fn scenarios(&self)->Result<Vec<ToolScenario>>{

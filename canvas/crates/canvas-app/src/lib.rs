@@ -144,7 +144,15 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-// Diagnostic replay uses the very same plugin fixtures as scenario-matrix.
+mod construction_scenarios;
+// Composed workflows complement plugin-owned scenarios, without adding
+// a runtime tool or a separate rendering path.
+fn gallery_cases(tool:&dyn canvas_core::Tool)->Result<Vec<canvas_core::ToolScenario>>{
+    let mut cases=tool.scenarios()?;
+    if tool.id()==canvas_ink::TOOL{cases.extend(construction_scenarios::cases());}
+    Ok(cases)
+}
+// Diagnostic replay uses plugin fixtures and composed workflows.
 // No fixture-specific rendering or persistent user notebook is involved.
 #[no_mangle]
 pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
@@ -152,7 +160,7 @@ pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
         let composition=canvas_standard::contributions()?;
         let mut rows=Vec::new();
         for tool in composition.tools(){
-            for (index,case) in tool.scenarios()?.iter().enumerate(){
+            for (index,case) in gallery_cases(tool)?.iter().enumerate(){
                 rows.push(json!({"tool":tool.id(),"method":case.method,"device":case.device,"index":index}));
             }
         }
@@ -169,7 +177,7 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         let path=PathBuf::from(unsafe{string(path)}?);
         let composition=canvas_standard::contributions()?;
         let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
-        let cases=provider.scenarios()?;
+        let cases=gallery_cases(provider)?;
         let case=cases.get(index).ok_or("unknown scenario index")?;
         let mut s=Session::open(path)?;
         canvas_core::run_tool_scenario(&mut s.editor,&id,case)?;
@@ -1028,5 +1036,74 @@ fn contact_wire_retains_only_complete_unchanged_chunks(){
         let (full,fresh)=contact_group(Transform::default(),candidate,None,None,&mut None);
         assert_eq!(patched["bounds"],full["bounds"]);
         assert_eq!(cached,fresh);
+    }
+}
+
+#[cfg(test)]
+mod reference_preview_regression {
+    use super::*;
+    use canvas_core::{Document,Editor,PathCommand,Point,PointerSample,Primitive,Transform};
+
+    #[test]
+    fn selected_guideline_move_preserves_other_guides_in_both_editors() -> Result<()> {
+        const GUIDE:&str="phenix.geometry.guide.line";
+        const CONSTRUCT:&str="phenix.geometry.construct.line";
+        const SELECT:&str="phenix.selection.select";
+        for tool in [CONSTRUCT,SELECT] {
+            let mut document=Document::default();
+            let edited=document.insert_placed(0,GUIDE,1,json!({"start":{"x":40.,"y":40.},"end":{"x":140.,"y":100.}}),vec![],Transform::default())?;
+            let other=document.insert_placed(0,GUIDE,1,json!({"start":{"x":300.,"y":140.},"end":{"x":420.,"y":140.}}),vec![],Transform::default())?;
+            let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+            editor.apply(CONSTRUCT,0,json!({"construction":{"kind":"select","id":edited}}))?;
+            let before=editor.document().objects().to_vec();
+            let other_paths:Vec<_>=editor.overlay(tool)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(Point::new(300.,140.)),PathCommand::Line(Point::new(420.,140.))])).collect();
+            assert_eq!(other_paths.len(),1,"{tool}: settled guide visibility");
+            let samples=[PointerSample::new(Point::new(90.,70.),0.5),PointerSample::new(Point::new(110.,105.),0.5)];
+            let preview=editor.preview(tool,&samples)?;
+            assert!(preview.replace_overlay,"{tool}: expected move preview");
+            assert_eq!(preview.paths.iter().filter(|p|*p==&other_paths[0]).count(),1,"{tool}: unaffected guide must remain visible exactly once");
+            assert!(!preview.hidden_objects.contains(&other)&&!preview.object_transforms.contains_key(&other));
+            assert_eq!(editor.document().objects(),before.as_slice());
+            editor.apply_gesture(tool,0,&samples)?;
+            assert_ne!(editor.document().object(edited).unwrap().transform,before[0].transform,"{tool}: guideline must actually move");
+            assert_eq!(editor.document().object(other),Some(&before[1]));
+            assert!(editor.overlay(tool)?.contains(&other_paths[0]));
+            assert!(editor.undo());
+            assert_eq!(editor.document().objects(),before.as_slice());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
+        const GUIDE:&str="phenix.paths.guide.cubic";
+        const TOOL:&str="phenix.paths.construct.cubic";
+        let payload=json!({"points":[{"x":30.,"y":80.},{"x":60.,"y":20.},{"x":100.,"y":140.},{"x":130.,"y":80.}]});
+        let mut document=Document::default();
+        let edited=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::default())?;
+        let untouched=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::translation(Point::new(240.,0.)))?;
+        let ink=document.insert_placed(0,"phenix.paths.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
+        let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+        editor.apply(TOOL,0,json!({"construction":{"kind":"select","id":edited}}))?;
+        let before=editor.document().objects().to_vec();
+        let untouched_paths:Vec<_>=editor.overlay(TOOL)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if matches!(commands.first(),Some(PathCommand::Move(p)) if p.x==270.) && commands.iter().any(|c|matches!(c,PathCommand::Cubic(..))))).collect();
+        assert_eq!(untouched_paths.len(),1,"fixture must expose the unrelated guide");
+        let samples=[PointerSample::new(Point::new(30.,80.),0.5),PointerSample::new(Point::new(40.,100.),0.5)];
+        let preview=editor.preview(TOOL,&samples)?;
+        assert!(preview.replace_overlay);
+        assert!(preview.paths.contains(&untouched_paths[0]),"unrelated guide disappeared during adjustment");
+        assert!(!preview.hidden_objects.contains(&untouched)&&!preview.hidden_objects.contains(&ink));
+        assert!(!preview.object_transforms.contains_key(&untouched)&&!preview.object_transforms.contains_key(&ink));
+        assert_eq!(editor.document().objects(),before.as_slice(),"preview must not mutate the document");
+        editor.apply_gesture(TOOL,0,&samples)?;
+        assert_ne!(editor.document().object(edited),Some(&before[0]),"gesture must actually edit the first guide");
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        assert!(editor.undo());
+        assert_eq!(editor.document().objects(),before.as_slice());
+        assert!(editor.redo());
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        Ok(())
     }
 }
