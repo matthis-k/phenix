@@ -1027,6 +1027,7 @@ public:
         for(int count:{256,1024,4096}){
             std::vector<double> prepare,frame,commit,growing,growingFrames;
             size_t retainedChunkUpdates=0;
+            std::shared_ptr<const TexturedContactNode::Chunks> lastCapturedChunks;
             for(int repeat=0;repeat<7;++repeat){
                 const auto pos=[&](int i){
                     const double t=double(i)/(count-1),distance=count/256.;
@@ -1053,7 +1054,18 @@ public:
                     timer.start();preview();m_frame.stop();if(i>count/2)growing.push_back(timer.nsecsElapsed()/1e6);
                     if(expectGpu&&prior&&!prior->meshes.empty()&&!m_preparedPreview.empty()){
                         const auto match=std::find_if(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
-                        if(match!=m_preparedPreview.end()&&!match->contact->meshes.empty()&&prior->meshes.front()==match->contact->meshes.front())++retainedChunkUpdates;
+                        if(match!=m_preparedPreview.end()){
+                            const auto current=match->contact;
+                            if(!current->meshes.empty()&&prior->meshes.front()==current->meshes.front())++retainedChunkUpdates;
+                            // Check the fast path and the fallback after
+                            // skipped GUI updates against the actual prefix.
+                            for(const auto &base:{prior,lastCapturedChunks}){
+                                size_t expected=0;
+                                if(base)while(expected<base->meshes.size()&&expected<current->meshes.size()&&base->meshes[expected]==current->meshes[expected])++expected;
+                                if(!check(current->sharedPrefix(base)==expected,"contact retained prefix matches scene version"))return false;
+                            }
+                            if(i%128==0)lastCapturedChunks=current;
+                        }
                     }
                     // Previously this loop prepared packets without drawing
                     // them. Exercise the retained scene while the trace grows.
@@ -3117,21 +3129,29 @@ private:
                 if(!live||!prior||!prior->contact||prefix<0||base<0||prefix>base||size_t(base)!=prior->contact->contacts||size_t(prefix)%chunk)return false;
                 keep=size_t(prefix);
                 if(keep/chunk>prior->contact->meshes.size())return false;
-                chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
+                chunks->predecessor=prior->contact;
+                chunks->retainedPrefix=keep/chunk;
             }
             if(size_t(count)/stride>std::numeric_limits<size_t>::max()-keep)return false;
             chunks->contacts=keep+size_t(count)/stride;
-            for(size_t i=0;i<size_t(count);i+=chunk*stride){
-                const auto n=std::min(chunk*stride,size_t(count)-i);
-                auto *handle=canvas_contact_chunk(data+size_t(offset)+i,n);
-                if(!handle)return false;
-                // Own the immutable native allocation directly. Retained
-                // previews share it with the render thread; there is no
-                // intermediate QVector allocation or vertex/index copy.
-                std::shared_ptr<const TexturedContactNode::Mesh> mesh(handle,canvas_contact_chunk_free);
-                chunks->meshes.push_back(std::move(mesh));
+            if(!patch.isEmpty()&&keep==prior->contact->contacts&&count==0){
+                // Identical complete geometry: keep the same scene identity.
+                out.contact=prior->contact;
+            }else{
+                chunks->meshes.reserve(chunks->contacts/chunk+(chunks->contacts%chunk!=0));
+                if(!patch.isEmpty())chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
+                for(size_t i=0;i<size_t(count);i+=chunk*stride){
+                    const auto n=std::min(chunk*stride,size_t(count)-i);
+                    auto *handle=canvas_contact_chunk(data+size_t(offset)+i,n);
+                    if(!handle)return false;
+                    // Own the immutable native allocation directly. Retained
+                    // previews share it with the render thread; there is no
+                    // intermediate QVector allocation or vertex/index copy.
+                    std::shared_ptr<const TexturedContactNode::Mesh> mesh(handle,canvas_contact_chunk_free);
+                    chunks->meshes.push_back(std::move(mesh));
+                }
+                out.contact=std::move(chunks);
             }
-            out.contact=std::move(chunks);
         }
         const auto paths=wire.value("paths").toArray();
         out.primitives.reserve(paths.size());
