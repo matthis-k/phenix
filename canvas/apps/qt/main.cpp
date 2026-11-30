@@ -302,7 +302,7 @@ int main(int argc,char **argv) {
                 canvas->setTool("phenix.ink.pen");
                 settle();
                 if(!capture("qt-material-shell")||!visible("mainToolRail")||
-                   visible("toolFamilyRail")||visible("compactSettingsPanel")||visible("toolSettingsPopup"))return 8;
+                   visible("toolFamilyRail")||visible("compactSettingsPanel")||visible("toolSettingsPanel"))return 8;
                 // Send real pointer events through the QQuickWindow, not just
                 // invoke QML signals. Check opening and reversal from the
                 // root on the left-docked desktop/tablet layout.
@@ -343,7 +343,7 @@ int main(int argc,char **argv) {
                         qPrintable(window->property("openDockBranch").toString()));return 8;
                 }
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(48,0),QPointF(2,0)})||
-                   !visible("toolFamilyRail")||!invoke("dockTool-phenix.ink.pen","pressAndHold")||
+                   !visible("toolFamilyRail")||!pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
                    visible("toolFamilyRail")){
                     std::fprintf(stderr,"Root swipe reversal or hold toggle failed\n");return 8;
                 }
@@ -377,7 +377,7 @@ int main(int argc,char **argv) {
                    !window->property("dockPreviewBranch").toString().isEmpty()||
                    !capture("qt-dock-continuous-commit")||
                    !invoke("familyTool-phenix.ink.pen","clicked")||
-                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail"))return 8;
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||visible("toolFamilyRail"))return 8;
                 // Reverse a provisional opening gesture: no tool selection
                 // and no permanently opened branch.
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
@@ -400,30 +400,26 @@ int main(int argc,char **argv) {
                    visible("compactSettingsPanel")||!capture("qt-dock-swipe-family"))return 8;
                 if(!invoke("familyTool-phenix.ink.pencil","clicked")||canvas->tool()!="phenix.ink.pencil"||
                    !visible("toolFamilyRail")||visible("compactSettingsPanel")||
-                   !swipe("familyTool-phenix.ink.pencil",48)||!visible("compactSettingsPanel")||
-                   !capture("qt-dock-swipe-settings"))return 8;
-                if(!swipe("familyTool-phenix.ink.pencil",-48)||!visible("toolFamilyRail")||
-                   visible("compactSettingsPanel")||canvas->tool()!="phenix.ink.pencil"||
-                   !invoke("familyTool-phenix.ink.pencil","settingsRequested")||
-                   !visible("compactSettingsPanel"))return 8;
-                // Closing and restoring the root branch remembers its full
-                // subtree. A single tap does not open any closed panel.
-                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
-                   !swipe("dockTool-phenix.ink.pen",-48)||!visible("mainToolRail")||
-                   visible("toolFamilyRail")||visible("toolSettingsPopup")||visible("compactSettingsPanel")||
+                   !swipe("familyTool-phenix.ink.pencil",48)||visible("compactSettingsPanel")||
+                   !invoke("familyTool-phenix.ink.pencil","pressAndHold")||!visible("compactSettingsPanel")||
+                   !capture("qt-dock-hold-settings"))return 8;
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPanel")||
+                   !swipe("familyTool-phenix.ink.pencil",-48)||!visible("mainToolRail")||
+                   visible("toolFamilyRail")||visible("toolSettingsPanel")||visible("compactSettingsPanel")||
                    canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-branch-closed")||
-                   !invoke("dockTool-phenix.ink.pen","clicked")||visible("toolFamilyRail")||
-                   visible("toolSettingsPopup")||!invoke("dockTool-phenix.ink.pen","pressAndHold")||
-                   !visible("toolFamilyRail")||!visible("toolSettingsPopup")||
+                   !swipe("dockTool-phenix.ink.pen",48)||!visible("toolFamilyRail")||
+                   visible("toolSettingsPanel")||visible("compactSettingsPanel")||
+                   !invoke("familyTool-phenix.ink.pencil","pressAndHold")||!visible("toolSettingsPanel")||
                    !capture("qt-dock-branch-restored-expanded")||
-                   !invoke("collapseFullSettings","clicked"))return 8;
-                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail")||
-                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||!visible("mainToolRail")||
+                   !invoke("collapseFullSettings","clicked")||
+                   !swipe("familyTool-phenix.ink.pencil",-48)||visible("toolFamilyRail")||
+                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||!visible("mainToolRail")||
                    visible("toolFamilyRail")||!visible("compactSettingsPanel")||
                    canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-direct-settings")||
-                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||visible("compactSettingsPanel")||
-                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||!visible("toolFamilyRail")||
-                   !visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
+                   !invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("compactSettingsPanel")||
+                   !swipe("dockTool-phenix.ink.pen",48)||!visible("toolFamilyRail")||
+                   visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
+                   !invoke("familyTool-phenix.ink.pen","pressAndHold")||
                    canvas->tool()!="phenix.ink.pen"||!visible("compactSettingsPanel"))return 8;
                 auto checkTouchTarget=[&](const char *name){
                     auto *item=findUi(name);
@@ -449,14 +445,13 @@ int main(int argc,char **argv) {
                 if(!invoke("clearToolSearch","clicked")||!visible("toolCategoryScroll")||visible("emptyToolSearch")||
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
-                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail")||
-                   !invoke("dockTool-phenix.ink.pen","settingsRequested")||
-                   !visible("compactSettingsPanel")||!invoke("fullSettingsToggle","clicked")||
-                   !capture("qt-brush-options")||!visible("toolSettingsPopup")||
+                if(!visible("compactSettingsPanel")&&!invoke("dockTool-phenix.ink.pen","pressAndHold"))return 8;
+                if(!visible("compactSettingsPanel")||!invoke("fullSettingsToggle","clicked")||
+                   !capture("qt-brush-options")||!visible("toolSettingsPanel")||
                    visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;
-                if(!invoke("full-palette-color","clicked")||!capture("qt-layered-palette")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup"))return 8;
-                if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
-                if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("full-palette-color","clicked")||!capture("qt-layered-palette")||!visible("toolSettingsPanel")||!visible("quickSettingsPopup"))return 8;
+                if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolSettingsPanel")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
+                if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolSettingsPanel"))return 8;
                 auto value=[&](const QString &key){
                     return canvas->menu("phenix.ink.pen").value("panel").toMap().value("values").toMap().value(key);
                 };
@@ -472,9 +467,9 @@ int main(int argc,char **argv) {
                         qPrintable(QString::fromUtf8(payload(expected))),qPrintable(QString::fromUtf8(payload(actual))));
                     return false;
                 };
-                if(!invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPanel"))return 8;
                 if(!capture("qt-applied-color"))return 8;
-                if(!capture("qt-brush-settings")||!invoke("collapseFullSettings","clicked")||visible("toolSettingsPopup"))return 8;
+                if(!capture("qt-brush-settings")||!invoke("collapseFullSettings","clicked")||visible("toolSettingsPanel"))return 8;
                 if(!invoke("quick-width","clicked")||!capture("qt-quick-size")||!invoke("preset-width-6","clicked")||!checkValue("width",12.))return 8;
                 if(!invoke("quick-opacity","clicked")||!capture("qt-quick-opacity")||!invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5))return 8;
                 if(!canvas->shellParameterStroke()||!capture("qt-adjusted-stroke"))return 8;
@@ -493,7 +488,7 @@ int main(int argc,char **argv) {
                 }
                 auto *palette=qobject_cast<QQuickItem*>(findUi("quickPaletteSection"));
                 auto *colorButton=qobject_cast<QQuickItem*>(findUi("quick-color"));
-                auto *dockItem=qobject_cast<QQuickItem*>(findUi("floatingDock"));
+                auto *dockItem=qobject_cast<QQuickItem*>(findUi("anchoredDock"));
                 const auto isDescendant=[](QQuickItem *child,QQuickItem *parent){
                     for(auto *item=child;item;item=item->parentItem())if(item==parent)return true;
                     return false;
@@ -502,9 +497,9 @@ int main(int argc,char **argv) {
                    !isDescendant(palette,compactRail)||isDescendant(toolButton,compactRail)){
                     std::fprintf(stderr,"Palette must belong to the tool-specific quick rail, not the main toolbar\n");return 8;
                 }
-                if(!dockItem||std::abs(dockItem->height()-window->property("safeHeight").toDouble())>1.||
-                   std::abs(dockItem->y()-window->property("safeMargin").toDouble())>1.){
-                    std::fprintf(stderr,"Side dock must span the safe viewport height\n");return 8;
+                if(!dockItem||std::abs(dockItem->height()-window->height())>1.||
+                   std::abs(dockItem->y())>1.||std::abs(dockItem->x())>1.){
+                    std::fprintf(stderr,"Side dock chrome must reach the viewport edges\n");return 8;
                 }
                 if(toolButton->property("toolColorHex").toString()!=colorHex(value("color"))){
                     std::fprintf(stderr,"Dock indicator must reflect tool color\n");return 8;
@@ -537,16 +532,18 @@ int main(int argc,char **argv) {
                 if(!canvas->shellDeferredParameter()||!capture("qt-tablet-direct-adjustments")||
                    !capture("qt-tablet-semantic-rail-adjusted"))return 8;
                 if(!visible("compactSettingsPanel")||findUi("compactSettingsToggle"))return 8;
-                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPanel")||
                    visible("compactSettingsPanel")||!canvas->isEnabled()||!canvas->secondaryInputExclusion()||
                    !capture("qt-tablet-full-settings"))return 8;
                 auto checkSettingsWidth=[&](const char *label){
-                    auto *panel=findUi("toolSettingsPopup");
-                    if(!panel||!visible("toolSettingsPopup"))return false;
+                    auto *panel=findUi("toolSettingsPanel");
+                    if(!panel||!visible("toolSettingsPanel"))return false;
                     const double w=panel->property("width").toDouble();
                     const double preferred=panel->property("preferredPanelWidth").toDouble();
                     const double maximum=panel->property("maximumPanelWidth").toDouble();
-                    const double x=panel->property("x").toDouble();
+                    const auto *panelItem=qobject_cast<QQuickItem*>(panel);
+                    if(!panelItem||!isDescendant(const_cast<QQuickItem*>(panelItem),dockItem))return false;
+                    const double x=panelItem->mapToScene(QPointF()).x();
                     const bool ok=w>0&&w<=340&&std::abs(w-std::min(preferred,maximum))<1
                         &&x>=0&&x+w<=window->width()+1&&w<=window->width()-24;
                     std::fprintf(stderr,"Settings width %s: %s (viewport %d, panel %.1f, preferred %.1f, cap %.1f)\n",
@@ -627,13 +624,13 @@ int main(int argc,char **argv) {
                 if(!inlineValue->setProperty("text","75")||!invoke("full-input-opacity","accepted")||!checkValue("opacity",.75))return 8;
                 auto *opacityLabel=findUi("full-value-opacity");
                 if(!opacityLabel||opacityLabel->property("text").toString()!="75%")return 8;
-                if(!invoke("full-swatch-color-3","clicked")||!checkValue("color",QVariantList{36,107,93})||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("full-swatch-color-3","clicked")||!checkValue("color",QVariantList{36,107,93})||!visible("toolSettingsPanel"))return 8;
                 if(!invoke("full-value-opacity","clicked")||!visible("quickSettingsPopup")||
-                   !visible("toolSettingsPopup")||!capture("qt-full-opacity-popup")||
-                   !invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5)||!visible("toolSettingsPopup"))return 8;
+                   !visible("toolSettingsPanel")||!capture("qt-full-opacity-popup")||
+                   !invoke("preset-opacity-2","clicked")||!checkValue("opacity",0.5)||!visible("toolSettingsPanel"))return 8;
                 if(!invoke("full-palette-color","clicked")||!visible("quickSettingsPopup")||
-                   !visible("toolSettingsPopup")||!capture("qt-full-color-palette")||
-                   !invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPopup"))return 8;
+                   !visible("toolSettingsPanel")||!capture("qt-full-color-palette")||
+                   !invoke("preset-color-2","clicked")||!checkValue("color",QVariantList{185,45,45})||!visible("toolSettingsPanel"))return 8;
                 if(!capture("qt-full-settings-applied"))return 8;
                 if(findUi("full-value-flow"))return 8;
                 if(!invoke("full-value-opacity","clicked"))return 8;
@@ -641,7 +638,7 @@ int main(int argc,char **argv) {
                 if(!numericValue||numericValue->property("text").toString()!="50"||
                    !numericValue->setProperty("text","62.5")||
                    !invoke("quickNumericValue","accepted")||!checkValue("opacity",.625)||
-                   !visible("toolSettingsPopup")||!capture("qt-full-precise-percent"))return 8;
+                   !visible("toolSettingsPanel")||!capture("qt-full-precise-percent"))return 8;
                 // Dismissing an uncommitted adjustment must restore the
                 // actual setting even when the same popup opens again.
                 if(!invoke("full-value-opacity","clicked"))return 8;
@@ -671,7 +668,7 @@ int main(int argc,char **argv) {
                 // Different tools remember independent settings density.
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
-                if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPopup")||
+                if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPanel")||
                    !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact"))return 8;
                 if(window->property("activeColorHex").toString()!=colorHex(highlighterColor)||
                    !invoke("direct-color-1","clicked")||!checkValue("color",penColor)||
@@ -680,19 +677,19 @@ int main(int argc,char **argv) {
                 settle();
                 if(window->property("activeColorHex").toString()!=colorHex(penColor)||!checkValue("color",penColor))return 8;
                 settle();
-                if(!visible("toolSettingsPopup")||visible("compactSettingsPanel")||
+                if(!visible("toolSettingsPanel")||visible("compactSettingsPanel")||
                    !capture("qt-tablet-pen-restored-full"))return 8;
-                if(!invoke("collapseFullSettings","clicked")||visible("toolSettingsPopup")||
+                if(!invoke("collapseFullSettings","clicked")||visible("toolSettingsPanel")||
                    !visible("compactSettingsPanel")||canvas->secondaryInputExclusion())return 8;
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
-                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup"))return 8;
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPanel"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 settle();
-                if(visible("toolSettingsPopup")||!visible("compactSettingsPanel"))return 8;
+                if(visible("toolSettingsPanel")||!visible("compactSettingsPanel"))return 8;
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
-                if(!visible("toolSettingsPopup")||!checkSettingsWidth("highlighter")||
+                if(!visible("toolSettingsPanel")||!checkSettingsWidth("highlighter")||
                    !capture("qt-tablet-highlighter-full")||!invoke("collapseFullSettings","clicked"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 settle();
@@ -745,7 +742,7 @@ int main(int argc,char **argv) {
                     return canvas->menu("phenix.selection.select").value("panel").toMap().value("values").toMap().value(key);
                 };
                 if(dockItem->width()>120.||!visible("interactionStatusStrip")||
-                   !invoke("fullSettingsToggle","clicked")||dockItem->width()>72.||
+                   !invoke("fullSettingsToggle","clicked")||dockItem->width()>444.||
                    !visible("inspectorReadiness")||!capture("qt-selection-bounded-inspector")||
                    !invoke("collapseFullSettings","clicked")){
                     std::fprintf(stderr,"Selection side-dock invariant failed: width=%.1f\n",dockItem->width());return 8;
@@ -777,7 +774,7 @@ int main(int argc,char **argv) {
                     {"phenix.geometry.construct.circle",3},{"phenix.geometry.construct.rectangle",3},
                     {"phenix.geometry.construct.ellipse",4},{"phenix.geometry.construct.oval",4}}){
                     canvas->setTool(entry.first);settle();
-                    if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
+                    if(!visible("toolSettingsPanel")&&!invoke("fullSettingsToggle","clicked"))return 8;
                     if(!visible("constructionModeStrip"))return 8;
                     for(int i=0;i<entry.second;++i){
                         const auto name=QString("construction-glyph-%1").arg(i).toUtf8();
@@ -791,7 +788,7 @@ int main(int argc,char **argv) {
                 }
                 for(const auto *tool:{"phenix.ink.eraser","phenix.selection.select","phenix.geometry.line-tool"}){
                     canvas->setTool(tool);settle();
-                    if(!visible("toolSettingsPopup")&&!invoke("fullSettingsToggle","clicked"))return 8;
+                    if(!visible("toolSettingsPanel")&&!invoke("fullSettingsToggle","clicked"))return 8;
                     const char *key=QString(tool).contains("eraser")?"full-choice-grid-mode":QString(tool).contains("selection")?"full-choice-grid-strategy":"full-choice-grid-snap_property";
                     if(!visible(key)||!capture(QString("qt-mode-icons-")+tool)||!invoke("collapseFullSettings","clicked"))return 8;
                 }
