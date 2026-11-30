@@ -572,45 +572,57 @@ ApplicationWindow {
         cache:true
         fillMode:Image.PreserveAspectFit
     }
-    // Pointer handlers use Qt's own tap counting and drag arbitration.
-    // Perpendicular drags compete with the rail's parallel scrolling.
+    // One pointer owner per navigation item. A rail's Flickable may steal
+    // parallel movement; only an initially perpendicular gesture can commit.
     component DockGestureButton: IconButton {
         id:gestureButton
         signal settingsRequested()
         signal navigationSwiped(real distance)
-        TapHandler {
-            acceptedButtons:Qt.LeftButton
-            gesturePolicy:TapHandler.DragThreshold
-            onDoubleTapped:gestureButton.settingsRequested()
-        }
-        TapHandler {
-            acceptedButtons:Qt.RightButton
-            onTapped:gestureButton.settingsRequested()
-        }
-        DragHandler {
-            id:railDrag
-            target:null
-            xAxis.enabled:root.sideDock
-            yAxis.enabled:!root.sideDock
-            property real distance:0
+        MouseArea {
+            id:railInput
+            anchors.fill:parent
+            acceptedButtons:Qt.LeftButton|Qt.RightButton
+            preventStealing:false
+            property point origin:Qt.point(0,0)
             property int direction:0
-            onActiveTranslationChanged:{
-                if(!active)return
-                distance=root.dockInward(activeTranslation.x,activeTranslation.y)
-                if(direction===0 && Math.abs(distance)>=root.touchTarget*0.5)
-                    direction=distance>0?1:-1
+            property bool moved:false
+            property bool held:false
+            function measure(x,y) {
+                let dx=x-origin.x,dy=y-origin.y
+                let inward=root.dockInward(dx,dy)
+                let parallel=root.sideDock?dy:dx
+                if(!moved && Math.max(Math.abs(inward),Math.abs(parallel))>=12){
+                    moved=true
+                    if(Math.abs(inward)>Math.abs(parallel)*1.2)
+                        direction=inward>0?1:-1
+                }
+                return inward
             }
-            onGrabChanged:(transition,point)=>{
-                if(transition===PointerDevice.GrabExclusive){
-                    distance=0;direction=0
-                }else if(transition===PointerDevice.CancelGrabExclusive){
-                    distance=0;direction=0
-                }else if(transition===PointerDevice.UngrabExclusive){
-                    // A canceled grab or reversed swipe must not commit.
-                    let delta=distance
-                    let commit=direction*delta>=root.touchTarget*0.5
-                    distance=0;direction=0
-                    if(commit)gestureButton.navigationSwiped(delta)
+            onPressed:mouse=>{
+                origin=Qt.point(mouse.x,mouse.y)
+                direction=0;moved=false;held=false
+            }
+            onPositionChanged:mouse=>{
+                if(pressed && !held)measure(mouse.x,mouse.y)
+            }
+            onReleased:mouse=>{
+                let inward=measure(mouse.x,mouse.y)
+                if(!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5)
+                    gestureButton.navigationSwiped(inward)
+            }
+            onCanceled:{moved=true;held=true;direction=0}
+            onClicked:mouse=>{
+                if(moved||held)return
+                if(mouse.button===Qt.RightButton)gestureButton.settingsRequested()
+                else gestureButton.clicked()
+            }
+            onDoubleClicked:mouse=>{
+                if(!moved&&!held&&mouse.button===Qt.LeftButton)gestureButton.settingsRequested()
+            }
+            onPressAndHold:mouse=>{
+                if(!moved&&mouse.button===Qt.LeftButton){
+                    held=true
+                    gestureButton.pressAndHold()
                 }
             }
         }
@@ -886,6 +898,7 @@ ApplicationWindow {
                     Layout.fillHeight:dock.fullHeight
                     clip: true
                     ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
+                    contentItem.flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
                     ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
                     Grid {
                         id: toolRow
@@ -938,6 +951,7 @@ ApplicationWindow {
                 contentWidth:familyTools.implicitWidth
                 contentHeight:familyTools.implicitHeight
                 ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
+                    contentItem.flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
                 ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
                 Grid {
                     id:familyTools
