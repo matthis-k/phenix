@@ -3,6 +3,11 @@ project(PhenixCanvas LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg ShaderTools)
+# Qt 6.10 separates private imported targets into their own packages.
+# Qt 6.8 exposes GuiPrivate alongside Gui. Both require the same QRhi API.
+if(NOT TARGET Qt6::GuiPrivate)
+    find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+endif()
 if(NOT ANDROID)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
 endif()
