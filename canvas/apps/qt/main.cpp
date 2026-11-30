@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <QEventLoop>
 #include <QTimer>
+#include <QMouseEvent>
+#include <initializer_list>
 
 #include "contact_accumulation.h"
 #ifndef Q_OS_ANDROID
@@ -300,9 +302,39 @@ int main(int argc,char **argv) {
                 settle();
                 if(!capture("qt-material-shell")||!visible("mainToolRail")||
                    visible("toolFamilyRail")||visible("compactSettingsPanel")||visible("toolSettingsPopup"))return 8;
-                // Navigation signals exercise the same transitions as
-                // pointer handlers; physical gesture arbitration still needs
-                // device validation.
+                // Send real pointer events through the QQuickWindow, not just
+                // invoke QML signals. Check opening and reversal from the
+                // root on the left-docked desktop/tablet layout.
+                auto pointerSwipe=[&](const char *name,std::initializer_list<QPointF> offsets){
+                    settle();
+                    auto *item=qobject_cast<QQuickItem*>(findUi(name));
+                    if(!item||!item->isVisible())return false;
+                    const auto start=item->mapToScene(QPointF(item->width()/2,item->height()/2));
+                    auto event=[&](QEvent::Type type,QPointF position,Qt::MouseButton button,Qt::MouseButtons buttons){
+                        QMouseEvent e(type,position,QPointF(window->mapToGlobal(position.toPoint())),button,buttons,Qt::NoModifier);
+                        QCoreApplication::sendEvent(window,&e);
+                        QCoreApplication::processEvents();
+                    };
+                    event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
+                    QPointF end=start;
+                    for(const auto &offset:offsets){
+                        end=start+offset;
+                        event(QEvent::MouseMove,end,Qt::NoButton,Qt::LeftButton);
+                    }
+                    event(QEvent::MouseButtonRelease,end,Qt::LeftButton,Qt::NoButton);
+                    settle();
+                    return true;
+                };
+                // Test actual gesture delivery independently of the semantic
+                // transition scenarios; no native pen/touch validation implied.
+                if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(72,0)})||
+                   !visible("toolFamilyRail")||visible("compactSettingsPanel")||
+                   !capture("qt-dock-pointer-swipe"))return 8;
+                if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(48,0),QPointF(2,0)})||
+                   !visible("toolFamilyRail")||!invoke("dockTool-phenix.ink.pen","pressAndHold")||
+                   visible("toolFamilyRail"))return 8;
+                // Navigation signals also exercise transitions independently
+                // of the pointer event recognizers.
                 const auto swipe=[&](const char *name,double distance){
                     settle();
                     auto *item=findUi(name);
