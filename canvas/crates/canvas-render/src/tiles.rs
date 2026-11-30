@@ -138,7 +138,10 @@ pub struct CacheKey{pub scope:Vec<u8>,pub x:i64,pub y:i64}
 #[derive(Clone)]
 pub struct Cache<V>{storage:crate::cache::Cache<CacheKey,V>,side:i32}
 impl<V> Cache<V>{
-    pub fn new(budget:usize,side:i32)->Self{Self{storage:crate::cache::Cache::new(budget),side:side.max(1)}}
+    pub fn new(budget:usize,side:i32)->Self{Self::with_limits(budget,side,usize::MAX)}
+    pub fn with_limits(budget:usize,side:i32,max_entries:usize)->Self{
+        Self{storage:crate::cache::Cache::with_limits(budget,max_entries),side:side.max(1)}
+    }
     pub fn bytes(&self)->usize{self.storage.bytes()}
     pub fn keys(&self)->impl Iterator<Item=&CacheKey>{self.storage.keys()}
     pub fn contains(&self,key:&CacheKey)->bool{self.storage.contains(key)}

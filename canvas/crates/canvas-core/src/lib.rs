@@ -427,7 +427,7 @@ const GEOMETRY_CACHE_ENTRIES:usize=1024;
 struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>}
 struct GeometryCache{storage:canvas_render::cache::Cache<u64,CachedGeometry>}
 impl Default for GeometryCache{
-    fn default()->Self{Self{storage:canvas_render::cache::Cache::new(GEOMETRY_CACHE_BUDGET)}}
+    fn default()->Self{Self{storage:canvas_render::cache::Cache::with_limits(GEOMETRY_CACHE_BUDGET,GEOMETRY_CACHE_ENTRIES)}}
 }
 impl GeometryCache{
     fn get(&mut self,o:&Object)->Option<std::sync::Arc<Vec<Primitive>>>{
@@ -439,8 +439,7 @@ impl GeometryCache{
         self.remove(o.id);
         let bytes=paths.capacity().saturating_mul(std::mem::size_of::<Primitive>()).saturating_add(
             paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),Primitive::Ribbon{sections,..}=>sections.capacity().saturating_mul(std::mem::size_of::<RibbonSection>()),_=>0}).fold(0usize,usize::saturating_add));
-        // Minimum charge keeps metadata count bounded as before.
-        self.storage.put(o.id,CachedGeometry{object:o.clone(),paths},bytes.max(GEOMETRY_CACHE_BUDGET/GEOMETRY_CACHE_ENTRIES));
+        self.storage.put(o.id,CachedGeometry{object:o.clone(),paths},bytes.saturating_add(std::mem::size_of::<CachedGeometry>()));
     }
 }
 

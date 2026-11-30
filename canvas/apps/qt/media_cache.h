@@ -27,7 +27,7 @@ class Cache{
     canvas_tiles::Cache<QImage> images;
     // Retain the previous 2048-entry limit without clearing all metadata
     // when one more image is encountered.
-    canvas_tiles::Cache<QSize> dimensions{2048u*sizeof(QSize)};
+    canvas_tiles::Cache<QSize> dimensions{2048u*sizeof(QSize),int(canvas_tiles::side),2048};
     QImage find(qint64 id,int level){
         const auto *image=images.get({id,level});
         return image?*image:QImage{};

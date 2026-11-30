@@ -487,12 +487,11 @@ public:
         },parallelRaster&&independent);
         // Cache and Qt-facing result list are confined to the calling thread.
         for(size_t i=0;i<pending.size();++i){
-            // Charge for encoded image payload and keep the previous
-            // 64-entry upper bound via a minimum per-entry cost.
+            // Byte and entry limits are independent core cache policy.
             const auto source=rendered[i].value("source").toString();
             if(!source.isEmpty()){
                 const auto bytes=size_t(source.size())*sizeof(QChar)+sizeof(QVariantMap)+size_t(pending[i].key.size())*sizeof(QChar);
-                m_parameterPreviews.put(pending[i].key.toStdString(),rendered[i],std::max(bytes,parameterPreviewBudget/64));
+                m_parameterPreviews.put(pending[i].key.toStdString(),rendered[i],bytes);
             }
             results[pending[i].index]=rendered[i];
         }
@@ -3767,7 +3766,7 @@ private:
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion;
     QVariantList m_tools;
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
-    canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget};
+    canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};
     QString m_tool, m_gestureTool, m_error;
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
@@ -3781,7 +3780,7 @@ private:
     quint64 m_panReuses=0;
     canvas_media::Cache m_images;
     QImage m_cache,m_referenceEdit;
-    canvas_tiles::Cache<QImage> m_viewCache{24u*1024u*1024u};
+    canvas_tiles::Cache<QImage> m_viewCache{24u*1024u*1024u,int(canvas_tiles::side),8};
     canvas_tiles::Cache<QImage> m_worldTiles{8u*1024u*1024u};
     QTransform m_tileAnchor;
     bool m_tileAnchorValid=false,m_reuseTiles=true;

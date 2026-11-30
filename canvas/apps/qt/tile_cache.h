@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <memory>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -34,7 +35,7 @@ template<class Value> class Cache{
     }
     static void release(void *value){delete static_cast<Value*>(value);}
 public:
-    explicit Cache(std::size_t budget,int tileSide=int(side)):cache(canvas_tile_cache_new(budget,tileSide),canvas_tile_cache_free){}
+    explicit Cache(std::size_t budget,int tileSide=int(side),std::size_t maxEntries=std::numeric_limits<std::size_t>::max()):cache(canvas_tile_cache_new(budget,tileSide,maxEntries),canvas_tile_cache_free){}
     Cache(const Cache &other):cache(canvas_tile_cache_clone(other.cache.get()),canvas_tile_cache_free){}
     Cache &operator=(const Cache &other){
         if(this!=&other)cache.reset(canvas_tile_cache_clone(other.cache.get()));

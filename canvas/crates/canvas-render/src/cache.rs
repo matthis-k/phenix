@@ -1,5 +1,6 @@
 //! Resource-agnostic cache. No knowledge of tiles, images, tools or GPU APIs.
 use std::collections::{BTreeMap,BTreeSet};
+use std::sync::Arc;
 /// A backend supplies a resource and its actual memory cost. Clone should
 /// be a cheap shared handle for expensive resources; destruction is owned
 /// by that handle, including GPU-fence-aware release where necessary.
@@ -15,16 +16,23 @@ struct Entry<V>{value:V,bytes:usize,access:u64}
 /// owner supplied by the backend, on the thread performing the operation.
 #[derive(Clone)]
 pub struct Cache<K,V>{
-    entries:BTreeMap<K,Entry<V>>,
-    recency:BTreeSet<(u64,K)>,
-    budget:usize,used:usize,clock:u64,
+    entries:BTreeMap<Arc<K>,Entry<V>>,
+    recency:BTreeSet<(u64,Arc<K>)>,
+    budget:usize,max_entries:usize,used:usize,clock:u64,
 }
 impl<K:Ord+Clone,V> Cache<K,V>{
     pub fn new(budget:usize)->Self{
-        Self{entries:BTreeMap::new(),recency:BTreeSet::new(),budget,used:0,clock:0}
+        Self::with_limits(budget,usize::MAX)
+    }
+    /// Independent payload byte and metadata count limits. No artificial
+    /// minimum size is needed to enforce an entry-count policy.
+    pub fn with_limits(budget:usize,max_entries:usize)->Self{
+        Self{entries:BTreeMap::new(),recency:BTreeSet::new(),budget,max_entries,used:0,clock:0}
     }
     pub fn bytes(&self)->usize{self.used}
-    pub fn keys(&self)->impl Iterator<Item=&K>{self.entries.keys()}
+    pub fn len(&self)->usize{self.entries.len()}
+    pub fn is_empty(&self)->bool{self.entries.is_empty()}
+    pub fn keys(&self)->impl Iterator<Item=&K>{self.entries.keys().map(Arc::as_ref)}
     pub fn contains(&self,key:&K)->bool{self.entries.contains_key(key)}
     pub fn clear(&mut self){self.entries.clear();self.recency.clear();self.used=0;self.clock=0;}
     fn tick(&mut self)->u64{
@@ -40,15 +48,15 @@ impl<K:Ord+Clone,V> Cache<K,V>{
         self.clock+=1;self.clock
     }
     pub fn remove(&mut self,key:&K)->Option<V>{
-        let entry=self.entries.remove(key)?;
+        let (owned,entry)=self.entries.remove_entry(key)?;
         self.used-=entry.bytes;
-        self.recency.remove(&(entry.access,key.clone()));
+        self.recency.remove(&(entry.access,owned));
         Some(entry.value)
     }
     pub fn invalidate(&mut self,mut matches:impl FnMut(&K)->bool)->usize{
-        let keys:Vec<_>=self.entries.keys().filter(|k|matches(k)).cloned().collect();
+        let keys:Vec<_>=self.entries.keys().filter(|k|matches(k.as_ref())).cloned().collect();
         let count=keys.len();
-        for key in keys{self.remove(&key);}
+        for key in keys{self.remove(key.as_ref());}
         count
     }
     /// Lookup and creation share one path. A resource that exceeds the
@@ -70,23 +78,29 @@ impl<K:Ord+Clone,V> Cache<K,V>{
         })
     }
     pub fn get(&mut self,key:&K)->Option<&V>{
-        if !self.entries.contains_key(key){return None;}
+        // Clone the shared key handle, not its potentially long content
+        // signature. Read recency after tick in case the clock wrapped.
+        let owned=self.entries.get_key_value(key)?.0.clone();
         let access=self.tick();
-        let old=self.entries.get(key)?.access;
-        self.recency.remove(&(old,key.clone()));
         let entry=self.entries.get_mut(key)?;
+        self.recency.remove(&(entry.access,owned.clone()));
         entry.access=access;
-        self.recency.insert((access,key.clone()));
+        self.recency.insert((access,owned));
         Some(&entry.value)
     }
     pub fn put(&mut self,key:K,value:V,bytes:usize){
-        if bytes==0||bytes>self.budget{return;}
+        // Replacement invalidates the old value even if the new resource
+        // cannot be retained. A zero-cost payload still consumes one byte
+        // of budget so an unrestricted cache cannot grow without bound.
         self.remove(&key);
-        while self.used>self.budget-bytes{
+        let bytes=bytes.max(1);
+        if bytes>self.budget||self.max_entries==0{return;}
+        while self.used>self.budget-bytes||self.entries.len()>=self.max_entries{
             let Some((_,victim))=self.recency.first().cloned()else{break;};
-            self.remove(&victim);
+            self.remove(victim.as_ref());
         }
         let access=self.tick();
+        let key=Arc::new(key);
         self.recency.insert((access,key.clone()));
         self.entries.insert(key,Entry{value,bytes,access});
         self.used+=bytes;
@@ -96,6 +110,34 @@ impl<K:Ord+Clone,V> Cache<K,V>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn byte_and_entry_limits_are_independent(){
+        let mut c=Cache::with_limits(100,2);
+        c.put(1,"a",1);c.put(2,"b",1);
+        assert_eq!(c.bytes(),2);
+        assert_eq!(c.get(&1),Some(&"a"));
+        c.put(3,"c",1);
+        assert_eq!(c.len(),2);
+        assert!(!c.contains(&2));
+        c.put(1,"large",100);
+        assert_eq!(c.bytes(),100);assert_eq!(c.len(),1);
+        c.put(1,"oversized",101);
+        assert!(c.is_empty());assert_eq!(c.bytes(),0);
+        c.put(4,"empty",0);
+        assert_eq!(c.bytes(),1);
+        let mut disabled=Cache::with_limits(100,0);
+        disabled.put(1,"a",1);assert!(disabled.is_empty());
+    }
+    #[test]fn leases_survive_replacement_and_eviction(){
+        let mut c=Cache::with_limits(10,1);
+        let a=Arc::new(1);
+        c.put(1,a.clone(),1);
+        let lease=c.get(&1).unwrap().clone();
+        c.put(2,Arc::new(2),1);
+        assert_eq!(*lease,1);
+        assert!(!c.contains(&1));
+        assert_eq!(Arc::strong_count(&a),2);
+        drop(lease);assert_eq!(Arc::strong_count(&a),1);
+    }
     #[test]fn snapshots_share_resources_but_not_invalidation(){
         let mut original=Cache::new(8);
         let a=std::sync::Arc::new(5);

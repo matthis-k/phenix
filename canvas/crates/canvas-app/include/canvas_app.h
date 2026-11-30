@@ -99,7 +99,7 @@ bool canvas_render_tile_contained(int64_t x,int64_t y,int64_t tx,int64_t ty,int3
 typedef struct CanvasTileCache CanvasTileCache;
 typedef struct CanvasNativeTileKey { int64_t x,y; const uint8_t *scope; size_t scope_len; } CanvasNativeTileKey;
 typedef void (*CanvasTileRelease)(void *);
-CanvasTileCache *canvas_tile_cache_new(size_t budget,int32_t side);
+CanvasTileCache *canvas_tile_cache_new(size_t budget,int32_t side,size_t max_entries);
 CanvasTileCache *canvas_tile_cache_clone(const CanvasTileCache *cache);
 typedef struct CanvasNativeTileCoord { int64_t x,y; } CanvasNativeTileCoord;
 size_t canvas_tile_cache_keys(const CanvasTileCache *cache,const uint8_t *scope,size_t scope_len,CanvasNativeTileCoord *out,size_t capacity);

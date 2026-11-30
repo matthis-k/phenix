@@ -76,8 +76,8 @@ unsafe fn native_tile_key(key:NativeTileKey)->Option<CacheKey>{
     Some(CacheKey{x:key.x,y:key.y,scope:unsafe{slice(key.scope,key.scope_len)}?.to_vec()})
 }
 #[no_mangle]
-pub extern "C" fn canvas_tile_cache_new(budget:usize,side:i32)->*mut NativeTileCache{
-    super::guard(std::ptr::null_mut(),||Ok(Box::into_raw(Box::new(tiles::Cache::new(budget,side)))))
+pub extern "C" fn canvas_tile_cache_new(budget:usize,side:i32,max_entries:usize)->*mut NativeTileCache{
+    super::guard(std::ptr::null_mut(),||Ok(Box::into_raw(Box::new(tiles::Cache::with_limits(budget,side,max_entries)))))
 }
 /// A snapshot shares immutable native resources; bookkeeping is independent.
 #[no_mangle]
@@ -244,7 +244,7 @@ mod tests{
         let new=||Box::into_raw(Box::new(Resource(drops.clone()))).cast();
         let key=|x|NativeTileKey{x,y:0,scope:std::ptr::null(),scope_len:0};
         unsafe{
-            let c=canvas_tile_cache_new(8,128);
+            let c=canvas_tile_cache_new(8,128,usize::MAX);
             canvas_tile_cache_put(c,key(0),new(),4,release);
             canvas_tile_cache_put(c,key(1),new(),4,release);
             assert!(!canvas_tile_cache_get(c,key(0)).is_null());
