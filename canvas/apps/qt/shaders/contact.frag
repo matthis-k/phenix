@@ -24,7 +24,7 @@ void main(){
     float dose=0.0; float edge=0.0;
     if(vGrain.w>0.5){
         edge=length(vContact);
-        dose=smoothstep(0.0,0.12,max(0.0,1.0-edge*edge));
+        dose=smoothstep(0.0,0.25,max(0.0,1.0-edge*edge));
     }else if(vLength>0.000001){
         float along=vContact.x;
         edge=abs(vContact.y);
@@ -32,11 +32,11 @@ void main(){
         // Exact finite sweep integral: adjacent segments do not each stamp a
         // full end-cap. Optical mass is proportional to traversed distance.
         // Normalize the chord length over the flat contact interior.
-        // The last ~6% of the radius still rolls off to zero. The
+        // The last ~13% of the radius still rolls off to zero. The
         // correction depends only on cross-section, so finite sweep
         // contributions remain additive along a straight contact.
         dose=0.5*max(0.0,min(vLength,along+radius)-max(0.0,along-radius))
-            /max(radius,0.35);
+            /max(radius,0.5);
     }
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
@@ -59,7 +59,8 @@ void main(){
         float rough=1.0-vGrain.y*(1.0-relief);
         // Allow deposition in valleys instead of permanently excluding
         // them. Strongly recruited contacts have a higher minimum dose.
-        float floorDose=0.025+0.35*pow(meanCoverage,4.0);
+        float coverageSquared=meanCoverage*meanCoverage;
+        float floorDose=0.025+0.35*coverageSquared*coverageSquared;
         pigment=mix(mix(floorDose,1.0,recruited)*rough,pigment,lod);
     }
     // Edge attenuation is confined to the contact boundary, not
