@@ -2,14 +2,23 @@
 //! The caller supplies a conservative right-context dependency window.
 //! Independent expensive stages may use bounded parallel execution;
 //! all results retain input order, and a short changed tail stays serial.
+use std::sync::{Arc,Weak};
+
 #[derive(Clone,Debug)]
-pub struct LocalSequence<I,O>{input:Vec<I>,output:Vec<O>,retained:usize}
+enum SequenceInput<I>{Owned(Vec<I>),Shared(Arc<Vec<I>>)}
+impl<I> SequenceInput<I>{
+    fn values(&self)->&[I]{match self{Self::Owned(v)=>v,Self::Shared(v)=>v.as_slice()}}
+}
+#[derive(Clone,Debug)]
+pub struct LocalSequence<I,O>{input:SequenceInput<I>,output:Vec<O>,retained:usize}
 impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
-    fn retained_prefix(previous:Option<&Self>,input:&[I],count:usize,lookahead:usize)->Vec<O>{
+    fn retained_prefix(previous:Option<&Self>,input:&[I],count:usize,lookahead:usize,known_prefix:usize)->Vec<O>{
         let mut output=Vec::with_capacity(count);
         if let Some(old)=previous{
-            let common=old.input.iter().zip(input).take_while(|(a,b)|a==b).count();
-            let unchanged=common==old.input.len()&&common==input.len();
+            let old_input=old.input.values();
+            let known=known_prefix.min(old_input.len()).min(input.len());
+            let common=known+old_input[known..].iter().zip(&input[known..]).take_while(|(a,b)|a==b).count();
+            let unchanged=common==old_input.len()&&common==input.len();
             let stable=if unchanged{common.max(count)}else{common.saturating_sub(lookahead)};
             let retained=stable.min(old.output.len()).min(count);
             output.extend_from_slice(&old.output[..retained]);
@@ -17,28 +26,36 @@ impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
         output
     }
     pub fn update(previous:Option<&Self>,input:&[I],count:usize,lookahead:usize,mut compute:impl FnMut(usize)->O)->Self{
-        let mut output=Self::retained_prefix(previous,input,count,lookahead);
+        let mut output=Self::retained_prefix(previous,input,count,lookahead,0);
         let retained=output.len();
         for i in retained..count{output.push(compute(i));}
-        Self{input:input.to_vec(),output,retained}
+        Self{input:SequenceInput::Owned(input.to_vec()),output,retained}
     }
     /// Pure, independent output items can be computed concurrently. The
     /// scheduler chooses serial execution for small suffixes and single
     /// core hosts. The provider does not own threads or a worker count.
     pub fn update_independent(previous:Option<&Self>,input:&[I],count:usize,lookahead:usize,compute:impl Fn(usize)->O+Sync)->Self
     where O:Send{
-        let mut output=Self::retained_prefix(previous,input,count,lookahead);
+        let mut output=Self::retained_prefix(previous,input,count,lookahead,0);
         let retained=output.len();
-        // Live updates usually change only a small suffix. Append directly
-        // into the already reserved output instead of allocating a temporary
-        // Vec for the serial case (including an unchanged/empty suffix).
-        let workers=worker_count(count-retained);
-        if workers<=1{
-            output.extend((retained..count).map(&compute));
-        }else{
-            append_independent(&mut output,retained,count,&compute,workers);
-        }
-        Self{input:input.to_vec(),output,retained}
+        append_independent(&mut output,retained,count,&compute,worker_count(count-retained));
+        Self{input:SequenceInput::Owned(input.to_vec()),output,retained}
+    }
+    /// Consume a flattened snapshot directly. A verified predecessor
+    /// identity permits skipping comparisons of its retained prefix; if
+    /// updates were skipped or came from a different producer, compare
+    /// normally. Share the immutable flat input instead of cloning it.
+    pub fn update_independent_flattened(previous:Option<&Self>,input:&FlattenedSequence<I>,count:usize,lookahead:usize,compute:impl Fn(usize)->O+Sync)->Self
+    where O:Send{
+        let known=previous.map_or(0,|old|match &old.input{
+            SequenceInput::Shared(v) if Arc::ptr_eq(v,&input.values)=>input.values.len(),
+            SequenceInput::Shared(v) if Weak::ptr_eq(&Arc::downgrade(v),&input.predecessor)=>input.retained,
+            _=>0,
+        });
+        let mut output=Self::retained_prefix(previous,input.values(),count,lookahead,known);
+        let retained=output.len();
+        append_independent(&mut output,retained,count,&compute,worker_count(count-retained));
+        Self{input:SequenceInput::Shared(input.values.clone()),output,retained}
     }
     pub fn values(&self)->&[O]{&self.output}
     pub fn retained(&self)->usize{self.retained}
@@ -47,25 +64,26 @@ impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
 /// Keep one cumulative offset per piece; only changed pieces are traversed.
 /// The flat buffer is still copied for snapshot ownership. Pass the flattened
 /// snapshot corresponding to the previous LocalSequence used for this update.
-pub struct FlattenedSequence<T>{values:Vec<T>,ends:Vec<usize>}
+pub struct FlattenedSequence<T>{values:Arc<Vec<T>>,ends:Vec<usize>,predecessor:Weak<Vec<T>>,retained:usize}
 impl<T:Clone+PartialEq> FlattenedSequence<T>{
     pub fn update<I,O>(previous:Option<&Self>,sequence:&LocalSequence<I,O>,head:T,items:impl Fn(&O)->&[T])->Self{
-        let retained=previous.filter(|p|p.values.first()==Some(&head))
-            .map_or(0,|p|sequence.retained.min(p.ends.len()));
-        let mut values=Vec::new();
+        let previous=previous.filter(|p|p.values.first()==Some(&head));
+        let retained=previous.map_or(0,|p|sequence.retained.min(p.ends.len()));
+        let prefix=if retained>0{previous.unwrap().ends[retained-1]}else{1};
+        let mut values=Vec::with_capacity(previous.map_or(prefix,|p|p.values.len().min(prefix.saturating_mul(2)).max(prefix)));
         let mut ends=Vec::with_capacity(sequence.output.len());
         if retained>0{
             let old=previous.unwrap();
-            values.extend_from_slice(&old.values[..old.ends[retained-1]]);
+            values.extend_from_slice(&old.values[..prefix]);
             ends.extend_from_slice(&old.ends[..retained]);
         }else{values.push(head);}
         for piece in &sequence.output[retained..]{
             values.extend_from_slice(items(piece));
             ends.push(values.len());
         }
-        Self{values,ends}
+        Self{values:Arc::new(values),ends,predecessor:previous.map_or_else(Weak::new,|p|Arc::downgrade(&p.values)),retained:if previous.is_some(){prefix}else{0}}
     }
-    pub fn values(&self)->&[T]{&self.values}
+    pub fn values(&self)->&[T]{self.values.as_slice()}
 }
 
 fn worker_count(count:usize)->usize{
@@ -165,6 +183,34 @@ mod tests{
             assert_eq!(calls.get(),input.len()-retained);
             previous=Some(sequence);flat=Some(next);
         }
+    }
+    #[test]
+    fn flattened_consumer_skips_known_prefix_and_handles_skipped_updates(){
+        #[derive(Clone,Debug)]
+        struct Counted(i32,std::rc::Rc<std::cell::Cell<usize>>);
+        impl PartialEq for Counted{
+            fn eq(&self,other:&Self)->bool{self.1.set(self.1.get()+1);self.0==other.0}
+        }
+        let calls=std::rc::Rc::new(std::cell::Cell::new(0));
+        let input1:Vec<_>=(0..1000).collect::<Vec<i32>>();
+        let first=LocalSequence::update(None,&input1,input1.len(),0,|i|vec![Counted(input1[i],calls.clone())]);
+        let flat1=FlattenedSequence::update(None,&first,Counted(-1,calls.clone()),|v|v.as_slice());
+        let a=LocalSequence::update_independent_flattened(None,&flat1,flat1.values().len(),0,|_|0u32);
+        let mut input2=input1.clone();input2.push(1000);
+        let second=LocalSequence::update(Some(&first),&input2,input2.len(),0,|i|vec![Counted(input2[i],calls.clone())]);
+        let flat2=FlattenedSequence::update(Some(&flat1),&second,Counted(-1,calls.clone()),|v|v.as_slice());
+        calls.set(0);
+        let b=LocalSequence::update_independent_flattened(Some(&a),&flat2,flat2.values().len(),1,|_|0u32);
+        assert_eq!(b.retained(),1000);
+        assert_eq!(calls.get(),0);
+        assert!(matches!(&b.input,SequenceInput::Shared(v) if Arc::ptr_eq(v,&flat2.values)));
+        let mut input3=input2.clone();input3[10]=-3;
+        let third=LocalSequence::update(Some(&second),&input3,input3.len(),0,|i|vec![Counted(input3[i],calls.clone())]);
+        let flat3=FlattenedSequence::update(Some(&flat2),&third,Counted(-1,calls.clone()),|v|v.as_slice());
+        calls.set(0);
+        let skipped=LocalSequence::update_independent_flattened(Some(&a),&flat3,flat3.values().len(),1,|_|0u32);
+        assert_eq!(skipped.retained(),10);
+        assert!(calls.get()>0);
     }
     #[test]
     fn keyed_fold_reverses_only_changed_batches_in_exact_order(){
