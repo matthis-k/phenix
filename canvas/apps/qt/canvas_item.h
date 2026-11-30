@@ -198,6 +198,13 @@ public:
         connect(&m_zoomSettle,&QTimer::timeout,this,[this]{
             m_zoomPreview=false;m_rasterInteractive=false;
             update(); // exact raster resolution after interaction settles
+            if(!m_prefetchDelta.isNull()&&!m_drawing)m_prefetchIdle.start();
+        });
+        m_prefetchIdle.setSingleShot(true);
+        m_prefetchIdle.setInterval(80);
+        connect(&m_prefetchIdle,&QTimer::timeout,this,[this]{
+            if(!m_open||m_drawing||m_rasterInteractive||m_navigating||m_prefetchDelta.isNull())return;
+            m_prefetchRequested=true;update();
         });
         m_save.setSingleShot(true);
         m_save.setInterval(350);
@@ -1169,6 +1176,27 @@ public:
             m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;update();
             if(!check(capture()==budgetReference,"budgeted raster settles exactly"))return false;
             report(48,"hybrid_budgeted_pan",budgetFrames);
+            // Exercise directional prefetch at a fresh resolution.
+            // A completed idle pass must never alter the visible pixels.
+            if(!navigate(coldPanBase,{0,0},{-320,0},1.75))return false;
+            if(!navigate(m_view,{0,0},{64,0},1.,true))return false;
+            m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;
+            const auto beforePrefetch=capture();
+            const auto prepared=m_hybridPrefetchPrepared.load();
+            const auto prefetchedHits=m_hybridPrefetchHits.load();
+            m_prefetchRequested=true;update();
+            if(!check(capture()==beforePrefetch,"idle prefetch preserves visible pixels"))return false;
+            const auto newPrepared=m_hybridPrefetchPrepared.load()-prepared;
+            if(!navigate(m_view,{0,0},{256,0},1.))return false;
+            timer.restart();const auto predictedPan=capture();const auto predictedMs=timer.nsecsElapsed()/1e6;
+            m_hybridTiles=false;update();
+            if(!check(capture()==predictedPan,"prefetched pan matches direct paint"))return false;
+            m_hybridTiles=true;update();
+            // The deterministic core test checks direction and membership.
+            // The host soft deadline can legitimately decline every task.
+            std::fprintf(stderr,"prefetch prepared=%llu promoted=%llu pan_ms=%.4f\n",
+                static_cast<unsigned long long>(newPrepared),
+                static_cast<unsigned long long>(m_hybridPrefetchHits.load()-prefetchedHits),predictedMs);
         }
         return true;
     }
@@ -2235,14 +2263,21 @@ protected:
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
     bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false){
         const auto previousScale=viewScale();
+        const auto previousView=viewTransform(m_view);
+        m_prefetchIdle.stop();m_prefetchRequested=false;
         if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
         reload();
         if(interactive&&m_hybrid){
             m_rasterInteractive=true;
+            const auto nextView=viewTransform(m_view);
+            if(viewScale()==previousScale){
+                const QPointF delta(nextView.dx()-previousView.dx(),nextView.dy()-previousView.dy());
+                if(!delta.isNull())m_prefetchDelta=delta;
+            }else m_prefetchDelta={};
             m_zoomPreview=m_zoomPreview||viewScale()!=previousScale;
             m_zoomSettle.start();
         }else{
-            m_rasterInteractive=false;m_zoomPreview=false;m_zoomSettle.stop();
+            m_rasterInteractive=false;m_zoomPreview=false;m_zoomSettle.stop();m_prefetchDelta={};
         }
         // Coalesce pan/zoom updates rather than writing on every input event.
         if(!m_viewPreference.isEmpty())m_save.start();
@@ -2544,6 +2579,7 @@ private:
         const auto tool=isGesture(resolved)?resolved:m_tool;
         if (tool.isEmpty()) return;
         m_zoomPreview=false;m_rasterInteractive=false;m_zoomSettle.stop();
+        m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
         m_gestureTool = tool;
         m_drawing = true;
         m_samples.clear();
@@ -3407,6 +3443,9 @@ private:
         // Charge estimated RGBA storage; native driver allocation and
         // currently visible pinned resources can exceed this LRU budget.
         canvas_tiles::Cache<RasterTexture> tiles{32u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
+        // Separate probationary pool: speculative entries cannot evict
+        // demand entries. Same generic cache, keys and resource handles.
+        canvas_tiles::Cache<RasterTexture> prefetched{4u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
     };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
@@ -3459,6 +3498,12 @@ private:
         const bool optionalBudget=m_rasterInteractive&&!m_drawing;
         QElapsedTimer optionalClock;optionalClock.start();
         size_t optionalCompleted=0;
+        const bool prefetch=m_prefetchRequested.exchange(false)&&!m_drawing&&!m_rasterInteractive&&!m_navigating;
+        const QPointF prefetchDelta=m_prefetchDelta*dpr;
+        // One idle pass, no self-rescheduling. Optional work never runs
+        // on the active stroke path or an interactive navigation frame.
+        QElapsedTimer prefetchClock;prefetchClock.start();
+        size_t prefetchCompleted=0;
         auto flush=[&]{
             if(run.empty())return;
             const auto index=QString::number(runIndex++);
@@ -3488,20 +3533,23 @@ private:
                 const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17);
                 tiled=bool(plan);
                 struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
-                std::vector<TileIdentity> identities;identities.reserve(work.count);
-                std::vector<uint8_t> cold; cold.reserve(work.count);
-                 for(size_t i=0;i<work.count;++i){
-                    const auto &w=work.work[i];const auto &tile=w.tile;
+                auto identify=[&](const CanvasRasterWork &w,const size_t *members){
+                    const auto &tile=w.tile;
                     QString signature;
                     for(size_t n=0;n<w.member_count;++n){
-                        const auto &id=stable[work.members[w.member_start+n]].second;
+                        const auto &id=stable[members[w.member_start+n]].second;
                         signature+=QString::number(id.size())+":"+id;
                     }
                     const auto scope=("tile:"+index+":"+scaleKey+":"+signature).toStdString();
                     const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
-                    identities.push_back({{tile.key_x,tile.key_y},scope,tileKey});
+                    return TileIdentity{{tile.key_x,tile.key_y},scope,tileKey};
+                };
+                std::vector<TileIdentity> identities;identities.reserve(work.count);
+                std::vector<uint8_t> cold; cold.reserve(work.count);
+                for(size_t i=0;i<work.count;++i){
+                    identities.push_back(identify(work.work[i],work.members));
                     const auto &identity=identities.back();
-                    cold.push_back(!previous.contains(identity.node)&&!root->tiles.contains(identity.key,identity.scope));
+                    cold.push_back(!previous.contains(identity.node)&&!root->tiles.contains(identity.key,identity.scope)&&!root->prefetched.contains(identity.key,identity.scope));
                 }
                 // Paint each cold strip once, then extract guttered tiles.
                 // The core decides membership, batching and ordering;
@@ -3548,6 +3596,12 @@ private:
                     const auto &identity=identities[i];
                     bool hit=false;
                     auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<RasterTexture,size_t>>{
+                        if(const auto *prepared=root->prefetched.get(identity.key,identity.scope)){
+                            auto resource=*prepared;
+                            root->prefetched.remove(identity.key,identity.scope);
+                            ++m_hybridPrefetchHits;
+                            return std::make_pair(std::move(resource),size_t(side+2*gutter)*size_t(side+2*gutter)*4);
+                        }
                         auto image=rasterTile(i);
                         if(image.isNull())return std::nullopt;
                         ++m_hybridTileRasters;
@@ -3571,7 +3625,7 @@ private:
                     for(size_t i=0;i<work.count;++i){
                         const auto &identity=identities[i];
                         if(previous.contains(identity.node))continue;
-                        if(!root->tiles.contains(identity.key,identity.scope)){
+                        if(!root->tiles.contains(identity.key,identity.scope)&&!root->prefetched.contains(identity.key,identity.scope)){
                             if(!canvas_render_optional_work_allowed(uint64_t(optionalClock.nsecsElapsed()),optionalCompleted,1)){
                                 tiled=false;++m_hybridBudgetFallbacks;break;
                             }
@@ -3595,6 +3649,25 @@ private:
                     if(node){
                         node->setRect(QRectF(tile.screen_x/(dpr*ratio),tile.screen_y/(dpr*ratio),side/(dpr*ratio),side/(dpr*ratio)));
                         node->setFiltering(QSGTexture::Linear);
+                    }
+                }
+                if(tiled&&prefetch&&canvas_render_optional_work_allowed(uint64_t(prefetchClock.nsecsElapsed()),prefetchCompleted,1)){
+                    const CanvasDamageRect fullView{0.,0.,double(pixels.width()),double(pixels.height())};
+                    std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> lead(
+                        canvas_raster_prefetch_plan(fullView,view.dx()*dpr,view.dy()*dpr,prefetchDelta.x(),prefetchDelta.y(),objects.data(),objects.size()),canvas_raster_plan_free);
+                    const auto candidates=canvas_raster_plan_view(lead.get());
+                    for(size_t i=0;i<candidates.count;++i){
+                        const auto &w=candidates.work[i];
+                        const auto identity=identify(w,candidates.members);
+                        if(root->tiles.contains(identity.key,identity.scope)||root->prefetched.contains(identity.key,identity.scope))continue;
+                        if(!canvas_render_optional_work_allowed(uint64_t(prefetchClock.nsecsElapsed()),prefetchCompleted,1))break;
+                        ++prefetchCompleted;
+                        auto image=paintStrip(w.tile,1,candidates.members+w.member_start,w.member_count);
+                        if(image.isNull())continue;
+                        RasterTexture texture(window()->createTextureFromImage(image));
+                        if(!texture)continue;
+                        root->prefetched.put(identity.key,std::move(texture),size_t(image.sizeInBytes()),identity.scope);
+                        ++m_hybridPrefetchPrepared;
                     }
                 }
             }
@@ -3755,6 +3828,7 @@ private:
     bool m_hybridTiles=true;
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
+    std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
     QString m_graphitePath;
     InputAdapter m_input;
     QJsonArray m_profile;
@@ -3794,7 +3868,9 @@ private:
     std::vector<CanvasPointerSample> m_samples;
     QJsonObject m_view, m_preview, m_hover;
     QString m_viewPreference;
-    QTimer m_frame, m_save, m_hold,m_zoomSettle;
+    QTimer m_frame, m_save, m_hold,m_zoomSettle,m_prefetchIdle;
+    QPointF m_prefetchDelta;
+    std::atomic<bool> m_prefetchRequested{false};
     bool m_zoomPreview=false,m_rasterInteractive=false;
     QPointF m_holdOrigin;
     bool m_holdMoved=false;

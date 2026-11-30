@@ -75,6 +75,29 @@ pub fn raster_plan(extent:Rect,offset_x:f64,offset_y:f64,objects:&[Rect])->Optio
     }
     Some(out)
 }
+/// Predict a one-tile leading band in the direction of the most recent
+/// content translation. Exclude every tile already intersecting the
+/// viewport, and prioritize the center of the leading edge. The caller
+/// still owns admission, resource creation and cache policy.
+pub fn prefetch_plan(viewport:Rect,x:f64,y:f64,dx:f64,dy:f64,objects:&[Rect])->Option<RasterPlan>{
+    if !dx.is_finite()||!dy.is_finite(){return None;}
+    if dx.abs().max(dy.abs())<0.5{return Some(RasterPlan::default());}
+    let (sx,sy)=if dx.abs()>=dy.abs(){(-dx.signum()*f64::from(SIDE),0.)}else{(0.,-dy.signum()*f64::from(SIDE))};
+    let shifted=Rect{left:viewport.left+sx,top:viewport.top+sy,right:viewport.right+sx,bottom:viewport.bottom+sy};
+    let visible=visible(viewport,x,y)?;
+    let keys:std::collections::BTreeSet<_>=visible.iter().map(|t|(t.key_x,t.key_y)).collect();
+    let mut plan=raster_plan(shifted,x,y,objects)?;
+    plan.work.retain(|w|!keys.contains(&(w.tile.key_x,w.tile.key_y)));
+    let cx=(viewport.left+viewport.right+sx*2.)*0.5;
+    let cy=(viewport.top+viewport.bottom+sy*2.)*0.5;
+    let distance=|w:&RasterWork|{
+        let px=w.tile.screen_x+f64::from(SIDE)*0.5-cx;
+        let py=w.tile.screen_y+f64::from(SIDE)*0.5-cy;
+        px*px+py*py
+    };
+    plan.work.sort_by(|a,b|distance(a).total_cmp(&distance(b)));
+    Some(plan)
+}
 /// Group adjacent cold tiles into bounded horizontal strips. The union of
 /// member indices preserves authoritative paint order. Cached tiles break
 /// a strip so a warm region never needs to be repainted.
@@ -166,6 +189,26 @@ impl<V> Cache<V>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn prefetch_only_leading_offscreen_tiles(){
+        let v=Rect{left:0.,top:0.,right:512.,bottom:768.};
+        let o=Rect{left:-1024.,top:-1024.,right:2048.,bottom:2048.};
+        for (dx,dy,kx,ky) in [(10.,0.,Some(-1),None),(-10.,0.,Some(2),None),(0.,10.,None,Some(-1)),(0.,-10.,None,Some(3))]{
+            let p=prefetch_plan(v,0.,0.,dx,dy,&[o]).unwrap();
+            assert_eq!(p.work.len(),if kx.is_some(){3}else{2});
+            for w in &p.work{
+                assert!(kx.is_none_or(|x|w.tile.key_x==x));
+                assert!(ky.is_none_or(|y|w.tile.key_y==y));
+                assert_eq!(w.member_count,1);
+                assert_eq!(p.members[w.member_start],0);
+            }
+            if kx.is_some(){assert_eq!(p.work[0].tile.key_y,1);}
+        }
+        assert!(prefetch_plan(v,0.,0.,0.,0.,&[o]).unwrap().work.is_empty());
+        assert!(prefetch_plan(v,0.,0.,f64::NAN,0.,&[o]).is_none());
+        let p=prefetch_plan(v,-12.5,18.25,20.,0.,&[o]).unwrap();
+        let current=visible(v,-12.5,18.25).unwrap();
+        assert!(p.work.iter().all(|w|!current.iter().any(|t|t.key_x==w.tile.key_x&&t.key_y==w.tile.key_y)));
+    }
     #[test]fn pan_keeps_world_tile_identity_including_fractional_offsets(){
         let r=Rect{left:0.,top:0.,right:512.,bottom:256.};
         let a=visible(r,0.,0.).unwrap();

@@ -41,6 +41,13 @@ pub unsafe extern "C" fn canvas_raster_plan(extent:Rect,x:f64,y:f64,objects:*con
     })
 }
 #[no_mangle]
+pub unsafe extern "C" fn canvas_raster_prefetch_plan(extent:Rect,x:f64,y:f64,dx:f64,dy:f64,objects:*const Rect,count:usize)->*mut RasterPlan{
+    super::guard(std::ptr::null_mut(),||{
+        let Some(objects)=(unsafe{slice(objects,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(tiles::prefetch_plan(extent,x,y,dx,dy,objects).map_or(std::ptr::null_mut(),|p|Box::into_raw(Box::new(p))))
+    })
+}
+#[no_mangle]
 pub unsafe extern "C" fn canvas_raster_plan_view(plan:*const RasterPlan)->RasterPlanView{
     unsafe{plan.as_ref()}.map_or(RasterPlanView{work:std::ptr::null(),count:0,members:std::ptr::null(),member_count:0},|p|RasterPlanView{work:p.work.as_ptr(),count:p.work.len(),members:p.members.as_ptr(),member_count:p.members.len()})
 }
