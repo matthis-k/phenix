@@ -114,6 +114,7 @@ struct InkGeometry {
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
     gpu_polyline:Option<std::sync::Arc<GpuPolylineCache>>,
+    gpu_flattened:Option<std::sync::Arc<canvas_core::FlattenedSequence<Sample>>>,
     gpu_contacts:Option<std::sync::Arc<GpuContactCache>>,
     gpu_color:[u8;3],
 }
@@ -142,10 +143,11 @@ impl InkGeometry{
         let texture_style=ink.texture.map(|t|(t,ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity));
         let texture_history=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.texture_history.clone());
         let gpu_polyline=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_polyline.clone());
+        let gpu_flattened=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_flattened.clone());
         let gpu_contacts=previous.filter(|p|p.texture_style==texture_style&&p.gpu_color==ink.color).and_then(|p|p.gpu_contacts.clone());
         let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
         let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
-        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_contacts,gpu_color:ink.color}
+        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_flattened,gpu_contacts,gpu_color:ink.color}
     }
 }
 fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
@@ -968,19 +970,20 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
     // mechanism used for ribbon geometry avoids re-evaluating stable curves
     // on every append. Preserve the exact reference sample order, including
     // interpolated endpoint metadata, by skipping each piece's first sample.
+    let full_polyline;
     let polyline=if retain{
         let pieces:Vec<_>=samples.windows(2).zip(segments).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
         let cache=canvas_core::LocalSequence::update_independent(geometry.gpu_polyline.as_deref(),&pieces,pieces.len(),0,|i|{
             let p=&pieces[i];
             std::sync::Arc::new(texture::gpu_contact_polyline(&[p.start,p.end],std::slice::from_ref(&p.command),ink.width,texture))
         });
-        let mut line=Vec::with_capacity(samples.len());
-        line.push(samples[0]);
-        for piece in cache.values(){line.extend_from_slice(&piece[1..]);}
+        let flat=canvas_core::FlattenedSequence::update(geometry.gpu_flattened.as_deref(),&cache,samples[0],|piece|&piece[1..]);
         geometry.gpu_polyline=Some(std::sync::Arc::new(cache));
-        line
+        geometry.gpu_flattened=Some(std::sync::Arc::new(flat));
+        geometry.gpu_flattened.as_ref().unwrap().values()
     }else{
-        texture::gpu_contact_polyline(samples,segments,ink.width,texture)
+        full_polyline=texture::gpu_contact_polyline(samples,segments,ink.width,texture);
+        full_polyline.as_slice()
     };
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
@@ -1004,7 +1007,7 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
     // LocalSequence invalidates the left neighbor when a sample changes.
     let mut contacts:Vec<_>=if retain{
         let cache=canvas_core::LocalSequence::update_independent(
-            geometry.gpu_contacts.as_deref(),&polyline,polyline.len().saturating_sub(1),1,
+            geometry.gpu_contacts.as_deref(),polyline,polyline.len().saturating_sub(1),1,
             |i|pair_contact(polyline[i],polyline[i+1]));
         let contacts=cache.values().iter().copied().flatten().collect();
         geometry.gpu_contacts=Some(std::sync::Arc::new(cache));
