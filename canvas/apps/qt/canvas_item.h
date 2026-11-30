@@ -3729,6 +3729,18 @@ private:
         };
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
+#ifdef CANVAS_NATIVE_ACCUMULATION
+            // Opt-in until scene-level parity and physical GPU timings are
+            // established. Only the ordinary live brush group gets a target;
+            // committed objects and eraser fragments use direct geometry.
+            if(m_contactAccumulation&&key.startsWith("preview:")){
+                auto *node=static_cast<AccumulatedContactNode*>(retain("accumulated:"+key,[&]{return new AccumulatedContactNode(window());}));
+                node->sync(g.contact,transform*view,boundingRect(),dpr,m_contactCull);
+                if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
+                m_contactAccumulationCheckpoint.store(node->checkpoint());
+                return;
+            }
+#endif
             auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
             node->sync(g.contact,transform*view,boundingRect(),m_contactCull);
             if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
@@ -3866,6 +3878,8 @@ private:
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
     bool m_hybridTiles=true;
     bool m_contactCull=true,m_measureContactCull=false;
+    bool m_contactAccumulation=qEnvironmentVariableIntValue("PHENIX_CANVAS_CONTACT_ACCUMULATION")!=0;
+    std::atomic<size_t> m_contactAccumulationCheckpoint{0};
     std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
