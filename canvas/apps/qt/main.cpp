@@ -175,6 +175,63 @@ static bool loadShell(QQmlApplicationEngine &engine) {
     }
     return true;
 }
+// Compare actual native scene images. Ignore untouched background when
+// reporting mean error: otherwise a large blank canvas can mask material
+// differences. Use each backend's own blank as its optical baseline.
+static bool compareContactScenes(const QString &dir){
+    const auto load=[&](const QString &mode,const QString &stage){
+        return QImage(dir+"/contact-"+mode+"-"+stage+".png").convertToFormat(QImage::Format_RGB32);
+    };
+    const auto cpuBlank=load("cpu","blank"),gpuBlank=load("gpu-accum","blank");
+    if(cpuBlank.isNull()||gpuBlank.isNull()||cpuBlank.size()!=gpuBlank.size())return false;
+    QFile report(dir+"/contact-backend-parity.tsv");
+    if(!report.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+    QTextStream out(&report);
+    out<<"stage\tink_union_pixels\tmask_iou\tcpu_mass\tgpu_mass\tmass_ratio\tmean_rgb_error\tmax_rgb_error\tstatus\n";
+    bool ok=true;
+    for(const QString &stage:QStringList{"live","committed","mixed","partial-live","partial","layers"}){
+        const auto cpu=load("cpu",stage),gpu=load("gpu-accum",stage);
+        if(cpu.isNull()||gpu.isNull()||cpu.size()!=cpuBlank.size()||gpu.size()!=gpuBlank.size()){
+            std::fprintf(stderr,"Missing or incompatible backend fixture: %s\n",qPrintable(stage));ok=false;continue;
+        }
+        size_t both=0,either=0;double sum=0.,cm=0.,gm=0.;int maximum=0;
+        QImage diff(cpu.size(),QImage::Format_RGB32);diff.fill(Qt::black);
+        const auto delta=[](QRgb a,QRgb b){
+            return std::abs(qRed(a)-qRed(b))+std::abs(qGreen(a)-qGreen(b))+std::abs(qBlue(a)-qBlue(b));
+        };
+        for(int y=0;y<cpu.height();++y){
+            const auto *c=reinterpret_cast<const QRgb*>(cpu.constScanLine(y));
+            const auto *g=reinterpret_cast<const QRgb*>(gpu.constScanLine(y));
+            const auto *cb=reinterpret_cast<const QRgb*>(cpuBlank.constScanLine(y));
+            const auto *gb=reinterpret_cast<const QRgb*>(gpuBlank.constScanLine(y));
+            auto *d=reinterpret_cast<QRgb*>(diff.scanLine(y));
+            for(int x=0;x<cpu.width();++x){
+                const int cd=delta(c[x],cb[x]),gd=delta(g[x],gb[x]);
+                const bool ci=cd>12,gi=gd>12;
+                cm+=cd/3.;gm+=gd/3.;
+                if(!ci&&!gi)continue;
+                ++either;both+=ci&&gi;
+                const int r=std::abs(qRed(c[x])-qRed(g[x])),gg=std::abs(qGreen(c[x])-qGreen(g[x])),b=std::abs(qBlue(c[x])-qBlue(g[x]));
+                sum+=r+gg+b;maximum=std::max({maximum,r,gg,b});
+                d[x]=qRgb(qMin(r*4,255),qMin(gg*4,255),qMin(b*4,255));
+            }
+        }
+        const double iou=either?double(both)/either:0.;
+        const double mean=either?sum/(3.*either):255.;
+        const double ratio=gm>0.?cm/gm:0.;
+        // Provisional broad regression gates, not a claim of calibrated
+        // visual equivalence. CPU center samples and GPU rasterization/
+        // half-float blending have distinct rounding and antialiasing.
+        // Tighten after collecting native fixtures, never hide the metrics.
+        const bool passed=either>100&&iou>=0.80&&ratio>=0.80&&ratio<=1.25&&mean<=20.;
+        ok=passed&&ok;
+        out<<stage<<'\t'<<either<<'\t'<<iou<<'\t'<<cm<<'\t'<<gm<<'\t'<<ratio<<'\t'<<mean<<'\t'<<maximum<<'\t'<<(passed?"pass":"fail")<<'\n';
+        if(!diff.save(dir+"/contact-parity-"+stage+"-diff.png"))ok=false;
+        std::fprintf(stderr,"contact parity %s: IoU %.4f, mass ratio %.4f, active RGB MAE %.4f, max %d: %s\n",
+            qPrintable(stage),iou,ratio,mean,maximum,passed?"PASS":"FAIL");
+    }
+    out.flush();return ok&&out.status()==QTextStream::Ok;
+}
 int main(int argc,char **argv) {
     // Use Qt's normal synthesized pointer stream for controls that do not
     // consume raw tablet events. Ink accepts its native pressure/tilt stream.
@@ -185,6 +242,8 @@ int main(int argc,char **argv) {
     QCoreApplication::setApplicationVersion(QStringLiteral(CANVAS_BUILD_REVISION));
     QQuickStyle::setStyle("Material");
     const auto args=app.arguments();
+    const int parityIndex=args.indexOf("--compare-contact-scenes");
+    if(parityIndex>=0)return parityIndex+1<args.size()&&compareContactScenes(args.at(parityIndex+1))?0:9;
     if(args.contains("--contact-accumulation-probe")){
 #ifndef Q_OS_ANDROID
         return accumulationProbe()?0:9;

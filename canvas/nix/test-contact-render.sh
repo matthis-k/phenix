@@ -22,6 +22,10 @@ for mode in probe accumulation cpu gpu; do
     xvfb-run -a -s '-screen 0 1280x800x24' timeout 240 "$exe" "${args[@]}" > "$out/$mode.log" 2>&1 || status=1
     cat "$out/$mode.log"
 done
+# Compare actual CPU/GPU fixtures from the two independent native runs.
+xvfb-run -a -s '-screen 0 1280x800x24' timeout 60 "$exe" --compare-contact-scenes "$out" > "$out/parity.log" 2>&1 || status=1
+cat "$out/parity.log"
+if [[ -f "$out/contact-backend-parity.tsv" ]]; then cat "$out/contact-backend-parity.tsv"; fi
 # Retain timing rows in ordinary logs as well as artifacts and summaries.
 for file in "$out"/contact-*-performance.tsv; do
     [[ -f "$file" ]] || continue
@@ -31,6 +35,10 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         echo '### Swept-contact scene benchmarks (Mesa software OpenGL)'
         echo 'Frame readback includes synchronous rendering and pixel transfer; not hardware GPU timing.'
+        if [[ -f "$out/contact-backend-parity.tsv" ]]; then
+            echo 'CPU/GPU active-region parity (provisional gates):'
+            echo '```'; cat "$out/contact-backend-parity.tsv"; echo '```'
+        fi
         for file in "$out"/contact-*-performance.tsv; do
             [[ -f "$file" ]] || continue
             echo '```'; cat "$file"; echo '```'

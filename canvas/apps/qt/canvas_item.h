@@ -1031,7 +1031,7 @@ public:
         setTool(pencil);
         if(!setParameter(pencil,"width",24.))return false;
         const auto blank=capture();
-        if(blank.isNull())return false;
+        if(blank.isNull()||!blank.save(artifactDir+"/contact-"+mode+"-blank.png"))return false;
         begin(sample({60,150},.9,0));append(sample({580,150},.9,8));preview();m_frame.stop();
         const auto live=capture();
         const bool liveMesh=std::any_of(m_preparedPreview.begin(),m_preparedPreview.end(),[](const auto &g){return bool(g.contact);});
