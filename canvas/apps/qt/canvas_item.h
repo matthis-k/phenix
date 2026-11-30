@@ -1453,7 +1453,18 @@ public:
             const auto coldZoomSettled=capture();
             m_hybridTiles=false;update();
             if(!check(!coldZoomSettled.isNull()&&coldZoomSettled==exactColdReference&&capture()==coldZoomSettled,"cold zoom settles to exact reference at integral origin"))return false;
-            m_hybridTiles=true;
+            // A fractional-origin settled tile must match ordinary
+            // rasterization rather than filtering an already sampled tile.
+            const auto fractional=QPointF(0.375,-0.625);
+            if(!navigate(coldBase,{0,0},fractional,2.301,false))return false;
+            const auto fractionalReference=capture();
+            m_hybridTiles=true;update();
+            const auto fractionalTiled=capture();
+            if(!check(!fractionalReference.isNull()&&fractionalTiled==fractionalReference,"fractional settled tiles match exact raster reference"))return false;
+            if(!navigate(coldBase,{0,0},fractional+QPointF(32.,16.),2.301,false)||capture().isNull())return false;
+            const auto fractionalHits=m_hybridTileHits.load();
+            if(!navigate(coldBase,{0,0},fractional,2.301,false)||
+                !check(capture()==fractionalReference&&m_hybridTileHits.load()>fractionalHits,"fractional phase retains integer-pan tile reuse"))return false;
             // A distant pan detaches all original raster nodes. Returning
             // must reuse the texture resource rather than raster or upload.
             if(!pan(0))return false;
@@ -4288,6 +4299,17 @@ private:
                 // then map tile rectangles back for scene presentation.
                 const double rasterScale=canvas_render_interactive_scale(view.m11()*dpr,m_zoomPreview&&!m_drawing);
                 const double ratio=rasterScale/(view.m11()*dpr);
+                // Settled raster content is sampled on the physical pixel
+                // lattice, not resampled from a fractional world tile.
+                // Keep fractional phase in the raster identity and paint
+                // transform; integer pans still retain the same tile keys.
+                // Interactive navigation deliberately reuses world tiles.
+                const bool exactPhase=!m_rasterInteractive||m_drawing;
+                const double rawX=view.dx()*dpr*ratio,rawY=view.dy()*dpr*ratio;
+                const double gridX=exactPhase?std::floor(rawX):rawX;
+                const double gridY=exactPhase?std::floor(rawY):rawY;
+                const double phaseX=exactPhase?rawX-gridX:0.;
+                const double phaseY=exactPhase?rawY-gridY:0.;
                 const CanvasDamageRect bounds{extent.left()*ratio,extent.top()*ratio,(extent.x()+extent.width())*ratio,(extent.y()+extent.height())*ratio};
                 std::vector<CanvasDamageRect> objects;objects.reserve(stable.size());
                 for(const auto &entry:stable){
@@ -4298,9 +4320,10 @@ private:
                     objects.push_back({r.left()*ratio-pad,r.top()*ratio-pad,r.right()*ratio+pad,r.bottom()*ratio+pad});
                 }
                 std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> plan(
-                    canvas_raster_plan(bounds,view.dx()*dpr*ratio,view.dy()*dpr*ratio,objects.data(),objects.size()),canvas_raster_plan_free);
+                    canvas_raster_plan(bounds,gridX,gridY,objects.data(),objects.size()),canvas_raster_plan_free);
                 const auto work=canvas_raster_plan_view(plan.get());
-                const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17);
+                const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17)+
+                    "/"+QString::number(phaseX,'g',17)+"/"+QString::number(phaseY,'g',17);
                 tiled=bool(plan);
                 struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
                 auto identify=[&](const CanvasRasterWork &w,const size_t *members){
@@ -4339,7 +4362,7 @@ private:
                     QPainter painter(&image);
                     painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
                     const QTransform tileView(rasterScale/dpr,view.m12()*ratio,view.m21()*ratio,view.m22()*ratio,
-                        (gutter-double(tile.key_x)*side)/dpr,(gutter-double(tile.key_y)*side)/dpr);
+                        (gutter-double(tile.key_x)*side+phaseX)/dpr,(gutter-double(tile.key_y)*side+phaseY)/dpr);
                     painter.setWorldTransform(tileView,true);
                     for(size_t n=0;n<memberCount;++n)run[members[n]](&painter);
                     painter.end();
@@ -4428,7 +4451,7 @@ private:
                 if(tiled&&prefetch&&canvas_render_optional_work_allowed(uint64_t(prefetchClock.nsecsElapsed()),prefetchCompleted,1)){
                     const CanvasDamageRect fullView{0.,0.,double(pixels.width()),double(pixels.height())};
                     std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> lead(
-                        canvas_raster_prefetch_plan(fullView,view.dx()*dpr,view.dy()*dpr,prefetchDelta.x(),prefetchDelta.y(),objects.data(),objects.size()),canvas_raster_plan_free);
+                        canvas_raster_prefetch_plan(fullView,gridX,gridY,prefetchDelta.x(),prefetchDelta.y(),objects.data(),objects.size()),canvas_raster_plan_free);
                     const auto candidates=canvas_raster_plan_view(lead.get());
                     for(size_t i=0;i<candidates.count;++i){
                         const auto &w=candidates.work[i];
