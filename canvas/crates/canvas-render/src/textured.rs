@@ -218,6 +218,198 @@ impl SweepFrame{
         if self.tap{[x,y,self.length]}else{[x*ux+y*uy,-x*uy+y*ux,self.length]}
     }
 }
+// CPU reference for the same analytic material used by the native contact
+// shader. Evaluate at pixel centers in paper space; no explicit pigment
+// dabs, and no allocation proportional to traveled stroke length.
+// Keep the shader coefficients in sync with contact.frag.
+fn fract(x:f32)->f32{x-x.floor()}
+fn mix(a:f32,b:f32,t:f32)->f32{a*(1.-t)+b*t}
+fn smoothstep(a:f32,b:f32,x:f32)->f32{
+    let t=((x-a)/(b-a)).clamp(0.,1.);t*t*(3.-2.*t)
+}
+fn paper_hash(p:[f32;2])->f32{
+    let mut q=[fract(p[0]*0.1031),fract(p[1]*0.1031),fract(p[0]*0.1031)];
+    let d=q[0]*(q[1]+33.33)+q[1]*(q[2]+33.33)+q[2]*(q[0]+33.33);
+    for v in &mut q{*v+=d;}
+    fract((q[0]+q[1])*q[2])
+}
+fn paper_noise(p:[f32;2])->f32{
+    let i=p.map(f32::floor);
+    let t=p.map(|v|{let v=fract(v);v*v*(3.-2.*v)});
+    mix(mix(paper_hash(i),paper_hash([i[0]+1.,i[1]]),t[0]),
+        mix(paper_hash([i[0],i[1]+1.]),paper_hash([i[0]+1.,i[1]+1.]),t[0]),t[1])
+}
+struct CpuContact<'a>{contact:&'a Contact,frame:SweepFrame}
+impl<'a> CpuContact<'a>{
+    fn new(contact:&'a Contact)->Option<Self>{
+        contact.bounds()?;
+        let frame=SweepFrame::new(contact);
+        if !frame.length.is_finite(){return None;}
+        Some(Self{contact,frame})
+    }
+    // fwidth of paper coordinates divided by grain size. For an
+    // axis-aligned grid this is max(pixel_width,pixel_height)/grain.
+    fn sample(&self,paper:[f32;2],footprint:f32)->[f32;4]{
+        let c=self.contact;
+        let [along,across,length]=self.frame.project(paper);
+        let edge=if self.frame.tap{along.hypot(across)}else{across.abs()};
+        let radius=(1.-edge*edge).max(0.).sqrt();
+        let dose=if self.frame.tap{
+            smoothstep(0.,0.25,(1.-edge*edge).max(0.))
+        }else if length>0.000001{
+            0.5*((along+radius).min(length)-(along-radius).max(0.)).max(0.)/radius.max(0.5)
+        }else{0.};
+        if dose<=0.{return [0.;4];}
+        let grain=c.grain[0].max(0.0001);
+        let cell=paper.map(|p|p/grain);
+        let lod=smoothstep(0.35,1.5,footprint);
+        let broad_lod=smoothstep(0.35,1.5,footprint*0.18);
+        let mean=(c.transfer[0]*(1.-0.5*c.transfer[1])).clamp(0.,1.);
+        let mut pigment=mean*(1.-0.5*c.grain[1]);
+        if lod<0.999{
+            let tooth=paper_noise([cell[0]*0.73+13.7,cell[1]*0.73+29.1]);
+            let fine=paper_noise([cell[0]*1.67+71.,cell[1]*1.67+19.]);
+            let relief=(tooth*0.72+fine*0.28).clamp(0.,1.);
+            let threshold=1.-mean;
+            let spread=0.16+0.12*lod;
+            let recruited=smoothstep(threshold-spread,threshold+spread,relief);
+            let rough=1.-c.grain[1]*(1.-relief);
+            let squared=mean*mean;
+            let floor_dose=0.025+0.35*squared*squared;
+            pigment=mix(mix(floor_dose,1.,recruited)*rough,pigment,lod);
+        }
+        if broad_lod<0.999{
+            let broad=paper_noise([cell[0]*0.18+43.1,cell[1]*0.18+83.7]);
+            pigment*=1.+0.65*c.grain[1]*(2.*broad-1.)*(1.-broad_lod);
+        }
+        let rim=smoothstep(0.85,1.,edge);
+        let mass=c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment;
+        let alpha=1.-(-dose*mass*c.material[3]).exp();
+        [c.material[0]*alpha,c.material[1]*alpha,c.material[2]*alpha,alpha]
+    }
+}
+/// Reference pixel evaluation of the analytic contact, with premultiplied
+/// RGBA at full item opacity. `paper_fwidth` is the maximum component of
+/// fwidth(paper) in document units, not a document zoom factor.
+/// Float arithmetic and derivatives may differ slightly on native GPUs.
+pub fn contact_pixel(contact:&Contact,paper:[f32;2],paper_fwidth:f32)->Option<[f32;4]>{
+    if !paper.iter().all(|v|v.is_finite())||!paper_fwidth.is_finite()||paper_fwidth<=0.{return None;}
+    Some(CpuContact::new(contact)?.sample(paper,paper_fwidth/contact.grain[0].max(0.0001)))
+}
+/// Paint an ordered suffix into a caller-owned, axis-aligned paper tile.
+/// The origin denotes the top-left pixel corner, pixel_size is positive
+/// document units per physical pixel. Existing premultiplied pixels are
+/// retained for source-over appends. The caller owns tile allocation and
+/// cache policy; this executor allocates no per-stroke or per-dab storage.
+/// A rotated/skewed output grid needs a separate affine adapter.
+pub fn paint_contact_tile(contacts:&[Contact],origin:[f64;2],pixel_size:[f64;2],
+    width:usize,height:usize,pixels:&mut [[f32;4]])->Result<(),&'static str>{
+    if width.checked_mul(height)!=Some(pixels.len())||
+       !origin.iter().all(|v|v.is_finite())||
+       !pixel_size.iter().all(|v|v.is_finite()&&*v>0.)||
+       !(pixel_size[0].max(pixel_size[1]) as f32).is_finite()||
+       pixel_size[0].max(pixel_size[1]) as f32==0.{
+        return Err("invalid contact tile");
+    }
+    // Reject invalid input before changing any destination pixel.
+    for i in 0..2{
+        let end=origin[i]+pixel_size[i]*([width,height][i] as f64);
+        if !(origin[i] as f32).is_finite()||!(end as f32).is_finite(){return Err("invalid contact tile extent");}
+    }
+    if contacts.iter().any(|c|CpuContact::new(c).is_none()){return Err("invalid analytic contact");}
+    if width==0||height==0{return Ok(());}
+    let fwidth=pixel_size[0].max(pixel_size[1]) as f32;
+    for contact in contacts{
+        let evaluator=CpuContact::new(contact).expect("prevalidated contact");
+        // Conservative support for the tolerated nonunit ellipse basis;
+        // account for f32 world-coordinate rounding before clipping.
+        let [major,minor,ux,uy]=contact.axes.map(f64::from);
+        let radius=major.max(minor)/ux.hypot(uy);
+        let a=contact.start.map(f64::from);let b=if evaluator.frame.tap{a}else{contact.end.map(f64::from)};
+        let range=|axis:usize,limit:usize|{
+            let lo=a[axis].min(b[axis])-radius;let hi=a[axis].max(b[axis])+radius;
+            let pad=lo.abs().max(hi.abs()).max(radius)*4.*f64::from(f32::EPSILON);
+            let first=((lo-pad-origin[axis])/pixel_size[axis]).floor().clamp(0.,limit as f64) as usize;
+            let end=((hi+pad-origin[axis])/pixel_size[axis]).ceil().clamp(0.,limit as f64) as usize;
+            first..end
+        };
+        let xs=range(0,width);let ys=range(1,height);
+        let footprint=fwidth/contact.grain[0].max(0.0001);
+        for y in ys{
+            let py=(origin[1]+(y as f64+0.5)*pixel_size[1]) as f32;
+            for x in xs.clone(){
+                let px=(origin[0]+(x as f64+0.5)*pixel_size[0]) as f32;
+                let source=evaluator.sample([px,py],footprint);
+                let dest=&mut pixels[y*width+x];
+                for i in 0..4{dest[i]=source[i]+dest[i]*(1.-source[3]);}
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cpu_contact_tests{
+    use super::*;
+    fn contact()->Contact{
+        Contact{start:[2.,4.],end:[14.,4.],axes:[2.,1.5,1.,0.],
+            transfer:[0.9,0.2,3.,0.7],grain:[0.4,0.6,0.,0.],material:[0.1,0.3,0.5,0.8]}
+    }
+    #[test]fn finite_sweep_is_additive_and_repeated_passes_fill(){
+        let c=contact();
+        let a=Contact{end:[8.,4.],..c};let b=Contact{start:[8.,4.],..c};
+        for fwidth in [0.05,0.4,2.,10.]{
+            for y in [2.,3.,4.,4.9,6.]{
+                for x in [0.,2.,6.,8.,9.,14.,16.]{
+                    let p=[x,y];
+                    let whole=contact_pixel(&c,p,fwidth).unwrap();
+                    let first=contact_pixel(&a,p,fwidth).unwrap();
+                    let second=contact_pixel(&b,p,fwidth).unwrap();
+                    for i in 0..4{
+                        assert!((whole[i]-(second[i]+first[i]*(1.-second[3]))).abs()<2e-6);
+                    }
+                }
+            }
+        }
+        let one=contact_pixel(&c,[8.,4.],0.4).unwrap()[3];
+        assert!(one>0.&&one<1.);
+        assert!(one+one*(1.-one)>one);
+        assert_eq!(contact_pixel(&c,[8.,10.],0.4),Some([0.;4]));
+        let tap=Contact{end:c.start,grain:[0.4,0.6,0.,1.],..c};
+        assert!(contact_pixel(&tap,c.start,0.4).unwrap()[3]>0.);
+    }
+    #[test]fn tiled_replay_append_and_full_pixel_reference_agree(){
+        let c=contact();let d=Contact{material:[0.8,0.2,0.1,0.6],..c};
+        let mut full=vec![[0.;4];16*8];
+        paint_contact_tile(&[c,d],[0.,0.],[1.,1.],16,8,&mut full).unwrap();
+        let mut incremental=vec![[0.;4];16*8];
+        for item in [c,d]{paint_contact_tile(&[item],[0.,0.],[1.,1.],16,8,&mut incremental).unwrap();}
+        assert_eq!(full,incremental);
+        let mut right=vec![[0.;4];8*8];
+        paint_contact_tile(&[c,d],[8.,0.],[1.,1.],8,8,&mut right).unwrap();
+        for y in 0..8{assert_eq!(right[y*8..(y+1)*8],full[y*16+8..(y+1)*16]);}
+        for y in 0..8{for x in 0..16{
+            let p=[x as f32+0.5,y as f32+0.5];
+            let a=contact_pixel(&c,p,1.).unwrap();let b=contact_pixel(&d,p,1.).unwrap();
+            let expected: [f32;4]=std::array::from_fn(|i|b[i]+a[i]*(1.-b[3]));
+            assert_eq!(full[y*16+x],expected);
+        }}
+        let mut reverse=vec![[0.;4];16*8];
+        paint_contact_tile(&[d,c],[0.,0.],[1.,1.],16,8,&mut reverse).unwrap();
+        assert_ne!(reverse,full);
+    }
+    #[test]fn long_overlap_does_not_expand_dabs_or_discard_data(){
+        let c=contact();let strokes=vec![c;20_001];
+        let mut pixels=[[0.;4];4];
+        paint_contact_tile(&strokes,[7.,3.],[1.,1.],2,2,&mut pixels).unwrap();
+        assert!(pixels.iter().all(|p|p[3]>0.99&&p.iter().all(|v|v.is_finite())));
+        let before=pixels;
+        let invalid=Contact{axes:[0.,1.,1.,0.],..c};
+        assert!(paint_contact_tile(&[c,invalid],[7.,3.],[1.,1.],2,2,&mut pixels).is_err());
+        assert_eq!(pixels,before);
+    }
+}
+
 /// Reference integral of a unit circular contact kernel along a finite
 /// segment. This is additive under splitting of a collinear segment,
 /// unlike overlapping round-ended dabs.
