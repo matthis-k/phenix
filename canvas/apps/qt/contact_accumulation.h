@@ -22,10 +22,14 @@ class ContactAccumulationTarget {
 public:
     bool create(QRhi *rhi,QSize size,size_t budget){
         if(m_textureView||m_texture||!rhi||size.width()<=0||size.height()<=0)return false;
-        if(!canvas_contact_accumulation_bytes(uint32_t(size.width()),uint32_t(size.height()),4,budget))return false;
+        // Half-float pigment avoids repeated 8-bit rounding of optical
+        // mass in a transparent intermediate. If the native backend cannot
+        // render this format within budget, draw the same geometry directly.
+        if(!rhi->isTextureFormatSupported(QRhiTexture::RGBA16F,QRhiTexture::RenderTarget))return false;
+        if(!canvas_contact_accumulation_bytes(uint32_t(size.width()),uint32_t(size.height()),8,budget))return false;
         if(size.width()>rhi->resourceLimit(QRhi::TextureSizeMax)||size.height()>rhi->resourceLimit(QRhi::TextureSizeMax))return false;
         m_rhi=rhi;m_size=size;
-        m_texture.reset(rhi->newTexture(QRhiTexture::RGBA8,size,1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
+        m_texture.reset(rhi->newTexture(QRhiTexture::RGBA16F,size,1,QRhiTexture::RenderTarget|QRhiTexture::UsedAsTransferSource));
         if(!m_texture->create())return false;
         m_textureView=m_texture.get();
         const QRhiTextureRenderTargetDescription desc{QRhiColorAttachment(m_texture.get())};
