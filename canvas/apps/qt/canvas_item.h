@@ -3534,6 +3534,10 @@ private:
         size_t coverageCount=0;
         std::vector<PreparedPrimitive> primitives;
         std::shared_ptr<const TexturedContactNode::Chunks> contact;
+        // Committed contact bounds include the native mesh footprint as
+        // well as the provider's semantic bounds. They are local-space,
+        // immutable for this prepared group, and independent of the view.
+        QRectF committedContactBounds;
     };
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
         const auto stroke=d.value("stroke").toObject();
@@ -3672,6 +3676,12 @@ private:
                     chunks->chunkIdentities.push_back(nextContactIdentity.fetch_add(1,std::memory_order_relaxed));
                 }
                 out.contact=std::move(chunks);
+            }
+            // Only committed groups participate in document tile runs.
+            // Do not add a prefix scan to the growing live stroke path.
+            if(!live){
+                out.committedContactBounds=out.bounds;
+                for(const auto &b:out.contact->meshBounds)if(b)out.committedContactBounds=out.committedContactBounds.united(*b);
             }
         }
         const auto paths=wire.value("paths").toArray();
@@ -4470,9 +4480,7 @@ private:
                 flush();
                 std::vector<ContactRunNode::Member> members;members.reserve(contactRun.size());
                 for(const auto &entry:contactRun){
-                    auto bounds=entry.group->bounds;
-                    for(const auto &b:entry.group->contact->meshBounds)if(b)bounds=bounds.united(*b);
-                    members.push_back({{entry.key.toULongLong(),entry.group->generation},entry.group->contact,bounds});
+                    members.push_back({{entry.key.toULongLong(),entry.group->generation},entry.group->contact,entry.group->committedContactBounds});
                 }
                 auto *node=static_cast<ContactRunNode*>(retain(scope,[&]{return new ContactRunNode(window(),&root->tiles,m_contactRunCounters);}));
                 node->sync(std::move(members),scope,contactRun.front().transform,view,boundingRect(),dpr,m_zoomPreview&&!m_drawing);
