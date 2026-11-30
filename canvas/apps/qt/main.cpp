@@ -8,6 +8,7 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QMouseEvent>
+#include <qpa/qwindowsysteminterface.h>
 #include <initializer_list>
 
 #include "contact_accumulation.h"
@@ -311,10 +312,16 @@ int main(int argc,char **argv) {
                     if(!item||!item->isVisible())return false;
                     const auto start=item->mapToScene(QPointF(item->width()/2,item->height()/2));
                     auto event=[&](QEvent::Type type,QPointF position,Qt::MouseButton button,Qt::MouseButtons buttons){
-                        QMouseEvent e(type,position,QPointF(window->mapToGlobal(position.toPoint())),button,buttons,Qt::NoModifier);
-                        QCoreApplication::sendEvent(window,&e);
+                        // Use the same platform delivery path as QtTest. Raw sendEvent
+                        // bypasses the GUI application's pressed-button and grab state.
+                        static ulong timestamp=1000;
+                        timestamp+=type==QEvent::MouseButtonPress?500:32;
+                        QWindowSystemInterface::handleMouseEvent<QWindowSystemInterface::SynchronousDelivery>(
+                            window,timestamp,position,QPointF(window->mapToGlobal(position.toPoint())),
+                            buttons,button,type,Qt::NoModifier);
                         QCoreApplication::processEvents();
                     };
+                    event(QEvent::MouseMove,start,Qt::NoButton,Qt::NoButton);
                     event(QEvent::MouseButtonPress,start,Qt::LeftButton,Qt::LeftButton);
                     QPointF end=start;
                     for(const auto &offset:offsets){
