@@ -8,7 +8,6 @@
 #include <QEventLoop>
 #include <QTimer>
 
-#ifdef CANVAS_NATIVE_ACCUMULATION
 #include "contact_accumulation.h"
 #ifndef Q_OS_ANDROID
 #include <rhi/qrhi_platform.h>
@@ -57,7 +56,6 @@ static bool accumulationProbe(){
     return ok;
 }
 #endif
-#endif
 
 // Nix/Qt logging filters may suppress qWarning. Preserve the actual QML
 // component error regardless of logging configuration.
@@ -93,13 +91,14 @@ int main(int argc,char **argv) {
     QGuiApplication app(argc,argv);
     QCoreApplication::setOrganizationName("Phenix");
     QCoreApplication::setApplicationName("Canvas");
+    QCoreApplication::setApplicationVersion(QStringLiteral(CANVAS_BUILD_REVISION));
     QQuickStyle::setStyle("Material");
     const auto args=app.arguments();
     if(args.contains("--contact-accumulation-probe")){
-#if defined(CANVAS_NATIVE_ACCUMULATION) && !defined(Q_OS_ANDROID)
+#ifndef Q_OS_ANDROID
         return accumulationProbe()?0:9;
 #else
-        std::fprintf(stderr,"Native accumulation probe unavailable: Qt RHI headers or desktop OpenGL missing\n");return 9;
+        std::fprintf(stderr,"Native accumulation probe requires desktop OpenGL\n");return 9;
 #endif
     }
     // Diagnostic opt-in only: keep the default accelerated backend on real
@@ -113,7 +112,7 @@ int main(int argc,char **argv) {
         if(contactIndex+1>=args.size())return 9;
         const auto mode=args.at(contactIndex+1);
         if(mode!="cpu"&&mode!="gpu")return 9;
-        qputenv("PHENIX_CANVAS_GPU_TEXTURES",mode=="gpu"?"1":"0");
+        if(mode=="cpu")QQuickWindow::setSceneGraphBackend(QStringLiteral("software"));
         qInstallMessageHandler(diagnostics);
         QTemporaryDir dir;
         if(!dir.isValid())return 9;
@@ -123,7 +122,7 @@ int main(int argc,char **argv) {
         canvas->setSize(QSizeF(640,480));
         window.show();
         QEventLoop loop;QTimer::singleShot(400,&loop,&QEventLoop::quit);loop.exec();
-        if(window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)return 9;
+        if((window.rendererInterface()->graphicsApi()==QSGRendererInterface::Software)!=(mode=="cpu"))return 9;
         const auto output=qEnvironmentVariable("CANVAS_RENDER_ARTIFACT_DIR",QDir::currentPath());
         return canvas->contactSceneBench(dir.filePath("contact.canvas"),output,mode=="gpu")?0:9;
     }
