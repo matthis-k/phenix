@@ -186,7 +186,9 @@ private:
     bool m_cull=true;
     size_t m_accumulated=0;
 };
-// One render-thread-owned target for a single live stroke. The texture is
+// Render-thread-owned display target for a contact group. A live stroke
+// additionally retains its stable prefix; a committed group needs only
+// the display target. The texture is
 // in canvas logical coordinates, a sibling of the transformed mesh.
 // BeforeRendering records offscreen passes before Qt's main pass begins.
 class AccumulatedContactNode final : public QSGNode {
@@ -216,7 +218,7 @@ private:
         m_mesh->setAccumulatedPrefix(0);
         if(m_image){removeChildNode(m_image);delete m_image;m_image=nullptr;}
         m_display.reset();m_target.reset();m_cached.reset();m_checkpoint=0;
-        m_reportedCheckpoint->store(0);
+        if(m_reportedCheckpoint)m_reportedCheckpoint->store(0);
     }
     void prepare(){
         m_mesh->setAccumulatedPrefix(0);
@@ -234,15 +236,16 @@ private:
         auto *swapchain=static_cast<QRhiSwapChain*>(iface->getResource(m_window,QSGRendererInterface::RhiSwapchainResource));
         auto *cb=swapchain?swapchain->currentFrameCommandBuffer():static_cast<QRhiCommandBuffer*>(iface->getResource(m_window,QSGRendererInterface::RhiRedirectCommandBuffer));
         if(!rhi||!cb){dropTarget();return;}
-        const bool same=m_target&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr;
+        const bool live=bool(m_reportedCheckpoint);
+        const bool same=m_display&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr;
         if(!same){
             dropTarget();
-            m_target=std::make_unique<ContactAccumulationTarget>();
+            if(live)m_target=std::make_unique<ContactAccumulationTarget>();
             m_display=std::make_unique<ContactAccumulationTarget>();
             // At most 48 MiB of RGBA16F textures for the single active
             // stroke. Both targets must be available before publishing.
             constexpr size_t perTarget=24u*1024u*1024u;
-            if(!m_target->create(rhi,size,perTarget)||!m_display->create(rhi,size,perTarget)){dropTarget();return;}
+            if((live&&!m_target->create(rhi,size,perTarget))||!m_display->create(rhi,size,perTarget)){dropTarget();return;}
             auto *texture=m_display->sceneTexture(m_window);
             if(!texture){dropTarget();return;}
             m_image=new QSGSimpleTextureNode;
@@ -265,19 +268,20 @@ private:
         QMatrix4x4 matrix;
         matrix.ortho(float(m_viewport.left()),float(m_viewport.right()),float(m_viewport.bottom()),float(m_viewport.top()),-1.f,1.f);
         matrix=rhi->clipSpaceCorrMatrix()*matrix*QMatrix4x4(m_transform);
-        if(m_referenceReplay){
-            // Test-only full replay uses the same high-precision target,
+        if(!live||m_referenceReplay){
+            // Committed content and test-only full replay use the same high-precision target,
             // shader, transform and final Qt texture compositor.
             views.clear();
             for(const auto &mesh:m_chunks->meshes)views.push_back(canvas_contact_chunk_view(mesh.get()));
             if(!m_display->record(cb,matrix,true,views)){dropTarget();return;}
+            if(!live)m_cached=m_chunks;
         }else{
             if(!m_target->record(cb,matrix,plan.clear,views)||!m_display->copyPrefix(cb,*m_target)){dropTarget();return;}
             views.clear();
             for(size_t i=plan.live_first;i<plan.live_end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
             if(!m_display->record(cb,matrix,false,views)){dropTarget();return;}
             m_checkpoint=plan.checkpoint;m_cached=m_chunks;
-            m_reportedCheckpoint->store(m_checkpoint);
+            if(m_reportedCheckpoint)m_reportedCheckpoint->store(m_checkpoint);
         }
         m_lastReference=m_referenceReplay;
         // No remaining contacts are blended into the lower precision
