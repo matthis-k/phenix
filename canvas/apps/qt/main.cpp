@@ -586,8 +586,14 @@ int main(int argc,char **argv) {
                 const auto graphite=centerOf("familyTool-phenix.ink.pencil");
                 auto *graphiteLabel=qobject_cast<QQuickItem*>(findUi("variantLabel-familyTool-phenix.ink.pencil"));
                 auto *family=qobject_cast<QQuickItem*>(findUi("toolFamilyRail"));
+                auto *graphiteTile=qobject_cast<QQuickItem*>(findUi("familyTool-phenix.ink.pencil"));
                 if(graphite.x()<0||!graphiteLabel||!graphiteLabel->isVisible()||
-                   graphiteLabel->property("truncated").toBool()||!family||family->width()>148.||family->width()<108.)return 8;
+                   graphiteLabel->property("truncated").toBool()||!family||family->width()!=68.||
+                   !graphiteTile||graphiteTile->width()!=64.||graphiteTile->height()!=76.||
+                   graphiteLabel->mapToItem(graphiteTile,QPointF()).y()<46.||
+                   graphiteLabel->mapToItem(graphiteTile,QPointF(0,graphiteLabel->height())).y()>graphiteTile->height()){
+                    std::fprintf(stderr,"Stacked variant tile label geometry invalid\n");return 8;
+                }
                 // The graphite row can align with the root after removing the drag handle.
                 // Explore along the child rail before returning to that row.
                 event(QEvent::MouseMove,graphite+QPointF(0,-24),Qt::NoButton,Qt::LeftButton);
