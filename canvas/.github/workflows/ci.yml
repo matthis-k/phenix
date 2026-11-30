@@ -208,6 +208,7 @@ jobs:
             -DANDROID_SDK_ROOT="$ANDROID_HOME" \
             -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018" \
             -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-26 \
+            -DCANVAS_BUILD_REVISION="$GITHUB_SHA" -DCANVAS_ANDROID_VERSION_CODE="$GITHUB_RUN_NUMBER" \
             -DCMAKE_BUILD_TYPE=Debug
           # A transient Maven 429 must not discard the entire compiled APK job.
           for attempt in 1 2 3; do
@@ -219,11 +220,15 @@ jobs:
           test "${#apks[@]}" = 1
           mkdir -p dist
           cp "${apks[0]}" dist/phenix-canvas-qt-preview.apk
+          printf 'revision=%s\nversion_code=%s\nrenderer=automatic-contact-accumulation\n' "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" > dist/build-reference.txt
+          cat dist/build-reference.txt
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/phenix-canvas-qt-preview.apk
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/phenix-canvas-qt-preview.apk
+          path: |
+            dist/phenix-canvas-qt-preview.apk
+            dist/build-reference.txt
           if-no-files-found: error
   qt-android-smoke:
     needs: qt-android
