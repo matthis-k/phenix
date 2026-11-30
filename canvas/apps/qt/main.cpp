@@ -383,6 +383,21 @@ int main(int argc,char **argv) {
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
                    visible("toolFamilyRail")||canvas->tool()!="phenix.ink.pen"||
                    !window->property("dockPreviewBranch").toString().isEmpty())return 8;
+                // Mirror the same real pointer gestures, not a second navigation policy.
+                if(!QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
+                settle();
+                auto *rightDock=qobject_cast<QQuickItem*>(findUi("anchoredDock"));
+                if(!rightDock||std::abs(rightDock->x()+rightDock->width()-window->width())>1.||
+                   !pointerSwipe("dockTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !visible("toolFamilyRail")||visible("compactSettingsPanel"))return 8;
+                auto *rightRoot=qobject_cast<QQuickItem*>(findUi("mainToolRail"));
+                auto *rightFamily=qobject_cast<QQuickItem*>(findUi("toolFamilyRail"));
+                if(!rightRoot||!rightFamily||std::abs(rightFamily->mapToScene(QPointF(rightFamily->width(),0)).x()-rightRoot->mapToScene(QPointF()).x())>1.||
+                   !capture("qt-dock-right-anchor")||
+                   !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(72,0)})||
+                   visible("toolFamilyRail")||
+                   !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
+                settle();
                 // Navigation signals also exercise transitions independently
                 // of the pointer event recognizers.
                 const auto swipe=[&](const char *name,double distance){
@@ -541,8 +556,10 @@ int main(int argc,char **argv) {
                     const double w=panel->property("width").toDouble();
                     const double preferred=panel->property("preferredPanelWidth").toDouble();
                     const double maximum=panel->property("maximumPanelWidth").toDouble();
-                    const auto *panelItem=qobject_cast<QQuickItem*>(panel);
-                    if(!panelItem||!isDescendant(const_cast<QQuickItem*>(panelItem),dockItem))return false;
+                    auto *panelItem=qobject_cast<QQuickItem*>(panel);
+                    auto *slot=qobject_cast<QQuickItem*>(findUi("dockSettingsContainer"));
+                    if(!panelItem||!slot||panelItem->parentItem()!=slot||!isDescendant(slot,dockItem)||
+                       std::abs(panelItem->width()-slot->width())>1.||std::abs(panelItem->height()-slot->height())>1.)return false;
                     const double x=panelItem->mapToScene(QPointF()).x();
                     const bool ok=w>0&&w<=340&&std::abs(w-std::min(preferred,maximum))<1
                         &&x>=0&&x+w<=window->width()+1&&w<=window->width()-24;
