@@ -108,8 +108,7 @@ ApplicationWindow {
         let member=rememberedMember(t,saved)
         activateDockMember(member)
         rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
-        // Selecting the already active family is idempotent: double taps
-        // can add a settings action without the first tap closing it.
+        // Activating the current item does not implicitly toggle navigation.
         if(openDockBranch!==key)setBranch("",null)
         else syncToolSettings()
         canvas.forceActiveFocus()
@@ -911,8 +910,9 @@ ApplicationWindow {
                 columnSpacing:2;rowSpacing:2
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
-                Layout.preferredWidth:root.sideDock?root.compactRailWidth:implicitWidth
-                Layout.maximumWidth:root.sideDock?root.compactRailWidth:root.width-28
+                Layout.minimumWidth:root.compactRailWidth
+                Layout.preferredWidth:root.compactRailWidth
+                Layout.maximumWidth:root.compactRailWidth
                 IconButton {
                     objectName: "interactionProfileButton"
                     label: canvas.constructionMode ? "Construction mode · switch to Normal" : "Normal mode · switch to Construction"
@@ -961,9 +961,9 @@ ApplicationWindow {
                                     glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
                                     label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
-                                    hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
+                                    hasVariants:root.dockMembers(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
-                                    Accessible.description:(hasVariants?"Tap to select; swipe inward for variants; hold for active settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
+                                    Accessible.description:"Tap to activate"+(hasVariants?"; swipe inward for variants":"")+(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).menu?"; hold for settings":"")+(toolColor?"; color "+root.hex(toolColor):"")
                                     onClicked: root.selectDockRoot(toolSlot.modelData)
                                     onPressAndHold: root.toggleDockSettings(toolSlot.modelData,true,true)
                                     onSettingsRequested:root.toggleDockSettings(toolSlot.modelData,true,true)
@@ -991,7 +991,9 @@ ApplicationWindow {
                 visible:root.familyVisible && root.familyMembers.length>1
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
-                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(root.width-28,familyTools.implicitWidth+4)
+                Layout.minimumWidth:root.compactRailWidth
+                Layout.preferredWidth:root.compactRailWidth
+                Layout.maximumWidth:root.compactRailWidth
                 Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,familyTools.implicitHeight):root.touchTarget
                 Layout.minimumHeight:root.touchTarget
                 clip:true
