@@ -238,7 +238,7 @@ private:
         if(!same){
             dropTarget();
             m_target=std::make_unique<ContactAccumulationTarget>();
-            if(!m_target->create(rhi,size,16u*1024u*1024u)){dropTarget();return;}
+            if(!m_target->create(rhi,size,32u*1024u*1024u)){dropTarget();return;}
             auto *texture=m_target->sceneTexture(m_window);
             if(!texture){dropTarget();return;}
             m_image=new QSGSimpleTextureNode;
