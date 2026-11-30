@@ -1129,6 +1129,23 @@ public:
             m_zoomSettle.stop();m_zoomPreview=false;update();
             if(!check(capture()==exactFinal,"interactive zoom settles to exact pixels"))return false;
             report(48,"hybrid_zoom_exact",exactZoom);report(48,"hybrid_zoom_interactive",interactiveZoom);
+            // A distant pan detaches all original raster nodes. Returning
+            // must reuse the texture resource rather than raster or upload.
+            if(!pan(0))return false;
+            const auto revisitReference=capture();
+            if(revisitReference.isNull())return false;
+            std::vector<double> revisit;
+            for(int i=0;i<12;++i){
+                if(!navigate(base,{0,0},{8192.,8192.},1.))return false;
+                if(capture().isNull())return false;
+                const auto uploads=m_hybridTextureUploads.load();
+                const auto reuses=m_hybridTextureReuses.load();
+                if(!pan(0))return false;
+                timer.restart();const auto returned=capture();revisit.push_back(timer.nsecsElapsed()/1e6);
+                if(!check(returned==revisitReference,"offscreen texture revisit matches reference"))return false;
+                if(!check(m_hybridTextureUploads.load()==uploads&&m_hybridTextureReuses.load()>reuses,"offscreen texture revisit avoids upload"))return false;
+            }
+            report(48,"hybrid_texture_revisit",revisit);
         }
         return true;
     }
@@ -3348,11 +3365,23 @@ private:
     // transparent QPainter runs for the existing portable vocabulary.
     // Retained runs are reused during brush motion and untouched mesh nodes
     // never re-upload merely because a viewport or selection changed.
+    // The generic resource cache owns shared texture handles. Scene nodes
+    // pin visible resources independently of LRU eviction. Both owners
+    // live exclusively on the scene graph render thread.
+    using RasterTexture=std::shared_ptr<QSGTexture>;
+    struct RasterTileNode : QSGSimpleTextureNode {
+        explicit RasterTileNode(RasterTexture resource):texture(std::move(resource)){
+            setOwnsTexture(false);
+            setTexture(texture.get());
+        }
+    private:
+        RasterTexture texture;
+    };
     struct HybridRoot : QSGClipNode {
         QHash<QString,QSGNode*> nodes;
-        // Render-thread-owned. Retain offscreen pixel tiles independently
-        // of QSG texture lifetime; visible textures stay in scene nodes.
-        canvas_tiles::Cache<QImage> tiles{32u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
+        // Charge estimated RGBA storage; native driver allocation and
+        // currently visible pinned resources can exceed this LRU budget.
+        canvas_tiles::Cache<RasterTexture> tiles{32u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
     };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
@@ -3431,8 +3460,7 @@ private:
                 struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
                 std::vector<TileIdentity> identities;identities.reserve(work.count);
                 std::vector<uint8_t> cold; cold.reserve(work.count);
-                std::vector<QImage> generated(work.count);
-                for(size_t i=0;i<work.count;++i){
+                 for(size_t i=0;i<work.count;++i){
                     const auto &w=work.work[i];const auto &tile=w.tile;
                     QString signature;
                     for(size_t n=0;n<w.member_count;++n){
@@ -3464,32 +3492,46 @@ private:
                     painter.end();
                     return image;
                 };
-                for(size_t i=0;i<batchView.count;++i){
-                    const auto &batch=batchView.work[i];
-                    auto strip=paintStrip(work.work[batch.first].tile,batch.count,batchView.members+batch.member_start,batch.member_count);
-                    if(strip.isNull())continue;
-                    for(size_t n=0;n<batch.count;++n)
-                        generated[batch.first+n]=batch.count==1?strip:strip.copy(int(n)*side,0,side+2*gutter,side+2*gutter);
-                }
+                // Materialize at most one strip, only on an actual miss.
+                // No viewport-sized staging array and no prepainting a hit.
+                size_t batchIndex=0;
+                QImage strip;
+                bool attemptedStrip=false;
+                auto rasterTile=[&](size_t i){
+                    while(batchIndex<batchView.count&&i>=batchView.work[batchIndex].first+batchView.work[batchIndex].count){
+                        ++batchIndex;strip={};attemptedStrip=false;
+                    }
+                    if(batchIndex<batchView.count){
+                        const auto &b=batchView.work[batchIndex];
+                        if(i>=b.first&&i<b.first+b.count){
+                            if(!attemptedStrip){
+                                attemptedStrip=true;
+                                strip=paintStrip(work.work[b.first].tile,b.count,batchView.members+b.member_start,b.member_count);
+                            }
+                            if(!strip.isNull())return b.count==1?strip:strip.copy(int(i-b.first)*side,0,side+2*gutter,side+2*gutter);
+                        }
+                    }
+                    const auto &w=work.work[i];
+                    return paintStrip(w.tile,1,work.members+w.member_start,w.member_count);
+                };
                 for(size_t i=0;i<work.count;++i){
                     const auto &w=work.work[i];const auto &tile=w.tile;const auto &identity=identities[i];
                     if(previous.contains(identity.node))++m_hybridTileHits;
                     auto *node=static_cast<QSGSimpleTextureNode*>(retain(identity.node,[&]()->QSGNode*{
                         bool hit=false;
-                        const auto image=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<QImage,size_t>>{
-                            auto image=std::move(generated[i]);
-                            if(image.isNull())image=paintStrip(tile,1,work.members+w.member_start,w.member_count);
+                        const auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<RasterTexture,size_t>>{
+                            auto image=rasterTile(i);
                             if(image.isNull())return std::nullopt;
                             ++m_hybridTileRasters;
                             const auto bytes=size_t(image.sizeInBytes());
-                            return std::make_pair(std::move(image),bytes);
+                            RasterTexture resource(window()->createTextureFromImage(image));
+                            if(!resource)return std::nullopt;
+                            ++m_hybridTextureUploads;
+                            return std::make_pair(std::move(resource),bytes);
                         },&hit);
-                        if(!image)return nullptr;
-                        if(hit)++m_hybridTileHits;
-                        auto *texture=window()->createTextureFromImage(*image);
                         if(!texture)return nullptr;
-                        auto *node=new QSGSimpleTextureNode;
-                        node->setTexture(texture);node->setOwnsTexture(true);
+                        if(hit){++m_hybridTileHits;++m_hybridTextureReuses;}
+                        auto *node=new RasterTileNode(*texture);
                         node->setSourceRect(QRectF(gutter,gutter,side,side));
                         return node;
                     }));
@@ -3655,6 +3697,7 @@ private:
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
     bool m_hybridTiles=true;
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
+    std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0};
     QString m_graphitePath;
     InputAdapter m_input;
     QJsonArray m_profile;

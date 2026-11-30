@@ -19,3 +19,5 @@ Existing ObjectType::paint_bounds and ObjectType::contact_segments are examples 
 Interactive resolution buckets are a core policy; the native adapter chooses exact rendering whenever approximation is inappropriate. Final rendering is exact. The first integration is stable bounded hybrid raster runs, not a change to stored geometry or tool interactions.
 
 Future work: generic deadline-aware work scheduler, native GPU raster production, dependency-scoped invalidation and automatic error-bounded geometry subdivision. Implement and verify these mechanisms in shared code before adding tool-specific mathematics.
+
+The hybrid backend retains uploaded tile texture handles in the same generic resource cache used by CPU tiles. Visible scene nodes hold leases; the LRU budget estimates RGBA storage and excludes resources pinned by visible nodes after eviction. Native texture ownership remains on the render thread. Raster creation is still CPU QPainter followed by upload, not native GPU rasterization. Cold strips are materialized lazily on cache miss, with a maximum of one strip plus one cropped tile as CPU staging.
