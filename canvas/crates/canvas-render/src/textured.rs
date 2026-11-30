@@ -122,6 +122,44 @@ fn indexed_from_iter(count:usize,contacts:impl IntoIterator<Item=Option<Contact>
     let indices=&CHUNK_INDICES[..vertices.len()/4*6];
     Some(IndexedMesh{vertices,indices})
 }
+/// Ordered source-over accumulation into a transparent, fixed-view target.
+/// The retained target contains only a stable prefix, never the mutable
+/// live suffix. Backends must invalidate on target loss, transform, DPR,
+/// sample count, color format or blend/material changes. The caller provides
+/// the verified common prefix against the snapshot actually accumulated.
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub struct AccumulationPlan{
+    /// Clear the target before recording the stable range.
+    pub clear:bool,
+    /// Append these chunks into the persistent transparent target.
+    pub accumulate:std::ops::Range<usize>,
+    /// Draw these chunks on top, but do not modify the persistent target.
+    pub live:std::ops::Range<usize>,
+    /// Publish this checkpoint only after a successful target update.
+    pub checkpoint:usize,
+}
+pub fn accumulation_plan(cached:Option<usize>,same_target:bool,common:usize,stable:usize,count:usize)->AccumulationPlan{
+    let stable=stable.min(count);
+    let retained=cached.filter(|&n|same_target&&n<=common&&n<=stable);
+    AccumulationPlan{
+        clear:retained.is_none(),
+        accumulate:retained.unwrap_or(0)..stable,
+        live:stable..count,
+        checkpoint:stable,
+    }
+}
+
+/// A prefix's native texture can be reused only if it corresponds to the
+/// same material evaluation and exact target transform. This helper limits
+/// initial allocation without changing the authoritative geometry path.
+/// Four bytes per pixel is the minimum RGBA8 payload; backends account for
+/// actual format, multisampling and driver overhead independently.
+pub fn accumulation_target_bytes(width:u32,height:u32,bytes_per_pixel:usize,budget:usize)->Option<usize>{
+    if width==0||height==0||bytes_per_pixel==0{return None;}
+    let bytes=(width as usize).checked_mul(height as usize)?.checked_mul(bytes_per_pixel)?;
+    (bytes<=budget).then_some(bytes)
+}
+
 // This is a backend-independent affine transform. Project at mesh vertices
 // and let the rasterizer interpolate it, rather than evaluating elliptical
 // divisions, segment length and direction for every fragment.
@@ -191,6 +229,54 @@ pub fn integrated_contact(along:f64,perpendicular:f64,length:f64)->f64{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test] fn accumulated_prefix_never_contains_mutable_suffix(){
+        let initial=accumulation_plan(None,true,0,3,4);
+        assert_eq!(initial,AccumulationPlan{clear:true,accumulate:0..3,live:3..4,checkpoint:3});
+        let append=accumulation_plan(Some(initial.checkpoint),true,3,5,6);
+        assert_eq!(append,AccumulationPlan{clear:false,accumulate:3..5,live:5..6,checkpoint:5});
+        let unchanged=accumulation_plan(Some(5),true,6,5,6);
+        assert_eq!(unchanged.accumulate,5..5);
+        assert!(!unchanged.clear);
+        for plan in [
+            accumulation_plan(Some(5),true,4,6,7),
+            accumulation_plan(Some(5),false,6,6,7),
+            accumulation_plan(Some(5),true,6,4,4),
+        ]{assert!(plan.clear);assert_eq!(plan.accumulate.start,0);}
+        assert_eq!(accumulation_plan(Some(5),true,5,999,6).live,6..6);
+        assert_eq!(accumulation_plan(Some(5),true,0,0,0).checkpoint,0);
+    }
+    #[test] fn accumulation_replay_preserves_order_and_avoids_prefix_draws(){
+        // A CPU reference for premultiplied source-over. Different colors
+        // ensure incorrect reordering or duplicate replay cannot pass.
+        let over=|a:[f64;4],b:[f64;4]|std::array::from_fn(|i|b[i]+a[i]*(1.-b[3]));
+        let mut contacts:Vec<[f64;4]>=(0..1024).map(|i|{
+            let alpha=0.001+0.005*(i%7) as f64;
+            [alpha*(i%3) as f64/2.,alpha*0.3,alpha*0.7,alpha]
+        }).collect();
+        let mut target=[0.;4];let mut checkpoint=None;let mut replayed=0;
+        for count in (16..=1024).step_by(16){
+            let stable=count-1;
+            let plan=accumulation_plan(checkpoint,true,checkpoint.unwrap_or(0),stable,count);
+            if plan.clear{target=[0.;4];}
+            replayed+=plan.accumulate.len()+plan.live.len();
+            for &p in &contacts[plan.accumulate.clone()]{target=over(target,p);}
+            let actual=contacts[plan.live].iter().copied().fold(target,over);
+            assert_eq!(actual,contacts[..count].iter().copied().fold([0.;4],over));
+            checkpoint=Some(plan.checkpoint);
+        }
+        assert_eq!(replayed,1024+63);
+        contacts[20]=[0.1,0.,0.,0.1];
+        let plan=accumulation_plan(checkpoint,true,20,1023,1024);
+        assert!(plan.clear);
+        let target=contacts[plan.accumulate].iter().copied().fold([0.;4],over);
+        assert_eq!(contacts[plan.live].iter().copied().fold(target,over),contacts.iter().copied().fold([0.;4],over));
+    }
+    #[test] fn accumulation_allocation_is_bounded(){
+        assert_eq!(accumulation_target_bytes(1024,1024,4,4*1024*1024),Some(4*1024*1024));
+        assert!(accumulation_target_bytes(1024,1024,8,4*1024*1024).is_none());
+        assert!(accumulation_target_bytes(u32::MAX,u32::MAX,8,usize::MAX).is_none());
+        assert!(accumulation_target_bytes(0,1024,4,usize::MAX).is_none());
+    }
     #[test] fn contact_integral_is_distance_based_and_additive(){
         for x in [-0.5,0.,0.7,1.,1.5,2.5,3.]{
             for y in [0.,0.4,0.9,1.1]{
