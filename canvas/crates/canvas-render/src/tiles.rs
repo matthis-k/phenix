@@ -186,6 +186,16 @@ impl<V> Cache<V>{
         })
     }
 }
+/// Incremental composition extends the existing tile resource cache.
+impl<R:Clone> Cache<crate::composition::State<R>>{
+    pub fn compose<B:crate::composition::Backend<Resource=R>>(
+        &mut self,key:CacheKey,members:std::sync::Arc<[crate::composition::Member]>,backend:&mut B
+    )->Result<(crate::composition::State<R>,crate::composition::Update),B::Error>{
+        let (next,plan,bytes)=crate::composition::prepare(self.get(&key),members,backend)?;
+        if plan!=crate::composition::Update::Reuse{self.put(key,next.clone(),bytes);}
+        Ok((next,plan))
+    }
+}
 #[cfg(test)]
 mod tests{
     use super::*;

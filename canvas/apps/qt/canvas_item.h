@@ -60,6 +60,7 @@
 #include <QMimeDatabase>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
+#include <QCoreApplication>
 #else
 #include <QPdfDocument>
 #endif
@@ -411,6 +412,20 @@ public:
         const QVariant inputValue=QJsonObject{{"source",source},{"mime",mime},{"previews",previews},{"origin",QJsonObject{{"x",origin.x()},{"y",origin.y()}}}}.toVariantMap();
         return action(id,inputValue);
     }
+    Q_INVOKABLE void setDockGestureEdge(bool right) {
+#ifdef Q_OS_ANDROID
+        // Android View and Window mutations must run on its UI thread.
+        QNativeInterface::QAndroidApplication::runOnAndroidMainThread([right]() -> QVariant {
+            if(!QNativeInterface::QAndroidApplication::isActivityContext())return {};
+            const auto context=QNativeInterface::QAndroidApplication::context();
+            QJniObject::callStaticMethod<void>("dev/phenix/canvas/qtpreview/DockGestures","apply",
+                "(Landroid/content/Context;Z)V",context.object<jobject>(),jboolean(right));
+            return {};
+        });
+#else
+        Q_UNUSED(right);
+#endif
+    }
     Q_INVOKABLE QVariant uiPreference(const QString &key,const QVariant &fallback) const {
         return QSettings().value("ui/"+key,fallback);
     }
@@ -752,6 +767,10 @@ public:
             setInputExclusion(&exclusion);
             tablet(QEvent::TabletPress,{30,20},0.5,Qt::LeftButton,Qt::LeftButton);
             ok &= check(!m_drawing,"tablet press over dock is not ink");
+            tablet(QEvent::TabletMove,{200,100},0.5,Qt::NoButton,Qt::LeftButton);
+            ok &= check(!m_drawing && m_uiTabletDevice.has_value(),"dock pen drag retains UI ownership");
+            tablet(QEvent::TabletRelease,{200,100},0.,Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && !m_uiTabletDevice.has_value(),"dock pen release clears UI ownership");
             setInputExclusion(nullptr);
             tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
@@ -1197,10 +1216,27 @@ public:
             const auto denseReference=capture();
             if(!check(m_order.size()==33&&!denseReference.isNull()&&denseReference!=committed,"dense graphite zoom fixture"))return false;
             if(!denseReference.save(artifactDir+"/graphite-dense-overview.png"))return false;
+            // A committed suffix must update only its affected tiles. The
+            // cold dense fixture has already populated the shared cache.
+            const auto appendBefore=m_contactRunCounters->appended.load();
+            const auto replayBefore=m_contactRunCounters->replayed.load();
+            const auto membersBefore=m_contactRunCounters->members.load();
+            stroke(pencil,{300,146},{340,152});
+            const auto appended=capture();
+            const auto appendDelta=m_contactRunCounters->appended.load()-appendBefore;
+            const auto memberDelta=m_contactRunCounters->members.load()-membersBefore;
+            if(!check(!appended.isNull()&&m_order.size()==34&&appendDelta>0&&
+                m_contactRunCounters->replayed.load()==replayBefore&&memberDelta==appendDelta,
+                "dense scene appends only new tile members"))return false;
+            std::fprintf(stderr,"dense contact append tiles=%zu members=%zu\\n",appendDelta,memberDelta);
+            undo();
+            if(!check(capture()==denseReference,"dense tile replay after undo restores scene"))return false;
             for(int scale:{1,2,4,8}){
                 std::vector<double> nav,frames,total;
                 QImage last;
                 const auto allocations=m_contactTargetAllocations->load();
+                const auto reused=m_contactRunCounters->reused.load(),replayed=m_contactRunCounters->replayed.load();
+                const auto fallbacks=m_contactRunCounters->fallbacks.load();
                 for(int i=0;i<13;++i){
                     timer.restart();
                     if(!navigate(graphiteBase,{320,150},{320,150},scale*(1.+.004*i),true))return false;
@@ -1211,6 +1247,11 @@ public:
                     if(i){nav.push_back(navigation);frames.push_back(frameMs);total.push_back(navigation+frameMs);}
                 }
                 std::fprintf(stderr,"dense graphite target allocations scale=%d count=%zu\n",scale,m_contactTargetAllocations->load()-allocations);
+                std::fprintf(stderr,"dense spatial composition scale=%d reused=%zu replayed=%zu fallbacks=%zu\n",scale,
+                    m_contactRunCounters->reused.load()-reused,m_contactRunCounters->replayed.load()-replayed,
+                    m_contactRunCounters->fallbacks.load()-fallbacks);
+                if(!check(m_contactRunCounters->reused.load()>reused&&m_contactRunCounters->fallbacks.load()==fallbacks,
+                    "dense interactive zoom reuses composed document tiles"))return false;
                 const auto tag=QString::number(scale)+"x";
                 report(33,"graphite_dense_zoom_"+tag+"_navigation",nav);
                 report(33,"graphite_dense_zoom_"+tag+"_frame_readback",frames);
@@ -2625,7 +2666,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != m_window.data()) return false;
         if (!isEnabled()) { if (m_drawing) cancel(); return false; }
-        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); return false; }
+        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); m_uiTabletDevice.reset(); return false; }
         if(event->type()==QEvent::NativeGesture) {
             auto *e=static_cast<QNativeGestureEvent *>(event);
             const auto pos=mapFromScene(e->position());
@@ -2638,6 +2679,19 @@ protected:
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
+        const auto device=e->pointingDevice()->systemId();
+        // Ownership is latched at contact-down. Let Qt deliver or synthesize
+        // the entire UI tablet sequence, even across a newly opened rail or
+        // outside the original chrome bounds. Never reinterpret it as ink.
+        if(event->type()==QEvent::TabletPress && !m_tablet &&
+            overInputExclusion(e->position())){
+            m_uiTabletDevice=device;
+            return false;
+        }
+        if(m_uiTabletDevice && *m_uiTabletDevice==device){
+            if(event->type()==QEvent::TabletRelease)m_uiTabletDevice.reset();
+            return false;
+        }
         if (!m_open || (!m_tablet && (!contains(pos)||overInputExclusion(e->position())))) return false;
         if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
             e->accept();return true;
@@ -2980,6 +3034,13 @@ private:
             update(QRect(rect.x,rect.y,rect.width,rect.height));
         }
     }
+    static QString nativeGestureError(const QString &stage,const QString &fallback){
+        auto *raw=canvas_take_error();
+        if(!raw)return stage+": "+fallback;
+        const auto detail=QString::fromUtf8(raw);
+        canvas_free_string(raw);
+        return stage+": "+detail;
+    }
     void preview() {
         if (!m_drawing || (m_sent==m_samples.size() && m_preview.contains("groups"))) return;
         canvas_damage::FrameDamage damage;
@@ -2994,7 +3055,10 @@ private:
             if(meta)next=QJsonDocument::fromJson(QByteArray::fromRawData(meta,qsizetype(std::strlen(meta)))).object();
         }
         if(!packet||!prepareTypedPreview(next,canvas_geometry_data(packet.get()),canvas_geometry_count(packet.get()),m_sent!=0)){
-            m_sent=0;m_preview={};m_preparedPreview.clear();fail("Preview failed");
+            // The previous prepared packet is immutable until a complete
+            // replacement succeeds. Keep it visible and retry from zero.
+            m_sent=0;
+            fail(nativeGestureError("Preview failed",packet?"invalid native geometry packet":"no native preview packet"));
         }else{
             m_preview=next;m_sent=m_samples.size();
             if(m_gestureTool=="phenix.ink.pencil"){
@@ -3010,8 +3074,9 @@ private:
         m_frame.stop();
         const auto pending=std::exchange(m_pendingParameters,{});
         const bool ok=canvas_commit_samples(m_gestureTool.toUtf8().constData(),m_samples.data(),m_samples.size());
+        const auto error=ok?QString():nativeGestureError("Gesture failed","native commit returned false");
         cancel();
-        if (ok) changed(); else fail("Gesture failed");
+        if (ok) changed(); else fail(error);
         for(auto tool=pending.cbegin();tool!=pending.cend();++tool)
             for(auto parameter=tool.value().cbegin();parameter!=tool.value().cend();++parameter)
                 setParameter(tool.key(),parameter.key(),parameter.value());
@@ -3454,7 +3519,10 @@ private:
                 out.contact=prior->contact;
             }else{
                 chunks->meshes.reserve(chunks->contacts/chunk+(chunks->contacts%chunk!=0));
-                if(!patch.isEmpty())chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
+                if(!patch.isEmpty()){
+                    chunks->meshes.assign(prior->contact->meshes.begin(),prior->contact->meshes.begin()+keep/chunk);
+                    chunks->meshBounds.assign(prior->contact->meshBounds.begin(),prior->contact->meshBounds.begin()+keep/chunk);
+                }
                 for(size_t i=0;i<size_t(count);i+=chunk*stride){
                     const auto n=std::min(chunk*stride,size_t(count)-i);
                     auto *handle=canvas_contact_chunk(data+size_t(offset)+i,n);
@@ -3463,6 +3531,7 @@ private:
                     // previews share it with the render thread; there is no
                     // intermediate QVector allocation or vertex/index copy.
                     std::shared_ptr<const TexturedContactNode::Mesh> mesh(handle,canvas_contact_chunk_free);
+                    chunks->meshBounds.push_back(TexturedContactNode::Chunks::bounds(canvas_contact_chunk_view(mesh.get())));
                     chunks->meshes.push_back(std::move(mesh));
                 }
                 out.contact=std::move(chunks);
@@ -3831,7 +3900,8 @@ private:
         QHash<QString,QSGNode*> nodes;
         // Charge estimated RGBA storage; native driver allocation and
         // currently visible pinned resources can exceed this LRU budget.
-        canvas_tiles::Cache<RasterTexture> tiles{32u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
+        // One demand pool for both native and raster tiles; no plugin cache.
+        canvas_tiles::Cache<SceneTileResource> tiles{64u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
         // Separate probationary pool: speculative entries cannot evict
         // demand entries. Same generic cache, keys and resource handles.
         canvas_tiles::Cache<RasterTexture> prefetched{4u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
@@ -3984,12 +4054,12 @@ private:
                 auto acquireTexture=[&](size_t i){
                     const auto &identity=identities[i];
                     bool hit=false;
-                    auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<RasterTexture,size_t>>{
+                    auto texture=root->tiles.acquire(identity.key,identity.scope,[&]()->std::optional<std::pair<SceneTileResource,size_t>>{
                         if(const auto *prepared=root->prefetched.get(identity.key,identity.scope)){
                             auto resource=*prepared;
                             root->prefetched.remove(identity.key,identity.scope);
                             ++m_hybridPrefetchHits;
-                            return std::make_pair(std::move(resource),size_t(side+2*gutter)*size_t(side+2*gutter)*4);
+                            return std::make_pair(SceneTileResource{std::move(resource)},size_t(side+2*gutter)*size_t(side+2*gutter)*4);
                         }
                         auto image=rasterTile(i);
                         if(image.isNull())return std::nullopt;
@@ -3998,10 +4068,11 @@ private:
                         RasterTexture resource(window()->createTextureFromImage(image));
                         if(!resource)return std::nullopt;
                         ++m_hybridTextureUploads;
-                        return std::make_pair(std::move(resource),bytes);
+                        return std::make_pair(SceneTileResource{std::move(resource)},bytes);
                     },&hit);
                     if(hit){++m_hybridTileHits;++m_hybridTextureReuses;}
-                    return texture;
+                    if(texture)if(auto *raster=std::get_if<RasterTexture>(&*texture))return std::optional<RasterTexture>{*raster};
+                    return std::optional<RasterTexture>{};
                 };
                 // During navigation, stage only admitted resources before
                 // publishing nodes. Incomplete runs are rendered in full
@@ -4081,7 +4152,7 @@ private:
         // Admission is bounded for the entire committed scene, not per
         // stroke. Live drawing reserves its own two-target working set.
         // Use the same pixel grid and pigment precision at pen-up.
-        size_t committedTargetBudget=64u*1024u*1024u;
+        size_t committedTargetBudget=32u*1024u*1024u;
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
             const bool live=key.startsWith("preview:");
@@ -4129,8 +4200,39 @@ private:
             });
             coverage.clear();coverageKey.clear();coverageStable=true;
         };
+        struct PendingContact{QString key;const PreparedGroup *group;QTransform transform;};
+        std::vector<PendingContact> contactRun;
+        size_t contactRunIndex=0;
+        auto flushContacts=[&]{
+            if(contactRun.empty())return;
+            const auto scope="contact-run:"+contactRun.front().group->layer+":"+QString::number(qulonglong(contactRunIndex++));
+            // Short runs do not amortize allocating an offscreen tile.
+            // Live or non-cacheable geometry retains its existing executor.
+            if(contactRun.size()<3){
+                for(const auto &entry:contactRun)mesh(entry.key,*entry.group,entry.transform);
+            }else{
+                flush();
+                std::vector<ContactRunNode::Member> members;members.reserve(contactRun.size());
+                for(const auto &entry:contactRun){
+                    auto bounds=entry.group->bounds;
+                    for(const auto &b:entry.group->contact->meshBounds)if(b)bounds=bounds.united(*b);
+                    members.push_back({{entry.key.toULongLong(),entry.group->generation},entry.group->contact,bounds});
+                }
+                auto *node=static_cast<ContactRunNode*>(retain(scope,[&]{return new ContactRunNode(window(),&root->tiles,m_contactRunCounters);}));
+                node->sync(std::move(members),scope,contactRun.front().transform,view,boundingRect(),dpr,m_zoomPreview&&!m_drawing);
+            }
+            contactRun.clear();
+        };
         auto drawGroupInOrder=[&](const QString &nodeKey,const PreparedGroup &g,const QTransform &transform,const QString &signature,bool cacheable){
-            if(g.contact){mesh(nodeKey,g,transform);return;}
+            if(g.contact){
+                bool validId=false;nodeKey.toULongLong(&validId);
+                if(cacheable&&validId&&g.hasBounds&&transform.isAffine()){
+                    if(!contactRun.empty()&&(contactRun.back().group->layer!=g.layer||contactRun.back().transform!=transform))flushContacts();
+                    contactRun.push_back({nodeKey,&g,transform});
+                }else{flushContacts();mesh(nodeKey,g,transform);}
+                return;
+            }
+            flushContacts();
             if(g.coverageCount){coverage.push_back({&g,transform});coverageKey+=signature+";";coverageStable=coverageStable&&cacheable;}
             if(g.primitives.size()>g.coverageCount){
                 runKey+=signature+";";
@@ -4148,6 +4250,7 @@ private:
         // before that layer's coverage and before every higher layer.
         auto finishLayer=[&](const QString &id){
             if(composedPreviewLayers.contains(id))return;
+            flushContacts();
             for(size_t i=0;i<m_preparedPreview.size();++i){
                 const auto &g=m_preparedPreview[i];
                 if(!g.replacement.isEmpty()||g.layer!=id)continue;
@@ -4190,6 +4293,7 @@ private:
             remainingLayer=it->layer;remaining=true;drawObject(k,it.value());
         }
         if(remaining)finishLayer(remainingLayer);
+        flushContacts();
         for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&(g.contact||g.coverageCount)&&!composedPreviewLayers.contains(g.layer))
             finishLayer(g.layer);
         flush();
@@ -4238,6 +4342,7 @@ private:
     std::shared_ptr<std::atomic<size_t>> m_contactAccumulationCulled=std::make_shared<std::atomic<size_t>>(0);
     std::shared_ptr<std::atomic<size_t>> m_contactTargetAllocations=std::make_shared<std::atomic<size_t>>(0);
     std::atomic<size_t> m_contactVisibleChunks{0};
+    std::shared_ptr<ContactRunCounters> m_contactRunCounters=std::make_shared<ContactRunCounters>();
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
@@ -4250,6 +4355,7 @@ private:
     bool m_touchContacts=false,m_touchBlocked=false;
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion;
+    std::optional<qint64> m_uiTabletDevice;
     QVariantList m_tools;
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
     canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};

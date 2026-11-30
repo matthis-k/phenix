@@ -123,7 +123,19 @@ fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
     f(guard.as_mut().ok_or("no open document")?)
 }
+// Errors are local to the synchronous native caller. No shared global
+// error slot across UI, saving and render threads.
+thread_local! {
+    static LAST_NATIVE_ERROR:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
+}
+fn clear_native_error(){LAST_NATIVE_ERROR.with(|v|*v.borrow_mut()=None);}
+#[no_mangle]
+pub extern "C" fn canvas_take_error()->*mut c_char{
+    LAST_NATIVE_ERROR.with(|v|v.borrow_mut().take().and_then(|s|CString::new(s).ok())
+        .map_or(std::ptr::null_mut(),CString::into_raw))
+}
 fn log_error(message:&str){
+    LAST_NATIVE_ERROR.with(|v|*v.borrow_mut()=Some(message.to_owned()));
     #[cfg(target_os="android")]
     {
         extern "C" {fn __android_log_write(priority:i32,tag:*const c_char,text:*const c_char)->i32;}
@@ -532,6 +544,7 @@ pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compa
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut CanvasGeometryPacket{
+    clear_native_error();
     guard(std::ptr::null_mut(),||{
         let id=unsafe{string(id)}?;
         let samples=unsafe{typed_samples(samples,count)}?;
@@ -568,6 +581,7 @@ pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_commit_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize)->bool{
+    clear_native_error();
     guard(false,||{
         let id=unsafe{string(id)}?;
         let samples=unsafe{typed_samples(samples,count)}?;
@@ -654,6 +668,17 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
 mod preview_wire_tests{
     use super::*;
     use canvas_core::{Point,Color,RibbonSection,Stroke};
+    #[test]
+    fn native_error_is_consumed_and_cleared_per_gesture_call(){
+        unsafe{
+            assert!(!canvas_commit_samples(std::ptr::null(),std::ptr::null(),0));
+            let error=canvas_take_error();
+            assert!(!error.is_null());
+            assert_eq!(CStr::from_ptr(error).to_str().unwrap(),"null input");
+            drop(CString::from_raw(error));
+            assert!(canvas_take_error().is_null());
+        }
+    }
     #[test]
     fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{
         let base=CanvasPointerSample{x:3.,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:12.,input_speed:42.,flags:0};
