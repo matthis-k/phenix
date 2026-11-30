@@ -329,10 +329,16 @@ int main(int argc,char **argv) {
                 // transition scenarios; no native pen/touch validation implied.
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(72,0)})||
                    !visible("toolFamilyRail")||visible("compactSettingsPanel")||
-                   !capture("qt-dock-pointer-swipe"))return 8;
+                   !capture("qt-dock-pointer-swipe")){
+                    std::fprintf(stderr,"Root inward pointer swipe failed: family=%d settings=%d branch=%s\n",
+                        int(visible("toolFamilyRail")),int(visible("compactSettingsPanel")),
+                        qPrintable(window->property("openDockBranch").toString()));return 8;
+                }
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(48,0),QPointF(2,0)})||
                    !visible("toolFamilyRail")||!invoke("dockTool-phenix.ink.pen","pressAndHold")||
-                   visible("toolFamilyRail"))return 8;
+                   visible("toolFamilyRail")){
+                    std::fprintf(stderr,"Root swipe reversal or hold toggle failed\n");return 8;
+                }
                 // Navigation signals also exercise transitions independently
                 // of the pointer event recognizers.
                 const auto swipe=[&](const char *name,double distance){
