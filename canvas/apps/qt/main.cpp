@@ -638,6 +638,16 @@ int main(int argc,char **argv) {
                    !invoke("familyTool-phenix.ink.pen","clicked")||
                    !pointerSwipe("familyTool-phenix.ink.pen",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
                    visible("toolFamilyRail"))return 8;
+                // The construction family replaces the global profile toggle
+                // and remains available without activating a guide first.
+                if(visible("interactionProfileButton")||!visible("dockTool-phenix.geometry.construct.line"))return 8;
+                if(!pointerSwipe("dockTool-phenix.geometry.construct.line",{QPointF(18,0),QPointF(42,0),QPointF(72,0)})||
+                   !visible("familyTool-phenix.geometry.construct.point")||visible("compactSettingsPanel"))return 8;
+                if(!invoke("familyTool-phenix.geometry.construct.point","clicked")||
+                   canvas->tool()!="phenix.geometry.construct.point"||
+                   !capture("qt-dock-construction-family")||
+                   !pointerSwipe("familyTool-phenix.geometry.construct.point",{QPointF(-18,0),QPointF(-42,0),QPointF(-72,0)})||
+                   !invoke("dockTool-phenix.ink.pen","clicked"))return 8;
                 // Reverse a provisional opening gesture: no tool selection
                 // and no permanently opened branch.
                 if(!pointerSwipe("dockTool-phenix.ink.pen",{QPointF(18,0),QPointF(42,0),QPointF(2,0)})||
