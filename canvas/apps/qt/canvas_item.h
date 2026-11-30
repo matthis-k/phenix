@@ -765,6 +765,10 @@ public:
             setInputExclusion(&exclusion);
             tablet(QEvent::TabletPress,{30,20},0.5,Qt::LeftButton,Qt::LeftButton);
             ok &= check(!m_drawing,"tablet press over dock is not ink");
+            tablet(QEvent::TabletMove,{200,100},0.5,Qt::NoButton,Qt::LeftButton);
+            ok &= check(!m_drawing && m_uiTabletDevice.has_value(),"dock pen drag retains UI ownership");
+            tablet(QEvent::TabletRelease,{200,100},0.,Qt::LeftButton,Qt::NoButton);
+            ok &= check(!m_drawing && !m_uiTabletDevice.has_value(),"dock pen release clears UI ownership");
             setInputExclusion(nullptr);
             tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
@@ -2638,7 +2642,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != m_window.data()) return false;
         if (!isEnabled()) { if (m_drawing) cancel(); return false; }
-        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); return false; }
+        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); m_uiTabletDevice.reset(); return false; }
         if(event->type()==QEvent::NativeGesture) {
             auto *e=static_cast<QNativeGestureEvent *>(event);
             const auto pos=mapFromScene(e->position());
@@ -2651,6 +2655,19 @@ protected:
         if (event->type() != QEvent::TabletPress && event->type() != QEvent::TabletMove && event->type() != QEvent::TabletRelease) return false;
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
+        const auto device=e->pointingDevice()->systemId();
+        // Ownership is latched at contact-down. Let Qt deliver or synthesize
+        // the entire UI tablet sequence, even across a newly opened rail or
+        // outside the original chrome bounds. Never reinterpret it as ink.
+        if(event->type()==QEvent::TabletPress && !m_tablet &&
+            overInputExclusion(e->position())){
+            m_uiTabletDevice=device;
+            return false;
+        }
+        if(m_uiTabletDevice && *m_uiTabletDevice==device){
+            if(event->type()==QEvent::TabletRelease)m_uiTabletDevice.reset();
+            return false;
+        }
         if (!m_open || (!m_tablet && (!contains(pos)||overInputExclusion(e->position())))) return false;
         if(m_drawing && !m_touchDrawing && (!m_tablet || e->pointingDevice()->systemId()!=m_pointerDeviceId)){
             e->accept();return true;
@@ -4256,6 +4273,7 @@ private:
     bool m_touchContacts=false,m_touchBlocked=false;
     QPointer<QQuickWindow> m_window;
     QPointer<QQuickItem> m_inputExclusion,m_secondaryInputExclusion,m_auxiliaryInputExclusion;
+    std::optional<qint64> m_uiTabletDevice;
     QVariantList m_tools;
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
     canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};

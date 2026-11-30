@@ -114,6 +114,9 @@ static bool loadShell(QQmlApplicationEngine &engine) {
     return true;
 }
 int main(int argc,char **argv) {
+    // Use Qt's normal synthesized pointer stream for controls that do not
+    // consume raw tablet events. Ink accepts its native pressure/tilt stream.
+    QCoreApplication::setAttribute(Qt::AA_SynthesizeMouseForUnhandledTabletEvents,true);
     QGuiApplication app(argc,argv);
     QCoreApplication::setOrganizationName("Phenix");
     QCoreApplication::setApplicationName("Canvas");
