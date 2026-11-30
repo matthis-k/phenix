@@ -712,10 +712,17 @@ int main(int argc,char **argv) {
                 canvas->setTool("phenix.ink.highlighter");
                 settle();
                 if(canvas->tool()!="phenix.ink.highlighter"||visible("toolSettingsPanel")||
-                   !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact"))return 8;
+                   !visible("compactSettingsPanel")||!capture("qt-tablet-highlighter-compact")){
+                    std::fprintf(stderr,"Highlighter density restore failed: tool=%s full=%d compact=%d branch=%s direct=%d settings=%d\n",
+                        qPrintable(canvas->tool()),int(visible("toolSettingsPanel")),int(visible("compactSettingsPanel")),
+                        qPrintable(window->property("openDockBranch").toString()),int(window->property("directDockAccess").toBool()),
+                        int(window->property("settingsVisible").toBool()));return 8;
+                }
                 if(window->property("activeColorHex").toString()!=colorHex(highlighterColor)||
                    !invoke("direct-color-1","clicked")||!checkValue("color",penColor)||
-                   !capture("qt-tablet-highlighter-palette"))return 8;
+                   !capture("qt-tablet-highlighter-palette")){
+                    std::fprintf(stderr,"Highlighter palette restore failed: expected=%s actual=%s\n",qPrintable(colorHex(highlighterColor)),qPrintable(window->property("activeColorHex").toString()));return 8;
+                }
                 canvas->setTool("phenix.ink.pen");
                 settle();
                 if(window->property("activeColorHex").toString()!=colorHex(penColor)||!checkValue("color",penColor))return 8;

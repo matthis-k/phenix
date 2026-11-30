@@ -166,8 +166,12 @@ ApplicationWindow {
         return dockX>0.5?-dx:dx
     }
     function followExternalTool() {
-        if(dockActivating || !activeToolDescriptor.id)return
-        let t=activeToolDescriptor, key=dockKey(t)
+        if(dockActivating)return
+        // A toolChanged signal can arrive before dependent QML bindings have
+        // reevaluated. Resolve the descriptor from the authoritative tool ID.
+        let t=canvas.tools.find(x=>x.id===canvas.tool)
+        if(!t)return
+        let key=dockKey(t)
         let previous=visibleBranch
         let saved=branchState(key)
         if(directDockAccess){
@@ -196,7 +200,8 @@ ApplicationWindow {
     function syncToolSettings() {
         if (!preferencesReady) return
         let active=canvas.tools.find(t=>t.id===canvas.tool)
-        let wanted=settingsVisible && active && active.menu && expandedToolSettings[active.id]===true
+        let branch=branchState(openDockBranch)
+        let wanted=active && active.menu && openDockBranch!=="" && (directDockAccess||branch.settings) && branch.tool===active.id && expandedToolSettings[active.id]===true
         // A temporary contextual settings dialog has priority; restore
         // the remembered dock state when it closes.
         if(settings.opened && !settings.dockMode) return
@@ -823,7 +828,13 @@ ApplicationWindow {
     Connections {
         target: canvas
         function onToolsChanged() { root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
-        function onToolChanged() { root.refreshDockModel();root.refreshQuick();root.followExternalTool();root.syncToolSettings() }
+        function onToolChanged() {
+            root.followExternalTool()
+            root.refreshDockModel()
+            root.refreshQuick()
+            // Reconcile after the active descriptor and visible branch bindings settle.
+            Qt.callLater(root.syncToolSettings)
+        }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
