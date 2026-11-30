@@ -1014,6 +1014,24 @@ public:
         if(!check(m_order.isEmpty()&&capture()==blank,"whole stroke erase"))return false;
         undo();if(!check(m_order.size()==1&&capture()==committed,"eraser undo"))return false;
         setTool(pencil);
+        if(expectGpu){
+            const auto base=m_view;
+            m_measureContactCull=true;
+            // Compare identical scene renders with and without culling:
+            // fully offscreen, partly visible, then restored.
+            for(const auto offset:{QPointF(8192.,8192.),QPointF(-280.,0.),QPointF(0.,0.)}){
+                if(!navigate(base,{0,0},offset,1.))return false;
+                m_contactCull=false;m_contactVisibleChunks.store(0);update();
+                const auto reference=capture();const auto all=m_contactVisibleChunks.load();
+                m_contactCull=true;m_contactVisibleChunks.store(0);update();
+                const auto culled=capture();const auto visible=m_contactVisibleChunks.load();
+                if(!check(!reference.isNull()&&reference==culled,"contact viewport culling pixel parity"))return false;
+                if(offset.x()==8192.&&!check(all>0&&visible==0,"offscreen contact chunks excluded"))return false;
+                std::fprintf(stderr,"contact-culling all=%zu visible=%zu\\n",all,visible);
+            }
+            m_measureContactCull=false;
+            if(!check(capture()==committed,"contact culling restores visible stroke"))return false;
+        }
         QFile file(artifactDir+"/contact-"+mode+"-performance.tsv");
         if(!file.open(QIODevice::WriteOnly|QIODevice::Text))return false;
         QTextStream out(&file);out<<"backend\tsamples\tstage\tn\tp50_ms\tp95_ms\tmax_ms\n";
@@ -3712,7 +3730,8 @@ private:
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
             auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
-            node->sync(g.contact,transform*view);
+            node->sync(g.contact,transform*view,boundingRect(),m_contactCull);
+            if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
         };
         QSet<QString> hidden;
         for(const auto &id:m_preview.value("hidden_objects").toArray())hidden.insert(key(id));
@@ -3846,6 +3865,8 @@ private:
         &&QQuickWindow::graphicsApi()!=QSGRendererInterface::Software;
     quint64 m_hybridSerial=0,m_hybridFrame=0,m_hybridGroupGeneration=0;
     bool m_hybridTiles=true;
+    bool m_contactCull=true,m_measureContactCull=false;
+    std::atomic<size_t> m_contactVisibleChunks{0};
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
