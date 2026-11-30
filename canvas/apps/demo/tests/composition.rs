@@ -2426,9 +2426,15 @@ fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     assert!(e.selection().contains(&first));
     // Inside the old rectangular frame, but far from the actual line,
     // handles, and pivot: this is an acceptance tap, not a translation.
-    let tap=gesture((30.,90.),(30.,90.));
+    let overlay=e.overlay(tool)?;
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),..} if (s.width-3.).abs()<1e-8)));
+    // A six-pixel pen drift outside the selected guide is acceptance,
+    // not the beginning of a new segment.
+    let tap=gesture((30.,90.),(36.,90.));
     assert!(!e.apply_gesture(tool,0,&tap)?);
     assert!(e.selection().is_empty());
+    let hover=e.hover_overlay(tool,Point::new(60.,60.))?;
+    assert!(hover.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),commands,..} if (s.width-2.5).abs()<1e-8 && commands.len()>=2)));
     assert!(!e.hover_overlay(tool,Point::new(102.,100.))?.is_empty());
     let p=e.preview(tool,&gesture((102.,100.),(170.,130.)))?;
     assert!(!p.groups.is_empty()||!p.paths.is_empty());
