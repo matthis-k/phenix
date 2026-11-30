@@ -57,7 +57,13 @@ impl SweepViewport{
     }
 }
 #[derive(Debug,PartialEq)]
-pub struct ParameterSweep{pub scale:f64,pub paths:Vec<Primitive>}
+pub struct ParameterSweep{
+    pub scale:f64,
+    pub paths:Vec<Primitive>,
+    /// Renderer-neutral analytic material, evaluated by the same executor
+    /// as the canvas. A plugin returns either paths or contacts for now.
+    pub contacts:Vec<canvas_render::textured::Contact>,
+}
 #[derive(Clone,Deserialize)]
 pub struct SweepRequest{pub tool:String,pub key:String,pub values:Value,pub viewport:SweepViewport}
 /// One spatial property profile. All other settings remain constant.

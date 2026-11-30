@@ -467,8 +467,12 @@ impl Brush for InkBrush{
         // input beginning outside the snap radius.
         let mut settings=settings.clone();
         settings["follow_guides"]=Value::Bool(false);
-        self.render_samples(&samples,&settings,ctx,&mut paths)?;
-        Ok(Some(ParameterSweep{scale,paths}))
+        let ink=self.ink(&samples,&settings)?;
+        if let Some(contacts)=contacts_for_ink(&ink)?{
+            return Ok(Some(ParameterSweep{scale,paths,contacts}));
+        }
+        render_ink(ink,&mut paths)?;
+        Ok(Some(ParameterSweep{scale,paths,contacts:vec![]}))
     }
     fn parameter_sweep(&self,parameter:&Parameter,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         use canvas_core::PenTilt;
@@ -500,8 +504,16 @@ impl Brush for InkBrush{
         let profile=ParameterProfile{parameter,start:0.,end:length};
         let mut geometry=InkGeometry::update_profile(&ink,None,Some(&profile));
         let mut paths=vec![];
+        // A sweep must retain both endpoints' actual blend semantics.
+        // Zero buildup and nonzero smooth base are outside the current
+        // analytic contract, so those entire sweeps remain portable.
+        if !matches!(key,"base"|"accumulation"){
+            if let Some(contacts)=contacts_for_geometry_profile(&ink,&mut geometry,Some(&profile),false)?{
+                return Ok(Some(ParameterSweep{scale,paths,contacts}));
+            }
+        }
         render_profile(&ink,&mut geometry,Some(&profile),false,&mut paths)?;
-        Ok(Some(ParameterSweep{scale,paths}))
+        Ok(Some(ParameterSweep{scale,paths,contacts:vec![]}))
     }
     fn contact_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<canvas_core::PreviewState>)>>{
         if self.texture.is_none(){return Ok(None);}
@@ -981,11 +993,17 @@ fn contacts_for_ink(ink:&Ink)->Result<Option<Vec<canvas_render::textured::Contac
     contacts_for_geometry(ink,&mut InkGeometry::update(ink,None),false)
 }
 fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result<Option<Vec<canvas_render::textured::Contact>>>{
+    contacts_for_geometry_profile(ink,geometry,None,retain)
+}
+fn contacts_for_geometry_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Option<&ParameterProfile<'_>>,retain:bool)->Result<Option<Vec<canvas_render::textured::Contact>>>{
     let Some(texture)=ink.texture else{return Ok(None);};
+    // Spatial profiles are independent one-shot previews, not live
+    // sequence identities. Use the same material equations below.
+    let retain=retain&&profile.is_none();
     // Until base pigment and non-accumulating blends are supported by the
     // shader, retain the reference renderer for these configurations.
     if !analytic_contact_material(texture){return Ok(None);}
-    let style=InkStyle{ink,profile:None};
+    let style=InkStyle{ink,profile};
     let samples=geometry.samples.values();
     let segments=geometry.segments.values();
     // Subdivision is local to each smoothed curve. The same core sequence
@@ -1004,10 +1022,16 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
         geometry.gpu_flattened=Some(std::sync::Arc::new(flat));
         geometry.gpu_flattened.as_ref().unwrap().values()
     }else{
-        full_polyline=texture::gpu_contact_polyline(samples,segments,ink.width,texture);
+        // Use the narrowest footprint in a width sweep as the conservative
+        // curve tolerance and the largest tilt response for subdivision.
+        let width=profile.map_or(ink.width,|p|style.width(Point::new(p.start,0.)).min(style.width(Point::new(p.end,0.))));
+        let mut subdivision=texture;
+        if let Some(p)=profile{subdivision.tilt_gain=style.texture(Point::new(p.start,0.)).unwrap_or(texture).tilt_gain.max(style.texture(Point::new(p.end,0.)).unwrap_or(texture).tilt_gain);}
+        full_polyline=texture::gpu_contact_polyline(samples,segments,width,subdivision);
         full_polyline.as_slice()
     };
     let make=|a:Sample,b:Sample,sample:Sample,dot:bool|{
+        let texture=style.texture(sample.position).unwrap_or(texture);
         let (major,minor)=texture.contact_axes(style.contact_width((sample.position,sample.pressure)),sample);
         let (x,y)=sample.tilt.and_then(|t|t.azimuth).map_or((1.,0.),|a|(a.sin(),-a.cos()));
         let (recruitment,tooth_loss,mass)=texture.swept_transfer(sample.pressure);
@@ -1017,7 +1041,7 @@ fn contacts_for_geometry(ink:&Ink,geometry:&mut InkGeometry,retain:bool)->Result
             start:[a.position.x as f32,a.position.y as f32],end:[b.position.x as f32,b.position.y as f32],
             axes:[(major*0.5) as f32,(minor*0.5) as f32,x as f32,y as f32],
             transfer:[(texture.coverage*recruitment) as f32,tooth_loss as f32,(style.alpha((sample.position,sample.pressure))*texture.strength*mass/side.sqrt()) as f32,texture.edge as f32],
-            grain:[texture.grain.min(ink.width).max(0.05) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
+            grain:[texture.grain.min(style.width(sample.position)).max(0.05) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
             material:[color[0],color[1],color[2],texture.accumulation as f32],
         }
     };

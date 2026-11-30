@@ -534,8 +534,21 @@ public:
                 QImage image(int(std::ceil(job.w*dpr)),int(std::ceil(job.h*dpr)),QImage::Format_ARGB32_Premultiplied);
                 image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                 QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);painter.scale(scale,scale);
+                // Use the same native chunk decoder and CPU tile evaluator
+                // as the canvas, with an independent fixed reference camera.
+                // Preview chunks are never live and do not touch the live cache.
+                const auto wire=sweep.value("contacts").toArray();
+                bool painted=true;
+                if(!wire.isEmpty()){
+                    std::vector<double> data;data.reserve(size_t(wire.size()));
+                    for(const auto &v:wire)data.push_back(v.toDouble());
+                    PreparedGroup group;
+                    const QJsonObject packet{{"contacts",QJsonObject{{"offset",0},{"count",wire.size()}}},{"paths",QJsonArray{}}};
+                    painted=prepareTypedGroup(packet,nullptr,data.data(),data.size(),group,false)&&paintContact(&painter,group,nullptr);
+                }
                 for(const auto &path:sweep.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
                 painter.end();
+                if(!painted){rendered[i]={};return;}
                 QByteArray bytes;QBuffer buffer(&bytes);
                 if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
                     result.insert("source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64()));

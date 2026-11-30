@@ -1435,12 +1435,16 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     assert_eq!(sections.len(),next.len());
     for (a,b) in sections.iter().zip(next){assert_eq!((a.left,a.right),(b.left,b.right));assert_eq!(b.opacity,0.25);}
     let graphite=e.parameter_sweep("phenix.ink.pencil","grain",&Value::Null,viewport)?.unwrap();
-    assert!(!graphite.paths.is_empty());
-    let mut fine:f64=0.;let mut coarse:f64=0.;
-    for path in &graphite.paths{if let Primitive::Path{commands,stroke:Some(stroke),..}=path{
-        for c in commands{if let PathCommand::Move(p)=c{if p.x<viewport.width/graphite.scale*0.1{fine=fine.max(stroke.width);}if p.x>viewport.width/graphite.scale*0.9{coarse=coarse.max(stroke.width);}}}
-    }}
+    assert!(graphite.paths.is_empty()&&!graphite.contacts.is_empty());
+    let mut fine=0_f32;let mut coarse=0_f32;
+    for c in &graphite.contacts{
+        let x=f64::from((c.start[0]+c.end[0])*0.5);
+        if x<viewport.width/graphite.scale*0.1{fine=fine.max(c.grain[0]);}
+        if x>viewport.width/graphite.scale*0.9{coarse=coarse.max(c.grain[0]);}
+    }
     assert!(fine>0.&&coarse>fine);
+    let sample=e.parameter_sweep("phenix.ink.pencil","",&Value::Null,viewport)?.unwrap();
+    assert!(sample.paths.is_empty()&&!sample.contacts.is_empty());
     assert_eq!(e.parameter_panel(id)?.unwrap().values,initial);
     assert_eq!(e.document(),&before);
     assert!(e.parameter_sweep(id,"follow_guides",&initial,viewport)?.is_none());
@@ -1503,16 +1507,16 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     assert_eq!(rendered.groups,reopened.render()?.groups);
     let viewport=canvas_core::SweepViewport{width:192.,height:40.};
     let sweep=e.parameter_sweep(tool,"hardness",&Value::Null,viewport)?.unwrap();
-    let mut soft=0.;let mut hard=0.;
+    assert!(sweep.paths.is_empty()&&!sweep.contacts.is_empty());
+    let (mut soft,mut hard,mut ns,mut nh)=(0.,0.,0,0);
     let length=viewport.width/sweep.scale;
-    for p in &sweep.paths{if let Primitive::Path{commands,stroke:Some(stroke),..}=p{
-        for c in commands{if let PathCommand::Move(p)=c{
-            let weight=stroke.opacity*stroke.width.powi(2);
-            if (0. ..length*0.25).contains(&p.x){soft+=weight;}
-            if (length*0.75..length).contains(&p.x){hard+=weight;}
-        }}
-    }}
-    assert!(soft>hard&&hard>0.);
+    for c in &sweep.contacts{
+        let x=f64::from((c.start[0]+c.end[0])*0.5);
+        let weight=f64::from(c.transfer[2]);
+        if (0. ..length*0.25).contains(&x){soft+=weight;ns+=1;}
+        if (length*0.75..length).contains(&x){hard+=weight;nh+=1;}
+    }
+    assert!(ns>0&&nh>0&&soft/f64::from(ns)>hard/f64::from(nh)&&hard>0.);
     assert!(e.apply(tool,0,settings(1.1)).is_err());
     assert!(e.parameter_sweep(canvas_ink::FINELINER,"hardness",&Value::Null,viewport)?.is_none());
     Ok(())

@@ -1033,7 +1033,8 @@ pub unsafe extern "C" fn canvas_parameter_sweeps(requests:*const c_char)->*mut c
         let items:Vec<_>=sweeps.into_iter().map(|sweep|match sweep{
             Ok(Some(sweep))=>{
                 let paths:Vec<_>=sweep.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
-                json!({"scale":sweep.scale,"paths":paths})
+                let contacts:Vec<_>=sweep.contacts.into_iter().flat_map(canvas_render::textured::Contact::wire).collect();
+                json!({"scale":sweep.scale,"paths":paths,"contacts":contacts})
             }
             Ok(None)=>Value::Null,
             Err(e)=>{log_error(&e.to_string());Value::Null}
