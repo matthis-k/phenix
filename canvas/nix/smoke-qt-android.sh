@@ -196,7 +196,7 @@ PY
     sleep 1
 }
 # The root starts closed. Discover the brush family and open the
-# next two levels with actual touchscreen swipes.
+# family with a swipe, then invoke the active item with a hold.
 swipe_accessible_inward() {
     adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
     adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
@@ -215,12 +215,16 @@ PY
 )"
     local x y
     read -r x y <<< "$xy"
-    adb shell input swipe "$x" "$y" "$((x+110))" "$y" 300
+    if [[ "${2:-swipe}" == hold ]]; then
+        adb shell input swipe "$x" "$y" "$x" "$y" 850
+    else
+        adb shell input swipe "$x" "$y" "$((x+110))" "$y" 300
+    fi
     sleep 1
 }
 swipe_accessible_inward "Brushes"
 adb exec-out screencap -p > qt-android-tablet-brush-family.png
-swipe_accessible_inward "Ink pen"
+swipe_accessible_inward "Ink pen" hold
 adb exec-out screencap -p > qt-android-tablet-gesture-settings.png
 tap_accessible "Expand tool settings"
 adb exec-out screencap -p > qt-android-tablet-full-settings.png
