@@ -2482,3 +2482,25 @@ fn construction_context_menu_targets_editable_guides_across_tools()->Result<()>{
     assert!(e.context_menu(line,Point::new(320.,300.))?.is_none());
     Ok(())
 }
+
+#[test]
+fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
+    let mut doc=Document::default();
+    let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":0.},"end":{"x":90.,"y":0.}}))?;
+    let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":60.,"y":0.},"end":{"x":60.,"y":80.}}))?;
+    doc.bind_geometry(child,"start",GeometryAnchor{object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool=canvas_geometry::POINT_TOOL;
+    let unlock=json!({"construction":{"kind":"unlock","id":child,"handle":"start"}});
+    assert!(e.apply(tool,0,unlock.clone()).is_err());
+    e.apply_gesture(tool,0,&gesture((60.,40.),(60.,40.)))?;
+    assert!(e.selection().contains(&child));
+    let menu=e.menu(tool)?.expect("construction menu");
+    let choice=menu.choices.iter().find(|c|c.label=="Unlock start").expect("cross-provider unlock");
+    assert_eq!(choice.input,unlock);
+    assert!(e.apply(tool,0,choice.input.clone())?);
+    assert!(e.document().object(child).unwrap().geometry_bindings.is_empty());
+    assert!(e.undo());
+    assert_eq!(e.document().object(child).unwrap().geometry_bindings["start"].object_id,parent);
+    Ok(())
+}
