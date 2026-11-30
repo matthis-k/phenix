@@ -16,6 +16,12 @@
 #include <QVector>
 #include <cstring>
 #include <limits>
+#ifdef CANVAS_NATIVE_ACCUMULATION
+#include "contact_accumulation.h"
+#include <QSGSimpleTextureNode>
+#include <QSGRendererInterface>
+#include <QPointer>
+#endif
 
 // Generic Qt adapter for swept-contact shader geometry. Plugin-specific
 // pressure, tilt, and material policy is evaluated by Rust.
@@ -75,7 +81,7 @@ public:
         if(transform!=m_transform)setMatrix(QMatrix4x4(transform));
         m_transform=transform;m_viewport=viewport;m_cull=cull;
         if(chunks==m_chunks){
-            if(changedView)for(auto &chunk:m_nodes)updateVisibility(chunk);
+            if(changedView)for(size_t i=0;i<m_nodes.size();++i)updateVisibility(m_nodes[i],i);
             return;
         }
         static const QSGGeometry::Attribute attributes[]={
@@ -138,10 +144,20 @@ public:
                 node->geometry()->markIndexDataDirty();
             }
             node->markDirty(QSGNode::DirtyGeometry);
-            updateVisibility(chunk);
+            updateVisibility(chunk,i);
         }
-        if(changedView)for(size_t i=0;i<keep;++i)updateVisibility(m_nodes[i]);
+        m_accumulated=std::min(m_accumulated,m_nodes.size());
+        if(changedView)for(size_t i=0;i<keep;++i)updateVisibility(m_nodes[i],i);
         m_chunks=std::move(chunks);
+    }
+    // The caller only publishes a prefix after its texture is ready.
+    // Re-enable the old prefix when falling back or invalidating a target.
+    void setAccumulatedPrefix(size_t prefix){
+        prefix=std::min(prefix,m_nodes.size());
+        if(prefix==m_accumulated)return;
+        const auto first=std::min(prefix,m_accumulated),last=std::max(prefix,m_accumulated);
+        m_accumulated=prefix;
+        for(size_t i=first;i<last;++i)updateVisibility(m_nodes[i],i);
     }
     size_t visibleChunks()const{
         return std::count_if(m_nodes.begin(),m_nodes.end(),[](const auto &chunk){return chunk.wrapper->opacity()>0.;});
@@ -153,7 +169,7 @@ private:
         QRectF bounds;
         bool hasBounds;
     };
-    void updateVisibility(ChunkNode &chunk){
+    void updateVisibility(ChunkNode &chunk,size_t index){
         bool visible=true;
         if(m_cull&&chunk.hasBounds&&m_transform.isAffine()&&!m_viewport.isEmpty()){
             // A conservative logical-pixel margin covers raster rounding.
@@ -161,7 +177,7 @@ private:
             if(std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom()))
                 visible=b.intersects(m_viewport);
         }
-        const qreal opacity=visible?1.:0.;
+        const qreal opacity=visible&&index>=m_accumulated?1.:0.;
         if(chunk.wrapper->opacity()!=opacity)chunk.wrapper->setOpacity(opacity);
     }
     std::vector<ChunkNode> m_nodes;
@@ -169,7 +185,101 @@ private:
     QTransform m_transform;
     QRectF m_viewport;
     bool m_cull=true;
+    size_t m_accumulated=0;
 };
+
+#ifdef CANVAS_NATIVE_ACCUMULATION
+// One render-thread-owned target for a single live stroke. The texture is
+// in canvas logical coordinates, a sibling of the transformed mesh.
+// BeforeRendering records offscreen passes before Qt's main pass begins.
+class AccumulatedContactNode final : public QSGNode {
+public:
+    explicit AccumulatedContactNode(QQuickWindow *window):m_window(window){
+        m_mesh=new TexturedContactNode;
+        appendChildNode(m_mesh);
+        m_connection=QObject::connect(window,&QQuickWindow::beforeRendering,window,[this]{prepare();},Qt::DirectConnection);
+    }
+    ~AccumulatedContactNode() override{
+        QObject::disconnect(m_connection);
+        dropTarget();
+    }
+    void sync(std::shared_ptr<const TexturedContactNode::Chunks> chunks,const QTransform &transform,const QRectF &viewport,double dpr,bool cull){
+        // Always keep the direct mesh ready, even when the texture is used.
+        // Never modify the geometry until the previously hidden prefix is
+        // restored, since a replacement can invalidate cached pigment.
+        m_mesh->setAccumulatedPrefix(0);
+        m_mesh->sync(chunks,transform,viewport,cull);
+        m_chunks=std::move(chunks);
+        m_transform=transform;m_viewport=viewport;m_dpr=dpr;
+    }
+    size_t visibleChunks()const{return m_mesh->visibleChunks();}
+    size_t checkpoint()const{return m_checkpoint;}
+private:
+    void dropTarget(){
+        m_mesh->setAccumulatedPrefix(0);
+        if(m_image){removeChildNode(m_image);delete m_image;m_image=nullptr;}
+        m_target.reset();m_cached.reset();m_checkpoint=0;
+    }
+    void prepare(){
+        m_mesh->setAccumulatedPrefix(0);
+        if(!m_window||!m_chunks||m_chunks->meshes.size()<4||!m_transform.isAffine()||
+           m_viewport.isEmpty()||m_dpr<=0.||!std::isfinite(m_dpr)){
+            dropTarget();return;
+        }
+        const double w=std::ceil(m_viewport.width()*m_dpr),h=std::ceil(m_viewport.height()*m_dpr);
+        if(!std::isfinite(w)||!std::isfinite(h)||w>std::numeric_limits<int>::max()||h>std::numeric_limits<int>::max()){
+            dropTarget();return;
+        }
+        const QSize size{int(w),int(h)};
+        auto *rhi=m_window->rhi();
+        auto *iface=m_window->rendererInterface();
+        auto *swapchain=static_cast<QRhiSwapChain*>(iface->getResource(m_window,QSGRendererInterface::RhiSwapchainResource));
+        auto *cb=swapchain?swapchain->currentFrameCommandBuffer():static_cast<QRhiCommandBuffer*>(iface->getResource(m_window,QSGRendererInterface::RhiRedirectCommandBuffer));
+        if(!rhi||!cb){dropTarget();return;}
+        const bool same=m_target&&rhi==m_rhi&&size==m_size&&m_transform==m_cachedTransform&&m_viewport==m_cachedViewport&&m_dpr==m_cachedDpr;
+        if(!same){
+            dropTarget();
+            m_target=std::make_unique<ContactAccumulationTarget>();
+            if(!m_target->create(rhi,size,16u*1024u*1024u)){dropTarget();return;}
+            auto *texture=m_target->sceneTexture(m_window);
+            if(!texture){dropTarget();return;}
+            m_image=new QSGSimpleTextureNode;
+            m_image->setOwnsTexture(false);m_image->setTexture(texture);
+            m_image->setFiltering(QSGTexture::Nearest);
+            m_image->setRect(m_viewport);
+            if(rhi->isYUpInFramebuffer())m_image->setTextureCoordinatesTransform(QSGSimpleTextureNode::MirrorVertically);
+            prependChildNode(m_image);
+            m_rhi=rhi;m_size=size;m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;
+        }
+        const auto count=m_chunks->meshes.size();
+        // Last chunk is mutable even when it is exactly full.
+        const auto plan=canvas_contact_accumulation_plan(bool(m_cached),m_checkpoint,same,m_chunks->sharedPrefix(m_cached),count-1,count);
+        std::vector<CanvasContactChunkView> views;
+        views.reserve(plan.end-plan.first);
+        for(size_t i=plan.first;i<plan.end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
+        QMatrix4x4 matrix;
+        matrix.ortho(float(m_viewport.left()),float(m_viewport.right()),float(m_viewport.bottom()),float(m_viewport.top()),-1.f,1.f);
+        matrix=rhi->clipSpaceCorrMatrix()*matrix*QMatrix4x4(m_transform);
+        if(!m_target->record(cb,matrix,plan.clear,views)){dropTarget();return;}
+        m_checkpoint=plan.checkpoint;m_cached=m_chunks;
+        m_mesh->setAccumulatedPrefix(m_checkpoint);
+        m_image->markDirty(QSGNode::DirtyMaterial);
+    }
+    QPointer<QQuickWindow> m_window;
+    QMetaObject::Connection m_connection;
+    TexturedContactNode *m_mesh=nullptr;
+    QSGSimpleTextureNode *m_image=nullptr;
+    std::unique_ptr<ContactAccumulationTarget> m_target;
+    std::shared_ptr<const TexturedContactNode::Chunks> m_chunks,m_cached;
+    size_t m_checkpoint=0;
+    QRhi *m_rhi=nullptr;
+    QSize m_size;
+    QTransform m_transform,m_cachedTransform;
+    QRectF m_viewport,m_cachedViewport;
+    double m_dpr=1.,m_cachedDpr=1.;
+};
+#endif
+
 class TexturedMeshItem final : public QQuickItem {
 public:
     explicit TexturedMeshItem(QQuickItem *parent=nullptr):QQuickItem(parent){setFlag(ItemHasContents,true);}
