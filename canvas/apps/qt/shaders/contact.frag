@@ -24,14 +24,19 @@ void main(){
     float dose=0.0; float edge=0.0;
     if(vGrain.w>0.5){
         edge=length(vContact);
-        dose=max(0.0,1.0-edge*edge);
+        dose=smoothstep(0.0,0.12,max(0.0,1.0-edge*edge));
     }else if(vLength>0.000001){
         float along=vContact.x;
         edge=abs(vContact.y);
         float radius=sqrt(max(0.0,1.0-edge*edge));
         // Exact finite sweep integral: adjacent segments do not each stamp a
         // full end-cap. Optical mass is proportional to traversed distance.
-        dose=0.5*max(0.0,min(vLength,along+radius)-max(0.0,along-radius));
+        // Normalize the chord length over the flat contact interior.
+        // The last ~6% of the radius still rolls off to zero. The
+        // correction depends only on cross-section, so finite sweep
+        // contributions remain additive along a straight contact.
+        dose=0.5*max(0.0,min(vLength,along+radius)-max(0.0,along-radius))
+            /max(radius,0.35);
     }
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
@@ -52,9 +57,15 @@ void main(){
         float spread=0.16+0.12*lod;
         float recruited=smoothstep(threshold-spread,threshold+spread,relief);
         float rough=1.0-vGrain.y*(1.0-relief);
-        pigment=mix(recruited*rough,pigment,lod);
+        // Allow deposition in valleys instead of permanently excluding
+        // them. Strongly recruited contacts have a higher minimum dose.
+        float floorDose=0.025+0.35*pow(meanCoverage,4.0);
+        pigment=mix(mix(floorDose,1.0,recruited)*rough,pigment,lod);
     }
-    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*edge)*pigment;
+    // Edge attenuation is confined to the contact boundary, not
+    // the whole cross-section. Grain modulates pigment, not geometry.
+    float rim=smoothstep(0.85,1.0,edge);
+    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*rim)*pigment;
     float alpha=(1.0-exp(-dose*mass*vMaterial.a))*ubuf.qt_Opacity;
     fragColor=vec4(vMaterial.rgb*alpha,alpha);
 }
