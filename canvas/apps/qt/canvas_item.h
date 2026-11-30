@@ -3749,7 +3749,6 @@ private:
         };
         auto mesh=[&](const QString &key,const PreparedGroup &g,const QTransform &transform){
             flush();
-#ifdef CANVAS_NATIVE_ACCUMULATION
             // Automatically accumulate stable live geometry. The same
             // backend uses direct geometry for short strokes, committed
             // objects and eraser fragments, or unavailable native targets.
@@ -3759,7 +3758,6 @@ private:
                 if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
                  return;
             }
-#endif
             auto *node=static_cast<TexturedContactNode*>(retain("contact:"+key,[]{return new TexturedContactNode;}));
             node->sync(g.contact,transform*view,boundingRect(),m_contactCull);
             if(m_measureContactCull)m_contactVisibleChunks.fetch_add(node->visibleChunks());
