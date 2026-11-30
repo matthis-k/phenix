@@ -28,7 +28,87 @@ ApplicationWindow {
     readonly property int compactRailWidth:touchTarget+4
     readonly property int panelRadius:16
     property string toolGroup: "All"
-    property bool dockOpen: true
+    // The root is permanent; branch visibility never deactivates a tool.
+    property string openDockBranch: ""
+    property var dockBranches: ({})
+    property bool dockActivating: false
+    function dockMembers(t) { return related(t).filter(x=>x.gesture) }
+    function dockKey(t) {
+        return t && t.id ? (t.gesture && t.group && dockMembers(t).length>1 ? "group:"+t.group.id : "tool:"+t.id) : ""
+    }
+    function branchState(key) { return dockBranches[key] || ({family:false,settings:false,tool:""}) }
+    readonly property var visibleBranch: branchState(openDockBranch)
+    readonly property bool familyVisible: openDockBranch!=="" && visibleBranch.family
+    readonly property bool settingsVisible: openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
+    readonly property var familyMembers: {
+        let representative=dockTools().find(t=>dockKey(t)===openDockBranch)
+        return representative?dockMembers(representative):[]
+    }
+    function rememberBranch(key, state) {
+        let next=Object.assign({},dockBranches)
+        next[key]=state
+        dockBranches=next
+        if(preferencesReady)canvas.setUiPreference("dockBranches",JSON.stringify(next))
+    }
+    function setBranch(key,state) {
+        if(key)rememberBranch(key,state)
+        openDockBranch=key
+        syncToolSettings()
+    }
+    function activateDockMember(t) {
+        if(!t || !t.gesture)return
+        dockActivating=true
+        if(canvas.tool!==t.id)canvas.activate(t.id)
+        dockActivating=false
+    }
+    function rememberedMember(t,state) {
+        let members=dockMembers(t)
+        return members.find(x=>x.id===state.tool) || members.find(x=>x.id===canvas.tool) || t
+    }
+    function tapDockRoot(t) {
+        if(!t.gesture || (t.file_input && t.file_input.length)){openTool(t);return}
+        let key=dockKey(t)
+        if(openDockBranch===key){setBranch("",null);return}
+        let state=branchState(key)
+        let member=rememberedMember(t,state)
+        let grouped=dockMembers(t).length>1
+        if(!Object.prototype.hasOwnProperty.call(dockBranches,key)){
+            state={family:grouped,settings:!grouped&&!!member.menu,tool:member.id}
+        }
+        if(!grouped || state.settings)activateDockMember(member)
+        setBranch(key,{family:state.family&&grouped,settings:state.settings&&!!member.menu,tool:member.id})
+        canvas.forceActiveFocus()
+    }
+    function holdDockRoot(t) {
+        if(!t.gesture || (t.file_input && t.file_input.length)){openTool(t);return}
+        let key=dockKey(t)
+        let member=rememberedMember(t,branchState(key))
+        activateDockMember(member)
+        setBranch(member.menu?key:"",{family:false,settings:!!member.menu,tool:member.id})
+        canvas.forceActiveFocus()
+    }
+    function tapDockMember(t) {
+        let key=dockKey(t)
+        let state=branchState(key)
+        let toggleOff=state.settings && state.tool===t.id && canvas.tool===t.id
+        if(t.file_input && t.file_input.length){openTool(t);return}
+        activateDockMember(t)
+        setBranch(key,{family:true,settings:!!t.menu&&!toggleOff,tool:t.id})
+        canvas.forceActiveFocus()
+    }
+    function followExternalTool() {
+        if(dockActivating || !activeToolDescriptor.id)return
+        let t=activeToolDescriptor, key=dockKey(t)
+        let previous=visibleBranch
+        let saved=branchState(key)
+        if(openDockBranch && (previous.settings || openDockBranch===key)){
+            // A visible inspector follows keyboard/library activation; a
+            // closed branch never opens as a side effect of a shortcut.
+            setBranch(key,{family:previous.family&&dockMembers(t).length>1,settings:previous.settings&&!!t.menu,tool:t.id})
+        }else{
+            rememberBranch(key,{family:saved.family || (!Object.prototype.hasOwnProperty.call(dockBranches,key)&&dockMembers(t).length>1),settings:saved.settings,tool:t.id})
+        }
+    }
     // Presentation preferences belong to stable tool IDs, not instances
     // of repeater delegates or to a global settings visibility switch.
     property var expandedToolSettings: ({})
@@ -43,7 +123,7 @@ ApplicationWindow {
     function syncToolSettings() {
         if (!preferencesReady) return
         let active=canvas.tools.find(t=>t.id===canvas.tool)
-        let wanted=dockOpen && active && active.menu && expandedToolSettings[active.id]===true
+        let wanted=settingsVisible && active && active.menu && expandedToolSettings[active.id]===true
         // A temporary contextual settings dialog has priority; restore
         // the remembered dock state when it closes.
         if(settings.visible && !settings.dockMode) return
@@ -134,7 +214,9 @@ ApplicationWindow {
         activePaletteName=String(canvas.uiPreference("activePaletteName",""))
         if(!namedPalettes.some(p=>p.name===activePaletteName))activePaletteName=""
         variants=JSON.parse(String(canvas.uiPreference("variants","{}")))
-        dockOpen=String(canvas.uiPreference("dockOpen",true))==="true"
+        try { dockBranches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({}) }
+        catch(e) { dockBranches=({}) }
+        openDockBranch=""
         expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
         dockOrientation=String(canvas.uiPreference("dockOrientation","auto"))
         dockX=Number(canvas.uiPreference("dockX",0)); dockY=Number(canvas.uiPreference("dockY",1))
@@ -150,7 +232,14 @@ ApplicationWindow {
     function dockTools() {
         let ids=pins.slice()
         if(canvas.tool && !ids.includes(canvas.tool)) ids.push(canvas.tool)
-        return ids.map(id=>canvas.tools.find(t=>t.id===id)).filter(t=>!!t)
+        let seen=new Set()
+        return ids.map(id=>canvas.tools.find(t=>t.id===id)).filter(t=>{
+            if(!t)return false
+            let key=dockKey(t)
+            if(seen.has(key))return false
+            seen.add(key)
+            return true
+        })
     }
     function related(t) {
         if (!t || !t.id) return []
@@ -175,9 +264,7 @@ ApplicationWindow {
     function openToolOptions(t,anchor) {
         if(t.gesture){
             if(t.menu){
-                setToolExpanded(t.id,true)
-                canvas.activate(t.id)
-                syncToolSettings()
+                holdDockRoot(t)
             } else if(root.related(t).length>1){
                 canvas.activate(t.id)
                 openSettings(t)
@@ -575,7 +662,7 @@ ApplicationWindow {
     Connections {
         target: canvas
         function onToolsChanged() { root.loadPreferences();root.colorRevision++ }
-        function onToolChanged() { root.refreshQuick();root.syncToolSettings() }
+        function onToolChanged() { root.refreshQuick();root.followExternalTool();root.syncToolSettings() }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
         function onInteractionChanged() { root.refreshQuick() }
     }
@@ -648,16 +735,19 @@ ApplicationWindow {
         objectName: "floatingDock"
         z: 5
         x: 8 + Math.max(0,parent.width-width-16)*root.dockX
-        readonly property bool fullHeight:root.sideDock && root.dockOpen
+        readonly property bool fullHeight:root.sideDock && true
         y: fullHeight?root.safeMargin:root.safeMargin + Math.max(0,parent.height-height-root.safeMargin-root.safeBottomMargin)*root.dockY
         // Side rails are sized only by their controls, never by guidance text.
-        width: root.sideDock?Math.min(parent.width-16,12+root.compactRailWidth+(compactPanel.visible?4+compactPanel.railWidth:0)):Math.min(parent.width-16,dockContent.implicitWidth+12)
+        width: root.sideDock?Math.min(parent.width-16,12+root.compactRailWidth+
+            (familyRail.visible?4+root.compactRailWidth:0)+(compactPanel.visible?4+compactPanel.railWidth:0)):
+            Math.min(parent.width-16,dockContent.implicitWidth+12)
         height: fullHeight?root.safeHeight:dockContent.implicitHeight+12
         radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
         GridLayout {
             id: dockContent
             anchors.fill: parent; anchors.margins: 6
-            columns:root.sideDock?2:1
+            columns:root.sideDock?3:1
+            layoutDirection:root.sideDock&&root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
             columnSpacing:4;rowSpacing:3
             GridLayout {
                 objectName:"mainToolRail"
@@ -668,11 +758,6 @@ ApplicationWindow {
                 Layout.preferredWidth:root.sideDock?root.compactRailWidth:implicitWidth
                 Layout.maximumWidth:root.sideDock?root.compactRailWidth:root.width-28
                 IconButton {
-                    label: root.dockOpen ? "Collapse tools" : "Expand tools"
-                    glyph: root.dockOpen ? "M 5 12 L 19 12" : "M 5 12 L 19 12 M 12 5 L 12 19"
-                    onClicked: {root.dockOpen=!root.dockOpen;canvas.setUiPreference("dockOpen",root.dockOpen);root.syncToolSettings()}
-                }
-                IconButton {
                     objectName: "interactionProfileButton"
                     label: canvas.constructionMode ? "Construction mode · switch to Normal" : "Normal mode · switch to Construction"
                     glyph: canvas.constructionMode ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14" : "M 3 17 Q 7 3 13 12 T 21 6"
@@ -680,7 +765,7 @@ ApplicationWindow {
                     onClicked: canvas.constructionMode=!canvas.constructionMode
                 }
                 Item {
-                    visible: root.dockOpen
+                    visible: true
                     implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
                     ToolGlyph {anchors.centerIn: parent; svg: "M 8 5 L 8 7 M 16 5 L 16 7 M 8 11 L 8 13 M 16 11 L 16 13 M 8 17 L 8 19 M 16 17 L 16 19"}
                     MouseArea {
@@ -701,20 +786,20 @@ ApplicationWindow {
                     }
                 }
                 IconButton {
-                    visible: root.dockOpen
+                    visible: true
                     label: "Notebooks and actions"
                     glyph: "M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z"
                     onClicked: fileMenu.open()
                 }
                 IconButton {
-                    visible: root.dockOpen
+                    visible: true
                     objectName: "allToolsButton"
                     label: "All tools"
                     glyph: "M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z"
                     onClicked: root.openLibrary()
                 }
                 ScrollView {
-                    visible: root.dockOpen
+                    visible: true
                     Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
                     Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,toolRow.implicitHeight):root.touchTarget
                     Layout.minimumHeight:root.touchTarget
@@ -736,16 +821,16 @@ ApplicationWindow {
                                     id: dockToolButton
                                     objectName: "dockTool-"+toolSlot.modelData.id
                                     glyph: toolSlot.modelData.icon || ""
-                                    label: toolSlot.modelData.label
-                                    checked: canvas.tool===toolSlot.modelData.id
+                                    label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
+                                    checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:!!toolSlot.modelData.menu || root.related(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(toolSlot.modelData.id,root.colorRevision)
-                                    Accessible.description:(hasVariants?"Hold for related tools and settings":"Hold for tool settings")+(toolColor?"; color "+root.hex(toolColor):"")
-                                    onClicked: root.openTool(toolSlot.modelData,dockToolButton)
-                                    onPressAndHold: root.openToolOptions(toolSlot.modelData,dockToolButton)
+                                    Accessible.description:(hasVariants?"Tap to toggle branch; hold for last tool settings":"Tap to activate")+(toolColor?"; color "+root.hex(toolColor):"")
+                                    onClicked: root.tapDockRoot(toolSlot.modelData)
+                                    onPressAndHold: root.holdDockRoot(toolSlot.modelData)
                                     TapHandler {
                                         acceptedButtons:Qt.RightButton
-                                        onTapped:root.openToolOptions(toolSlot.modelData,dockToolButton)
+                                        onTapped:root.holdDockRoot(toolSlot.modelData)
                                     }
                                 }
                             }
@@ -753,19 +838,52 @@ ApplicationWindow {
                     }
                 }
                 IconButton {
-                    visible:root.dockOpen;objectName:"fingerDrawButton";checkable:true;checked:canvas.fingerDraw
+                    visible:true;objectName:"fingerDrawButton";checkable:true;checked:canvas.fingerDraw
                     glyph:"M 7 12 L 7 5 C 7 3 10 3 10 5 L 10 10 L 10 3 C 10 1 13 1 13 3 L 13 10 L 13 4 C 13 2 16 2 16 4 L 16 11 L 16 7 C 16 5 19 5 19 7 L 19 15 C 19 21 15 22 12 22 C 8 22 6 19 4 16 L 2 13 C 1 11 3 9 5 10 Z"
                     label:"Finger drawing";Accessible.role:Accessible.CheckBox
                     onClicked:{canvas.fingerDraw=checked;canvas.forceActiveFocus()}
                 }
-                IconButton {visible:root.dockOpen && root.width>=400;label:"Undo";glyph:"M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19";onClicked:{canvas.undo();canvas.forceActiveFocus()}}
-                IconButton {visible:root.dockOpen && root.width>=400;label:"Redo";glyph:"M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19";onClicked:{canvas.redo();canvas.forceActiveFocus()}}
+                IconButton {visible:root.width>=400;label:"Undo";glyph:"M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19";onClicked:{canvas.undo();canvas.forceActiveFocus()}}
+                IconButton {visible:root.width>=400;label:"Redo";glyph:"M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19";onClicked:{canvas.redo();canvas.forceActiveFocus()}}
 
+            }
+            ScrollView {
+                id:familyRail
+                objectName:"toolFamilyRail"
+                visible:root.familyVisible && root.familyMembers.length>1
+                Layout.alignment:Qt.AlignTop
+                Layout.fillHeight:dock.fullHeight
+                Layout.preferredWidth:root.sideDock?root.compactRailWidth:Math.min(root.width-28,familyTools.implicitWidth+4)
+                Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,familyTools.implicitHeight):root.touchTarget
+                Layout.minimumHeight:root.touchTarget
+                clip:true
+                contentWidth:familyTools.implicitWidth
+                contentHeight:familyTools.implicitHeight
+                ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
+                ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
+                Grid {
+                    id:familyTools
+                    columns:root.sideDock?1:Math.max(1,root.familyMembers.length)
+                    spacing:2
+                    Repeater {
+                        model:root.familyMembers
+                        delegate:IconButton {
+                            required property var modelData
+                            objectName:"familyTool-"+modelData.id
+                            glyph:modelData.icon||""
+                            label:modelData.label
+                            checked:canvas.tool===modelData.id
+                            toolColor:root.toolColor(modelData.id,root.colorRevision)
+                            Accessible.description:"Tap to select or toggle tool settings"
+                            onClicked:root.tapDockMember(modelData)
+                        }
+                    }
+                }
             }
             GridLayout {
                 id:compactPanel
                 objectName:"compactSettingsPanel"
-                visible: root.dockOpen && !settings.visible && (root.activeColorParameter!==null || root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
+                visible: root.settingsVisible && !settings.visible && (root.activeColorParameter!==null || root.quickParameters.length>0 || root.pendingActions.length>0 || canvas.tools.some(t=>t.id===canvas.tool && t.menu))
                 Layout.alignment:Qt.AlignTop
                 Layout.fillHeight:dock.fullHeight
                 columns:root.sideDock?1:2
@@ -1048,7 +1166,7 @@ ApplicationWindow {
         id:interactionStrip
         objectName:"interactionStatusStrip"
         z:6
-        visible:root.dockOpen && (!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
+        visible:(!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
         width:Math.max(1,Math.min(360,root.width-(root.sideDock?dock.width:0)-32))
         height:statusBody.implicitHeight+12
         x:root.sideDock?(root.dockX>0.5?Math.max(8,dock.x-width-8):dock.x+dock.width+8):Math.max(8,(root.width-width)/2)
@@ -2076,17 +2194,17 @@ ApplicationWindow {
                     }
                 }
                 Label {
-                    visible:root.related(settings.toolDescriptor).length>1
+                    visible:!settings.dockMode&&root.related(settings.toolDescriptor).length>1
                     Layout.fillWidth:true
                     text:"Tool variants";color:root.uiOnSurfaceVariant;font.pixelSize:12
                 }
                 GridLayout {
                     objectName:"inspectorVariants"
-                    visible:root.related(settings.toolDescriptor).length>1
+                    visible:!settings.dockMode&&root.related(settings.toolDescriptor).length>1
                     Layout.fillWidth:true;columnSpacing:3;rowSpacing:3
                     columns:Math.max(1,Math.min(3,Math.floor(settingsBody.width/82)))
                     Repeater {
-                        model:root.related(settings.toolDescriptor).length>1?root.related(settings.toolDescriptor):[]
+                        model:!settings.dockMode&&root.related(settings.toolDescriptor).length>1?root.related(settings.toolDescriptor):[]
                         delegate:IconButton{
                             required property var modelData
                             objectName:"inspector-variant-"+modelData.id
