@@ -1106,18 +1106,9 @@ ApplicationWindow {
                 Accessible.name:"Finger drawing";Accessible.role:Accessible.CheckBox;Accessible.checked:checked
                 onToggled:canvas.fingerDraw=checked
             }
-            CheckBox {
-                text:"GPU graphite (preview)"
-                checked:canvas.gpuTexturesRequested
-                Accessible.name:"GPU graphite (preview)"
-                Accessible.role:Accessible.CheckBox;Accessible.checked:checked
-                onToggled:canvas.gpuTexturesRequested=checked
-            }
             Label {
                 Layout.fillWidth:true
-                text:canvas.gpuTexturesRequested!==canvas.gpuTexturesActive
-                    ?(canvas.gpuTexturesRequested?"Restart to enable GPU graphite.":"Restart to restore CPU graphite.")
-                    :(canvas.gpuTexturesActive?"GPU graphite is active.":"CPU graphite is active.")
+                text:canvas.rendererVersion+"\n"+(canvas.gpuTexturesActive?"Accelerated backend":"Software backend")
                 font.pixelSize:12;wrapMode:Text.WordWrap
                 color:root.uiOnSurfaceVariant
             }
