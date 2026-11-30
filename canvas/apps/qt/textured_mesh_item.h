@@ -200,14 +200,14 @@ public:
         QObject::disconnect(m_connection);
         dropTarget();
     }
-    void sync(std::shared_ptr<const TexturedContactNode::Chunks> chunks,const QTransform &transform,const QRectF &viewport,double dpr,bool cull){
+    void sync(std::shared_ptr<const TexturedContactNode::Chunks> chunks,const QTransform &transform,const QRectF &viewport,double dpr,bool cull,bool referenceReplay=false){
         // Always keep the direct mesh ready, even when the texture is used.
         // Never modify the geometry until the previously hidden prefix is
         // restored, since a replacement can invalidate cached pigment.
         m_mesh->setAccumulatedPrefix(0);
         m_mesh->sync(chunks,transform,viewport,cull);
         m_chunks=std::move(chunks);
-        m_transform=transform;m_viewport=viewport;m_dpr=dpr;
+        m_transform=transform;m_viewport=viewport;m_dpr=dpr;m_referenceReplay=referenceReplay;
     }
     size_t visibleChunks()const{return m_mesh->visibleChunks();}
     size_t checkpoint()const{return m_checkpoint;}
@@ -215,7 +215,7 @@ private:
     void dropTarget(){
         m_mesh->setAccumulatedPrefix(0);
         if(m_image){removeChildNode(m_image);delete m_image;m_image=nullptr;}
-        m_target.reset();m_cached.reset();m_checkpoint=0;
+        m_display.reset();m_target.reset();m_cached.reset();m_checkpoint=0;
         m_reportedCheckpoint->store(0);
     }
     void prepare(){
@@ -238,8 +238,12 @@ private:
         if(!same){
             dropTarget();
             m_target=std::make_unique<ContactAccumulationTarget>();
-            if(!m_target->create(rhi,size,32u*1024u*1024u)){dropTarget();return;}
-            auto *texture=m_target->sceneTexture(m_window);
+            m_display=std::make_unique<ContactAccumulationTarget>();
+            // At most 48 MiB of RGBA16F textures for the single active
+            // stroke. Both targets must be available before publishing.
+            constexpr size_t perTarget=24u*1024u*1024u;
+            if(!m_target->create(rhi,size,perTarget)||!m_display->create(rhi,size,perTarget)){dropTarget();return;}
+            auto *texture=m_display->sceneTexture(m_window);
             if(!texture){dropTarget();return;}
             m_image=new QSGSimpleTextureNode;
             m_image->setOwnsTexture(false);m_image->setTexture(texture);
@@ -250,6 +254,9 @@ private:
             m_rhi=rhi;m_size=size;m_cachedTransform=m_transform;m_cachedViewport=m_viewport;m_cachedDpr=m_dpr;
         }
         const auto count=m_chunks->meshes.size();
+        if(same&&m_cached==m_chunks&&!m_referenceReplay&&!m_lastReference){
+            m_mesh->setAccumulatedPrefix(count);return;
+        }
         // Last chunk is mutable even when it is exactly full.
         const auto plan=canvas_contact_accumulation_plan(bool(m_cached),m_checkpoint,same,m_chunks->sharedPrefix(m_cached),count-1,count);
         std::vector<CanvasContactChunkView> views;
@@ -258,10 +265,24 @@ private:
         QMatrix4x4 matrix;
         matrix.ortho(float(m_viewport.left()),float(m_viewport.right()),float(m_viewport.bottom()),float(m_viewport.top()),-1.f,1.f);
         matrix=rhi->clipSpaceCorrMatrix()*matrix*QMatrix4x4(m_transform);
-        if(!m_target->record(cb,matrix,plan.clear,views)){dropTarget();return;}
-        m_checkpoint=plan.checkpoint;m_cached=m_chunks;
-        m_reportedCheckpoint->store(m_checkpoint);
-        m_mesh->setAccumulatedPrefix(m_checkpoint);
+        if(m_referenceReplay){
+            // Test-only full replay uses the same high-precision target,
+            // shader, transform and final Qt texture compositor.
+            views.clear();
+            for(const auto &mesh:m_chunks->meshes)views.push_back(canvas_contact_chunk_view(mesh.get()));
+            if(!m_display->record(cb,matrix,true,views)){dropTarget();return;}
+        }else{
+            if(!m_target->record(cb,matrix,plan.clear,views)||!m_display->copyPrefix(cb,*m_target)){dropTarget();return;}
+            views.clear();
+            for(size_t i=plan.live_first;i<plan.live_end;++i)views.push_back(canvas_contact_chunk_view(m_chunks->meshes[i].get()));
+            if(!m_display->record(cb,matrix,false,views)){dropTarget();return;}
+            m_checkpoint=plan.checkpoint;m_cached=m_chunks;
+            m_reportedCheckpoint->store(m_checkpoint);
+        }
+        m_lastReference=m_referenceReplay;
+        // No remaining contacts are blended into the lower precision
+        // window framebuffer; all pigment is in the display target.
+        m_mesh->setAccumulatedPrefix(count);
         m_image->markDirty(QSGNode::DirtyMaterial);
     }
     QPointer<QQuickWindow> m_window;
@@ -269,7 +290,8 @@ private:
     QMetaObject::Connection m_connection;
     TexturedContactNode *m_mesh=nullptr;
     QSGSimpleTextureNode *m_image=nullptr;
-    std::unique_ptr<ContactAccumulationTarget> m_target;
+    std::unique_ptr<ContactAccumulationTarget> m_target,m_display;
+    bool m_referenceReplay=false,m_lastReference=false;
     std::shared_ptr<const TexturedContactNode::Chunks> m_chunks,m_cached;
     size_t m_checkpoint=0;
     QRhi *m_rhi=nullptr;
