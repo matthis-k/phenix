@@ -79,7 +79,61 @@ static bool accumulationProbe(){
     const bool nonempty=std::any_of(prefix.begin(),prefix.end(),[](char v){return v!=0;});
     const bool ok=prefix.size()==size.width()*size.height()*8&&nonempty&&actual!=prefix&&actual==expected&&reset==prefix;
     std::fprintf(stderr,"native contact accumulation: %s (ordered append and reset parity)\n",ok?"PASS":"FAIL");
-    return ok;
+    if(!ok)return false;
+    // The production shader and target executor now consume the same
+    // bounded spatial-cache API as ordinary native raster resources.
+    // These are actual GPU readbacks, not a mock accumulation model.
+    canvas_tiles::Cache<ContactTileResource> tiles(4u*1024u*1024u,128,8);
+    const canvas_tiles::Key key{0,0};
+    const std::string_view scope="contact/rgba16f/identity/1x";
+    std::vector<CanvasCompositionMember> members{{1,1}};
+    std::vector<std::vector<CanvasContactChunkView>> groups{{av}};
+    ContactTileResource old;
+    ContactTileWork work;
+    uint8_t kind=255;
+    auto tileFrame=[&](canvas_tiles::Key tile,std::string_view domain,QByteArray &pixels,ContactTileResource *lease=nullptr){
+        QRhiCommandBuffer *cb=nullptr;
+        if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
+        const auto result=composeContactTile(tiles,tile,domain,members,groups,
+            rhi.get(),cb,size,matrix,true,1024*1024,&kind,&work);
+        QRhiReadbackResult readback;
+        if(result){
+            auto *batch=rhi->nextResourceUpdateBatch();
+            batch->readBackTexture(QRhiReadbackDescription((*result)->texture()),&readback);
+            cb->resourceUpdate(batch);
+        }
+        const bool ended=rhi->endOffscreenFrame()==QRhi::FrameOpSuccess;
+        if(!result||!ended)return false;
+        pixels=readback.data;
+        if(lease)*lease=*result;
+        return true;
+    };
+    QByteArray tilePrefix,tileAppend,tileReuse,tileRemove,tileOther;
+    if(!tileFrame(key,scope,tilePrefix,&old)||kind!=2||tilePrefix!=prefix||
+       work.members!=1||work.copies!=0)return false;
+    members.push_back({2,1});groups.push_back({bv});work={};
+    if(!tileFrame(key,scope,tileAppend)||kind!=1||tileAppend!=expected||
+       work.members!=1||work.chunks!=1||work.copies!=1)return false;
+    // No target update on a warm same-resolution revisit.
+    work={};
+    if(!tileFrame(key,scope,tileReuse)||kind!=0||tileReuse!=expected||
+       work.members||work.chunks||work.copies)return false;
+    // A different tile/level does not inherit the previous tile's prefix.
+    if(!tileFrame({1,0},scope,tileOther)||kind!=2||tileOther!=expected||work.members!=2)return false;
+    members.pop_back();groups.pop_back();work={};
+    if(!tileFrame(key,scope,tileRemove)||kind!=2||tileRemove!=prefix||
+       work.members!=1||work.copies)return false;
+    // An existing scene lease remains immutable even after append/replay.
+    QRhiCommandBuffer *cb=nullptr;
+    if(rhi->beginOffscreenFrame(&cb)!=QRhi::FrameOpSuccess)return false;
+    QRhiReadbackResult leased;
+    auto *updates=rhi->nextResourceUpdateBatch();
+    updates->readBackTexture(QRhiReadbackDescription(old->texture()),&leased);
+    cb->resourceUpdate(updates);
+    if(rhi->endOffscreenFrame()!=QRhi::FrameOpSuccess||leased.data!=prefix)return false;
+    if(tiles.bytes()>4u*1024u*1024u)return false;
+    std::fprintf(stderr,"native spatial contact executor: exact append, warm reuse, local replay, immutable lease PASS\n");
+    return true;
 }
 #endif
 

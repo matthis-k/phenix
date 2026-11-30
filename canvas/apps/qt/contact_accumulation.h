@@ -4,6 +4,7 @@
 // direct mesh fallback. Record at most one update per frame before the
 // main scene render pass. No CPU rasterization or texture upload.
 #include "canvas_app.h"
+#include "tile_cache.h"
 #include <rhi/qrhi.h>
 #include <rhi/qshader.h>
 #include <QFile>
@@ -99,6 +100,13 @@ public:
         return m_ready;
     }
     QRhiTexture *texture()const{return m_ready&&m_initialized?m_textureView:nullptr;}
+    // Count retained pixel and upload payloads. Driver/pipeline metadata
+    // and externally leased scene resources are not part of this estimate.
+    size_t retainedBytes()const{
+        const auto bytes=[](const auto &buffer){return buffer?size_t(buffer->size()):size_t(0);};
+        return size_t(m_size.width())*size_t(m_size.height())*8
+            +bytes(m_uniform)+bytes(m_vertices)+bytes(m_indices);
+    }
     // Qt's wrapper takes ownership of the native texture. Transfer once,
     // keeping the wrapper alive until both render targets are destroyed.
     // The display node must borrow (not own) this wrapper.
@@ -204,3 +212,51 @@ private:
     std::unique_ptr<QRhiShaderResourceBindings> m_bindings;
     std::unique_ptr<QRhiGraphicsPipeline> m_clearPipeline,m_loadPipeline;
 };
+
+// Backend executor for the core's existing incremental spatial cache.
+// A scope must identify an exact document-space tile lattice, resolution,
+// composition domain and shader/material revision, with no camera offset.
+// The caller supplies authoritative member order and immutable revisions.
+// Only the core determines which range needs execution.
+using ContactTileResource=std::shared_ptr<ContactAccumulationTarget>;
+struct ContactTileWork {
+    size_t members=0;
+    size_t chunks=0;
+    size_t copies=0;
+};
+inline std::optional<ContactTileResource> composeContactTile(
+    canvas_tiles::Cache<ContactTileResource> &cache,canvas_tiles::Key tile,
+    std::string_view scope,const std::vector<CanvasCompositionMember> &members,
+    const std::vector<std::vector<CanvasContactChunkView>> &groups,
+    QRhi *rhi,QRhiCommandBuffer *cb,QSize size,const QMatrix4x4 &matrix,
+    bool append,size_t targetBudget,uint8_t *kind=nullptr,ContactTileWork *work=nullptr)
+{
+    if(!rhi||!cb||members.size()!=groups.size())return std::nullopt;
+    return cache.compose(tile,scope,members,append,
+        [&](const ContactTileResource *base,size_t first,size_t count)
+            ->std::optional<std::pair<ContactTileResource,size_t>>{
+            if(first>groups.size()||count>groups.size()-first)return std::nullopt;
+            std::vector<CanvasContactChunkView> chunks;
+            size_t vertices=0,indices=0;
+            // Keep the staging bound even before packing native uploads.
+            for(size_t i=first;i<first+count;++i){
+                for(const auto &chunk:groups[i]){
+                    if(!chunk.index_count)continue;
+                    if(chunk.vertex_count>ContactUpload::MaxBytes/sizeof(CanvasTexturedVertex)-vertices||
+                       chunk.index_count>ContactUpload::MaxBytes/sizeof(uint16_t)-indices)return std::nullopt;
+                    vertices+=chunk.vertex_count;indices+=chunk.index_count;
+                    if(vertices*sizeof(CanvasTexturedVertex)+indices*sizeof(uint16_t)>ContactUpload::MaxBytes)return std::nullopt;
+                    chunks.push_back(chunk);
+                }
+            }
+            auto target=std::make_shared<ContactAccumulationTarget>();
+            if(!target->create(rhi,size,targetBudget))return std::nullopt;
+            if(base&&(!*base||!target->copyPrefix(cb,**base)))return std::nullopt;
+            if(!target->record(cb,matrix,!base,chunks))return std::nullopt;
+            // GPU command recording succeeded. Device loss must invalidate
+            // the enclosing native cache, like any other QRhi resource.
+            if(work){work->members+=count;work->chunks+=chunks.size();work->copies+=size_t(base!=nullptr);}
+            const auto bytes=target->retainedBytes();
+            return std::make_pair(std::move(target),bytes);
+        },kind);
+}
