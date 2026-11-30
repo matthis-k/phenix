@@ -296,7 +296,37 @@ int main(int argc,char **argv) {
                 if(!contrast("uiOnSurface","uiSurface",4.5)||!contrast("uiOnSurfaceVariant","uiContainer",4.5)||
                    !contrast("uiPrimary","uiSelected",4.5)||!contrast("uiFocus","uiSelected",3.)||
                    !contrast("uiIndicator","uiIndicatorTrack",3.))return 8;
-                if(!capture("qt-material-shell"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                settle();
+                if(!capture("qt-material-shell")||!visible("mainToolRail")||
+                   visible("toolFamilyRail")||visible("compactSettingsPanel")||visible("toolSettingsPopup"))return 8;
+                // Short tap explores; selecting a member activates it.
+                if(!invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
+                   visible("compactSettingsPanel")||!capture("qt-dock-family"))return 8;
+                if(!invoke("familyTool-phenix.ink.pencil","clicked")||canvas->tool()!="phenix.ink.pencil"||
+                   !visible("toolFamilyRail")||!visible("compactSettingsPanel")||
+                   !capture("qt-dock-family-settings"))return 8;
+                // Tapping the selected leaf toggles just its settings.
+                if(!invoke("familyTool-phenix.ink.pencil","clicked")||!visible("toolFamilyRail")||
+                   visible("compactSettingsPanel")||canvas->tool()!="phenix.ink.pencil"||
+                   !invoke("familyTool-phenix.ink.pencil","clicked")||!visible("compactSettingsPanel"))return 8;
+                // Root toggles preserve descendants, including settings density.
+                if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPopup")||
+                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("mainToolRail")||
+                   visible("toolFamilyRail")||visible("toolSettingsPopup")||visible("compactSettingsPanel")||
+                   canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-branch-closed")||
+                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
+                   !visible("toolSettingsPopup")||!capture("qt-dock-branch-restored-expanded")||
+                   !invoke("collapseFullSettings","clicked"))return 8;
+                // Direct access skips the middle rail but must not erase the
+                // normal exploratory subtree. The root never disappears.
+                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!visible("mainToolRail")||
+                   visible("toolFamilyRail")||!visible("compactSettingsPanel")||
+                   canvas->tool()!="phenix.ink.pencil"||!capture("qt-dock-direct-settings")||
+                   !invoke("dockTool-phenix.ink.pen","clicked")||visible("compactSettingsPanel")||
+                   !invoke("dockTool-phenix.ink.pen","clicked")||!visible("toolFamilyRail")||
+                   !visible("compactSettingsPanel")||!invoke("familyTool-phenix.ink.pen","clicked")||
+                   canvas->tool()!="phenix.ink.pen"||!visible("compactSettingsPanel"))return 8;
                 auto checkTouchTarget=[&](const char *name){
                     auto *item=findUi(name);
                     const bool ok=item&&item->property("width").toDouble()>=48&&item->property("height").toDouble()>=48;
@@ -304,7 +334,7 @@ int main(int argc,char **argv) {
                     return ok;
                 };
                 if(!checkTouchTarget("allToolsButton")||!checkTouchTarget("dockTool-phenix.ink.pen")||
-                   !checkTouchTarget("fingerDrawButton")||!checkTouchTarget("fullSettingsToggle")||
+                   !checkTouchTarget("familyTool-phenix.ink.pen")||!checkTouchTarget("fingerDrawButton")||!checkTouchTarget("fullSettingsToggle")||
                    !checkTouchTarget("direct-color-2"))return 8;
                 if(!invoke("allToolsButton","clicked")||!capture("qt-tool-library"))return 8;
                 auto *tile=qobject_cast<QQuickItem*>(findUi("library-tool-phenix.ink.pen"));
@@ -321,8 +351,10 @@ int main(int argc,char **argv) {
                 if(!invoke("clearToolSearch","clicked")||!visible("toolCategoryScroll")||visible("emptyToolSearch")||
                    !invoke("toolLibraryPopup","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
-                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||!capture("qt-brush-options")||!visible("toolSettingsPopup")||
-                   !visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;
+                if(!invoke("dockTool-phenix.ink.pen","pressAndHold")||visible("toolFamilyRail")||
+                   !visible("compactSettingsPanel")||!invoke("fullSettingsToggle","clicked")||
+                   !capture("qt-brush-options")||!visible("toolSettingsPopup")||
+                   visible("inspectorVariants")||visible("compactSettingsPanel")||visible("quickPaletteSection")||findUi("toolOptionsPopup"))return 8;
                 if(!invoke("full-palette-color","clicked")||!capture("qt-layered-palette")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup"))return 8;
                 if(!invoke("customColorButton","clicked")||!capture("qt-layered-custom-color")||!visible("toolSettingsPopup")||!visible("quickSettingsPopup")||!visible("advancedColorPopup"))return 8;
                 if(!invoke("advancedColorPopup","close")||!visible("quickSettingsPopup")||!visible("toolSettingsPopup"))return 8;
