@@ -29,7 +29,15 @@ impl<I:Clone+PartialEq,O:Clone> LocalSequence<I,O>{
     where O:Send{
         let mut output=Self::retained_prefix(previous,input,count,lookahead);
         let retained=output.len();
-        output.extend(ordered_independent(retained,count,&compute,worker_count(count-retained)));
+        // Live updates usually change only a small suffix. Append directly
+        // into the already reserved output instead of allocating a temporary
+        // Vec for the serial case (including an unchanged/empty suffix).
+        let workers=worker_count(count-retained);
+        if workers<=1{
+            output.extend((retained..count).map(&compute));
+        }else{
+            append_independent(&mut output,retained,count,&compute,workers);
+        }
         Self{input:input.to_vec(),output,retained}
     }
     pub fn values(&self)->&[O]{&self.output}
@@ -42,8 +50,8 @@ fn worker_count(count:usize)->usize{
     let available=*PARALLELISM.get_or_init(||std::thread::available_parallelism().map_or(1,usize::from).min(4));
     available.min((count/512).max(1))
 }
-fn ordered_independent<O:Send>(start:usize,end:usize,compute:&(impl Fn(usize)->O+Sync),workers:usize)->Vec<O>{
-    if workers<=1||start==end{return (start..end).map(compute).collect();}
+fn append_independent<O:Send>(output:&mut Vec<O>,start:usize,end:usize,compute:&(impl Fn(usize)->O+Sync),workers:usize){
+    if workers<=1||start==end{output.extend((start..end).map(compute));return;}
     let chunk=(end-start).div_ceil(workers);
     std::thread::scope(|scope|{
         let mut handles=vec![];
@@ -51,9 +59,7 @@ fn ordered_independent<O:Send>(start:usize,end:usize,compute:&(impl Fn(usize)->O
             let last=(first+chunk).min(end);
             handles.push(scope.spawn(move ||(first..last).map(compute).collect::<Vec<_>>()));
         }
-        let mut output=Vec::with_capacity(end-start);
         for handle in handles{output.extend(handle.join().unwrap_or_else(|e|std::panic::resume_unwind(e)));}
-        output
     })
 }
 
@@ -140,7 +146,14 @@ mod tests{
     #[test]
     fn independent_results_preserve_order_and_retain_short_tail(){
         let compute=|i:usize|i.wrapping_mul(7919);
-        assert_eq!(ordered_independent(13,8195,&compute,4),ordered_independent(13,8195,&compute,1));
+        let mut serial=vec![42];
+        let mut parallel=serial.clone();
+        append_independent(&mut serial,13,8195,&compute,1);
+        append_independent(&mut parallel,13,8195,&compute,4);
+        assert_eq!(parallel,serial);
+        assert_eq!(parallel[0],42);
+        append_independent(&mut parallel,8195,8195,&compute,4);
+        assert_eq!(parallel,serial);
         let mut input:Vec<_>=(0..4096usize).collect();
         let old=LocalSequence::update_independent(None,&input,input.len(),0,|i|compute(input[i]));
         input.extend(4096..4112);
