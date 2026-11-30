@@ -1192,12 +1192,63 @@ ApplicationWindow {
                             id:quickEntry
                             required property var modelData
                             property var descriptor:modelData
+                            property bool segmented:descriptor.kind.type==="choice" && !root.isToggle(descriptor) && descriptor.kind.choices.length>=2 && descriptor.kind.choices.length<=3
                             property bool direct:root.sideDock && descriptor.kind.type==="number" && !descriptor.integer && (descriptor.key==="width" || descriptor.key==="opacity")
-                            width:root.sideDock?root.touchTarget:quickDockButton.implicitWidth
+                            width:segmented?(root.sideDock?root.touchTarget:root.touchTarget*descriptor.kind.choices.length):root.sideDock?root.touchTarget:quickDockButton.implicitWidth
                             spacing:1
+                            Rectangle {
+                                objectName:"quick-segments-"+quickEntry.descriptor.key
+                                visible:quickEntry.segmented
+                                width:quickEntry.width
+                                height:segmentLayout.implicitHeight+4
+                                radius:8;color:root.uiContainer;border.color:root.uiOutline
+                                Grid {
+                                    id:segmentLayout
+                                    x:2;y:2
+                                    columns:root.sideDock?1:quickEntry.descriptor.kind.choices.length
+                                    spacing:0
+                                    Repeater {
+                                        model:quickEntry.segmented?quickEntry.descriptor.kind.choices:[]
+                                        delegate:ToolButton {
+                                            id:segment
+                                            required property var modelData
+                                            required property int index
+                                            objectName:"quick-segment-"+quickEntry.descriptor.key+"-"+index
+                                            width:root.sideDock?quickEntry.width-4:(quickEntry.width-4)/segmentLayout.columns
+                                            height:root.touchTarget
+                                            checkable:true
+                                            checked:JSON.stringify(root.quickMenu.panel.values[quickEntry.descriptor.key])===JSON.stringify(modelData[1])
+                                            Accessible.name:quickEntry.descriptor.label+": "+modelData[0]
+                                            focusPolicy:Qt.NoFocus
+                                            background:Rectangle{
+                                                radius:6;color:segment.checked?root.uiSelected:"transparent"
+                                                border.width:segment.checked?1:0;border.color:root.uiFocus
+                                            }
+                                            contentItem:Column{
+                                                spacing:1
+                                                ChoiceGlyph{
+                                                    anchors.horizontalCenter:parent.horizontalCenter
+                                                    visible:!!quickEntry.descriptor.kind.icons
+                                                    presentation:root.choiceIcon(quickEntry.descriptor,segment.modelData[1])
+                                                    width:22;height:22
+                                                }
+                                                Label{
+                                                    width:parent.width
+                                                    text:segment.modelData[0]
+                                                    color:root.uiOnSurface;font.pixelSize:9
+                                                    wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
+                                                    horizontalAlignment:Text.AlignHCenter
+                                                }
+                                            }
+                                            onClicked:root.applyParameter(canvas.tool,quickEntry.descriptor.key,modelData[1])
+                                        }
+                                    }
+                                }
+                            }
                             ToolButton {
                             property var modelData:quickEntry.descriptor
                             id: quickDockButton
+                            visible:!quickEntry.segmented
                             width:quickEntry.width
                             implicitHeight:quickEntry.direct?32:root.touchTarget
                             focusPolicy:Qt.NoFocus
