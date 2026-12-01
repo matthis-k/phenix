@@ -2733,8 +2733,9 @@ public:
             // globally ordered components have been constructed.
             std::vector<CoverageColor> ordered;
             collectCoverage(horizontal,QTransform::fromTranslate(4096.,4096.),ordered);
-            collectCoverage(vertical,QTransform(),ordered);
+            collectCoverage(blue,QTransform(),ordered);
             collectCoverage(horizontal,QTransform(),ordered);
+            if(ordered.size()!=2)return false;
             const auto orderedPartitions=coveragePartitions(ordered,QTransform());
             const QTransform identity;
             const auto full=prepareCoverage(ordered,orderedPartitions);
@@ -2744,6 +2745,10 @@ public:
                 QPainter painter(&result);painter.setRenderHint(QPainter::Antialiasing);paintCoverageFills(&painter,fills);painter.end();return result;
             };
             if(culled.size()>=full.size()||coverageImage(culled)!=coverageImage(full))return false;
+            std::vector<CoverageColor> incorrectlyReordered;
+            collectCoverage(blue,QTransform(),incorrectlyReordered);
+            collectCoverage(horizontal,QTransform(),incorrectlyReordered);
+            if(coverageImage(prepareCoverage(incorrectlyReordered,identity))==coverageImage(full))return false;
             const auto local=fixture(false),remote=fixture(true);
             if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
                local.pixelColor(70,50)==local.pixelColor(40,50))return false;
@@ -5184,8 +5189,19 @@ private:
             // cold strips/tiles. Compile its ordered vector union once per
             // device linear transform within this frame. Keep unsupported
             // primitives on the ordinary paint path, in original order.
+            // The compiled result is shared by all strips in this frame.
+            // Filter against the entire device viewport plus complete
+            // lattice tiles and prefetch reach, never the first strip.
+            const auto visibilityDevice=view*QTransform::fromScale(dpr,dpr);
+            const double scale=canvas_detail::cameraScale(view)*dpr;
+            const double rasterScale=canvas_render_interactive_scale(scale,m_zoomPreview&&!m_drawing);
+            const double ratio=rasterScale/scale;
+            const bool cullComponents=m_cull&&m_hybridTiles&&visibilityDevice.isAffine()&&std::isfinite(ratio)&&ratio>0.;
+            const double margin=cullComponents?(2.*CANVAS_RASTER_TILE_SIDE+2.*CANVAS_RASTER_TILE_GUTTER+8.)/std::min(1.,ratio):0.;
+            const auto visibilityExtent=QRectF(viewport).adjusted(-margin,-margin,margin,margin);
             run.push_back([this,root,items=std::move(coverage),compiled=std::optional<QTransform>{},
-                fills=CoveragePlan{},fallback=std::vector<std::pair<const PreparedPrimitive*,QTransform>>{}](QPainter *p) mutable {
+                fills=CoveragePlan{},fallback=std::vector<std::pair<const PreparedPrimitive*,QTransform>>{},
+                cullComponents,visibilityDevice,visibilityExtent](QPainter *p) mutable {
                 const auto device=coverageDevice(p->deviceTransform());
                 if(!compiled||*compiled!=device){
                     std::vector<CoverageColor> colors;
@@ -5197,6 +5213,7 @@ private:
                     const auto partitions=coveragePartitions(colors,device);
                     auto combined=std::make_shared<CoverageFills>();
                     for(size_t i=0;i<colors.size();++i)for(const auto &component:partitions[i]){
+                        if(cullComponents&&!coverageComponentVisible(colors[i],component,visibilityDevice,visibilityExtent))continue;
                         const auto key=coverageComponentKey(colors[i],component);
                         auto local=key.isEmpty()?CoveragePlan{}:root->coveragePlans.get(key);
                         if(local)++m_hybridCoverageReuses;
