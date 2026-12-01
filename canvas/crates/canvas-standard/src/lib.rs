@@ -125,10 +125,12 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
         Binding::new(&["key.delete"],&[],Mode::Action,canvas_selection::DELETE,30),
         Binding::new(&["key.enter"],&[],Mode::Action,"app.confirm",30),
         Binding::new(&["key.escape"],&[],Mode::Action,"app.cancel",30),
+        Binding::new(&["touch.tap2"],&["touch"],Mode::Action,"app.undo",30),
+        Binding::new(&["touch.tap3"],&["touch"],Mode::Action,"app.redo",30),
     ];
     for b in &mut bindings {
         if b.chord==["key.l"]{b.input=r#"{"settings":{"strategy":"lasso"}}"#.parse().expect("static selection strategy");}
-        b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key."));
+        b.exact_modifiers=b.chord.iter().any(|s|s.starts_with("key.")||s.starts_with("touch.tap"));
         b.allow_during_gesture=b.target=="app.cancel";
         if b.allow_during_gesture {b.input=format!(r#"{{"target":"{}","input":{{"context":"clear"}}}}"#,canvas_selection::SELECT).parse().expect("static command");}
     }
@@ -164,6 +166,18 @@ mod input_profile_tests {
     use canvas_input::{Frame,Router,Effect};
     fn frame(tool:&str,device:&str,signals:&[&str])->Frame {
         Frame{active_tool:tool.into(),device:device.into(),signals:signals.iter().map(|s|s.to_string()).collect(),busy:false}
+    }
+    #[test]
+    fn touch_commands_share_undo_redo_intent(){
+        let mut router=Router::new(desktop_input_profile()).unwrap();
+        for (signal,target) in [("touch.tap2","app.undo"),("touch.tap3","app.redo")]{
+            assert!(router.update(&frame(canvas_ink::TOOL,"mouse",&[signal])).effects.is_empty());
+            router.update(&frame(canvas_ink::TOOL,"touch",&[]));
+            let out=router.update(&frame(canvas_ink::TOOL,"touch",&[signal]));
+            assert!(matches!(out.effects.as_slice(),[Effect::Action{target:actual,..}] if actual==target));
+            assert!(router.update(&frame(canvas_ink::TOOL,"touch",&[signal])).effects.is_empty());
+            router.update(&frame(canvas_ink::TOOL,"touch",&[]));
+        }
     }
     #[test]
     fn conventional_commands_and_selection_hold_coexist() {

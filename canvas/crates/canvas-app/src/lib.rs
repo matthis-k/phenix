@@ -1102,6 +1102,16 @@ mod input_ffi {
         })
     }
     /// # Safety
+    /// Live exclusive router and valid NUL-terminated contact JSON.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_touch_tap(router:*mut Router,phase:i32,time:u64,contacts:*const c_char)->i32{
+        guard(0,||{
+            let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
+            let contacts:Vec<canvas_input::TapContact>=serde_json::from_str(&unsafe{string(contacts)}?)?;
+            Ok(router.touch_tap(phase,time,&contacts))
+        })
+    }
+    /// # Safety
     /// Live, exclusive handle.
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_reset(router:*mut Router) {

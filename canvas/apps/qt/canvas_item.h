@@ -914,6 +914,30 @@ public:
             handleTouch(QEvent::TouchUpdate,{{80,50}},{},5,Qt::NoModifier);
             handleTouch(QEvent::TouchEnd,{},QPointF(80,50),6,Qt::NoModifier);
             ok &= check(m_order.size()==1 && !m_drawing,"optional finger drawing commits once");
+            // Native-equivalent stable contact IDs, simultaneous and staggered releases.
+            const auto contacts=[](int count,bool released){
+                QJsonArray out;
+                for(int i=0;i<count;++i)out.append(QJsonObject{{"id",i+10},{"x",30.+i*40.},{"y",60.},{"released",released}});
+                return out;
+            };
+            const auto tapView=m_view;
+            handleTouch(QEvent::TouchBegin,{{30,60},{70,60}},{},20,Qt::NoModifier,contacts(2,false));
+            ok &= check(m_order.size()==1,"two-finger tap does not undo before release");
+            handleTouch(QEvent::TouchEnd,{},QPointF(70,60),60,Qt::NoModifier,contacts(2,true));
+            ok &= check(m_order.isEmpty()&&m_view==tapView&&m_tool=="phenix.ink.pen","two-finger tap undoes once without navigation");
+            handleTouch(QEvent::TouchBegin,{{30,60},{70,60},{110,60}},{},100,Qt::NoModifier,contacts(3,false));
+            handleTouch(QEvent::TouchEnd,{},QPointF(110,60),140,Qt::NoModifier,contacts(3,true));
+            ok &= check(m_order.size()==1&&m_view==tapView&&m_tool=="phenix.ink.pen","three-finger tap redoes once without navigation");
+            auto profile=InputAdapter::defaults();
+            for(int i=0;i<profile.size();++i){
+                auto b=profile[i].toObject();
+                if(b.value("chord").toArray()==QJsonArray{"touch.tap2"}){profile.removeAt(i);break;}
+            }
+            ok &= check(installBindings(profile),"touch command binding can be removed");
+            handleTouch(QEvent::TouchBegin,{{30,60},{70,60}},{},150,Qt::NoModifier,contacts(2,false));
+            handleTouch(QEvent::TouchEnd,{},QPointF(70,60),190,Qt::NoModifier,contacts(2,true));
+            ok &= check(m_order.size()==1,"unbound touch tap does not edit");
+            ok &= check(installBindings(InputAdapter::defaults()),"restore default touch bindings");
             handleTouch(QEvent::TouchBegin,{{30,60}},{},7,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{30,60},{80,60}},{},8,Qt::NoModifier);
             ok &= check(!m_drawing && m_navigating,"second contact cancels uncommitted ink");
@@ -2826,16 +2850,19 @@ protected:
         e->accept();
         QList<QPointF> points;
         QPointF release;
+        QJsonArray contacts;
         for(const auto &point:e->points()){
-            if(point.state()!=QEventPoint::State::Released) points.append(point.position());
+            const bool released=point.state()==QEventPoint::State::Released;
+            if(!released) points.append(point.position());
             else release=point.position();
+            contacts.append(QJsonObject{{"id",point.id()},{"x",point.position().x()},{"y",point.position().y()},{"released",released}});
         }
-        handleTouch(e->type(),points,release,e->timestamp(),e->modifiers());
+        handleTouch(e->type(),points,release,e->timestamp(),e->modifiers(),contacts);
     }
     // The Qt event adapter owns contact extraction; the same normalized
     // frame can be replayed without requiring a physical touchscreen.
     void handleTouch(QEvent::Type phase,const QList<QPointF> &points,QPointF release,
-                     quint64 timestamp,Qt::KeyboardModifiers modifiers) {
+                     quint64 timestamp,Qt::KeyboardModifiers modifiers,const QJsonArray &nativeContacts={}) {
         const bool terminal=phase==QEvent::TouchEnd || phase==QEvent::TouchCancel;
         m_touchContacts=!terminal;
         if(phase==QEvent::TouchBegin)m_touchBlocked=false;
@@ -2843,10 +2870,28 @@ protected:
         // must stay ignored until every finger has lifted.
         if(m_tablet || (m_drawing && !m_touchDrawing))m_touchBlocked=true;
         if(m_touchBlocked || !m_open){
+            m_input.touchTap(3,timestamp,{});
             if(terminal)m_touchBlocked=false;
             return;
         }
+        // Real events retain Qt's stable contact IDs, including releases.
+        // Synthetic single-contact/navigation smoke frames use index IDs.
+        QJsonArray contacts=nativeContacts;
+        if(contacts.isEmpty()){
+            for(int i=0;i<points.size();++i)
+                contacts.append(QJsonObject{{"id",i},{"x",points[i].x()},{"y",points[i].y()},{"released",false}});
+            if(phase==QEvent::TouchEnd)
+                contacts.append(QJsonObject{{"id",0},{"x",release.x()},{"y",release.y()},{"released",true}});
+        }
+        const int tap=m_input.touchTap(phase==QEvent::TouchBegin?0:phase==QEvent::TouchEnd?2:phase==QEvent::TouchCancel?3:1,timestamp,contacts);
         if(terminal || points.size()>1)m_hold.stop();
+        if(tap>=2 && phase==QEvent::TouchEnd){
+            if(m_touchDrawing)cancel();
+            m_navigating=false;m_navCount=0;
+            m_input.touchCommand(tap,modifiers);routeInput();
+            m_input.touch(modifiers);routeInput(); // pulse release
+            return;
+        }
         if(points.size()==1 && QLineF(points.first(),m_holdOrigin).length()>8){m_holdMoved=true;m_hold.stop();}
         if (phase==QEvent::TouchCancel) { if(m_touchDrawing)cancel();m_navigating=false;m_navCount=0;return; }
         if (m_drawing && !m_touchDrawing) return;
@@ -2877,9 +2922,11 @@ protected:
             m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
             return;
         }
-        navigate(m_navBase,m_navCenter,center,span/m_navSpan,true);
+        // Small stationary movements must not pan/zoom before a tap
+        // resolves. Once disqualified, use the original navigation anchor.
+        if(tap!=1)navigate(m_navBase,m_navCenter,center,span/m_navSpan,true);
     }
-    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
+    void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_input.touchTap(3,0,{});m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
     bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false){
         const auto previousScale=viewScale();
         const auto previousView=viewTransform(m_view);

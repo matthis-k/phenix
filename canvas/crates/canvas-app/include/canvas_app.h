@@ -75,6 +75,7 @@ typedef struct CanvasInputRouter CanvasInputRouter;
 char *canvas_input_defaults(void);
 CanvasInputRouter *canvas_input_new(const char *profile);
 char *canvas_input_update(CanvasInputRouter *router, const char *frame);
+int32_t canvas_input_touch_tap(CanvasInputRouter *router, int32_t phase, uint64_t time, const char *contacts);
 void canvas_input_reset(CanvasInputRouter *router);
 void canvas_input_free(CanvasInputRouter *router);
 // Platform-independent renderer policies and coverage. All arrays are
