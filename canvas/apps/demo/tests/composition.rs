@@ -2600,3 +2600,32 @@ fn snapping_to_bound_reference_endpoint_reuses_point_identity()->Result<()>{
     assert_ne!(child.id,guide);
     Ok(())
 }
+
+#[test]
+fn construction_creates_and_reuses_free_defining_points()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.construct.line";
+    e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":true}}))?;
+    assert!(e.apply_gesture(tool,0,&gesture((20.,30.),(100.,100.)))?);
+    let first=e.document().objects().last().unwrap().clone();
+    assert_eq!(e.document().objects().len(),3);
+    let a=first.geometry_bindings["start"].object_id;
+    let b=first.geometry_bindings["end"].object_id;
+    assert_ne!(a,b);
+    assert_eq!(e.document().object(a).unwrap().type_id,"phenix.geometry.guide.point");
+    assert_eq!(e.document().object(b).unwrap().type_id,"phenix.geometry.guide.point");
+    // Accept the completed guide before starting the next one.
+    assert!(!e.apply_gesture(tool,0,&gesture((250.,250.),(250.,250.)))?);
+    let before=e.document().clone();
+    assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
+    let second=e.document().objects().last().unwrap().clone();
+    assert_eq!(second.geometry_bindings["start"].object_id,b);
+    let c=second.geometry_bindings["end"].object_id;
+    assert_ne!(c,a);assert_ne!(c,b);
+    assert_eq!(e.document().objects().len(),5);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
+    assert!(e.redo());
+    assert_eq!(e.document().objects().len(),5);
+    Ok(())
+}
