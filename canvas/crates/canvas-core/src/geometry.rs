@@ -781,6 +781,7 @@ impl ToolRead<'_> {
     fn nearest_reference_matching(&self,type_id:Option<&str>,query:Point,tolerance:f64)->Result<Option<u64>>{
         if !query.x.is_finite()||!query.y.is_finite()||!tolerance.is_finite()||tolerance<0.{return Err("invalid reference query".into());}
         let mut best:Option<(f64,u64)>=None;
+        let mut best_point:Option<(f64,u64)>=None;
         let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
         for o in self.semantic_candidates(bounds){
             if type_id.is_some_and(|ty|o.type_id!=ty)||self.document.editable_object(o.id).is_none(){continue;}
@@ -791,10 +792,13 @@ impl ToolRead<'_> {
             for distance in geometry.anchors(o.schema,&o.payload)?.into_iter().map(|p|{
                 let p=o.transform.apply(p);(p.x-query.x).hypot(p.y-query.y)
             }).chain(curves.iter().filter_map(|c|c.project(query,o.transform).map(|p|p.distance))){
-                if distance<=tolerance&&best.is_none_or(|(d,id)|distance<d||(distance==d&&o.id<id)){best=Some((distance,o.id));}
+                if distance<=tolerance{
+                    if geometry.independent_point_handle().is_some()&&best_point.is_none_or(|(d,id)|distance<d||(distance==d&&o.id<id)){best_point=Some((distance,o.id));}
+                    if best.is_none_or(|(d,id)|distance<d||(distance==d&&o.id<id)){best=Some((distance,o.id));}
+                }
             }
         }
-        Ok(best.map(|(_,id)|id))
+        Ok(best_point.or(best).map(|(_,id)|id))
     }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
@@ -865,6 +869,10 @@ impl ToolRead<'_> {
     fn snap_query(&self,query:Point,tolerance:f64,capture:bool,exclude:&BTreeSet<u64>)->Result<Option<SnapMatch>>{
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid snap query".into());}
         let mut best:Option<(SnapHit,Option<(u64,usize)>)>=None;
+        // A materialized point is an identity, not merely a coincident
+        // geometric feature. Prefer it at numerical ties when capturing.
+        let mut point_winner=false;
+        let tie=1e-7*tolerance.max(1.);
         let mut curves:Vec<(CurveGuide<'_>,Projection,usize)>=vec![];
         let radius=tolerance*2.;
         let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
@@ -875,7 +883,14 @@ impl ToolRead<'_> {
                 let Some(geometry)=provider.0.geometry()else{continue;};
                 for (index,anchor) in geometry.anchors(object.schema,&object.payload)?.into_iter().enumerate(){
                     let point=object.transform.apply(anchor);let distance=(point.x-query.x).hypot(point.y-query.y);
-                    if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance){best=Some((SnapHit{point,distance,kind:SnapKind::Anchor},Some((object.id,index))));}
+                    let named_point=capture&&geometry.independent_point_handle().is_some();
+                    if distance<=tolerance&&best.is_none_or(|(p,_)|{
+                        if (distance-p.distance).abs()<=tie&&named_point!=point_winner{named_point}
+                        else{distance<p.distance}
+                    }){
+                        best=Some((SnapHit{point,distance,kind:SnapKind::Anchor},Some((object.id,index))));
+                        point_winner=named_point;
+                    }
                 }
                 for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
                     let Some(hit)=curve.project(query,object.transform)else{continue;};
@@ -890,8 +905,9 @@ impl ToolRead<'_> {
             let(a,x,ai)=&curves[i];let(b,y,bi)=&curves[j];
             if let Some((point,u,v,orientation))=refine_crossing(a,b,x.parameter,y.parameter,1e-7*tolerance.max(1.)){
                 let distance=(point.x-query.x).hypot(point.y-query.y);
-                if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance){
+                if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance-if point_winner{tie}else{0.}){
                     best=Some((SnapHit{point,distance,kind:SnapKind::Intersection},None));
+                    point_winner=false;
                     intersection=None;
                     if capture{
                         let location=|guide:&CurveGuide<'_>,index:usize,parameter:f64|->Option<CurveLocation>{
@@ -935,6 +951,18 @@ fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<O
         .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
 }
 
+/// Change a named curve coordinate without changing the source identity.
+pub(crate) fn project_binding_coordinate(c:&Contributions,d:&Document,binding:&GeometryAnchor,world:Point)->Result<Option<GeometryAnchor>>{
+    if binding.feature.coordinate.is_null(){return Ok(None);}
+    let Some(o)=d.object(binding.object_id)else{return Err("missing curve source".into());};
+    let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+    let Some(index)=g.curve_names().iter().position(|name|*name==binding.feature.feature.as_str())else{return Ok(None);};
+    let curves=g.curves(o.schema,&o.payload)?;
+    let curve=curves.get(index).ok_or("missing bound curve")?;
+    let projection=curve.project(world,o.transform).ok_or("point projection failed")?;
+    let feature=g.capture_curve(o.schema,&o.payload,index,curve.constrain_parameter(projection.parameter))?.ok_or("curve does not support a movable coordinate")?;
+    Ok(Some(GeometryAnchor{object_id:o.id,feature}))
+}
 /// Resolve a named curve against a proposed document snapshot.
 fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
     let o=d.object(location.object_id).ok_or("missing intersection parent")?;

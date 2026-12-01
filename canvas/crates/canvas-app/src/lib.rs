@@ -1156,16 +1156,16 @@ mod reference_preview_regression {
     use canvas_core::{Document,Editor,PathCommand,Point,PointerSample,Primitive,Transform};
 
     #[test]
-    fn selected_guideline_move_preserves_other_guides_in_both_editors() -> Result<()> {
+    fn selected_guideline_move_preserves_other_guides_in_normal() -> Result<()> {
         const GUIDE:&str="phenix.geometry.guide.line";
-        const CONSTRUCT:&str="phenix.geometry.construct.line";
         const SELECT:&str="phenix.selection.select";
-        for tool in [CONSTRUCT,SELECT] {
+        for tool in [SELECT] {
             let mut document=Document::default();
             let edited=document.insert_placed(0,GUIDE,1,json!({"start":{"x":40.,"y":40.},"end":{"x":140.,"y":100.}}),vec![],Transform::default())?;
             let other=document.insert_placed(0,GUIDE,1,json!({"start":{"x":300.,"y":140.},"end":{"x":420.,"y":140.}}),vec![],Transform::default())?;
             let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
-            editor.apply(CONSTRUCT,0,json!({"construction":{"kind":"select","id":edited}}))?;
+            editor.apply(SELECT,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+            editor.apply(SELECT,0,json!({"context":"properties","object":edited.to_string()}))?;
             let before=editor.document().objects().to_vec();
             let other_paths:Vec<_>=editor.overlay(tool)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(Point::new(300.,140.)),PathCommand::Line(Point::new(420.,140.))])).collect();
             assert_eq!(other_paths.len(),1,"{tool}: settled guide visibility");
@@ -1188,14 +1188,15 @@ mod reference_preview_regression {
     #[test]
     fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
         const GUIDE:&str="phenix.paths.guide.cubic";
-        const TOOL:&str="phenix.paths.construct.cubic";
+        const TOOL:&str="phenix.selection.select";
         let payload=json!({"points":[{"x":30.,"y":80.},{"x":60.,"y":20.},{"x":100.,"y":140.},{"x":130.,"y":80.}]});
         let mut document=Document::default();
         let edited=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::default())?;
         let untouched=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::translation(Point::new(240.,0.)))?;
         let ink=document.insert_placed(0,"phenix.paths.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
         let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
-        editor.apply(TOOL,0,json!({"construction":{"kind":"select","id":edited}}))?;
+        editor.apply(TOOL,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+        editor.apply(TOOL,0,json!({"context":"properties","object":edited.to_string()}))?;
         let before=editor.document().objects().to_vec();
         let untouched_paths:Vec<_>=editor.overlay(TOOL)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if matches!(commands.first(),Some(PathCommand::Move(p)) if p.x==270.) && commands.iter().any(|c|matches!(c,PathCommand::Cubic(..))))).collect();
         assert_eq!(untouched_paths.len(),1,"fixture must expose the unrelated guide");

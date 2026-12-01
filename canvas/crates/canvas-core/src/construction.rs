@@ -1369,6 +1369,25 @@ fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment
         }
         return Ok(());
     }
+    // A selected point on a named curve has one degree of freedom.
+    // Reparameterize its original binding, then let reconciliation update
+    // all dependent shapes. Never move or detach its source implicitly.
+    if receiver.geometry_bindings.len()==1&&receiver.attachment.is_none()&&receiver.path_source.is_none(){
+        if let Some(provider)=c.objects.get(&receiver.type_id){
+            if let Some(key)=provider.0.geometry().and_then(|g|g.independent_point_handle()){
+                if let Some(binding)=receiver.geometry_bindings.get(key){
+                    let editing=provider.0.editing().ok_or("point not editable")?;
+                    let handles=editing.handles(receiver.schema,edit.payload.as_ref().unwrap_or(&receiver.payload))?;
+                    let position=handles.iter().find(|h|h.key==key).ok_or("missing point handle")?.position;
+                    let world=edit.transform.apply(position);
+                    if let Some(next)=crate::geometry::project_binding_coordinate(c,doc,binding,world)?{
+                        if &next!=binding{doc.bind_geometry(receiver.id,key,next)?;}
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
     if let Some(source_id)=receiver.path_source{
         let source=doc.object(source_id).ok_or("missing appearance source")?;
         let p=c.objects.get(&receiver.type_id).ok_or("missing appearance provider")?;

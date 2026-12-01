@@ -218,7 +218,7 @@ fn plate_case()->ToolScenario{
     steps.push(action(GUIDE_CIRCLE,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}})));
     steps.push(gesture(device,GUIDE_CIRCLE,&[p(320.,220.),p(344.,220.)]));
     steps.push(ScenarioStep::Check(|editor|{
-        require(editor.document().objects().last().is_some_and(|o|o.type_id=="phenix.geometry.guide.circle"&&o.geometry_bindings.contains_key("center")),"dependent circle was not constructed")?;
+        require(editor.document().objects().last().is_some_and(|o|o.type_id=="phenix.geometry.guide.circle"&&o.geometry_bindings.contains_key("center")),&format!("dependent circle was not constructed: {:?}",editor.document().objects().last()))?;
         check_plate_before(editor)
     }));
     steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
@@ -255,6 +255,149 @@ fn plate_case()->ToolScenario{
     steps.push(follow(false));
     steps.push(ScenarioStep::Check(check_clean));
     ToolScenario{method:"workflow/slotted-plate".into(),device:device.into(),steps}
+}
+
+
+const POINT:&str="phenix.geometry.construct.point";
+fn setup_lines(steps:&mut Vec<ScenarioStep>,tool:&str){
+    steps.push(action(tool,json!({"settings":{"lock_snaps":true,"snap_property":"off"}})));
+}
+fn setup_circles(steps:&mut Vec<ScenarioStep>){
+    steps.push(action(GUIDE_CIRCLE,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}})));
+}
+fn normal_construction(steps:&mut Vec<ScenarioStep>){
+    steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+}
+fn world_point(o:&canvas_core::Object)->Result<Point>{Ok(o.transform.apply(serde_json::from_value((*o.payload).clone())?))}
+fn endpoint(o:&canvas_core::Object,key:&str)->Result<Point>{Ok(o.transform.apply(serde_json::from_value(o.payload[key].clone())?))}
+fn distance(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
+fn line_length(o:&canvas_core::Object)->Result<f64>{Ok(distance(endpoint(o,"start")?,endpoint(o,"end")?))}
+fn painted_lines(editor:&Editor)->Vec<&canvas_core::Object>{
+    editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.line").collect()
+}
+fn check_crank(editor:&Editor)->Result<()>{
+    let doc=editor.document();
+    let circles:Vec<_>=doc.objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.circle").collect();
+    require(circles.len()==2,"crank requires exactly two mathematical circles")?;
+    let a=doc.objects().iter().find(|o|o.type_id=="phenix.geometry.guide.point"&&o.geometry_bindings.get("point").is_some_and(|b|b.object_id==circles[0].id&&!b.feature.coordinate.is_null())).ok_or("missing point-on-crank")?;
+    let b=doc.objects().iter().find(|o|o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|c|c.object_id==circles[1].id))).ok_or("missing slider intersection")?;
+    let ap=world_point(a)?;let bp=world_point(b)?;
+    require((distance(ap,p(150.,200.))-45.).abs()<1e-4,"crank radius changed")?;
+    require((distance(ap,bp)-120.).abs()<1e-4,"connecting rod length changed")?;
+    require((bp.y-200.).abs()<1e-4&&bp.x>ap.x,"slider left rail or changed branch")?;
+    let expected=ap.x+(120_f64.powi(2)-(ap.y-200.).powi(2)).sqrt();
+    require((bp.x-expected).abs()<1e-4,"slider displacement differs from analytic solution")?;
+    require(circles[1].geometry_bindings.get("center").is_some_and(|b|b.object_id==a.id),"rod circle lost crank-point identity")?;
+    let center:Point=serde_json::from_value(circles[1].payload["center"].clone())?;
+    require(close(circles[1].transform.apply(center),ap),"rod circle did not follow crank")?;
+    let lines=painted_lines(editor);
+    require(lines.len()==2,"expected two painted links")?;
+    require(close(endpoint(lines[0],"start")?,p(150.,200.))&&close(endpoint(lines[0],"end")?,ap),"painted crank did not follow joint")?;
+    require(close(endpoint(lines[1],"start")?,ap)&&close(endpoint(lines[1],"end")?,bp),"painted rod did not follow joints")?;
+    require(editor.render()?.unavailable.is_empty(),"crank has unavailable geometry")?;
+    Ok(())
+}
+fn check_crank_start(editor:&Editor)->Result<()>{
+    check_crank(editor)?;
+    let a=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.point"&&o.geometry_bindings.get("point").is_some_and(|b|!b.feature.coordinate.is_null()&&b.feature.feature=="circumference")).ok_or("missing crank point")?;
+    require(close(world_point(a)?,p(150.+45./2_f64.sqrt(),200.+45./2_f64.sqrt())),"crank did not return to its starting angle")
+}
+fn crank_position(i:i32)->Point{
+    let t=(45.+15.*i as f64).to_radians();
+    p(150.+45.*t.cos(),200.+45.*t.sin())
+}
+fn slider_crank_case()->ToolScenario{
+    let device="pen";let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);setup_lines(&mut steps,LINE);setup_circles(&mut steps);
+    steps.push(action(POINT,json!({"settings":{"lock_snaps":true}})));
+    shape(&mut steps,device,GUIDE_LINE,p(30.,200.),p(600.,200.));
+    shape(&mut steps,device,GUIDE_CIRCLE,p(150.,200.),p(150.,245.));
+    let a=crank_position(0);
+    steps.push(gesture(device,POINT,&[a]));
+    shape(&mut steps,device,GUIDE_CIRCLE,a,p(a.x,a.y+120.));
+    let b=p(a.x+(120_f64.powi(2)-(a.y-200.).powi(2)).sqrt(),200.);
+    steps.push(gesture(device,POINT,&[p(b.x+1.,b.y+1.)]));
+    shape(&mut steps,device,LINE,p(150.,200.),a);
+    shape(&mut steps,device,LINE,a,b);
+    steps.push(ScenarioStep::Check(check_crank));
+    normal_construction(&mut steps);
+    steps.push(gesture(device,NORMAL,&[a]));
+    steps.push(ScenarioStep::Check(|editor|{
+        let id=*editor.selection().first().ok_or("missing crank driver selection")?;
+        let o=editor.document().object(id).ok_or("missing driver")?;
+        require(o.geometry_bindings.get("point").is_some_and(|b|b.feature.feature=="circumference"),"Normal must select the moving point, not the underlying circle")
+    }));
+    // A complete revolution and a reverse revolution. Every step checks
+    // actual committed geometry, not only the final screenshot.
+    for i in 0..24{
+        steps.push(gesture(device,NORMAL,&[crank_position(i),crank_position(i+1)]));
+        steps.push(ScenarioStep::Check(check_crank));
+    }
+    steps.push(ScenarioStep::Check(check_crank_start));
+    for i in (1..=24).rev(){
+        steps.push(gesture(device,NORMAL,&[crank_position(i),crank_position(i-1)]));
+        steps.push(ScenarioStep::Check(check_crank));
+    }
+    steps.push(ScenarioStep::Check(check_crank_start));
+    // End at a non-cardinal pose for the visual gallery.
+    steps.push(gesture(device,NORMAL,&[a,crank_position(3)]));
+    steps.push(ScenarioStep::Check(check_crank));
+    steps.push(follow(true));
+    ToolScenario{method:"workflow/slider-crank".into(),device:device.into(),steps}
+}
+fn check_equilateral(editor:&Editor)->Result<()>{
+    let doc=editor.document();
+    let crossing=doc.objects().iter().find(|o|o.intersection.is_some()).ok_or("missing triangle vertex relation")?;
+    let apex=p(250.,240.-200.*3_f64.sqrt()/2.);
+    require(close(world_point(crossing)?,apex),"triangle vertex differs from analytic intersection")?;
+    let lines=painted_lines(editor);
+    require(lines.len()==3,"expected three triangle edges")?;
+    for l in lines{require((line_length(l)?-200.).abs()<1e-4,"equilateral edge has incorrect length")?;}
+    require(editor.render()?.unavailable.is_empty(),"triangle has unavailable geometry")
+}
+fn equilateral_case()->ToolScenario{
+    let device="pen";let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);setup_lines(&mut steps,LINE);setup_circles(&mut steps);
+    let a=p(150.,240.);let b=p(350.,240.);let c=p(250.,240.-200.*3_f64.sqrt()/2.);
+    shape(&mut steps,device,GUIDE_LINE,a,b);
+    shape(&mut steps,device,GUIDE_CIRCLE,a,b);
+    shape(&mut steps,device,GUIDE_CIRCLE,b,a);
+    steps.push(gesture(device,POINT,&[p(c.x,c.y+1.)]));
+    for (a,b) in [(a,b),(b,c),(c,a)]{shape(&mut steps,device,LINE,a,b);}
+    steps.push(ScenarioStep::Check(check_equilateral));
+    steps.push(follow(true));
+    ToolScenario{method:"workflow/compass-equilateral".into(),device:device.into(),steps}
+}
+fn check_diamond(editor:&Editor)->Result<()>{
+    let doc=editor.document();
+    let circle=doc.objects().iter().find(|o|o.type_id=="phenix.geometry.guide.circle").ok_or("missing diamond circle")?;
+    let center=circle.geometry_bindings.get("center").ok_or("circle center not bound")?;
+    let center=doc.object(center.object_id).ok_or("missing diamond center")?;
+    require(center.intersection.is_some()&&close(world_point(center)?,p(300.,220.)),"diamond center must be diagonal intersection")?;
+    let points:Vec<_>=doc.objects().iter().filter(|o|o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|c|c.object_id==circle.id))).collect();
+    require(points.len()==4,"diamond requires four persistent circle-diagonal crossings")?;
+    for q in points{require((distance(world_point(q)?,p(300.,220.))-100.).abs()<1e-4,"diamond vertex not on circle")?;}
+    let lines=painted_lines(editor);
+    require(lines.len()==8,"expected square and inner diamond edges")?;
+    for (i,l) in lines.into_iter().enumerate(){let want=if i<4{280.}else{100.*2_f64.sqrt()};require((line_length(l)?-want).abs()<1e-4,"incorrect nested-square edge length")?;}
+    require(editor.render()?.unavailable.is_empty(),"diamond has unavailable geometry")
+}
+fn diamond_case()->ToolScenario{
+    let device="pen";let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);setup_lines(&mut steps,LINE);setup_circles(&mut steps);
+    let square=[p(160.,80.),p(440.,80.),p(440.,360.),p(160.,360.)];
+    for i in 0..4{shape(&mut steps,device,GUIDE_LINE,square[i],square[(i+1)%4]);}
+    for (i,j) in [(0,2),(1,3)]{shape(&mut steps,device,GUIDE_LINE,square[i],square[j]);}
+    steps.push(gesture(device,POINT,&[p(301.,221.)]));
+    shape(&mut steps,device,GUIDE_CIRCLE,p(300.,220.),p(400.,220.));
+    let d=100./2_f64.sqrt();
+    let inner=[p(300.-d,220.-d),p(300.+d,220.-d),p(300.+d,220.+d),p(300.-d,220.+d)];
+    for q in inner{steps.push(gesture(device,POINT,&[p(q.x+0.5,q.y+0.5)]));}
+    for polygon in [square,inner]{for i in 0..4{shape(&mut steps,device,LINE,polygon[i],polygon[(i+1)%4]);}}
+    steps.push(ScenarioStep::Check(check_diamond));
+    steps.push(follow(true));
+    ToolScenario{method:"workflow/inscribed-square".into(),device:device.into(),steps}
 }
 
 pub(super) fn cases() -> Vec<ToolScenario> {
@@ -298,6 +441,9 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(crossing_case(device));
     }
     out.push(plate_case());
+    out.push(slider_crank_case());
+    out.push(equilateral_case());
+    out.push(diamond_case());
     out
 }
 
