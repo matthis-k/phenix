@@ -732,6 +732,16 @@ fn distance(p: Point, a: Point, b: Point) -> f64 {
     let t=if length>0. { ((p.x-a.x)*dx+(p.y-a.y)*dy)/length } else { 0. }.clamp(0.,1.);
     (p.x-a.x-t*dx).hypot(p.y-a.y-t*dy)
 }
+/// Centerline distance to a contributed finite reference path. Keep
+/// selection independent of the provider's paint width.
+pub(crate) fn reference_path_distance(paths:&[Primitive],t:Transform,query:Point)->Option<f64>{
+    paths.iter().filter_map(|p|match p{
+        Primitive::Path{commands,..}=>Some(commands),_=>None,
+    }).flat_map(|commands|flatten(commands,t)).flat_map(|path|{
+        if path.len()==1{vec![distance(query,path[0],path[0])]}
+        else{path.windows(2).map(|w|distance(query,w[0],w[1])).min_by(f64::total_cmp).into_iter().collect()}
+    }).min_by(f64::total_cmp)
+}
 fn swept_segment(points:&[Point],a:Point,b:Point,r:f64)->bool {
     let close=|p:Point|distance(p,a,b)<=r;
     if points.len()==1 {return close(points[0]);}
