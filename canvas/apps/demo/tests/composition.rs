@@ -440,7 +440,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let circle=canvas_geometry::TOOL;
     assert!(e.apply_gesture(circle,0,&gesture((100.,100.),(140.,100.))).unwrap());
-    let id=e.document().objects()[0].id;
+    let id=e.document().objects().last().unwrap().id;
+    let source=e.document().object(id).unwrap().path_source.unwrap();
     assert!(e.selection().contains(&id));
     let drag=gesture((140.,100.),(160.,100.));
     let before=e.document().clone();
@@ -448,8 +449,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(preview.hidden_objects.contains(&id));assert!(!preview.groups.is_empty());
     assert_eq!(e.document(),&before);
     assert!(e.apply_gesture(circle,0,&drag).unwrap());
-    assert_eq!(e.document().objects()[0].id,id);
-    assert_eq!(e.document().objects()[0].payload["radius"],json!(60.));
+    assert_eq!(e.document().objects().last().unwrap().id,id);
+    assert_eq!(e.document().object(id).unwrap().payload["radius"],json!(60.));
+    assert_eq!(e.document().object(source).unwrap().payload["radius"],json!(60.));
     assert!(e.undo());assert_eq!(e.document(),&before);
 }
 #[test] fn selection_can_edit_a_shape_from_an_independent_plugin(){
@@ -518,11 +520,14 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let samples=gesture((100.,100.),(140.,100.));
     let p=e.preview(tool,&samples).unwrap();
     assert!(e.apply_gesture(tool,0,&samples).unwrap());
-    assert_eq!(p.groups[0].1,e.render().unwrap().groups[0].1);
+    assert_eq!(p.groups[0].1,e.render().unwrap().groups.into_iter().find(|(_,paths,_)|!paths.is_empty()).unwrap().1);
     e.apply_gesture(tool,0,&gesture((300.,300.),(340.,300.))).unwrap();
-    assert_eq!(e.document().objects()[0].outline,e.document().objects()[1].outline);
+    let shapes:Vec<_>=e.document().objects().iter().filter(|o|o.path_source.is_some()).collect();
+    assert_eq!(shapes.len(),2);
+    assert_eq!(shapes[0].outline,shapes[1].outline);
+    let first=shapes[0].id;
     e.apply(tool,0,json!({"settings":{"color":[0,0,0]}})).unwrap();
-    assert_eq!(e.document().objects()[0].outline.as_ref().unwrap().color,[120,40,20]);
+    assert_eq!(e.document().object(first).unwrap().outline.as_ref().unwrap().color,[120,40,20]);
 }
 
 struct ExternalBrush;
@@ -2683,5 +2688,34 @@ fn exact_path_ink_follows_source_and_can_be_deleted_independently()->Result<()>{
     assert!(e.undo());
     assert!(e.redo());
     assert_eq!(e.document(),&before);
+    Ok(())
+}
+
+#[test]
+fn quick_circle_owns_appearance_and_has_a_linked_construction_definition()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let quick=canvas_geometry::TOOL;
+    let guide="phenix.geometry.construct.circle";
+    e.apply(quick,0,json!({"settings":{"color":[120,40,20],"width":1.5}}))?;
+    assert!(e.apply_gesture(quick,0,&gesture((100.,100.),(140.,100.)))?);
+    assert_eq!(e.document().objects().len(),2);
+    let visual=e.document().objects().last().unwrap().clone();
+    assert_eq!(visual.type_id,canvas_geometry::TYPE);
+    let source=visual.path_source.unwrap();
+    assert_eq!(e.document().object(source).unwrap().type_id,"phenix.geometry.guide.circle");
+    assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
+    assert!(e.apply_gesture(quick,0,&gesture((140.,100.),(160.,100.)))?);
+    assert_eq!(e.document().object(source).unwrap().payload["radius"],json!(60.));
+    e.apply(guide,0,json!({"construction":{"kind":"select","id":source}}))?;
+    let before=e.document().clone();
+    let g=gesture((160.,100.),(180.,100.));
+    let preview=e.preview(guide,&g)?;
+    assert!(preview.hidden_objects.contains(&visual.id));
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(guide,0,&g)?);
+    let updated=e.document().object(visual.id).unwrap();
+    assert_eq!(updated.payload["radius"],json!(80.));
+    assert_eq!(updated.outline,visual.outline);
+    assert!(e.undo());assert_eq!(e.document(),&before);
     Ok(())
 }
