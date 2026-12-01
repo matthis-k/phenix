@@ -219,7 +219,7 @@ impl Tool for Select {
         if let Some(id)=hit {
             ctx.selection.insert(id);
             let delta=Point::new(b.x-a.x,b.y-a.y);
-            if delta.x.hypot(delta.y)*ctx.view.scale>3. { let delta=ctx.read().aligned_translation(&std::collections::BTreeSet::from([id]),delta)?;ctx.document.translate(id,delta)?; }
+            if delta.x.hypot(delta.y)*ctx.view.scale>3. { let delta=ctx.read().aligned_translation(&std::collections::BTreeSet::from([id]),delta)?;canvas_core::apply_group_adjustment(ctx,Transform::translation(delta))?; }
         }
         Ok(())
     }
@@ -329,10 +329,7 @@ impl GestureTool for Select {
         if let Some(id)=target(ctx,a)? {
             let mut delta=Point::new(b.x-a.x,b.y-a.y);
             if delta.x.hypot(delta.y)*ctx.view.scale<=3. {delta=Point::new(0.,0.);}else{let aligned=ctx.translation_alignment(&std::collections::BTreeSet::from([id]),delta)?;delta=aligned.delta;canvas_core::draw_alignment_guides(&aligned.guides,ctx.view,&mut preview.paths);}
-            if let Some(object)=ctx.document.object(id){
-                let transform=object.transform.then(Transform::translation(delta));
-                preview.object_transforms.insert(id,transform);
-            }
+            preview.object_transforms=canvas_core::geometry_transform_plan(ctx,&BTreeSet::from([id]),Transform::translation(delta))?;
             selection_outline(ctx,id,delta,&mut preview.paths)?;
         }
         Ok(preview)
