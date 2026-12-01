@@ -326,6 +326,8 @@ pub trait ObjectType: Send + Sync {
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
     /// Object-specific semantic details for either a draft or committed payload.
     fn present(&self,_subject:PresentationSubject<'_>,_out:&mut Presentation)->Result<()>{Ok(())}
+    /// Whether this provider represents construction-only content, not artwork.
+    fn reference_only(&self)->bool{false}
     /// Optional editor-only reference geometry. Never part of document
     /// rendering, export, or ordinary paint hit tests.
     fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
