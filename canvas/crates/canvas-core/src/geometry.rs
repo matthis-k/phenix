@@ -497,6 +497,10 @@ pub trait GeometryProvider: Send + Sync {
     /// Stable semantic names in the order returned by anchors()/curves().
     /// Empty by default: transient snapping does not imply persistent support.
     fn anchor_names(&self)->&[&str]{&[]}
+    /// An independent point has one authoritative position and a matching
+    /// editable handle. A point with incoming dependencies is not free,
+    /// even if its provider declares this capability.
+    fn independent_point_handle(&self)->Option<&str>{None}
     /// Optional outward continuation direction at a named endpoint,
     /// expressed as an object-local vector (not a position).
     fn continuation_direction(&self,_schema:u32,_payload:&Value,_feature:&FeatureCoordinate)->Result<Option<Point>>{Ok(None)}
