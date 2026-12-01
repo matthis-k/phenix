@@ -308,7 +308,12 @@ impl ToolRead<'_> {
                         return Ok(None);
                     }
                 }
-                if let Some(paths)=provider.0.reference_paths(source.schema,&source.payload)?{
+                if let Some(mut paths)=provider.0.reference_paths(source.schema,&source.payload)?{
+                    // Reference stroke width is display decoration, not part
+                    // of the mathematical alignment extent.
+                    for path in &mut paths{
+                        if let Primitive::Path{stroke,..}=path{*stroke=None;}
+                    }
                     return Ok(conservative_bounds(&paths,source.transform));
                 }
             }
