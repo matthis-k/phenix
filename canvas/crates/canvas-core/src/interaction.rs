@@ -393,6 +393,43 @@ impl ToolRead<'_> {
         }
         out
     }
+    /// Classification is supplied by the object provider, independent of
+    /// whether its reference paths currently happen to be displayed.
+    pub fn is_reference_only(&self,id:u64)->bool{
+        self.document.object(id).and_then(|o|self.contributions.objects.get(&o.type_id)).is_some_and(|p|p.0.reference_only())
+    }
+    /// Region membership of reference-only objects. Unbounded guides use
+    /// their visible extent, but cannot count as wholly contained.
+    pub fn reference_region_hits(&self,polygon:&[Point],contained:bool)->Result<BTreeSet<u64>>{
+        if polygon.len()<3||polygon.len()>20000||polygon.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return Err("invalid selection region".into());}
+        let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
+        let mut edge=polygon.to_vec();edge.push(polygon[0]);
+        let mut ids=BTreeSet::new();
+        for o in self.semantic_candidates(query){
+            if self.document.editable_object(o.id).is_none(){continue;}
+            let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+            if !provider.0.reference_only(){continue;}
+            let hit=if contained{
+                if let Some(g)=provider.0.geometry(){
+                    if g.curves(o.schema,&o.payload)?.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){continue;}
+                }
+                let Some(paths)=provider.0.reference_paths(o.schema,&o.payload)?else{continue;};
+                let Some([x,y,r,b])=conservative_bounds(&paths,o.transform)else{continue;};
+                let corners=[Point::new(x,y),Point::new(r,y),Point::new(r,b),Point::new(x,b)];
+                corners.iter().all(|p|point_in_polygon(*p,&edge)||edge.windows(2).any(|w|distance(*p,w[0],w[1])<1e-8))
+                    &&!edge.iter().any(|p|p.x>x&&p.x<r&&p.y>y&&p.y<b)
+                    &&!edge.windows(2).any(|w|corners.iter().zip(corners.iter().cycle().skip(1)).any(|(a,b)|{
+                        let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
+                        cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
+                    }))
+            }else{
+                let Some(paths)=crate::geometry::reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,self.view,self.screen_extent,1.)?else{continue;};
+                paths.iter().any(|p|region_intersects(p,Transform::default(),&edge))
+            };
+            if hit{ids.insert(o.id);}
+        }
+        Ok(self.selection_roots(&ids))
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
         // A bounded raw probe only on the top editable layer avoids the
