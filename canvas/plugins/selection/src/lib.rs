@@ -288,6 +288,15 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     let ids:BTreeSet<u64>=if input.get("ids").is_some(){serde_json::from_value(input["ids"].clone())?}else{ctx.selection.clone()};
     if ids.is_empty(){return Ok(());}
+    if op=="set-property"{
+        if ids.len()!=1{return Err("select one object to edit properties".into());}
+        let id=*ids.first().unwrap();
+        let change:canvas_core::PropertyChange=serde_json::from_value(input.get("change").ok_or("missing property change")?.clone())?;
+        let edit=ctx.read().geometry_property_adjustment(id,&change)?;
+        canvas_core::apply_adjustment(ctx,&edit)?;
+        // Retain the user's selection of an appearance, not its hidden source.
+        *ctx.selection=ids;return Ok(());
+    }
     if op=="detach-intersection"{
         if ids.len()!=1{return Err("select one intersection point".into());}
         let id=*ids.first().unwrap();

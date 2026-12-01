@@ -198,6 +198,55 @@ impl<S:Shape> Construction for Provider<S>{
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
 }
 impl<S:Shape> PayloadEditing for Provider<S>{
+    fn properties(&self,s:&canvas_core::PropertySubject<'_>)->Result<Vec<canvas_core::GeometryProperty>>{
+        use canvas_core::GeometryProperty as Field;
+        if S::closed(){return Ok(vec![]);}
+        let o=s.object;let e=decode::<S>(o.schema,&o.payload)?;
+        let a=o.transform.apply(e.start);let b=o.transform.apply(e.end);
+        let unit=s.format.unit;let scale=s.format.document_units_per_unit;
+        let x=b.x-a.x;let y=b.y-a.y;
+        let start=s.can_move("start");let end=s.can_move("end");
+        let mut fields=vec![
+            Field::number("start-x","Start X",a.x/scale,unit,start),
+            Field::number("start-y","Start Y",a.y/scale,unit,start),
+            Field::number("end-x","End X",b.x/scale,unit,end),
+            Field::number("end-y","End Y",b.y/scale,unit,end),
+        ];
+        if S::domain()==canvas_core::CurveDomain::UNIT{
+            fields.push(Field::number("length","Length",x.hypot(y)/scale,unit,start||end));
+        }
+        fields.push(Field::number("angle","Angle",y.atan2(x).to_degrees(),"°",start||end));
+        Ok(fields)
+    }
+    fn edit_property(&self,s:&canvas_core::PropertySubject<'_>,change:&canvas_core::PropertyChange)->Result<Value>{
+        if S::closed(){return Err("unsupported straight shape property".into());}
+        let o=s.object;let e=decode::<S>(o.schema,&o.payload)?;
+        let mut a=o.transform.apply(e.start);let mut b=o.transform.apply(e.end);
+        let scale=s.format.document_units_per_unit;
+        let v=change.value;
+        match change.key.as_str(){
+            "start-x"=>a.x=v*scale,"start-y"=>a.y=v*scale,
+            "end-x"=>b.x=v*scale,"end-y"=>b.y=v*scale,
+            "length"|"angle"=>{
+                let x=b.x-a.x;let y=b.y-a.y;
+                let length=if change.key=="length"{v*scale}else{x.hypot(y)};
+                if !length.is_finite()||length<=0.{return Err("length must be positive".into());}
+                let angle=if change.key=="angle"{v.to_radians()}else{y.atan2(x)};
+                let dx=length*angle.cos();let dy=length*angle.sin();
+                let reference=change.reference.as_deref().unwrap_or(if s.can_move("end"){"start"}else{"end"});
+                match reference{
+                    "start" if s.can_move("end")=>b=Point::new(a.x+dx,a.y+dy),
+                    "end" if s.can_move("start")=>a=Point::new(b.x-dx,b.y-dy),
+                    _=>return Err("chosen reference leaves no movable endpoint".into()),
+                }
+            }
+            _=>return Err("unknown straight shape property".into()),
+        }
+        let inv=o.transform.inverse().ok_or("invalid shape transform")?;
+        let payload=serde_json::to_value(Ends{start:inv.apply(a),end:inv.apply(b)})?;
+        decode::<S>(o.schema,&payload)?;
+        Ok(payload)
+    }
     fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
         let mut e=decode::<S>(s,v)?;
         for (key,&p) in points{

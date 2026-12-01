@@ -123,7 +123,34 @@ pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registra
 /// Pure payload editing. Unlike document-context actions, a control here
 /// computes a replacement payload from an absolute object-local position.
 /// Both use the same presentation and hit-test vocabulary.
+/// Numeric object properties are instance values, not insertion defaults.
+#[derive(Clone,Debug,Serialize)]
+pub struct GeometryProperty{
+    pub key:&'static str,pub label:&'static str,pub value:f64,pub unit:&'static str,
+    pub read_only_reason:Option<&'static str>,
+}
+impl GeometryProperty{
+    pub fn number(key:&'static str,label:&'static str,value:f64,unit:&'static str,editable:bool)->Self{
+        Self{key,label,value,unit,read_only_reason:(!editable).then_some("Constrained by defining geometry")}
+    }
+}
+/// Resolved authoritative object, world placement, measurement units and
+/// independently movable handles. Providers own property mathematics.
+pub struct PropertySubject<'a>{
+    pub object:&'a Object,pub format:MeasurementFormat,pub movable:BTreeSet<String>,
+}
+impl PropertySubject<'_>{
+    pub fn can_move(&self,key:&str)->bool{self.movable.contains(key)}
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct PropertyChange{
+    pub key:String,pub value:f64,
+    /// Optional handle retained by a dimension edit, e.g. start or end.
+    #[serde(default)] pub reference:Option<String>,
+}
 pub trait PayloadEditing:Send+Sync{
+    fn properties(&self,_subject:&PropertySubject<'_>)->Result<Vec<GeometryProperty>>{Ok(vec![])}
+    fn edit_property(&self,_subject:&PropertySubject<'_>,_change:&PropertyChange)->Result<Value>{Err("unsupported object property".into())}
     fn handles(&self,schema:u32,payload:&Value)->Result<Vec<CanvasControl>>;
     fn edit(&self,schema:u32,payload:&Value,key:&str,position:Point)->Result<Value>;
     /// Optional batch receiver capability. Apply all local attachment points
@@ -1093,6 +1120,53 @@ fn geometry_edit_target(c:&Contributions,doc:&Document,mut id:u64)->Result<u64>{
         let provider=c.objects.get(&o.type_id).ok_or("missing appearance provider")?;
         if provider.0.edit_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?.is_none(){return Ok(id);}
         id=source_id;
+    }
+}
+impl ToolRead<'_>{
+    fn property_subject(&self,id:u64)->Result<(PropertySubject<'_>,&dyn PayloadEditing)>{
+        let id=geometry_edit_target(self.contributions,self.document,id)?;
+        let object=self.document.editable_object(id).ok_or("object not editable")?;
+        let p=provider(self,object).ok_or("missing object provider")?;
+        let editing=p.editing().ok_or("object has no geometric editing capability")?;
+        let handles=editing.handles(object.schema,&object.payload)?;
+        let mut movable=BTreeSet::new();
+        if object.intersection.is_none()&&object.attachment.is_none(){
+            for h in &handles{
+                let free=match object.geometry_bindings.get(&h.key){
+                    None=>true,
+                    Some(binding)=>p.reference_only()&&independent_binding_target(self.contributions,self.document,binding).is_some(),
+                };
+                if free{movable.insert(h.key.clone());}
+            }
+        }
+        let origin=handles.first().map_or_else(||object.transform.apply(Point::new(0.,0.)),|h|object.transform.apply(h.position));
+        let format=self.measurement_format_at(origin,false)?;
+        Ok((PropertySubject{object,format,movable},editing))
+    }
+    pub fn geometry_properties(&self,id:u64)->Result<Vec<GeometryProperty>>{
+        let (subject,editing)=self.property_subject(id)?;
+        editing.properties(&subject)
+    }
+    pub fn geometry_property_adjustment(&self,id:u64,change:&PropertyChange)->Result<Adjustment>{
+        if !change.value.is_finite(){return Err("invalid property value".into());}
+        let (subject,editing)=self.property_subject(id)?;
+        let o=subject.object;
+        let fields=editing.properties(&subject)?;
+        let field=fields.iter().find(|f|f.key==change.key).ok_or("unknown property")?;
+        if let Some(reason)=field.read_only_reason{return Err(reason.into());}
+        let payload=editing.edit_property(&subject,change)?;
+        provider(self,o).ok_or("missing property provider")?.validate(o.schema,&payload)?;
+        // Do not trust a provider to respect a constrained handle merely
+        // because the property was declared editable.
+        let before=editing.handles(o.schema,&o.payload)?;
+        let after=editing.handles(o.schema,&payload)?;
+        for h in before.iter().filter(|h|!subject.can_move(&h.key)){
+            let new=after.iter().find(|a|a.key==h.key).ok_or("property edit removed a constrained handle")?;
+            if dist(o.transform.apply(h.position),o.transform.apply(new.position))>1e-8{
+                return Err("property edit would move a constrained handle".into());
+            }
+        }
+        Ok(Adjustment{id:o.id,transform:o.transform,payload:Some(payload)})
     }
 }
 /// Plan a transform against the original snapshot. A source-owned

@@ -3151,3 +3151,62 @@ fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Resu
     assert!(close(at(&e,copy)?,Point::new(140.,140.)));
     Ok(())
 }
+
+#[test]
+fn normal_line_properties_respect_dependencies_and_share_preview_transaction()->Result<()>{
+    use canvas_core::{FeatureCoordinate,GeometryAnchor,PropertyChange};
+    let mut doc=Document::default();
+    let a=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":20.,"y":100.}))?;
+    let b=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":120.,"y":100.}))?;
+    let c=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":180.,"y":160.}))?;
+    let anchor=|id|GeometryAnchor{object_id:id,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":120.,"y":100.}}))?;
+    doc.bind_geometry(line,"start",anchor(a))?;doc.bind_geometry(line,"end",anchor(b))?;
+    let brace=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":120.,"y":100.},"end":{"x":180.,"y":160.}}))?;
+    doc.bind_geometry(brace,"start",anchor(b))?;doc.bind_geometry(brace,"end",anchor(c))?;
+    let appearance=doc.insert(0,"phenix.geometry.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":120.,"y":100.}}))?;
+    doc.bind_path_source(appearance,line)?;
+    let mut e=Editor::new(doc,standard())?;
+    let normal="phenix.selection.select";
+    let fields=e.read(normal).geometry_properties(appearance)?;
+    let length=fields.iter().find(|f|f.key=="length").unwrap();
+    assert!(length.read_only_reason.is_none());
+    let change=PropertyChange{key:"length".into(),value:length.value*1.5,reference:Some("start".into())};
+    let before=e.document().clone();
+    let edit=e.read(normal).geometry_property_adjustment(appearance,&change)?;
+    assert_eq!(edit.id,line);
+    let p=canvas_core::preview_adjustment(&e.read(normal),&edit)?;
+    assert!(p.hidden_objects.contains(&appearance)&&p.hidden_objects.contains(&brace));
+    assert_eq!(e.document(),&before);
+    e.apply(normal,0,json!({"context":"set-property","ids":[appearance],"change":change}))?;
+    assert_eq!(e.selection(),&std::collections::BTreeSet::from([appearance]));
+    let expected=json!({"x":170.,"y":100.});
+    for (id,key) in [(line,"end"),(brace,"start"),(appearance,"end")]{
+        let actual:Point=serde_json::from_value(e.document().object(id).unwrap().payload[key].clone())?;
+        assert!((actual.x-170.).abs()<1e-8&&(actual.y-100.).abs()<1e-8);
+    }
+    let actual:Point=serde_json::from_value((*e.document().object(b).unwrap().payload).clone())?;
+    let wanted:Point=serde_json::from_value(expected)?;
+    assert!((actual.x-wanted.x).abs()<1e-8&&(actual.y-wanted.y).abs()<1e-8);
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    Ok(())
+}
+#[test]
+fn constrained_line_properties_are_read_only_when_both_endpoints_depend_on_other_curves()->Result<()>{
+    use canvas_core::{FeatureCoordinate,GeometryAnchor};
+    let mut doc=Document::default();
+    let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":100.},"end":{"x":200.,"y":100.}}))?;
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":50.,"y":100.},"end":{"x":150.,"y":100.}}))?;
+    for (key,t) in [("start",0.25),("end",0.75)]{
+        doc.bind_geometry(line,key,GeometryAnchor{object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}})?;
+    }
+    let mut e=Editor::new(doc,standard())?;
+    let normal="phenix.selection.select";
+    let fields=e.read(normal).geometry_properties(line)?;
+    assert_eq!(fields.len(),6);
+    assert!(fields.iter().all(|f|f.read_only_reason.is_some()));
+    let before=e.document().clone();
+    assert!(e.apply(normal,0,json!({"context":"set-property","ids":[line],"change":{"key":"length","value":42.}})).is_err());
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
