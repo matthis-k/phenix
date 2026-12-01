@@ -1452,6 +1452,15 @@ fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mu
     }
     out.extend(paths);Ok(true)
 }
+/// Draw provisional selection membership using the same semantic shape
+/// as the committed single-object adjustment overlay. Artwork keeps its
+/// selected frame; construction references use their actual visible path.
+pub fn draw_selection_outline(ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
+    if !highlight_reference(ctx,o,Color(70,140,230),3.,out)?{
+        if let Some(frame)=object_frame(ctx,o)?{frame.draw_outline(ctx.view,out);}
+    }
+    Ok(())
+}
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);
     if o.intersection.is_some(){
