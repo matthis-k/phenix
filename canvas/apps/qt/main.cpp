@@ -834,35 +834,57 @@ int main(int argc,char **argv) {
                     }
                 }
                 if(groupIndex<0||pencilIndex<0||groups.size()<2||members.size()<2)return 8;
-                auto tapAt=[&](QPointF at){
-                    event(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
-                    event(QEvent::MouseButtonRelease,at,Qt::LeftButton,Qt::NoButton);
-                    settle();
-                };
                 const auto centerTap=radialPoint(0.,0.);
                 const auto groupTap=radialPoint((groupIndex+.5)*360./groups.size(),115.);
                 auto *radialPopup=findUi("radialQuickSettings");
                 if(!radialPopup)return 8;
-                tapAt(centerTap);
-                if(!visible("radialQuickSettings")||radialPopup->property("page").toInt()!=1||
-                   canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-groups"))return 8;
-                tapAt(groupTap);
-                if(radialPopup->property("page").toInt()!=2||
-                   canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-family"))return 8;
+                auto sameRadialAnchor=[&](){
+                    const auto centerNow=radialPoint(0.,0.);
+                    const bool same=std::hypot(centerNow.x()-centerTap.x(),centerNow.y()-centerTap.y())<.5;
+                    if(!same)std::fprintf(stderr,"Radial navigation moved the wheel\n");
+                    return same;
+                };
+                auto navigationGesture=[&](QPointF from,QPointF to,int startPage,int endPage){
+                    event(QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);
+                    const bool unchanged=visible("radialQuickSettings")&&
+                        radialPopup->property("page").toInt()==startPage&&canvas->tool()=="phenix.ink.pen";
+                    if(from!=to)event(QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);
+                    event(QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);
+                    settle();
+                    const bool ok=unchanged&&visible("radialQuickSettings")&&
+                        radialPopup->property("page").toInt()==endPage&&canvas->tool()=="phenix.ink.pen"&&sameRadialAnchor();
+                    if(!ok)std::fprintf(stderr,"Radial navigation committed early or on a mismatched release\n");
+                    return ok;
+                };
+                // A gesture leaving its original navigation target must not
+                // navigate; successful navigation only commits on release.
+                if(!navigationGesture(centerTap,groupTap,0,0)||
+                   !navigationGesture(centerTap,centerTap,0,1)||
+                   !capture("qt-radial-tool-groups"))return 8;
+                if(!navigationGesture(groupTap,centerTap,1,1)||
+                   !navigationGesture(groupTap,groupTap,1,2)||
+                   !capture("qt-radial-tool-family"))return 8;
                 // Each center tap backs out precisely one level; exploring
                 // the tree never activates a different tool.
-                tapAt(centerTap);
-                if(radialPopup->property("page").toInt()!=1)return 8;
-                tapAt(centerTap);
-                if(radialPopup->property("page").toInt()!=0||canvas->tool()!="phenix.ink.pen")return 8;
-                tapAt(centerTap);tapAt(groupTap);
-                if(radialPopup->property("page").toInt()!=2)return 8;
-                tapAt(radialPoint((pencilIndex+.5)*360./members.size(),115.));
+                const auto pencilTap=radialPoint((pencilIndex+.5)*360./members.size(),115.);
+                if(!navigationGesture(pencilTap,centerTap,2,2)||
+                   !navigationGesture(centerTap,centerTap,2,1)||
+                   !navigationGesture(centerTap,centerTap,1,0)||
+                   !navigationGesture(centerTap,centerTap,0,1)||
+                   !navigationGesture(groupTap,groupTap,1,2))return 8;
+                event(QEvent::MouseButtonPress,pencilTap,Qt::LeftButton,Qt::LeftButton);
+                const bool stillPen=canvas->tool()=="phenix.ink.pen"&&
+                    visible("radialQuickSettings")&&radialPopup->property("page").toInt()==2;
+                event(QEvent::MouseButtonRelease,pencilTap,Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(!stillPen){std::fprintf(stderr,"Radial tool activated before release\n");return 8;}
                 if(canvas->tool()!="phenix.ink.pencil"||visible("radialQuickSettings")){
                     std::fprintf(stderr,"Radial family selection failed\n");return 8;
                 }
                 if(!canvas->requestRadial({window->width()/2.,window->height()/2.})||
                    !capture("qt-radial-pencil-settings")||!visible("radialQuickSettings")||
+                   radialPopup->property("page").toInt()!=0||
+                   radialPopup->property("toolId").toString()!="phenix.ink.pencil"||
                    !invoke("radialQuickSettings","close"))return 8;
                 canvas->setTool("phenix.ink.pen");
                 if(!canvas->setParameter("phenix.ink.pen","width",beforeRadialWidth))return 8;
