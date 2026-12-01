@@ -624,7 +624,7 @@ impl SnapHit{
     }
 }
 // Opt-in equivalence is stronger than path consumption or reverse editing.
-fn equivalent_source<'a>(c:&Contributions,d:&'a Document,o:&Object)->Option<&'a Object>{
+pub(crate) fn equivalent_source<'a>(c:&Contributions,d:&'a Document,o:&Object)->Option<&'a Object>{
     let source=d.object(o.path_source?)?;
     let provider=c.objects.get(&o.type_id)?;
     (provider.0.equivalent_geometry_source_type()==Some(source.type_id.as_str())).then_some(source)
@@ -646,7 +646,7 @@ impl ToolRead<'_> {
         }
         excluded
     }
-    fn unique_snap_candidate(&self,o:&Object,excluded:&BTreeSet<u64>)->bool{
+    pub(crate) fn unique_snap_candidate(&self,o:&Object,excluded:&BTreeSet<u64>)->bool{
         if excluded.contains(&o.id){return false;}
         if let Some(source)=equivalent_source(self.contributions,self.document,o){
             if excluded.contains(&source.id){return false;}
