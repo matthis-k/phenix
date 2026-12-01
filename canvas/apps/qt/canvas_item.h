@@ -162,6 +162,16 @@ inline QTransform viewTransform(const QJsonObject &v) {
     const auto scale = v.value("scale").toDouble(1.0);
     return {scale, 0, 0, scale, offset.value("x").toDouble(), offset.value("y").toDouble()};
 }
+// A camera's uniform scale is the length of its transformed unit axis,
+// not its horizontal projection. This remains positive at quarter turns.
+inline double cameraScale(const QTransform &t){return std::hypot(t.m11(),t.m12());}
+inline bool sameCameraLinear(const QTransform &a,const QTransform &b){
+    return a.m11()==b.m11()&&a.m12()==b.m12()&&a.m21()==b.m21()&&a.m22()==b.m22();
+}
+inline QString rasterLinearKey(const QTransform &view,double ratio){
+    return QString::number(view.m11()*ratio,'g',17)+"/"+QString::number(view.m12()*ratio,'g',17)+"/"+
+        QString::number(view.m21()*ratio,'g',17)+"/"+QString::number(view.m22()*ratio,'g',17);
+}
 inline QString key(const QJsonValue &id) { return QString::number(id.toInteger()); }
 inline QPointF point(const QJsonArray &a, qsizetype index) { return {a.at(index).toDouble(), a.at(index+1).toDouble()}; }
 inline QJsonObject sample(QPointF pos, double pressure, quint64 time) {
@@ -972,6 +982,20 @@ public:
             action("phenix.selection.delete",QVariant());
             ok &= check(m_order.size()==2 && paintedIds().size()==1 && m_order.size()>1 && key(m_order.at(1))==definition,"touch selection deletes artwork but preserves construction");
         }else if(name=="trackpad"){
+            // Rotation-ready cache math: a quarter turn must retain its
+            // uniform scale but never alias unrotated or reflected tiles.
+            const QTransform straight(2.,0.,0.,2.,10.,20.);
+            const QTransform quarter(0.,2.,-2.,0.,10.,20.);
+            const QTransform moved(0.,2.,-2.,0.,40.,70.);
+            const QTransform half(-2.,0.,0.,-2.,10.,20.);
+            ok &= check(canvas_detail::cameraScale(quarter)==2.&&canvas_detail::cameraScale(half)==2.,
+                "camera scale survives quarter and half turns");
+            ok &= check(!canvas_detail::sameCameraLinear(straight,quarter)&&canvas_detail::sameCameraLinear(quarter,moved),
+                "only translation permits pan-only prefetch");
+            ok &= check(canvas_detail::rasterLinearKey(straight,.5)!=canvas_detail::rasterLinearKey(quarter,.5)&&
+                canvas_detail::rasterLinearKey(quarter,.5)!=canvas_detail::rasterLinearKey(half,.5)&&
+                canvas_detail::rasterLinearKey(quarter,.5)==canvas_detail::rasterLinearKey(moved,.5),
+                "raster orientation is part of tile identity, translation is separate");
             drag({30,40},{90,50});
             auto scroll=[&](QPoint pixels,QPoint angles,Qt::KeyboardModifiers mods){
                 QWheelEvent event(QPointF(50,50),QPointF(50,50),pixels,angles,Qt::NoButton,mods,Qt::ScrollUpdate,false);
@@ -2938,7 +2962,6 @@ protected:
     }
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_input.touchTap(3,0,{});m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
     bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false){
-        const auto previousScale=viewScale();
         const auto previousView=viewTransform(m_view);
         m_prefetchIdle.stop();m_prefetchRequested=false;
         if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
@@ -2946,11 +2969,12 @@ protected:
         if(interactive&&m_hybrid){
             m_rasterInteractive=true;
             const auto nextView=viewTransform(m_view);
-            if(viewScale()==previousScale){
+            const bool linearChanged=!canvas_detail::sameCameraLinear(previousView,nextView);
+            if(!linearChanged){
                 const QPointF delta(nextView.dx()-previousView.dx(),nextView.dy()-previousView.dy());
                 if(!delta.isNull())m_prefetchDelta=delta;
             }else m_prefetchDelta={};
-            m_zoomPreview=m_zoomPreview||viewScale()!=previousScale;
+            m_zoomPreview=m_zoomPreview||linearChanged;
             m_zoomSettle.start();
         }else{
             m_rasterInteractive=false;m_zoomPreview=false;m_zoomSettle.stop();m_prefetchDelta={};
@@ -4498,12 +4522,13 @@ private:
             bool tiled=false;
             constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
             const bool largeRun=qint64(extent.width())*extent.height()>=side*side||run.size()>=8;
-            if(m_hybridTiles&&!unbounded&&!extent.isEmpty()&&largeRun&&stable.size()==run.size()&&view.isAffine()&&dpr>0.){
+            const double cameraScale=canvas_detail::cameraScale(view);
+            if(m_hybridTiles&&!unbounded&&!extent.isEmpty()&&largeRun&&stable.size()==run.size()&&view.isAffine()&&dpr>0.&&std::isfinite(cameraScale)&&cameraScale>0.){
                 // Core chooses a stable physical raster scale during zoom.
                 // Scale the entire screen coordinate system for planning,
                 // then map tile rectangles back for scene presentation.
-                const double rasterScale=canvas_render_interactive_scale(view.m11()*dpr,m_zoomPreview&&!m_drawing);
-                const double ratio=rasterScale/(view.m11()*dpr);
+                const double rasterScale=canvas_render_interactive_scale(cameraScale*dpr,m_zoomPreview&&!m_drawing);
+                const double ratio=rasterScale/(cameraScale*dpr);
                 // Settled raster content is sampled on the physical pixel
                 // lattice, not resampled from a fractional world tile.
                 // Keep fractional phase in the raster identity and paint
@@ -4528,7 +4553,8 @@ private:
                     canvas_raster_plan(bounds,gridX,gridY,objects.data(),objects.size()),canvas_raster_plan_free);
                 const auto work=canvas_raster_plan_view(plan.get());
                 const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17)+
-                    "/"+QString::number(phaseX,'g',17)+"/"+QString::number(phaseY,'g',17);
+                    "/"+QString::number(phaseX,'g',17)+"/"+QString::number(phaseY,'g',17)+
+                    "/"+canvas_detail::rasterLinearKey(view,ratio);
                 tiled=bool(plan);
                 struct TileIdentity{canvas_tiles::Key key;std::string scope;QString node;};
                 auto identify=[&](const CanvasRasterWork &w,const size_t *members){
@@ -4566,7 +4592,7 @@ private:
                     image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
                     QPainter painter(&image);
                     painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::SmoothPixmapTransform);
-                    const QTransform tileView(rasterScale/dpr,view.m12()*ratio,view.m21()*ratio,view.m22()*ratio,
+                    const QTransform tileView(view.m11()*ratio,view.m12()*ratio,view.m21()*ratio,view.m22()*ratio,
                         (gutter-double(tile.key_x)*side+phaseX)/dpr,(gutter-double(tile.key_y)*side+phaseY)/dpr);
                     painter.setWorldTransform(tileView,true);
                     for(size_t n=0;n<memberCount;++n)run[members[n]](&painter);

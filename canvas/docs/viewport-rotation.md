@@ -1,0 +1,21 @@
+# Rotatable viewport boundary
+
+Viewport rotation is navigation, not object rotation or a document edit. Preserve the existing single renderer and plugin-independent screen/document coordinate contract. Do not expose a rotate gesture until all consumers agree on the camera.
+
+## Staging
+
+1. Remove axis-aligned renderer assumptions: derive scale from the linear transform, key raster tiles by their actual linear paint transform plus existing pixel phase, and prefetch only on pure translation. Qt smoke assertions exercise quarter and half turns without exposing a partial camera.
+2. Extend the shared Viewport to a uniform similarity transform with angle in radians. A navigation update must preserve the document point under the moving gesture centroid, including combined zoom and rotation. Use one forward/inverse transform; preserve exact pure pan and clamped no-op behavior. Normalize finite angles; validate the scale and offset. A reset changes camera only, never document/history.
+3. Audit screen-dependent math: screen-corner projection for spatial bounds and guide clipping (all four corners), screen-space handles/labels, brush azimuth transformed to document coordinates, axis-specific gestures and controls. Construction, snapping, selection and brush geometry remain document-space.
+4. Update host projection, persistence, native touch/trackpad rotation and navigation arbitration together. Use stable contact IDs for the oriented two-point vector; rebase on contact changes, guard near-zero spans, retain palm/pen ownership and stationary command-tap cancellation. Rotation should be lockable independently of zoom and resettable around the viewport center. No separate renderer or alternate document format.
+5. Verify renderer damage/cache correctness and performance under rotation before enabling it in the application.
+
+## Acceptance checks
+
+- Forward/inverse and anchored similarity tests across negative angles, quarter turns, clamped zoom, wraparound and pure pans.
+- Input round trips for pen and mouse, transformed azimuth and pressure preservation, touch rotation with changing contact count, pinch and tap disambiguation.
+- Geometry edit, snapping, construction/guide tracing, selection and labels at rotated camera angles; document unchanged by view navigation.
+- Actual CPU/GPU visual comparison, cache miss/hit and damage equivalence, integer pan reuse at constant rotation, distinct raster orientation keys, viewport-bounded performance, notebook-local restored view.
+- Physical tablet test for combined pinch/rotate and pen interruption.
+
+This preparatory change addresses only step 1. Rotation remains unavailable until the other stages are implemented and verified.
