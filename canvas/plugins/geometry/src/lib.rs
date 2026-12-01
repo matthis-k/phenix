@@ -24,6 +24,13 @@ impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
     fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
+    fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.circle"{return Ok(None);}
+        let circle=decode(source_schema,source)?;
+        let payload=serde_json::to_value(circle)?;
+        self.validate(s,&payload)?;
+        Ok(Some(payload))
+    }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));out.measurement_origin=Some(a);
         out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));Ok(())
