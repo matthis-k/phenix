@@ -643,6 +643,10 @@ int main(int argc,char **argv) {
                 settle();
                 const auto highlighter=centerOf("familyTool-phenix.ink.highlighter");
                 if(highlighter.x()<0)return 8;
+                // The taller tiles can align the highlighter center with
+                // the root. Explicitly explore the row before descending;
+                // a straight root swipe must still open just the family.
+                event(QEvent::MouseMove,QPointF(start.x()+26,highlighter.y()-20),Qt::NoButton,Qt::LeftButton);
                 event(QEvent::MouseMove,QPointF(start.x()+26,highlighter.y()),Qt::NoButton,Qt::LeftButton);
                 const auto highlighterSettings=beyondFamily(highlighter);
                 event(QEvent::MouseMove,highlighterSettings,Qt::NoButton,Qt::LeftButton);
@@ -1098,16 +1102,18 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Selection side-dock invariant failed: width=%.1f\n",dockItem->width());return 8;
                 }
                 if(visible("quickPaletteSection")||!visible("quick-segments-strategy")||!visible("quick-segments-operation")||
-                   !visible("quick-contained")||!capture("qt-selection-new-rectangle"))return 8;
+                   !visible("quick-segments-contained")||!capture("qt-selection-new-rectangle")){
+                    std::fprintf(stderr,"Selection segmented controls missing\n");return 8;
+                }
                 if(!invoke("quick-segment-strategy-1","clicked")||selectionValue("strategy").toString()!="lasso"||
                    !invoke("quick-segment-operation-1","clicked")||selectionValue("operation").toString()!="add"||
-                   !invoke("quick-contained","clicked")||!selectionValue("contained").toBool()||
+                   !invoke("quick-segment-contained-1","clicked")||!selectionValue("contained").toBool()||
                    !capture("qt-selection-add-contained-lasso"))return 8;
                 if(!invoke("quick-segment-operation-2","clicked")||selectionValue("operation").toString()!="subtract"||
                    selectionValue("strategy").toString()!="lasso"||!selectionValue("contained").toBool()||
                    !capture("qt-selection-subtract-lasso")||
                    !invoke("quick-segment-operation-0","clicked")||selectionValue("operation").toString()!="new")return 8;
-                for(const auto *choice:{"quick-segment-strategy-0","quick-segment-strategy-1","quick-segment-operation-0","quick-segment-operation-1","quick-segment-operation-2"}){
+                for(const auto *choice:{"quick-segment-strategy-0","quick-segment-strategy-1","quick-segment-operation-0","quick-segment-operation-1","quick-segment-operation-2","quick-segment-contained-0","quick-segment-contained-1"}){
                     if(!visible(choice))return 8;
                 }
                 if(!invoke("quick-segment-strategy-0","clicked")||selectionValue("strategy").toString()!="rectangle"||
