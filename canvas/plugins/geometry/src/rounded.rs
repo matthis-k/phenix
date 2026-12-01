@@ -219,11 +219,19 @@ fn stadium(s:u32,v:&Value)->Result<Stadium>{
 impl Curve for Stadium{
     fn closed(&self)->bool{true}
     fn point_at(&self,t:f64)->Point{
-        let t=t.clamp(0.,1.)*4.;let h=self.half;let r=self.r;
-        if t<1.{self.at(-h+2.*h*t,-r)}
-        else if t<2.{let a=(t-1.)*std::f64::consts::PI;self.at(h+r*a.sin(),-r*a.cos())}
-        else if t<3.{self.at(h-2.*h*(t-2.),r)}
-        else{let a=(t-3.)*std::f64::consts::PI;self.at(-h-r*a.sin(),r*a.cos())}
+        // Use perimeter distance, with the seam at the local positive-X
+        // extremum regardless of the stadium's long axis. This eliminates
+        // zero-length quarters on a square and keeps the parameterization
+        // continuous when the long axis changes through a circle.
+        let h=self.half;let r=self.r;
+        let straight=2.*h;let arc=std::f64::consts::PI*r;
+        let perimeter=2.*(straight+arc);
+        let seam=if self.vertical{h}else{straight+arc*0.5};
+        let d=(seam+t.rem_euclid(1.)*perimeter).rem_euclid(perimeter);
+        if d<straight{self.at(-h+d,-r)}
+        else if d<straight+arc{let a=(d-straight)/r;self.at(h+r*a.sin(),-r*a.cos())}
+        else if d<2.*straight+arc{self.at(h-(d-straight-arc),r)}
+        else{let a=(d-2.*straight-arc)/r;self.at(-h-r*a.sin(),r*a.cos())}
     }
 }
 struct OvalType;
@@ -259,9 +267,9 @@ impl GeometryProvider for OvalType{
         let o=stadium(s,v)?;let r=o.half+o.r;let (x,y)=if o.vertical{(o.r,r)}else{(r,o.r)};
         Ok(Some([o.center.x-x,o.center.y-y,o.center.x+x,o.center.y+y]))
     }
-    // Local-axis extrema remain stable even when the longer side changes.
-    // The stadium curve parameterization currently rotates at that transition,
-    // so do not promise persistent curve coordinates yet.
+    // The perimeter uses a stable local-axis seam; extrema also keep
+    // their identity when the longer side changes.
+    fn curve_names(&self)->&[&str]{&["perimeter"]}
     fn anchor_names(&self)->&[&str]{&["center","negative-x","positive-x","negative-y","positive-y"]}
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{
         let o=stadium(s,v)?;let r=o.half+o.r;
@@ -368,5 +376,26 @@ mod stable_feature_tests{
         let p=EllipseType.evaluate_feature(1,&b,&feature)?.ok_or("missing point")?;
         assert!(p.x.abs()<1e-9&&(p.y-10.).abs()<1e-9);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod oval_arrangement_tests{
+    use super::*;
+    #[test]
+    fn stadium_perimeter_is_named_and_continuous_across_axis_change(){
+        let center=Point::new(0.,0.);
+        let shapes=[Stadium{center,half:0.00001,r:20.,vertical:false},
+            Stadium{center,half:0.,r:20.,vertical:false},
+            Stadium{center,half:0.00001,r:20.,vertical:true}];
+        assert_eq!(OvalType.curve_names(),&["perimeter"]);
+        for c in shapes{
+            assert!((c.point_at(0.)-Point::new(if c.vertical{c.r}else{c.r+c.half},0.)).hypot()<1e-8);
+            for i in 0..64{
+                let t=i as f64/64.;
+                assert!((c.point_at(t)-shapes[1].point_at(t)).hypot()<0.0001);
+                assert!((c.point_at(t)-c.point_at(t+1./64.)).hypot()>0.1);
+            }
+        }
     }
 }

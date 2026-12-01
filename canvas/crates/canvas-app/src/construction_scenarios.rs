@@ -612,6 +612,35 @@ fn region_source_appearance_workflow()->Result<()>{
     require(editor.undo()&&editor.redo(),"outline creation must be undoable")?;
     Ok(())
 }
+fn oval_intersection_case(device:&str)->ToolScenario{
+    const OVAL:&str="phenix.geometry.construct.oval";
+    let mut steps=vec![];setup_lines(&mut steps,GUIDE_LINE);
+    steps.push(action(OVAL,json!({"settings":{"boundaries":false,"snap_property":"off"}})));
+    shape(&mut steps,device,OVAL,p(100.,180.),p(300.,260.));
+    // Three sides cross the upper perimeter of the oval. The bottom
+    // ends must be divided at the oval, not treated as full guide lines.
+    for (a,b) in [(p(150.,130.),p(250.,130.)),(p(150.,130.),p(150.,220.)),(p(250.,130.),p(250.,220.))]{
+        shape(&mut steps,device,GUIDE_LINE,a,b);
+    }
+    steps.push(ScenarioStep::Check(|e|{
+        let read=e.read(AREA);
+        let a=read.construction_arrangement([0.,0.,500.,400.],0.1,&std::collections::BTreeSet::new())?;
+        let oval=e.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.oval").ok_or("missing oval guide")?;
+        require(a.edges.iter().filter(|edge|edge.span.object_id==oval.id).count()>=3,"oval perimeter must split at side intersections")?;
+        for x in [150.,250.]{
+            require(a.vertices.iter().any(|v|close(*v,p(x,180.))),"side must split at the oval perimeter")?;
+        }
+        let faces=canvas_core::trace_area_faces(&a.faces,&[p(180.,155.)])?;
+        require(faces.len()==1,"three sides and oval must enclose a face")?;
+        let relation=read.arrangement_area_relation(&a,&faces,0.1)?;
+        require(relation.is_fillable()&&relation.paths.iter().flat_map(|p|&p.spans).any(|s|s.span.object_id==oval.id),"area must retain oval source")
+    }));
+    steps.push(gesture(device,AREA,&[p(180.,155.)]));
+    steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
+    steps.push(action(FILL,json!({"selected_source":true})));
+    steps.push(ScenarioStep::Check(check_region_fill));
+    ToolScenario{method:"workflow/oval-intersection-fill".into(),device:device.into(),steps}
+}
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
     for &device in POINTER_DEVICES {
@@ -658,6 +687,7 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(closed_outline_case(device));
         out.push(painted_region_case(device,false));
         out.push(painted_region_case(device,true));
+        out.push(oval_intersection_case(device));
     }
     out.push(plate_case());
     out.push(slider_crank_case());
