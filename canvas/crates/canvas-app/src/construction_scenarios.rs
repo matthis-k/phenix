@@ -298,10 +298,22 @@ fn check_crank(editor:&Editor)->Result<()>{
     require(editor.render()?.unavailable.is_empty(),"crank has unavailable geometry")?;
     Ok(())
 }
-fn check_crank_start(editor:&Editor)->Result<()>{
+fn check_crank_pose(editor:&Editor,i:i32)->Result<()>{
     check_crank(editor)?;
     let a=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.point"&&o.geometry_bindings.get("point").is_some_and(|b|!b.feature.coordinate.is_null()&&b.feature.feature=="circumference")).ok_or("missing crank point")?;
-    require(close(world_point(a)?,p(150.+45./2_f64.sqrt(),200.+45./2_f64.sqrt())),"crank did not return to its starting angle")
+    require(close(world_point(a)?,crank_position(i)),"crank did not reach requested angle")
+}
+fn check_crank_start(editor:&Editor)->Result<()>{check_crank_pose(editor,0)}
+fn check_crank_quarter(editor:&Editor)->Result<()>{check_crank_pose(editor,6)}
+fn check_crank_half(editor:&Editor)->Result<()>{check_crank_pose(editor,12)}
+fn check_crank_three_quarters(editor:&Editor)->Result<()>{check_crank_pose(editor,18)}
+fn check_crank_right(editor:&Editor)->Result<()>{check_crank_pose(editor,21)}
+fn check_crank_left(editor:&Editor)->Result<()>{check_crank_pose(editor,9)}
+fn crank_checkpoint(i:i32)->ScenarioStep{
+    ScenarioStep::Check(match i.rem_euclid(24){
+        0=>check_crank_start,6=>check_crank_quarter,9=>check_crank_left,
+        12=>check_crank_half,18=>check_crank_three_quarters,21=>check_crank_right,_=>check_crank
+    })
 }
 fn crank_position(i:i32)->Point{
     let t=(45.+15.*i as f64).to_radians();
@@ -332,12 +344,12 @@ fn slider_crank_case()->ToolScenario{
     // actual committed geometry, not only the final screenshot.
     for i in 0..24{
         steps.push(gesture(device,NORMAL,&[crank_position(i),crank_position(i+1)]));
-        steps.push(ScenarioStep::Check(check_crank));
+        steps.push(crank_checkpoint(i+1));
     }
     steps.push(ScenarioStep::Check(check_crank_start));
     for i in (1..=24).rev(){
         steps.push(gesture(device,NORMAL,&[crank_position(i),crank_position(i-1)]));
-        steps.push(ScenarioStep::Check(check_crank));
+        steps.push(crank_checkpoint(i-1));
     }
     steps.push(ScenarioStep::Check(check_crank_start));
     // End at a non-cardinal pose for the visual gallery.
