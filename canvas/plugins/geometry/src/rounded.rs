@@ -96,6 +96,18 @@ impl Curve for Ellipse{
 struct EllipseType;
 impl ObjectType for EllipseType{
     fn id(&self)->&'static str{ELLIPSE}
+    fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.ellipse"{return Ok(None);}
+        self.validate(source_schema,source)?;
+        self.validate(s,source)?;
+        Ok(Some(source.clone()))
+    }
+    fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.ellipse"{return Ok(None);}
+        self.validate(s,edited)?;
+        self.validate(source_schema,edited)?;
+        Ok(Some(edited.clone()))
+    }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let e=ellipse(s.schema,s.payload)?;let a=s.transform.apply(e.center);let b=s.transform.apply(e.at(1.,0.));let c=s.transform.apply(e.at(0.,1.));out.measurement_origin=Some(a);
         out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));out.distance(a,c,"R ",Point::new(c.y-a.y,a.x-c.x));Ok(())
@@ -119,6 +131,7 @@ impl GeometryProvider for EllipseType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
 }
 impl Construction for EllipseType{
+    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.ellipse")}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
     fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
@@ -214,6 +227,18 @@ impl Curve for Stadium{
 struct OvalType;
 impl ObjectType for OvalType{
     fn id(&self)->&'static str{OVAL}
+    fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.oval"{return Ok(None);}
+        self.validate(source_schema,source)?;
+        self.validate(s,source)?;
+        Ok(Some(source.clone()))
+    }
+    fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.oval"{return Ok(None);}
+        self.validate(s,edited)?;
+        self.validate(source_schema,edited)?;
+        Ok(Some(edited.clone()))
+    }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let o=stadium(s.schema,s.payload)?;let a=s.transform.apply(o.at(-o.half-o.r,0.));let b=s.transform.apply(o.at(o.half+o.r,0.));let c=s.transform.apply(o.at(0.,-o.r));let d=s.transform.apply(o.at(0.,o.r));out.measurement_origin=Some(s.transform.apply(o.center));
         out.distance(a,b,"",Point::new(b.y-a.y,a.x-b.x));out.distance(c,d,"",Point::new(d.y-c.y,c.x-d.x));Ok(())
@@ -244,6 +269,7 @@ impl GeometryProvider for OvalType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
 impl Construction for OvalType{
+    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.oval")}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
     fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
