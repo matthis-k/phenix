@@ -46,7 +46,7 @@ impl ClipboardFragment{
             sources.extend(object.path_source);
             // Explicit construction-only selections need their mathematical
             // prerequisites even if no painted appearance was selected.
-            if ctx.is_reference_only(id)||object.intersection.is_some(){sources.push(id);}
+            if ctx.is_reference_only(id)||object.intersection.is_some()||object.region_source.is_some(){sources.push(id);}
         }
         while let Some(id)=sources.pop(){
             if !visited.insert(id){continue;}
@@ -117,6 +117,7 @@ impl ClipboardFragment{
             if let Some(relation)=&mut o.intersection{
                 for a in &mut relation.curves{a.object_id=*ids.get(&a.object_id).ok_or("missing copied intersection parent")?;}
             }
+            if let Some(relation)=&mut o.region_source{relation.remap(&ids)?;}
             if let Some(source)=&mut o.path_source{*source=*ids.get(source).ok_or("missing copied path source")?;}
             Arc::make_mut(&mut ctx.document.objects).push(o);
         }

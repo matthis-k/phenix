@@ -34,6 +34,9 @@ pub struct Object {
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub geometry_bindings:BTreeMap<String,GeometryAnchor>,
     /// Atomic multi-source point relation.
     #[serde(default,skip_serializing_if="Option::is_none")] pub intersection:Option<CurveIntersection>,
+    /// A derived construction path or area; native parameters and crossing
+    /// branches are authoritative, materialized paths are a render view.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub region_source:Option<RegionRelation>,
     /// A separately styled representation of another object's exact paths.
     #[serde(default,skip_serializing_if="Option::is_none")] pub path_source:Option<u64>,
     /// Intrinsic transform in slot-local coordinates; layout is materialized
@@ -159,7 +162,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),intersection:None,path_source:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),intersection:None,region_source:None,path_source:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -190,6 +193,9 @@ impl Document {
         if self.objects.iter().any(|o|!removed.contains(&o.id)&&o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|a|removed.contains(&a.object_id)))){
             return Err("construction has a dependent intersection; detach or remove that point first".into());
         }
+        if self.objects.iter().any(|o|!removed.contains(&o.id)&&o.region_source.as_ref().is_some_and(|r|r.sources().any(|id|removed.contains(&id)))){
+            return Err("construction has a dependent segment or area; detach or remove it first".into());
+        }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
         Ok(removed)
     }
@@ -217,7 +223,7 @@ impl Document {
             return Ok(vec![id]);
         }
         let original=self.objects[index].clone();
-        if original.attachment.is_some()||original.path_source.is_some()||original.has_geometry_dependencies()||self.objects.iter().any(|o|o.path_source==Some(id)||o.attachment.as_ref().is_some_and(|a|a.parent==id)||o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|a|a.object_id==id))){
+        if original.attachment.is_some()||original.path_source.is_some()||original.has_geometry_dependencies()||self.objects.iter().any(|o|o.path_source==Some(id)||o.attachment.as_ref().is_some_and(|a|a.parent==id)||o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|a|a.object_id==id))||o.region_source.as_ref().is_some_and(|r|r.sources().any(|s|s==id))){
             return Err("splitting attached or associated content requires an explicit policy".into());
         }
         let extra=u64::try_from(payloads.len()-1)?;
@@ -1022,7 +1028,7 @@ impl Editor {
 }
 impl Object{
     fn same_content(&self,other:&Self)->bool{
-        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.intersection==other.intersection&&self.path_source==other.path_source&&self.layout_base==other.layout_base)||self==other
+        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.intersection==other.intersection&&self.region_source==other.region_source&&self.path_source==other.path_source&&self.layout_base==other.layout_base)||self==other
     }
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.

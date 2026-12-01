@@ -1002,14 +1002,18 @@ pub(crate) fn project_binding_coordinate(c:&Contributions,d:&Document,binding:&G
     Ok(Some(GeometryAnchor{object_id:o.id,feature}))
 }
 /// Resolve a named curve against a proposed document snapshot.
-fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
-    let o=d.object(location.object_id).ok_or("missing intersection parent")?;
-    let provider=c.objects.get(&o.type_id).ok_or("missing intersection curve provider")?;
-    let g=provider.0.geometry().ok_or("intersection parent has no geometry")?;
-    let index=g.curve_names().iter().position(|name|*name==location.feature.as_str()).ok_or("intersection feature no longer exists")?;
-    let curve=g.curves(o.schema,&o.payload)?.into_iter().nth(index).ok_or("intersection curve unavailable")?;
-    if !curve.domain().contains(location.parameter){return Err("intersection seed outside curve domain".into());}
+fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<CurveGuide<'a>>{
+    let o=d.object(id).ok_or("missing curve parent")?;
+    let provider=c.objects.get(&o.type_id).ok_or("missing curve provider")?;
+    let g=provider.0.geometry().ok_or("parent has no geometry")?;
+    let index=g.curve_names().iter().position(|name|*name==feature).ok_or("curve feature no longer exists")?;
+    let curve=g.curves(o.schema,&o.payload)?.into_iter().nth(index).ok_or("curve unavailable")?;
     Ok(CurveGuide{curve,transform:o.transform,object_id:o.id,_lease:provider})
+}
+fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
+    let guide=named_curve(c,d,location.object_id,&location.feature)?;
+    if !guide.curve.domain().contains(location.parameter){return Err("intersection seed outside curve domain".into());}
+    Ok(guide)
 }
 fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection)>{
     let a=relation_curve(c,d,&relation.curves[0])?;
@@ -1021,12 +1025,108 @@ fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection
     next.curves[0].parameter=u;next.curves[1].parameter=v;
     Ok((point,next))
 }
+/// A native span endpoint may be fixed in parameter space or bound to
+/// a specific oriented crossing with another contributed curve.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct RegionSpan{
+    pub span:CurveSpan,
+    #[serde(default)] pub crossings:[Option<CurveIntersection>;2],
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct RegionPath{
+    pub closed:bool,
+    pub spans:Vec<RegionSpan>,
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct RegionRelation{
+    pub paths:Vec<RegionPath>,
+    /// Document-space tolerance for derived paint paths, not topology.
+    pub error:f64,
+}
+impl RegionRelation{
+    pub fn sources(&self)->impl Iterator<Item=u64>+'_{
+        self.paths.iter().flat_map(|p|p.spans.iter()).flat_map(|s|{
+            std::iter::once(s.span.object_id).chain(s.crossings.iter().flatten().flat_map(|r|r.curves.iter().map(|a|a.object_id)))
+        })
+    }
+    pub fn remap(&mut self,ids:&BTreeMap<u64,u64>)->Result<()>{
+        for p in &mut self.paths{for s in &mut p.spans{
+            s.span.object_id=*ids.get(&s.span.object_id).ok_or("missing copied span source")?;
+            for r in s.crossings.iter_mut().flatten(){for a in &mut r.curves{
+                a.object_id=*ids.get(&a.object_id).ok_or("missing copied span crossing source")?;
+            }}
+        }}
+        Ok(())
+    }
+    pub fn validate(&self)->Result<()>{
+        if !self.error.is_finite()||self.error<=0.||self.paths.is_empty()||self.paths.iter().any(|p|p.spans.is_empty()){
+            return Err("invalid region relation".into());
+        }
+        for p in &self.paths{for s in &p.spans{
+            if s.span.feature.is_empty()||!s.span.start.is_finite()||!s.span.end.is_finite()||s.span.start==s.span.end{return Err("invalid native span".into());}
+            for r in s.crossings.iter().flatten(){
+                let a=&r.curves[0];let b=&r.curves[1];
+                if a.object_id!=s.span.object_id||a.feature!=s.span.feature||!matches!(r.orientation,-1|1)||
+                    r.curves.iter().any(|x|x.feature.is_empty()||!x.parameter.is_finite())||
+                    (a.object_id==b.object_id&&a.feature==b.feature){
+                    return Err("invalid span crossing".into());
+                }
+            }
+        }}
+        Ok(())
+    }
+}
+/// Re-evaluate only referenced native spans, keeping crossing branches and
+/// orientation. Derived paths use a bounded numerical approximation; the
+/// native span and updated crossing seeds remain the persisted definition.
+fn resolve_region(c:&Contributions,d:&Document,relation:&RegionRelation,transform:Transform)->Result<(RegionRelation,Vec<Vec<PathCommand>>)>{
+    relation.validate()?;
+    let inverse=transform.inverse().ok_or("invalid region receiver transform")?;
+    let mut next=relation.clone();let mut paths=vec![];
+    let mut total_samples=0usize;
+    for path in &mut next.paths{
+        let mut points:Vec<Point>=vec![];
+        for s in &mut path.spans{
+            let guide=named_curve(c,d,s.span.object_id,&s.span.feature)?;
+            let previous=[s.span.start,s.span.end];let mut parameters=previous;
+            for (i,crossing) in s.crossings.iter_mut().enumerate(){
+                if let Some(r)=crossing{
+                    let (_,updated)=resolve_intersection(c,d,r)?;
+                    let t=updated.curves[0].parameter;
+                    parameters[i]=if guide.closed(){t+(previous[i]-t).round()}else{t};
+                    *r=updated;
+                }
+            }
+            if (parameters[1]-parameters[0]).signum()!=(previous[1]-previous[0]).signum()||
+                (parameters[1]-parameters[0]).abs()<=1e-12||
+                (guide.closed()&&(parameters[1]-parameters[0]).abs()>1.+1e-8)||
+                (!guide.closed()&&parameters.iter().any(|t|!guide.curve.domain().contains(*t))){
+                return Err("required span topology changed".into());
+            }
+            s.span.start=parameters[0];s.span.end=parameters[1];
+            let samples=crate::sample_curve_interval(guide.curve.as_ref(),guide.transform,parameters[0],parameters[1],relation.error)?;
+            total_samples+=samples.len();if total_samples>32768{return Err("region path exceeds sample budget".into());}
+            if let Some(&last)=points.last(){
+                if (last-samples[0].1).hypot()>1e-6{return Err("required region boundary disconnected".into());}
+                points.extend(samples.into_iter().skip(1).map(|(_,p)|p));
+            }else{points.extend(samples.into_iter().map(|(_,p)|p));}
+        }
+        if path.closed&&(points[0]-*points.last().unwrap()).hypot()>1e-6{return Err("required region boundary no longer closes".into());}
+        let mut commands=vec![PathCommand::Move(inverse.apply(points[0]))];
+        let count=points.len()-usize::from(path.closed);
+        commands.extend(points[1..count].iter().map(|&p|PathCommand::Line(inverse.apply(p))));
+        if path.closed{commands.push(PathCommand::Close);}
+        paths.push(commands);
+    }
+    Ok((next,paths))
+}
 impl Object{
-    pub fn has_geometry_dependencies(&self)->bool{!self.geometry_bindings.is_empty()||self.intersection.is_some()||self.path_source.is_some()}
+    pub fn has_geometry_dependencies(&self)->bool{!self.geometry_bindings.is_empty()||self.intersection.is_some()||self.region_source.is_some()||self.path_source.is_some()}
     pub fn geometry_sources(&self)->impl Iterator<Item=u64>+'_{
         self.geometry_bindings.values().map(|a|a.object_id)
             .chain(self.intersection.iter().flat_map(|r|r.curves.iter().map(|a|a.object_id)))
             .chain(self.path_source)
+            .chain(self.region_source.iter().flat_map(RegionRelation::sources))
     }
 }
 /// Allocate a real independent point using the contributed codec.
@@ -1074,6 +1174,20 @@ pub(crate) fn canonical_point_target(c:&Contributions,d:&Document,target:&Geomet
 }
 
 impl Document {
+    /// Establish a derived path/region relation. Validation and materializing
+    /// the provider payload happen in the enclosing editor transaction.
+    pub fn bind_region_source(&mut self,receiver:u64,relation:RegionRelation)->Result<()>{
+        let i=self.editable_position(receiver)?;
+        relation.validate()?;
+        let old=self.objects.clone();
+        Arc::make_mut(&mut self.objects)[i].region_source=Some(relation);
+        if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
+        Ok(())
+    }
+    pub fn unbind_region_source(&mut self,receiver:u64)->Result<bool>{
+        let i=self.editable_position(receiver)?;
+        Ok(Arc::make_mut(&mut self.objects)[i].region_source.take().is_some())
+    }
     /// Link a path consumer to a finite geometry source. The enclosing
     /// editor transaction resolves the representation and validates codecs.
     pub fn bind_path_source(&mut self,receiver:u64,source:u64)->Result<()>{
@@ -1197,6 +1311,14 @@ impl GeometryDependencies{
             // Container layout and associative placement need explicit joint
             // semantics; do not let two mechanisms fight over a placement.
             if o.attachment.is_some(){return Err("geometry-bound receiver cannot be a layout child".into());}
+            if let Some(relation)=&o.region_source{
+                if o.path_source.is_some()||o.intersection.is_some()||!o.geometry_bindings.is_empty(){return Err("region receiver cannot also receive other bindings".into());}
+                relation.validate()?;
+                for source in relation.sources(){
+                    if d.object(source).is_none(){return Err("missing region source".into());}
+                    graph.connect(source,o.id);
+                }
+            }
             if let Some(source)=o.path_source{
                 if !o.geometry_bindings.is_empty(){return Err("path receiver cannot also bind individual handles".into());}
                 if d.object(source).is_none(){return Err("missing path source".into());}
@@ -1260,11 +1382,22 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     let graph=GeometryDependencies::from_document(next)?;
     let dirty=graph.nodes.iter().filter_map(|&id|{
         let after=next.object(id)?;
-        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.intersection!=after.intersection||before.path_source!=after.path_source||before.construction!=after.construction);
+        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.intersection!=after.intersection||before.region_source!=after.region_source||before.path_source!=after.path_source||before.construction!=after.construction);
         changed.then_some(id)
     }).collect();
     for id in graph.order(&graph.affected(dirty))?{
         let Some(o)=next.object(id)else{continue;};
+        if let Some(relation)=&o.region_source{
+            let (resolved,paths)=resolve_region(c,next,relation,o.transform)?;
+            let provider=c.objects.get(&o.type_id).ok_or("missing region receiver provider")?;
+            let payload=provider.0.apply_source_paths(o.schema,&o.payload,&paths)?.ok_or("provider cannot consume region paths")?;
+            provider.0.validate(o.schema,&payload)?;
+            let i=next.object_position(id).ok_or("missing region receiver")?;
+            let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+            if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
+            receiver.region_source=Some(resolved);
+            continue;
+        }
         if let Some(source_id)=o.path_source{
             let source=next.object(source_id).ok_or("missing path source")?;
             let provider=c.objects.get(&o.type_id).ok_or("missing path consumer provider")?;

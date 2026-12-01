@@ -33,6 +33,15 @@ pub fn sample_arrangement_curve(object_id:u64,feature:&str,curve:&dyn Curve,tran
         (lo,hi,[lo!=domain.min,hi!=domain.max])
     };
     if !lo.is_finite()||!hi.is_finite()||hi<=lo{return Ok(None);}
+    let samples=sample_curve_interval(curve,transform,lo,hi,error)?;
+    Ok(Some(SampledCurve{object_id,feature:feature.into(),samples,closed:curve.closed(),clipped}))
+}
+/// Adaptive samples of an oriented native interval, including reversed
+/// traversal and unwrapped closed-curve seams.
+pub fn sample_curve_interval(curve:&dyn Curve,transform:Transform,lo:f64,hi:f64,error:f64)->Result<Vec<(f64,Point)>>{
+    if !lo.is_finite()||!hi.is_finite()||hi==lo||!error.is_finite()||error<=0.{
+        return Err("invalid curve interval sampling".into());
+    }
     let at=|u|transform.apply(curve.point_at(curve.constrain_parameter(u)));
     fn distance(p:Point,a:Point,b:Point)->f64{
         let d=b-a;let n=d.hypot2();
@@ -57,7 +66,7 @@ pub fn sample_arrangement_curve(object_id:u64,feature:&str,curve:&dyn Curve,tran
         let a=*samples.last().unwrap();
         refine(&at,a,(t,at(t)),error,0,&mut samples)?;
     }
-    Ok(Some(SampledCurve{object_id,feature:feature.into(),samples,closed:curve.closed(),clipped}))
+    Ok(samples)
 }
 #[derive(Clone,Debug)]
 pub struct Arrangement{
