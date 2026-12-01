@@ -1118,9 +1118,51 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
     }
     Ok(None)
 }
+/// Route edits of reference handles to independent point identities.
+/// Other bindings (curve coordinates, derived or locked points) retain
+/// their existing constraint semantics. Preview and commit use the same
+/// path, with the editor transaction owning reconciliation and rollback.
+fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment)->Result<()>{
+    let receiver=doc.editable_object(edit.id).ok_or("object not editable")?.clone();
+    let mut moves=BTreeMap::<u64,Point>::new();
+    if !receiver.geometry_bindings.is_empty(){
+        let provider=c.objects.get(&receiver.type_id).ok_or("missing receiver provider")?;
+        if provider.0.reference_paths(receiver.schema,&receiver.payload)?.is_some(){
+            if let Some(editing)=provider.0.editing(){
+                let before=editing.handles(receiver.schema,&receiver.payload)?;
+                let after=if let Some(payload)=&edit.payload{editing.handles(receiver.schema,payload)?}else{before.clone()};
+                for (handle,binding) in &receiver.geometry_bindings{
+                    let Some(point)=doc.editable_object(binding.object_id)else{continue;};
+                    if !point.geometry_bindings.is_empty()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){continue;}
+                    let Some(p)=c.objects.get(&point.type_id)else{continue;};
+                    let Some(key)=p.0.geometry().and_then(|g|g.independent_point_handle())else{continue;};
+                    if key!=binding.feature.feature.as_str(){continue;}
+                    let Some(old)=before.iter().find(|h|h.key==*handle)else{continue;};
+                    let Some(new)=after.iter().find(|h|h.key==*handle)else{continue;};
+                    let old=receiver.transform.apply(old.position);
+                    let new=edit.transform.apply(new.position);
+                    if dist(old,new)<=1e-9{continue;}
+                    if let Some(prior)=moves.insert(point.id,new){
+                        if dist(prior,new)>1e-8{return Err("conflicting edits to shared point".into());}
+                    }
+                }
+            }
+        }
+    }
+    for (id,world) in moves{
+        let point=doc.object(id).ok_or("missing shared point")?;
+        let p=c.objects.get(&point.type_id).ok_or("missing point provider")?;
+        let key=p.0.geometry().and_then(|g|g.independent_point_handle()).ok_or("missing point handle")?;
+        let inverse=point.transform.inverse().ok_or("invalid point transform")?;
+        let payload=p.0.editing().ok_or("point not editable")?.edit(point.schema,&point.payload,key,inverse.apply(world))?;
+        p.0.validate(point.schema,&payload)?;
+        doc.set_payload(id,payload)?;
+    }
+    if let Some(payload)=&edit.payload{doc.set_payload(edit.id,payload.clone())?;}
+    doc.set_transform(edit.id,edit.transform)
+}
 pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
-    if let Some(payload)=&edit.payload{ctx.document.set_payload(edit.id,payload.clone())?;}
-    ctx.document.set_transform(edit.id,edit.transform)?;
+    apply_geometry_adjustment(ctx.contributions,ctx.document,edit)?;
     ctx.selection.clear();ctx.selection.insert(edit.id);Ok(())
 }
 // Reference selection uses its semantic shape, including view-clipped
@@ -1177,8 +1219,7 @@ fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_re
     let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
     if geometry_edit_relevant(ctx.document,&BTreeSet::from([edit.id])){
         let mut next=ctx.document.clone();
-        if let Some(payload)=&edit.payload{next.set_payload(edit.id,payload.clone())?;}
-        next.set_transform(edit.id,edit.transform)?;
+        apply_geometry_adjustment(ctx.contributions,&mut next,edit)?;
         reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
         preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
