@@ -2241,11 +2241,155 @@ ApplicationWindow {
                             required property var modelData
                             Layout.fillWidth: true
                             text: modelData.label
-                            onClicked: { contextDialog.close(); canvas.action(section.modelData.tool,modelData.input); canvas.forceActiveFocus() }
+                            onClicked: {
+                                const tool=section.modelData.tool
+                                const input=modelData.input
+                                contextDialog.close()
+                                if(input.context==="properties") {
+                                    objectInspector.openFor(tool,input)
+                                } else {
+                                    canvas.action(tool,input);canvas.forceActiveFocus()
+                                }
+                            }
                         }
                     }
                 }
             }
+        }
+    }
+    // Instance properties are distinct from persistent insertion settings.
+    // The catalog, reference choices, units and locks come from the provider.
+    Popup {
+        id: objectInspector
+        objectName:"objectPropertyInspector"
+        parent:root.contentItem
+        modal:false
+        focus:true
+        z:31
+        padding:12
+        width:Math.min(340,Math.max(1,root.width-root.compactRailWidth-16))
+        height:Math.min(root.safeHeight,body.implicitHeight+24)
+        x:root.popupX(root.anchorRect(dock),width,height,true)
+        y:root.popupY(root.anchorRect(dock),width,height,true)
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        property string toolId:""
+        property string objectId:""
+        property var descriptor:({})
+        property string editError:""
+        function refresh(){
+            const next=canvas.objectProperties(toolId,objectId)
+            if(!next.object){close();return}
+            descriptor=next
+        }
+        function openFor(tool,input){
+            const result=canvas.actionResult(tool,input)
+            if(!result.ok)return
+            toolId=tool;objectId=input.object
+            editError=""
+            refresh()
+            if(descriptor.object===objectId)open()
+        }
+        function commit(field,value,reference){
+            const n=Number(value)
+            if(String(value).trim()===""||!Number.isFinite(n)){
+                editError="Enter a finite number.";return
+            }
+            const change={key:field.key,value:n}
+            if(reference)change.reference=reference
+            const result=canvas.actionResult(toolId,{context:"set-property",object:objectId,change:change})
+            editError=result.ok?"":String(result.error||"Edit rejected")
+            if(result.ok)Qt.callLater(refresh)
+        }
+        onClosed:canvas.forceActiveFocus()
+        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
+        contentItem:ScrollView{
+            clip:true
+            contentWidth:availableWidth
+            ColumnLayout{
+                id:body
+                width:parent.width
+                spacing:8
+                RowLayout{
+                    Layout.fillWidth:true
+                    Label{Layout.fillWidth:true;text:"Properties";font.bold:true}
+                    Button{text:"Close";onClicked:objectInspector.close()}
+                }
+                Label{
+                    Layout.fillWidth:true
+                    wrapMode:Text.Wrap
+                    text:String(objectInspector.descriptor.type||"").split(".").pop()
+                    font.bold:true
+                }
+                Label{
+                    Layout.fillWidth:true
+                    visible:!!objectInspector.descriptor.source&&objectInspector.descriptor.source!==objectInspector.objectId
+                    text:"Linked geometry"
+                    color:root.uiOnSurfaceVariant
+                }
+                Label{
+                    Layout.fillWidth:true
+                    visible:!(objectInspector.descriptor.fields||[]).length
+                    wrapMode:Text.WordWrap
+                    text:objectInspector.descriptor.reason||"No editable properties contributed for this object."
+                }
+                Repeater{
+                    model:objectInspector.descriptor.fields||[]
+                    delegate:ColumnLayout{
+                        id:propertyRow
+                        required property var modelData
+                        Layout.fillWidth:true
+                        spacing:2
+                        readonly property bool locked:!!modelData.read_only_reason
+                        property var references:modelData.references||[]
+                        RowLayout{
+                            Layout.fillWidth:true
+                            Label{Layout.fillWidth:true;text:propertyRow.modelData.label;wrapMode:Text.WordWrap}
+                            TextField{
+                                id:entry
+                                Layout.preferredWidth:108
+                                text:String(Number(Number(propertyRow.modelData.value).toPrecision(12)))
+                                readOnly:propertyRow.locked
+                                selectByMouse:true
+                                inputMethodHints:Qt.ImhFormattedNumbersOnly
+                                onAccepted:if(!propertyRow.locked)objectInspector.commit(propertyRow.modelData,text,referenceBox.currentValue)
+                            }
+                            Label{text:propertyRow.modelData.unit||"";color:root.uiOnSurfaceVariant}
+                            Button{
+                                visible:!propertyRow.locked
+                                text:"Set"
+                                onClicked:objectInspector.commit(propertyRow.modelData,entry.text,referenceBox.currentValue)
+                            }
+                        }
+                        ComboBox{
+                            id:referenceBox
+                            Layout.fillWidth:true
+                            visible:!propertyRow.locked&&propertyRow.references.length>0
+                            enabled:propertyRow.references.length>1
+                            model:propertyRow.references
+                            textRole:"label";valueRole:"key"
+                        }
+                        Label{
+                            Layout.fillWidth:true
+                            visible:propertyRow.locked
+                            text:propertyRow.modelData.read_only_reason||""
+                            wrapMode:Text.WordWrap
+                            color:root.uiOnSurfaceVariant
+                            font.pixelSize:11
+                        }
+                    }
+                }
+                Label{
+                    Layout.fillWidth:true
+                    visible:objectInspector.editError.length>0
+                    text:objectInspector.editError
+                    color:"#a4262c";wrapMode:Text.WordWrap
+                }
+            }
+        }
+        Connections{
+            target:canvas
+            function onToolChanged(){if(objectInspector.opened)objectInspector.close()}
+            function onToolSettingsChanged(){if(objectInspector.opened)Qt.callLater(objectInspector.refresh)}
         }
     }
     Dialog {

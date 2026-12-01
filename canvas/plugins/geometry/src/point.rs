@@ -31,6 +31,21 @@ impl GeometryProvider for PointType{
     }
 }
 impl PayloadEditing for PointType{
+    fn properties(&self,s:&canvas_core::PropertySubject<'_>)->Result<Vec<canvas_core::GeometryProperty>>{
+        let o=s.object;let p=o.transform.apply(decode(o.schema,&o.payload)?);
+        let scale=s.format.document_units_per_unit;let free=s.can_move("point");
+        Ok(vec![canvas_core::GeometryProperty::number("x","X",p.x/scale,s.format.unit,free),
+            canvas_core::GeometryProperty::number("y","Y",p.y/scale,s.format.unit,free)])
+    }
+    fn edit_property(&self,s:&canvas_core::PropertySubject<'_>,change:&canvas_core::PropertyChange)->Result<Value>{
+        let o=s.object;let mut p=o.transform.apply(decode(o.schema,&o.payload)?);
+        match change.key.as_str(){
+            "x"=>p.x=change.value*s.format.document_units_per_unit,
+            "y"=>p.y=change.value*s.format.document_units_per_unit,
+            _=>return Err("unknown point property".into()),
+        }
+        self.edit(o.schema,&o.payload,"point",o.transform.inverse().ok_or("invalid point transform")?.apply(p))
+    }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{Ok(vec![CanvasControl::handle("point",decode(s,v)?)])}
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{
         decode(s,v)?;

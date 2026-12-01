@@ -128,10 +128,17 @@ pub fn register_reference<S:Construction+'static>(r:&mut phenix_plugin::Registra
 pub struct GeometryProperty{
     pub key:&'static str,pub label:&'static str,pub value:f64,pub unit:&'static str,
     pub read_only_reason:Option<&'static str>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub references:Vec<PropertyReference>,
 }
+#[derive(Clone,Debug,Serialize)]
+pub struct PropertyReference{pub key:&'static str,pub label:&'static str}
 impl GeometryProperty{
     pub fn number(key:&'static str,label:&'static str,value:f64,unit:&'static str,editable:bool)->Self{
-        Self{key,label,value,unit,read_only_reason:(!editable).then_some("Constrained by defining geometry")}
+        Self{key,label,value,unit,read_only_reason:(!editable).then_some("Constrained by defining geometry"),references:vec![]}
+    }
+    pub fn references(mut self,choices:Vec<PropertyReference>)->Self{
+        self.references=choices;self
     }
 }
 /// Resolved authoritative object, world placement, measurement units and
@@ -1146,6 +1153,18 @@ impl ToolRead<'_>{
     pub fn geometry_properties(&self,id:u64)->Result<Vec<GeometryProperty>>{
         let (subject,editing)=self.property_subject(id)?;
         editing.properties(&subject)
+    }
+    /// Read-only metadata is available for any object, including providers
+    /// that do not yet contribute a geometric property catalog.
+    pub fn object_property_panel(&self,id:u64)->Result<Value>{
+        let object=self.document.object(id).ok_or("object no longer exists")?;
+        let source=geometry_edit_target(self.contributions,self.document,id);
+        let (fields,reason)=match self.geometry_properties(id){
+            Ok(fields)=>(fields,None),
+            Err(e)=>(vec![],Some(e.to_string())),
+        };
+        Ok(json!({"object":id.to_string(),"type":object.type_id,
+            "source":source.ok().map(|id|id.to_string()),"fields":fields,"reason":reason}))
     }
     pub fn geometry_property_adjustment(&self,id:u64,change:&PropertyChange)->Result<Adjustment>{
         if !change.value.is_finite(){return Err("invalid property value".into());}

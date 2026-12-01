@@ -952,12 +952,30 @@ mod tests {
     }
 }
 
+fn perform_action(id:&str,input:Value)->Result<()>{
+    session(|s|{s.live=None;s.dirty|=s.editor.apply(id,s.editor.active_layer(),input)?;Ok(())})
+}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bool {
     guard(false,||{
-        let id=unsafe{string(id)}?;
-        let input=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|{s.live=None;s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
+        perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?)?;
+        Ok(true)
+    })
+}
+/// Structured errors for contextual editing, using the same transaction
+/// as every other action rather than a frontend-specific mutation path.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_action_result(id:*const c_char,input:*const c_char)->*mut c_char{
+    result_string(||{
+        let result=perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?);
+        Ok(match result{Ok(())=>json!({"ok":true}),Err(e)=>json!({"ok":false,"error":e.to_string()})})
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_object_properties(tool:*const c_char,id:*const c_char)->*mut c_char{
+    result_string(||{
+        let tool=unsafe{string(tool)}?;let id=unsafe{string(id)}?.parse::<u64>()?;
+        session(|s|s.editor.read(&tool).object_property_panel(id))
     })
 }
 #[no_mangle]

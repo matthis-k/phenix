@@ -217,6 +217,9 @@ impl Tool for Select {
             None=>std::collections::BTreeSet::new(),
         }};
         let mut choices=vec![];
+        if ids.len()==1{
+            choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":ids.first().unwrap().to_string()})});
+        }
         if ids.len()==1&&ids.first().and_then(|id|ctx.document.object(*id)).is_some_and(|o|o.intersection.is_some()){
             choices.push(canvas_core::MenuChoice{label:"Detach intersection".into(),input:json!({"context":"detach-intersection","ids":ids})});
         }
@@ -286,8 +289,15 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         *ctx.selection=ids;
         return Ok(());
     }
-    let ids:BTreeSet<u64>=if input.get("ids").is_some(){serde_json::from_value(input["ids"].clone())?}else{ctx.selection.clone()};
+    let ids:BTreeSet<u64>=if input.get("ids").is_some(){serde_json::from_value(input["ids"].clone())?}
+        else if let Some(id)=input["object"].as_str(){BTreeSet::from([id.parse::<u64>()?])}
+        else{ctx.selection.clone()};
     if ids.is_empty(){return Ok(());}
+    if op=="properties"{
+        let id=input["object"].as_str().ok_or("missing property object")?.parse::<u64>()?;
+        ctx.document.editable_object(id).ok_or("object not editable")?;
+        ctx.selection.clear();ctx.selection.insert(id);return Ok(());
+    }
     if op=="set-property"{
         if ids.len()!=1{return Err("select one object to edit properties".into());}
         let id=*ids.first().unwrap();

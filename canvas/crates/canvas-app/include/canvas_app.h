@@ -53,6 +53,8 @@ void canvas_geometry_free(CanvasGeometryPacket *packet);
 
 
 bool canvas_action(const char *tool, const char *input);
+char *canvas_action_result(const char *tool, const char *input);
+char *canvas_object_properties(const char *tool, const char *object_id);
 bool canvas_view(const char *input);
 bool canvas_input_precision(double factor);
 bool canvas_interaction_profile(bool construction);

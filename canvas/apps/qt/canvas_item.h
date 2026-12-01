@@ -577,6 +577,19 @@ public:
         }
         return action(id,QJsonObject{{"settings",QJsonObject{{key,next}}}}.toVariantMap());
     }
+    Q_INVOKABLE QVariantMap objectProperties(const QString &tool,const QString &id){
+        return object(canvas_object_properties(tool.toUtf8().constData(),id.toUtf8().constData())).toVariantMap();
+    }
+    Q_INVOKABLE QVariantMap actionResult(const QString &id,const QVariant &input){
+        cancel();
+        auto result=object(canvas_action_result(id.toUtf8().constData(),payload(input).constData()));
+        if(result.value("ok").toBool()){
+            m_error.clear();emit errorChanged();changed();emit toolSettingsChanged();
+        }else if(result.isEmpty()){
+            result=QJsonObject{{"ok",false},{"error","Unable to apply object edit"}};
+        }
+        return result.toVariantMap();
+    }
     Q_INVOKABLE bool action(const QString &id, const QVariant &input) {
         cancel();
         if (!canvas_action(id.toUtf8().constData(), payload(input).constData())) return fail("Tool action failed");

@@ -212,10 +212,13 @@ impl<S:Shape> PayloadEditing for Provider<S>{
             Field::number("end-x","End X",b.x/scale,unit,end),
             Field::number("end-y","End Y",b.y/scale,unit,end),
         ];
+        let mut references=vec![];
+        if end{references.push(canvas_core::PropertyReference{key:"start",label:"Keep start fixed"});}
+        if start{references.push(canvas_core::PropertyReference{key:"end",label:"Keep end fixed"});}
         if S::domain()==canvas_core::CurveDomain::UNIT{
-            fields.push(Field::number("length","Length",x.hypot(y)/scale,unit,start||end));
+            fields.push(Field::number("length","Length",x.hypot(y)/scale,unit,start||end).references(references.clone()));
         }
-        fields.push(Field::number("angle","Angle",y.atan2(x).to_degrees(),"°",start||end));
+        fields.push(Field::number("angle","Angle",y.atan2(x).to_degrees(),"°",start||end).references(references));
         Ok(fields)
     }
     fn edit_property(&self,s:&canvas_core::PropertySubject<'_>,change:&canvas_core::PropertyChange)->Result<Value>{
