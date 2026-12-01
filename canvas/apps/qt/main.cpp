@@ -804,6 +804,10 @@ int main(int argc,char **argv) {
                 // Exercise the real popup and pointer dispatch, including
                 // crossing the sector boundary after a slider is latched.
                 const auto beforeRadialWidth=value("width"),beforeRadialOpacity=value("opacity");
+                // Exercise the wheel in its intended drawing context, with
+                // the dock closed; restore the separate dock fixture below.
+                if(!visible("compactSettingsPanel")||!swipe("dockTool-phenix.ink.pen",-48)||
+                   visible("compactSettingsPanel")||visible("toolFamilyRail")||visible("toolSettingsPanel"))return 8;
                 if(!canvas->requestRadial({window->width()/2.,window->height()/2.})||
                    !capture("qt-radial-quick-settings")||!visible("radialQuickSettings"))return 8;
                 auto *radialInput=qobject_cast<QQuickItem*>(findUi("radialSectorInput"));
@@ -886,8 +890,17 @@ int main(int argc,char **argv) {
                    radialPopup->property("page").toInt()!=0||
                    radialPopup->property("toolId").toString()!="phenix.ink.pencil"||
                    !invoke("radialQuickSettings","close"))return 8;
+                if(visible("compactSettingsPanel")||visible("toolFamilyRail")||visible("toolSettingsPanel")){
+                    std::fprintf(stderr,"Radial tool selection opened the closed dock\n");return 8;
+                }
                 canvas->setTool("phenix.ink.pen");
                 if(!canvas->setParameter("phenix.ink.pen","width",beforeRadialWidth))return 8;
+                settle();
+                if(visible("compactSettingsPanel")||visible("toolFamilyRail")||visible("toolSettingsPanel")||
+                   !pointerHold("dockTool-phenix.ink.pen")||!visible("compactSettingsPanel")||
+                   visible("toolFamilyRail")||visible("toolSettingsPanel")||canvas->tool()!="phenix.ink.pen"){
+                    std::fprintf(stderr,"Could not restore compact pen dock after radial test\n");return 8;
+                }
                 if(!capture("qt-tablet-side-dock"))return 8;
                 auto *compactRail=qobject_cast<QQuickItem*>(findUi("compactSettingsPanel"));
                 auto *toolButton=qobject_cast<QQuickItem*>(findUi("dockTool-phenix.ink.pen"));
@@ -895,7 +908,9 @@ int main(int argc,char **argv) {
                 if(!compactRail||!toolButton||!sizeSlider||
                    compactRail->width()>56||toolButton->width()!=48||sizeSlider->width()!=48||
                    !toolButton->property("hasVariants").toBool()){
-                    std::fprintf(stderr,"Compact rail exceeds single-column width or variant indicator missing\n");return 8;
+                    std::fprintf(stderr,"Compact rail exceeds single-column width or variant indicator missing (rail %.1f, tool %.1f, slider %.1f, variants %d)\n",
+                        compactRail?double(compactRail->width()):-1.,toolButton?double(toolButton->width()):-1.,
+                        sizeSlider?double(sizeSlider->width()):-1.,int(toolButton&&toolButton->property("hasVariants").toBool()));return 8;
                 }
                 auto *palette=qobject_cast<QQuickItem*>(findUi("quickPaletteSection"));
                 auto *colorButton=qobject_cast<QQuickItem*>(findUi("quick-color"));
