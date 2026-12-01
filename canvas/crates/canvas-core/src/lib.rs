@@ -395,6 +395,8 @@ mod geometry;
 pub use geometry::*;
 mod region_selection;
 pub use region_selection::*;
+mod arrangement;
+pub use arrangement::*;
 /// Shared native geometry vocabulary for plugins; document DTOs remain stable.
 pub use kurbo;
 mod construction;
