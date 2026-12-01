@@ -381,7 +381,7 @@ public:
         bool available=false;
         for(const auto &entry:panel.value("parameters").toList()){
             const auto p=entry.toMap(),kind=p.value("kind").toMap();
-            if(p.value("quick").toBool()&&(kind.value("type")=="number"||kind.value("type")=="color")){available=true;break;}
+            if(p.value("quick").toBool()&&(kind.value("type").toString()=="number"||kind.value("type").toString()=="color")){available=true;break;}
         }
         if(!available)return false;
         emit radialRequested(m_tool,mapToScene(pos));return true;
@@ -861,6 +861,18 @@ public:
             tablet(QEvent::TabletRelease,{200,100},0.,Qt::LeftButton,Qt::NoButton);
             ok &= check(!m_drawing && !m_uiTabletDevice.has_value(),"dock pen release clears UI ownership");
             setInputExclusion(nullptr);
+            int radialRequests=0;QPointF radialAt;
+            const auto radialConnection=connect(this,&CanvasItem::radialRequested,this,[&](const QString &tool,QPointF pos){
+                if(tool=="phenix.ink.pen"){++radialRequests;radialAt=mapFromScene(pos);}
+            });
+            tablet(QEvent::TabletMove,{220,160},0.,Qt::NoButton,Qt::NoButton);
+            keyEvent(Qt::Key_E,Qt::NoModifier,true);keyEvent(Qt::Key_E,Qt::NoModifier,false);
+            ok &= check(radialRequests==1&&QLineF(radialAt,{220,160}).length()<.01&&!m_drawing&&m_order.isEmpty()&&m_tool=="phenix.ink.pen","hover E opens radial settings without drawing or changing tool");
+            tablet(QEvent::TabletPress,{230,170},0.,Qt::RightButton,Qt::RightButton);
+            tablet(QEvent::TabletMove,{250,170},0.,Qt::NoButton,Qt::RightButton);
+            tablet(QEvent::TabletRelease,{250,170},0.,Qt::RightButton,Qt::NoButton);
+            ok &= check(radialRequests==2&&QLineF(radialAt,{230,170}).length()<.01&&!m_drawing&&m_order.isEmpty()&&!m_radialButtonLatched,"barrel-only hover opens once and consumes release");
+            disconnect(radialConnection);
             tablet(QEvent::TabletPress,{30,40},0.2,Qt::LeftButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{55,45},0.5,Qt::NoButton,Qt::LeftButton);
             tablet(QEvent::TabletMove,{90,50},0.9,Qt::NoButton,Qt::LeftButton);

@@ -801,6 +801,29 @@ int main(int argc,char **argv) {
                 auto *hex=findUi("customHexField");
                 if(!hex||!hex->setProperty("text","#36965c")||!invoke("customHexField","accepted")||!invoke("advancedColorPopup","accept")||!checkValue("color",QVariantList{54,150,92}))return 8;
                 if(!invoke("quickSettingsPopup","close")||!capture("qt-applied-custom-color"))return 8;
+                // Exercise the real popup and pointer dispatch, including
+                // crossing the sector boundary after a slider is latched.
+                const auto beforeRadialWidth=value("width"),beforeRadialOpacity=value("opacity");
+                if(!canvas->requestRadial({window->width()/2.,window->height()/2.})||
+                   !capture("qt-radial-quick-settings")||!visible("radialQuickSettings"))return 8;
+                auto *radialInput=qobject_cast<QQuickItem*>(findUi("radialSectorInput"));
+                if(!radialInput)return 8;
+                auto radialPoint=[&](double angle,double radius){
+                    const double a=(angle-90.)*3.14159265358979323846/180.;
+                    return radialInput->mapToScene({(180.+radius*std::cos(a))*radialInput->width()/360.,
+                                                   (180.+radius*std::sin(a))*radialInput->height()/360.});
+                };
+                const auto first=radialPoint(15.,105.),second=radialPoint(45.,150.);
+                event(QEvent::MouseButtonPress,first,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,second,Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseButtonRelease,second,Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(std::abs(value("width").toDouble()-.1*std::pow(1000.,102./114.))>.05||
+                   value("opacity")!=beforeRadialOpacity||!visible("radialQuickSettings")){
+                    std::fprintf(stderr,"Radial value or latched-sector isolation failed\n");return 8;
+                }
+                if(!capture("qt-radial-adjusted")||!invoke("radialQuickSettings","close")||
+                   !canvas->setParameter("phenix.ink.pen","width",beforeRadialWidth))return 8;
                 if(!capture("qt-tablet-side-dock"))return 8;
                 auto *compactRail=qobject_cast<QQuickItem*>(findUi("compactSettingsPanel"));
                 auto *toolButton=qobject_cast<QQuickItem*>(findUi("dockTool-phenix.ink.pen"));
