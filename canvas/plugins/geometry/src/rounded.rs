@@ -96,6 +96,7 @@ impl Curve for Ellipse{
 struct EllipseType;
 impl ObjectType for EllipseType{
     fn id(&self)->&'static str{ELLIPSE}
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.ellipse")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.ellipse"{return Ok(None);}
         self.validate(source_schema,source)?;
@@ -227,6 +228,7 @@ impl Curve for Stadium{
 struct OvalType;
 impl ObjectType for OvalType{
     fn id(&self)->&'static str{OVAL}
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.oval")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.oval"{return Ok(None);}
         self.validate(source_schema,source)?;
