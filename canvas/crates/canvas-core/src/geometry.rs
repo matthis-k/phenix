@@ -918,6 +918,21 @@ pub(crate) fn canonical_point_target(c:&Contributions,d:&Document,target:&Geomet
 }
 
 impl Document {
+    /// Link a path consumer to a finite geometry source. The enclosing
+    /// editor transaction resolves the representation and validates codecs.
+    pub fn bind_path_source(&mut self,receiver:u64,source:u64)->Result<()>{
+        let i=self.editable_position(receiver)?;
+        if self.object(source).is_none(){return Err("missing path source".into());}
+        let old=self.objects.clone();
+        Arc::make_mut(&mut self.objects)[i].path_source=Some(source);
+        if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
+        Ok(())
+    }
+    /// Keep the last materialized paths as independently editable artwork.
+    pub fn unbind_path_source(&mut self,receiver:u64)->Result<bool>{
+        let i=self.editable_position(receiver)?;
+        Ok(Arc::make_mut(&mut self.objects)[i].path_source.take().is_some())
+    }
     /// Establish or replace a directional binding. Semantic capability and
     /// payload validity are checked during editor transaction reconciliation.
     pub fn bind_geometry(&mut self,receiver:u64,handle:&str,target:GeometryAnchor)->Result<()>{
@@ -1009,10 +1024,15 @@ impl GeometryDependencies{
 
     fn from_document(d:&Document)->Result<Self>{
         let mut graph=Self::default();
-        for o in d.objects().iter().filter(|o|!o.geometry_bindings.is_empty()){
+        for o in d.objects().iter().filter(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){
             // Container layout and associative placement need explicit joint
             // semantics; do not let two mechanisms fight over a placement.
             if o.attachment.is_some(){return Err("geometry-bound receiver cannot be a layout child".into());}
+            if let Some(source)=o.path_source{
+                if !o.geometry_bindings.is_empty(){return Err("path receiver cannot also bind individual handles".into());}
+                if d.object(source).is_none(){return Err("missing path source".into());}
+                graph.connect(source,o.id);
+            }
             for (handle,a) in &o.geometry_bindings{
                 if handle.is_empty()||a.feature.feature.is_empty()||d.object(a.object_id).is_none(){
                     return Err("invalid geometry binding".into());
@@ -1048,7 +1068,7 @@ impl GeometryDependencies{
     }
 }
 pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
-    if !d.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
+    if !d.objects().iter().any(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){return Ok(());}
     let graph=GeometryDependencies::from_document(d)?;
     graph.order(&graph.nodes)?;
     Ok(())
@@ -1056,15 +1076,31 @@ pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
 /// Apply each affected receiver once, after all affected parents. The
 /// enclosing editor snapshot transaction owns rollback, history and rendering.
 pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&mut Document)->Result<()>{
-    if !next.objects().iter().any(|o|!o.geometry_bindings.is_empty()){return Ok(());}
+    if !next.objects().iter().any(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){return Ok(());}
     let graph=GeometryDependencies::from_document(next)?;
     let dirty=graph.nodes.iter().filter_map(|&id|{
         let after=next.object(id)?;
-        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings);
+        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.path_source!=after.path_source);
         changed.then_some(id)
     }).collect();
     for id in graph.order(&graph.affected(dirty))?{
         let Some(o)=next.object(id)else{continue;};
+        if let Some(source_id)=o.path_source{
+            let source=next.object(source_id).ok_or("missing path source")?;
+            let source_provider=c.objects.get(&source.type_id).ok_or("missing path source provider")?;
+            let paths=source_provider.0.source_paths(source.schema,&source.payload)?.ok_or("object has no finite source paths")?;
+            let inverse=o.transform.inverse().ok_or("invalid path receiver transform")?;
+            let transform=source.transform.then(inverse);
+            let paths:Vec<Vec<PathCommand>>=paths.into_iter().map(|path|path.iter().map(|p|p.transformed(transform)).collect()).collect();
+            let provider=c.objects.get(&o.type_id).ok_or("missing path consumer provider")?;
+            let payload=provider.0.apply_source_paths(o.schema,&o.payload,&paths)?.ok_or("provider cannot consume paths")?;
+            provider.0.validate(o.schema,&payload)?;
+            if payload!=*o.payload{
+                let i=next.object_position(id).ok_or("missing path receiver")?;
+                Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
+            }
+            continue;
+        }
         if o.geometry_bindings.is_empty(){continue;}
         let mut points=BTreeMap::new();
         let inverse=o.transform.inverse().ok_or("invalid geometry receiver transform")?;
@@ -1089,8 +1125,8 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
 /// Whether a proposed edit touches a receiver or a referenced object.
 /// Fast path for ordinary drawing: no speculative document or rendering.
 pub(crate) fn geometry_edit_relevant(d:&Document,ids:&BTreeSet<u64>)->bool{
-    d.objects().iter().any(|o|!o.geometry_bindings.is_empty()&&
-        (ids.contains(&o.id)||o.geometry_bindings.values().any(|a|ids.contains(&a.object_id))))
+    d.objects().iter().any(|o|(!o.geometry_bindings.is_empty()||o.path_source.is_some())&&
+        (ids.contains(&o.id)||o.path_source.is_some_and(|id|ids.contains(&id))||o.geometry_bindings.values().any(|a|ids.contains(&a.object_id))))
 }
 /// Preview uses exactly the materialized payloads from the normal resolver.
 /// Keep unaffected retained groups and avoid filling committed geometry caches.
