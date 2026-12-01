@@ -33,8 +33,23 @@ fn snap(editor: &Editor, query: Point, expected: Point, kind: SnapKind) -> Resul
     let hit = editor.read(PEN).snap_hit(query, 8.)?.ok_or("missing snap target")?;
     require(hit.kind == kind && close(hit.point, expected), &format!("snap {query:?}: expected {kind:?} at {expected:?}, got {hit:?}"))
 }
+fn check_reference_fixture(editor:&Editor,lines:usize,circles:usize)->Result<()>{
+    let objects=editor.document().objects();
+    require(objects.iter().filter(|o|o.type_id=="phenix.geometry.guide.line").count()==lines,"wrong reference line count")?;
+    require(objects.iter().filter(|o|o.type_id=="phenix.geometry.guide.circle").count()==circles,"wrong reference circle count")?;
+    require(objects.iter().all(|o|matches!(o.type_id.as_str(),"phenix.geometry.guide.line"|"phenix.geometry.guide.circle"|"phenix.geometry.guide.point")),"unexpected fixture object")?;
+    for o in objects.iter().filter(|o|o.type_id=="phenix.geometry.guide.line"){
+        for key in ["start","end"]{
+            let target=o.geometry_bindings.get(key).ok_or("missing defining point binding")?;
+            let actual:Point=serde_json::from_value(o.payload[key].clone())?;
+            let resolved=editor.read(PEN).resolve_geometry_anchor(target)?.ok_or("unresolved defining position")?;
+            require(close(o.transform.apply(actual),resolved),"guide endpoint does not match definition")?;
+        }
+    }
+    Ok(())
+}
 fn check_guides(editor: &Editor) -> Result<()> {
-    require(editor.document().objects().len() == GUIDE_COUNT, "wrong guide count")?;
+    check_reference_fixture(editor,GUIDE_COUNT-2,2)?;
     let scene = editor.render()?;
     require(scene.unavailable.is_empty() && scene.groups.iter().all(|(_,paths,_)| paths.is_empty()), "construction guides leaked into document paint")?;
     require(!editor.overlay(PEN)?.is_empty(), "guided pen does not show references")?;
@@ -56,26 +71,26 @@ fn body() -> [(Point,Point);10] {
      (p(260.,310.),p(410.,310.)),(p(490.,310.),p(550.,310.))]
 }
 fn samples(editor: &Editor, index: usize) -> Result<Vec<PointerSample>> {
-    let object = editor.document().objects().get(index).ok_or("missing ink")?;
+    let object = editor.document().objects().iter().filter(|o|!o.type_id.starts_with("phenix.geometry.guide.")).nth(index).ok_or("missing ink")?;
     require(object.type_id == canvas_ink::TYPE, "expected ink object")?;
     Ok(serde_json::from_value(object.payload["samples"].clone())?)
 }
 fn check_car(editor: &Editor) -> Result<()> {
-    let objects = editor.document().objects();
-    require(objects.len() == GUIDE_COUNT+13, "wrong car object count")?;
-    for (object,(a,b)) in objects[GUIDE_COUNT..GUIDE_COUNT+10].iter().zip(body()) {
+    let objects:Vec<_> = editor.document().objects().iter().filter(|o|!o.type_id.starts_with("phenix.geometry.guide.")).collect();
+    require(objects.len() == 13, "wrong visible car object count")?;
+    for (object,(a,b)) in objects[..10].iter().zip(body()) {
         require(object.type_id == "phenix.geometry.line", "expected visible body segment")?;
         let start: Point = serde_json::from_value(object.payload["start"].clone())?;
         let end: Point = serde_json::from_value(object.payload["end"].clone())?;
         require(close(object.transform.apply(start),a) && close(object.transform.apply(end),b), &format!("body failed to snap: {a:?} to {b:?}, got {start:?} to {end:?}"))?;
     }
     for (i,cx) in [220.,450.].into_iter().enumerate() {
-        let wheel = samples(editor,GUIDE_COUNT+10+i)?;
+        let wheel = samples(editor,10+i)?;
         require(wheel.len()>40, "guided circle was not densely traced")?;
         require(wheel.iter().all(|s| ((s.position.x-cx).hypot(s.position.y-310.)-40.).abs()<1e-4), "wheel deviates from circular reference")?;
         require(close(wheel[0].position,p(cx,350.)) && close(wheel.last().unwrap().position,p(cx,350.)), "wheel does not close")?;
     }
-    let trim = samples(editor,GUIDE_COUNT+12)?;
+    let trim = samples(editor,12)?;
     require(trim.len()>2 && close(trim[0].position,p(280.,286.)) && close(trim.last().unwrap().position,p(370.,286.)), "retrace did not shorten guided trim")?;
     require(trim.iter().all(|s| (s.position.y-286.).abs()<1e-4 && s.position.x>=280.-1e-4 && s.position.x<=370.+1e-4), "trim escaped retained guide interval")?;
     let scene=editor.render()?;
@@ -94,7 +109,7 @@ fn check_clean(editor: &Editor) -> Result<()> {
 }
 
 fn check_crossings(editor: &Editor) -> Result<()> {
-    require(editor.document().objects().len()==4,"wrong crossing fixture guide count")?;
+    check_reference_fixture(editor,2,2)?;
     snap(editor,p(231.,161.),p(230.,160.),SnapKind::Intersection)?;
     snap(editor,p(229.,241.),p(230.,240.),SnapKind::Intersection)?;
     // The infinite extensions cross, but these finite guide segments do not.
@@ -102,8 +117,9 @@ fn check_crossings(editor: &Editor) -> Result<()> {
     require(hit.kind != SnapKind::Intersection,"snap invented a crossing beyond the segment")
 }
 fn check_crossing_ink(editor: &Editor) -> Result<()> {
-    require(editor.document().objects().len()==5,"expected one crossing segment")?;
-    let o=editor.document().objects().last().ok_or("missing crossing segment")?;
+    let mut visible=editor.document().objects().iter().filter(|o|!o.type_id.starts_with("phenix.geometry.guide."));
+    let o=visible.next().ok_or("missing crossing segment")?;
+    require(visible.next().is_none(),"expected one visible crossing segment")?;
     require(o.type_id=="phenix.geometry.line","expected visible crossing segment")?;
     let a: Point=serde_json::from_value(o.payload["start"].clone())?;
     let b: Point=serde_json::from_value(o.payload["end"].clone())?;
