@@ -98,10 +98,19 @@ impl RegionTool{
     fn arrangement(&self,ctx:&ToolRead<'_>)->Result<Arrangement>{
         let error=0.15/ctx.view.scale;
         let mut bounds=ctx.view.document_bounds(ctx.screen_extent);
+        let edit=self.selected_region(ctx);
+        let mut excluded=BTreeSet::new();
+        if let Some(id)=edit{
+            excluded.insert(id);
+            if Self::operation(ctx)!=RegionSelectionMode::Replace{
+                // Membership recovery needs the previous boundary as
+                // well as the new gesture scope, even after camera pans.
+                let old=ctx.source_path_bounds_world(id)?.ok_or("selected region has no finite bounds")?;
+                bounds=[bounds[0].min(old[0]),bounds[1].min(old[1]),bounds[2].max(old[2]),bounds[3].max(old[3])];
+            }
+        }
         let pad=64./ctx.view.scale;
         bounds=[bounds[0]-pad,bounds[1]-pad,bounds[2]+pad,bounds[3]+pad];
-        let edit=self.selected_region(ctx);
-        let mut excluded=BTreeSet::new();if let Some(id)=edit{excluded.insert(id);}
         ctx.construction_arrangement(bounds,error,&excluded)
     }
     fn pick(&self,ctx:&ToolRead<'_>,hits:BTreeSet<usize>,arrangement:&Arrangement)->Result<Option<Value>>{
