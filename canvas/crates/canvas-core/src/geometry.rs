@@ -501,6 +501,9 @@ pub trait GeometryProvider: Send + Sync {
     /// editable handle. A point with incoming dependencies is not free,
     /// even if its provider declares this capability.
     fn independent_point_handle(&self)->Option<&str>{None}
+    /// Construct an independent point at a document-space position, with
+    /// identity placement. Providers own schema and payload mathematics.
+    fn create_independent_point(&self,_position:Point)->Result<Option<(u32,Value)>>{Ok(None)}
     /// Optional outward continuation direction at a named endpoint,
     /// expressed as an object-local vector (not a position).
     fn continuation_direction(&self,_schema:u32,_payload:&Value,_feature:&FeatureCoordinate)->Result<Option<Point>>{Ok(None)}
