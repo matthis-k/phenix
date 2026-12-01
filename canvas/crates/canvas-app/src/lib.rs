@@ -934,8 +934,15 @@ mod tests {
             assert!(!preview.paths.is_empty()||preview.groups.iter().any(|(_,paths)|!paths.is_empty()));
             s.commit(id, &samples)?;
         }
-        assert_eq!(s.editor.document().objects().len(), 2);
-        assert_eq!(scene_json(s.editor.render()?) ["groups"].as_array().unwrap().len(), 2);
+        let objects=s.editor.document().objects();
+        assert_eq!(objects.len(),3);
+        let appearance=objects.last().ok_or("missing circle appearance")?;
+        let source=appearance.path_source.ok_or("missing circle definition")?;
+        assert_eq!(s.editor.document().object(source).ok_or("missing circle source")?.type_id,"phenix.geometry.guide.circle");
+        let wire=scene_json(s.editor.render()?);
+        let groups=wire["groups"].as_array().unwrap();
+        assert_eq!(groups.len(),3);
+        assert_eq!(groups.iter().filter(|g|g["paths"].as_array().is_some_and(|p|!p.is_empty())).count(),2);
         assert!(s.editor.undo());
         assert!(s.editor.redo());
         Ok(())
