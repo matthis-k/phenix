@@ -26,6 +26,9 @@ impl GeometryProvider for PointType{
     fn curves(&self,_:u32,_:&Value)->Result<Vec<Box<dyn canvas_core::Curve>>>{Ok(vec![])}
     fn anchor_names(&self)->&[&str]{&["point"]}
     fn independent_point_handle(&self)->Option<&str>{Some("point")}
+    fn create_independent_point(&self,position:Point)->Result<Option<(u32,Value)>>{
+        Ok(Some((1,serde_json::to_value(position)?)))
+    }
 }
 impl PayloadEditing for PointType{
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{Ok(vec![CanvasControl::handle("point",decode(s,v)?)])}
