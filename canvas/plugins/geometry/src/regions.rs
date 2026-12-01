@@ -138,6 +138,9 @@ impl Tool for RegionTool{
     })}
     fn group(&self)->Option<ToolGroup>{Some(if self.0.reference(){ToolGroup{id:"canvas.construction.references",label:"Construction guides"}}else{ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"}})}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenarios(&self)->Result<Vec<ToolScenario>>{
+        Ok(POINTER_DEVICES.iter().map(|device|region_scenario(self.0,device)).collect())
+    }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(self.params(),ctx.settings)}
@@ -241,6 +244,62 @@ impl GestureTool for RegionTool{
         preview.paths.push(paint(&p,self.0));Ok(preview)
     }
 }
+// The tools ignore pressure, tilt and timing. All four pointer profiles
+// deliberately share a coordinate-only replay; native adapter tests are
+// independent. Composed application workflows cover subsequent edits.
+fn region_scenario(kind:Kind,device:&str)->ToolScenario{
+    const GUIDE:&str="phenix.geometry.construct.line";
+    let p=Point::new;
+    let action=|id:&str,input:Value|ScenarioStep::Action{tool:Some(id.into()),input};
+    let gesture=|id:&str,points:&[Point]|ScenarioStep::Gesture{tool:Some(id.into()),samples:scenario_samples("mouse",points)};
+    let mut steps=vec![action(GUIDE,json!({"settings":{"lock_snaps":true,"snap_property":"off"}}))];
+    for (a,b) in [(p(100.,100.),p(300.,100.)),(p(300.,100.),p(300.,260.)),
+        (p(300.,260.),p(100.,260.)),(p(100.,260.),p(100.,100.)),
+        (p(200.,70.),p(200.,290.)),(p(70.,180.),p(330.,180.))]{
+        steps.push(action(GUIDE,json!({"construction":{"kind":"cancel"}})));
+        steps.push(gesture(GUIDE,&[a,b]));
+    }
+    match kind{
+        Kind::Area|Kind::Fill=>steps.push(scenario_position_gesture(&[p(140.,140.),p(260.,140.)])),
+        Kind::Segment|Kind::Outline=>steps.push(scenario_position_gesture(&[
+            p(102.,102.),p(198.,102.),p(298.,102.),p(298.,178.),p(298.,258.),
+            p(202.,258.),p(102.,258.),p(102.,182.),p(102.,102.)
+        ])),
+    }
+    steps.push(ScenarioStep::Expect(ScenarioExpectation{object_type:Some(kind.object().into()),selection:Some(1),..Default::default()}));
+    steps.push(ScenarioStep::Check(match kind{
+        Kind::Area=>check_area_fixture,
+        Kind::Segment=>check_segment_fixture,
+        Kind::Fill=>check_fill_fixture,
+        Kind::Outline=>check_outline_fixture,
+    }));
+    ToolScenario{method:"gesture".into(),device:device.into(),steps}
+}
+fn check_region_fixture(e:&Editor,spans:usize,kind:Kind)->Result<()>{
+    let id=*e.selection().first().ok_or("missing selected region")?;
+    let object=e.document().object(id).ok_or("missing region object")?;
+    let relation=object.region_source.as_ref().ok_or("missing associative source")?;
+    if relation.paths.len()!=1||!relation.is_fillable()||relation.paths[0].spans.len()!=spans{
+        return Err("unexpected derived boundary".into());
+    }
+    let scene=e.render()?;
+    let paints:Vec<_>=scene.groups.iter().flat_map(|(_,paths,_)|paths).collect();
+    if kind.reference(){
+        if !paints.is_empty(){return Err("construction geometry painted".into());}
+    }else{
+        if paints.len()!=1{return Err("unexpected region paint count".into());}
+        match paints[0]{
+            Primitive::Path{fill,stroke,..} if kind.filled()&&fill.is_some()&&stroke.is_none()=>{},
+            Primitive::Path{fill,stroke,..} if !kind.filled()&&fill.is_none()&&stroke.is_some()=>{},
+            _=>return Err("wrong region appearance".into()),
+        }
+    }
+    Ok(())
+}
+fn check_area_fixture(e:&Editor)->Result<()>{check_region_fixture(e,6,Kind::Area)}
+fn check_segment_fixture(e:&Editor)->Result<()>{check_region_fixture(e,8,Kind::Segment)}
+fn check_fill_fixture(e:&Editor)->Result<()>{check_region_fixture(e,6,Kind::Fill)}
+fn check_outline_fixture(e:&Editor)->Result<()>{check_region_fixture(e,8,Kind::Outline)}
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     for kind in [Kind::Segment,Kind::Area,Kind::Fill,Kind::Outline]{
         r.add(ObjectContribution(Box::new(Provider(kind))))?;
