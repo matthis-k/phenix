@@ -83,7 +83,7 @@ void canvas_input_free(CanvasInputRouter *router);
 typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
 typedef struct CanvasOrderedBounds CanvasOrderedBounds;
 typedef struct CanvasOrderedQuery CanvasOrderedQuery;
-typedef struct CanvasOrderedQueryView { const size_t *slots; size_t count; } CanvasOrderedQueryView;
+typedef struct CanvasOrderedQueryView { const size_t *indices; size_t count; } CanvasOrderedQueryView;
 CanvasOrderedBounds *canvas_ordered_bounds_new(const CanvasDamageRect *bounds,size_t count);
 void canvas_ordered_bounds_free(CanvasOrderedBounds *index);
 void canvas_ordered_bounds_set(CanvasOrderedBounds *index,size_t slot,CanvasDamageRect bounds);

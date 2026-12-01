@@ -54,7 +54,7 @@ pub unsafe extern "C" fn canvas_ordered_bounds_should_rebuild(index:*const Order
 }
 pub struct OrderedQuery(Vec<usize>);
 #[repr(C)]
-pub struct OrderedQueryView{slots:*const usize,count:usize}
+pub struct OrderedQueryView{indices:*const usize,count:usize}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_ordered_bounds_query(index:*const OrderedBounds,bounds:Rect)->*mut OrderedQuery{
     super::guard(std::ptr::null_mut(),||{
@@ -65,8 +65,8 @@ pub unsafe extern "C" fn canvas_ordered_bounds_query(index:*const OrderedBounds,
 }
 #[no_mangle]
 pub unsafe extern "C" fn canvas_ordered_query_view(query:*const OrderedQuery)->OrderedQueryView{
-    unsafe{query.as_ref()}.map_or(OrderedQueryView{slots:std::ptr::null(),count:0},
-        |q|OrderedQueryView{slots:q.0.as_ptr(),count:q.0.len()})
+    unsafe{query.as_ref()}.map_or(OrderedQueryView{indices:std::ptr::null(),count:0},
+        |q|OrderedQueryView{indices:q.0.as_ptr(),count:q.0.len()})
 }
 #[no_mangle]
 pub unsafe extern "C" fn canvas_ordered_query_free(query:*mut OrderedQuery){

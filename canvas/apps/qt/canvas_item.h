@@ -5155,7 +5155,7 @@ private:
         }
         const auto query=canvas_ordered_query_view(candidates.get());
         const auto count=candidates?query.count:size_t(m_order.size());
-        const auto slotAt=[&](size_t i){return qsizetype(candidates?query.slots[i]:i);};
+        const auto slotAt=[&](size_t i){return qsizetype(candidates?query.indices[i]:i);};
         size_t position=0;
         for(const auto &layerId:m_layerOrder){
             const auto current=key(layerId);
