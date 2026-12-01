@@ -22,16 +22,17 @@ impl ClipboardFragment{
     fn capture_impl(ctx:&ToolRead<'_>,ids:&BTreeSet<u64>,cut:bool)->Result<Self>{
         if ids.is_empty(){return Err("empty selection".into());}
         let d=ctx.document;
-        let mut selected=ids.clone();
-        let mut children=BTreeMap::<u64,Vec<u64>>::new();
-        for o in d.objects(){
-            if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
-            if cut{if let Some(source)=o.path_source{children.entry(source).or_default().push(o.id);}}
-        }
-        let mut pending:Vec<_>=ids.iter().copied().collect();
-        while let Some(id)=pending.pop(){
-            if let Some(descendants)=children.get(&id){
-                for &child in descendants{if selected.insert(child){pending.push(child);}}
+        let mut selected=if cut{d.removal_closure(ids)?}else{ids.clone()};
+        if !cut{
+            let mut children=BTreeMap::<u64,Vec<u64>>::new();
+            for o in d.objects(){
+                if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
+            }
+            let mut pending:Vec<_>=ids.iter().copied().collect();
+            while let Some(id)=pending.pop(){
+                if let Some(descendants)=children.get(&id){
+                    for &child in descendants{if selected.insert(child){pending.push(child);}}
+                }
             }
         }
         // Dependency traversal is independent of the selected/owned set:
