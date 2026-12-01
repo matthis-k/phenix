@@ -1257,6 +1257,30 @@ public:
         stroke("phenix.ink.eraser",{100,120},{100,180});
         if(!check(m_order.isEmpty()&&capture()==blank,"whole stroke erase"))return false;
         undo();if(!check(m_order.size()==1&&capture()==committed,"eraser undo"))return false;
+        if(expectGpu){
+            // Distinct small raster runs separated by analytic contacts.
+            // Removing the first raster run renumbers every later run,
+            // but their content, physical phase and bounds are unchanged.
+            stroke(pen,{80,300},{120,300});
+            stroke(pencil,{170,300},{210,300});
+            stroke(pen,{260,300},{300,300});
+            stroke(pencil,{350,300},{390,300});
+            stroke(pen,{440,300},{480,300});
+            setTool("phenix.ink.eraser");
+            const auto before=capture();
+            const auto builds=m_hybridFullRasterBuilds.load();
+            begin(sample({100,280},.9,0));append(sample({100,320},.9,8));preview();m_frame.stop();
+            const auto erased=capture();
+            const auto delta=m_hybridFullRasterBuilds.load()-builds;
+            if(!check(!before.isNull()&&!erased.isNull()&&at(erased,100,300)==at(blank,100,300)&&
+                at(erased,280,300)==at(before,280,300)&&at(erased,460,300)==at(before,460,300),
+                "erasing early run preserves downstream composition"))return false;
+            if(!check(delta<=1,"unchanged downstream raster runs retain textures during erase"))return false;
+            cancel();
+            if(!check(capture()==before,"stable raster reuse restores exact pixels after cancel"))return false;
+            for(int i=0;i<5;++i)undo();
+            if(!check(m_order.size()==1&&capture()==committed,"mixed raster reuse fixture undo"))return false;
+        }
         setTool(pencil);
         if(expectGpu){
             const auto base=m_view;
@@ -4967,7 +4991,17 @@ private:
             StageTimer stage(m_measureFrameStages,m_sceneRasterFlushNs);
             if(m_measureFrameStages)m_sceneRasterEntries.fetch_add(quint64(run.size()),std::memory_order_relaxed);
             const auto index=QString::number(runIndex++);
-            const auto key="raster:"+index+":"+viewKey+":"+runKey;
+            const bool stableRun=stable.size()==run.size();
+            // The order of scene nodes is reconciled independently of
+            // their resource identity. Removing an earlier composition
+            // run must not invalidate an unchanged downstream run.
+            QString exactSignature;
+            if(stableRun)for(const auto &entry:stable){
+                const auto &id=entry.second;
+                exactSignature+=QString::number(id.size())+":"+id;
+            }
+            const auto key=stableRun?"raster:stable:"+viewKey+":"+QString::number(dpr,'g',17)+":"+exactSignature
+                :"raster:dynamic:"+index+":"+viewKey+":"+runKey;
             const QRect extent=unbounded?viewport:runBounds.intersected(viewport);
             bool tiled=false;
             constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
@@ -5016,8 +5050,12 @@ private:
                         const auto &id=stable[members[w.member_start+n]].second;
                         signature+=QString::number(id.size())+":"+id;
                     }
-                    const auto scope=("tile:"+index+":"+scaleKey+":"+signature).toStdString();
-                    const auto tileKey="tile:"+index+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
+                    // Nonempty tiles carry unique ordered object identities.
+                    // Empty tiles have no such identity; keep their run
+                    // ordinal to prevent duplicate retained scene nodes.
+                    const auto domain=w.member_count?QStringLiteral("members"):QStringLiteral("empty:")+index;
+                    const auto scope=("tile:"+domain+":"+scaleKey+":"+signature).toStdString();
+                    const auto tileKey="tile:"+domain+":"+scaleKey+":"+QString::number(qlonglong(tile.key_x))+":"+QString::number(qlonglong(tile.key_y))+":"+signature;
                     return TileIdentity{{tile.key_x,tile.key_y},scope,tileKey};
                 };
                 std::vector<TileIdentity> identities;identities.reserve(work.count);
