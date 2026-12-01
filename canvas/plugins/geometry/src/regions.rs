@@ -87,9 +87,9 @@ impl RegionTool{
     fn selected_source(&self,ctx:&ToolRead<'_>)->Result<Option<u64>>{
         if self.0.reference()||ctx.selection.len()!=1{return Ok(None);}
         let id=*ctx.selection.first().unwrap();
-        let Some(paths)=ctx.source_paths_world(id)?else{return Ok(None);};
+        let Some((source,paths))=ctx.finite_path_source(id)?else{return Ok(None);};
         if self.0.filled()&&!closed_paths(&paths){return Ok(None);}
-        Ok((!paths.is_empty()).then_some(id))
+        Ok(Some(source))
     }
     fn operation(ctx:&ToolRead<'_>)->RegionSelectionMode{
         match ctx.settings["operation"].as_str(){Some("add")=>RegionSelectionMode::Add,Some("subtract")=>RegionSelectionMode::Subtract,
@@ -165,9 +165,12 @@ impl Tool for RegionTool{
         if let Some(patch)=input.get("settings"){
             *ctx.settings=update_parameter_overrides(&self.params(),ctx.settings,patch)?;return Ok(());
         }
-        if let Some(id)=input["source"].as_u64(){
+        let source=if input["selected_source"]==true{
+            Some(self.selected_source(&ctx.read())?.ok_or("no eligible selected source")?)
+        }else{input["source"].as_u64()};
+        if let Some(id)=source{
             if self.0.reference(){return Err("reference tool cannot paint a source".into());}
-            let paths=ctx.read().source_paths_world(id)?.ok_or("source has no paths")?;
+            let (id,paths)=ctx.read().finite_path_source(id)?.ok_or("source has no paths")?;
             if self.0.filled()&&!closed_paths(&paths){return Err("fill requires closed paths".into());}
             let payload=serde_json::to_value(self.style(&ctx.read(),paths)?)?;
             let created=ctx.document.insert(ctx.layer,self.0.object(),1,payload)?;

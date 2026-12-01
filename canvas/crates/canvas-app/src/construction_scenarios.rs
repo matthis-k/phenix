@@ -537,7 +537,6 @@ fn area_segments_case(device:&str)->ToolScenario{
     steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"subtract should restore original area")));
     steps.push(ScenarioStep::Check(|e|require(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()),"area reference must not paint")));
     steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
-    // Resolve the source via the real status action rather than predicting IDs.
     steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"selected area must offer fill")));
     ToolScenario{method:"workflow/area-segment-selection".into(),device:device.into(),steps}
 }
@@ -548,10 +547,39 @@ fn closed_outline_case(device:&str)->ToolScenario{
         let r=selected_relation(e)?;
         require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==8,"rough outline must close around all four cells")
     }));
-    // Scenario primary tool is PEN, so use deterministic object selection
-    // through an action only in the dedicated integration test below.
     steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"closed outline must offer fill")));
     ToolScenario{method:"workflow/closed-guide-outline".into(),device:device.into(),steps}
+}
+fn check_region_fill(editor:&Editor)->Result<()>{
+    let fill=editor.document().objects().last().ok_or("missing filled region")?;
+    require(fill.type_id=="phenix.geometry.fill"&&fill.path_source.is_some(),"fill must retain source identity")?;
+    require(editor.render()?.groups.iter().any(|(_,paths,_)|paths.iter().any(|p|matches!(p,canvas_core::Primitive::Path{fill:Some(_),..}))),"fill must render as visible area")
+}
+fn painted_region_case(device:&str,from_outline:bool)->ToolScenario{
+    let mut case=if from_outline{closed_outline_case(device)}else{area_segments_case(device)};
+    case.steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
+    case.steps.push(action(FILL,json!({"selected_source":true})));
+    case.steps.push(ScenarioStep::Check(check_region_fill));
+    case.steps.push(action(OUTLINE,json!({"settings":{"color":[28,76,69],"width":3.}})));
+    case.steps.push(action(OUTLINE,json!({"selected_source":true})));
+    case.steps.push(ScenarioStep::Check(|e|{
+        let o=e.document().objects().last().ok_or("missing outline")?;
+        require(o.type_id=="phenix.geometry.outline"&&o.path_source.is_some(),"outline must retain area source")
+    }));
+    case.method=if from_outline{"workflow/closed-outline-to-fill".into()}else{"workflow/area-to-fill-and-outline".into()};
+    case
+}
+#[test]
+fn region_complete_subtraction_is_undoable()->Result<()>{
+    let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    let case=area_segments_case("mouse");
+    canvas_core::run_tool_scenario(&mut editor,PEN,&case)?;
+    let source=*editor.selection().first().ok_or("missing region")?;
+    let count=editor.document().objects().len();
+    editor.apply(AREA,0,json!({"settings":{"operation":"subtract"}}))?;
+    editor.apply_gesture(AREA,0,&scenario_samples("mouse",&[p(140.,140.),p(260.,140.)]))?;
+    require(editor.document().object(source).is_none()&&editor.document().objects().len()+1==count,"last subtraction should remove only derived area")?;
+    require(editor.undo()&&editor.document().object(source).is_some(),"undo must restore area")
 }
 #[test]
 fn region_source_appearance_workflow()->Result<()>{
@@ -615,6 +643,8 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(simple_construct_case(device));
         out.push(area_segments_case(device));
         out.push(closed_outline_case(device));
+        out.push(painted_region_case(device,false));
+        out.push(painted_region_case(device,true));
     }
     out.push(plate_case());
     out.push(slider_crank_case());

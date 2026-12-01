@@ -907,6 +907,20 @@ impl ToolRead<'_> {
         Ok(provider.0.source_paths(o.schema,&o.payload)?.map(|paths|paths.into_iter().map(|p|
             p.iter().map(|c|c.transformed(o.transform)).collect()).collect()))
     }
+    /// Resolve a source-capable object or follow its existing path-source
+    /// chain (e.g. a quick shape whose definition owns the exact paths).
+    /// Return the actual source identity to bind, not a copied appearance.
+    pub fn finite_path_source(&self,id:u64)->Result<Option<(u64,Vec<Vec<PathCommand>>)>>{
+        let mut current=id;let mut visited=BTreeSet::new();
+        loop{
+            if !visited.insert(current){return Err("cyclic path source".into());}
+            let Some(o)=self.document.object(current)else{return Ok(None);};
+            if let Some(paths)=self.source_paths_world(current)?{
+                if !paths.is_empty(){return Ok(Some((current,paths)));}
+            }
+            let Some(next)=o.path_source else{return Ok(None);};current=next;
+        }
+    }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
