@@ -344,6 +344,9 @@ pub trait ObjectType: Send + Sync {
     /// definition instead of paths. Return None to use the path contract.
     /// The receiver adopts the source placement for this representation.
     fn apply_source_geometry(&self,_schema:u32,_payload:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
+    /// Translate an edit of this appearance's geometry into its source
+    /// codec. None means this consumer has no reverse editing semantics.
+    fn edit_source_geometry(&self,_schema:u32,_edited:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
     fn editing(&self) -> Option<&dyn PayloadEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
