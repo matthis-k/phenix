@@ -2728,6 +2728,22 @@ public:
             cacheColors[0].shapes[0].identity="committed-3";
             if(cache.get(coverageComponentKey(cacheColors[0],expanded[0][0])))return false;
             if(coverageComponentKey(cacheColors[0],{1,0})==coverageComponentKey(cacheColors[0],{0,1}))return false;
+            // A remote first occurrence of a color must not change its
+            // stacking relative to other visible colors. Filter only after
+            // globally ordered components have been constructed.
+            std::vector<CoverageColor> ordered;
+            collectCoverage(horizontal,QTransform::fromTranslate(4096.,4096.),ordered);
+            collectCoverage(vertical,QTransform(),ordered);
+            collectCoverage(horizontal,QTransform(),ordered);
+            const auto orderedPartitions=coveragePartitions(ordered,QTransform());
+            const QTransform identity;
+            const auto full=prepareCoverage(ordered,orderedPartitions);
+            const auto culled=prepareCoverage(ordered,orderedPartitions,&identity,QRectF(0,0,180,120));
+            auto coverageImage=[&](const CoverageFills &fills){
+                QImage result(180,120,QImage::Format_ARGB32_Premultiplied);result.fill(Qt::white);
+                QPainter painter(&result);painter.setRenderHint(QPainter::Antialiasing);paintCoverageFills(&painter,fills);painter.end();return result;
+            };
+            if(culled.size()>=full.size()||coverageImage(culled)!=coverageImage(full))return false;
             const auto local=fixture(false),remote=fixture(true);
             if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
                local.pixelColor(70,50)==local.pixelColor(40,50))return false;
@@ -4002,14 +4018,14 @@ private:
     CanvasDamageRect sceneSlotBounds(qsizetype slot)const{
         const auto unknown=[](){return CanvasDamageRect{std::numeric_limits<double>::quiet_NaN(),0.,0.,0.};};
         const auto g=m_preparedGroups.constFind(key(m_order.at(slot)));
-        if(g==m_preparedGroups.cend()||!g->hasBounds||!g->transform.isAffine()||g->contact||g->coverageCount)return unknown();
-        // Keep the first ordinary group after a contact run even when
-        // offscreen; it terminates that run and preserves blend semantics.
-        if(slot>0){
+        if(g==m_preparedGroups.cend()||!g->hasBounds||!g->transform.isAffine()||g->coverageCount||(m_hybrid&&g->contact))return unknown();
+        // GPU contact runs need unconditional boundaries. The CPU paints
+        // contacts in place, so their known support can be queried directly.
+        if(m_hybrid&&slot>0){
             const auto prior=m_preparedGroups.constFind(key(m_order.at(slot-1)));
             if(prior!=m_preparedGroups.cend()&&prior->contact)return unknown();
         }
-        const auto b=g->transform.mapRect(g->bounds);
+        const auto b=g->transform.mapRect(g->contact?g->bounds.united(g->committedContactBounds):g->bounds);
         return {b.left(),b.top(),b.right(),b.bottom()};
     }
     void rebuildSceneBounds(){
@@ -4634,9 +4650,23 @@ private:
                 }
         return fills;
     }
-    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const CoveragePartitions &partitions){
+    // A component is indivisible: a remote shape may affect its union
+    // through an overlap chain. Test the complete component, not individual
+    // source objects, and retain the original global color order.
+    static bool coverageComponentVisible(const CoverageColor &entry,const std::vector<size_t> &component,
+                                        const QTransform &device,const QRectF &extent){
+        if(!device.isAffine())return true;
+        for(auto index:component){
+            const auto b=device.mapRect(entry.shapes[index].path.controlPointRect()).adjusted(-2.,-2.,2.,2.);
+            if(!std::isfinite(b.left())||!std::isfinite(b.top())||!std::isfinite(b.right())||!std::isfinite(b.bottom())||b.intersects(extent))return true;
+        }
+        return false;
+    }
+    static CoverageFills prepareCoverage(const std::vector<CoverageColor> &colors,const CoveragePartitions &partitions,
+                                        const QTransform *device=nullptr,const QRectF &extent={}){
         CoverageFills fills;
         for(size_t i=0;i<colors.size();++i)for(const auto &component:partitions[i]){
+            if(device&&!coverageComponentVisible(colors[i],component,*device,extent))continue;
             auto local=prepareCoverageComponent(colors[i],component);
             fills.insert(fills.end(),std::make_move_iterator(local.begin()),std::make_move_iterator(local.end()));
         }
@@ -4672,8 +4702,11 @@ private:
         for(const auto &[color,path]:fills)p->fillPath(path,color);
         p->restore();
     }
-    static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors){
-        paintCoverageFills(p,prepareCoverage(colors,p->deviceTransform()));
+    static void paintCoverage(QPainter *p,std::vector<CoverageColor> &colors,bool cull=false){
+        const auto device=p->deviceTransform();
+        const auto partitions=coveragePartitions(colors,device);
+        const QRectF extent(0.,0.,p->device()->width(),p->device()->height());
+        paintCoverageFills(p,prepareCoverage(colors,partitions,cull?&device:nullptr,extent));
         colors.clear();
     }
     bool coveragePreview()const{
@@ -4708,7 +4741,7 @@ private:
             if(composed.contains(layer))return;
             if(includePreview)for(const auto &g:m_preparedPreview)
                 if(g.replacement.isEmpty()&&(g.contact||g.coverageCount)&&g.layer==layer)draw(g,{},true);
-            paintCoverage(p,colors);composed.insert(layer);
+            paintCoverage(p,colors,m_cull&&m_reuseTiles);composed.insert(layer);
         };
         auto drawObject=[&](const QString &k,const PreparedGroup &g){
             if(hidden.contains(k)){
@@ -5106,6 +5139,14 @@ private:
             const bool live=key.startsWith("preview:");
             const bool visible=!g.hasBounds||!transform.isAffine()||!view.isAffine()||
                 (transform*view).mapRect(g.bounds).adjusted(-4.,-4.,4.,4.).intersects(boundingRect());
+            // Preserve the raster/contact boundary (flush above) even
+            // when no fragment from this standalone contact can be seen.
+            // Keep the exhaustive reference and culling instrumentation
+            // paths intact; use the conservative native mesh footprint.
+            if(!live&&m_hybridTiles&&m_contactCull&&!m_measureContactCull&&g.hasBounds&&transform.isAffine()&&view.isAffine()){
+                const auto b=(transform*view).mapRect(g.bounds.united(g.committedContactBounds)).adjusted(-4.,-4.,4.,4.);
+                if(std::isfinite(b.left())&&std::isfinite(b.top())&&std::isfinite(b.right())&&std::isfinite(b.bottom())&&!b.intersects(boundingRect()))return;
+            }
             const auto bytes=pixels.width()>0&&pixels.height()>0?canvas_contact_accumulation_bytes(
                 uint32_t(pixels.width()),uint32_t(pixels.height()),8,std::min(committedTargetBudget,size_t(32u*1024u*1024u))):0;
             const bool admit=!live&&visible&&g.contact->meshes.size()>=4&&bytes>0;
