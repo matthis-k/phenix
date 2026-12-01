@@ -2917,3 +2917,32 @@ fn cutting_construction_source_preserves_removed_linked_artwork()->Result<()>{
     assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
     Ok(())
 }
+
+#[test]
+fn remembered_selection_scope_controls_tap_region_and_select_all()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    assert!(e.apply_gesture("phenix.geometry.line-tool",0,&gesture((20.,20.),(100.,20.)))?);
+    let visual=e.document().objects().last().unwrap().id;
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"context":"all"}))?;
+    assert_eq!(e.selection(),&std::collections::BTreeSet::from([visual]));
+    let region=json!({"region":[{"x":0.,"y":0.},{"x":150.,"y":0.},{"x":150.,"y":60.},{"x":0.,"y":60.}]});
+    e.apply(select,0,region.clone())?;
+    assert_eq!(e.selection(),&std::collections::BTreeSet::from([visual]));
+    e.apply(select,0,json!({"settings":{"scope":"construction"}}))?;
+    assert!(e.selection().is_empty());
+    e.apply(select,0,region.clone())?;
+    assert_eq!(e.selection().len(),3);
+    assert!(!e.selection().contains(&visual));
+    e.apply(select,0,json!({"context":"clear"}))?;
+    e.apply(select,0,json!({"start":{"x":60.,"y":20.},"end":{"x":60.,"y":20.}}))?;
+    assert_eq!(e.selection().len(),1);
+    assert!(!e.selection().contains(&visual));
+    assert_eq!(e.parameter_panel(select)?.unwrap().values["scope"],json!("construction"));
+    e.apply(select,0,json!({"settings":{"scope":"both"}}))?;
+    e.apply(select,0,json!({"context":"all"}))?;
+    assert_eq!(e.selection().len(),4);
+    e.apply(select,0,region)?;
+    assert_eq!(e.selection().len(),4);
+    Ok(())
+}
