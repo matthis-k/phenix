@@ -309,31 +309,24 @@ impl<S:Construction> ConstructionTool<S>{
         self.0.object().validate(1,&shape.payload)?;
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
         let mut bindings=Vec::new();
-        if select&&settings["lock_snaps"].as_bool().unwrap_or(false){
+        if select{
+            let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
             let handles=self.0.attachment_handles(&settings);
             let factory=if self.0.shows_references(){self.0.defining_point_type()}else{None};
             let controls=if factory.is_some(){
                 self.0.object().editing().ok_or("defining points require editable handles")?.handles(1,&shape.payload)?
             }else{vec![]};
             for (index,handle) in handles{
-                if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){
+                if let Some((_,target))=anchors.iter().find(|(i,_)|lock&&*i==index){
                     let target=if self.0.shows_references(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
                     bindings.push((handle,target));
                 }else if let Some(type_id)=factory{
                     let control=controls.iter().find(|c|c.key==handle).ok_or("missing defining point control")?;
                     let world=shape.transform.apply(control.position);
-                    let point=ctx.contributions.objects.get(type_id).ok_or("missing defining point provider")?;
-                    let geometry=point.0.geometry().ok_or("missing defining point geometry")?;
-                    let key=geometry.independent_point_handle().ok_or("point provider is not independent")?;
-                    let (schema,payload)=geometry.create_independent_point(world)?.ok_or("point provider cannot create a position")?;
-                    point.0.validate(schema,&payload)?;
-                    let feature=FeatureCoordinate{feature:key.into(),coordinate:Value::Null};
-                    let actual=geometry.evaluate_feature(schema,&payload,&feature)?.ok_or("new defining point has no position")?;
-                    if !finite(actual)||dist(actual,world)>1e-8{return Err("defining point does not match requested position".into());}
                     // Insert dependencies first, keeping the constructed
                     // shape last in stacking and scenario expectations.
-                    let point_id=ctx.document.insert(ctx.layer,type_id,schema,payload)?;
-                    bindings.push((handle,GeometryAnchor{object_id:point_id,feature}));
+                    let target=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,world)?;
+                    bindings.push((handle,target));
                 }
             }
         }
@@ -385,7 +378,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
             let expected=self.0.build(&points,&full)?;
-            let committed_objects=1+if self.0.shows_references()&&self.0.defining_point_type().is_some()&&full["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&full).len()}else{0};
+            let committed_objects=1+if self.0.shows_references()&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
             for device in &method.devices{
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
                 let mut i=0;
@@ -591,7 +584,26 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         let Some(o)=editable(&read,id)else{return Err("not a selected compatible object".into());};
                         if !points(&read)?.is_empty()||!read.selection.contains(&id)||!self.editable_target(&read,o)?{return Err("not a selected compatible object".into());}
                     }
-                    ctx.document.unbind_geometry(id,&handle)?;Ok(())
+                    // Detach an incidence without losing the defining
+                    // position's identity. Shape-specific factory lookup
+                    // is valid only for the active provider; cross-tool
+                    // detachment uses the receiver's registered capability.
+                    let receiver=ctx.document.object(id).ok_or("missing receiver")?;
+                    let binding=receiver.geometry_bindings.get(&handle).cloned().ok_or("missing geometry binding")?;
+                    let type_id=ctx.contributions.objects.get(&receiver.type_id)
+                        .and_then(|p|p.0.geometry()).and_then(|g|g.defining_point_type());
+                    if let Some(type_id)=type_id{
+                        let world=ctx.read().resolve_geometry_anchor(&binding)?.ok_or("unavailable defining position")?;
+                        let layer=receiver.layer;
+                        // A sole, already independent defining point needs
+                        // no replacement. Shared or constrained targets do.
+                        let independent=independent_binding_target(ctx.contributions,ctx.document,&binding).is_some();
+                        let references=ctx.document.objects().iter().flat_map(|o|o.geometry_bindings.values()).filter(|b|b.object_id==binding.object_id).take(2).count();
+                        if independent&&references==1{return Ok(());}
+                        let target=insert_independent_point(ctx.contributions,ctx.document,layer,type_id,world)?;
+                        ctx.document.bind_geometry(id,&handle,target)?;
+                    }else{ctx.document.unbind_geometry(id,&handle)?;}
+                    Ok(())
                 }
                 Command::Convert{id,method}=>{
                     if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
@@ -1042,9 +1054,22 @@ pub fn adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opti
 /// the pointer or a hard-coded pair of line endpoints. Existing binding
 /// constraints remain authoritative; do not promise a snap they may undo.
 pub fn anchor_translation(ctx:&ToolRead<'_>,o:&Object,raw:Point,tolerance:f64)->Result<Option<(Point,SnapHit)>>{
-    if tolerance<=0.||!o.geometry_bindings.is_empty(){return Ok(None);}
+    if tolerance<=0.{return Ok(None);}
     let Some(geometry)=provider(ctx,o).and_then(|p|p.geometry())else{return Ok(None);};
-    let excluded=BTreeSet::from([o.id]);
+    let mut excluded=BTreeSet::from([o.id]);
+    // Free defining points move with the guide. Do not snap against them
+    // or other consumers of those same moving points.
+    let mut moving_points=BTreeSet::new();
+    for binding in o.geometry_bindings.values(){
+        let Some(point)=independent_binding_target(ctx.contributions,ctx.document,binding)else{return Ok(None);};
+        moving_points.insert(point);
+    }
+    excluded.extend(moving_points.iter().copied());
+    if !moving_points.is_empty(){
+        for dependent in ctx.document.objects(){
+            if dependent.geometry_bindings.values().any(|b|moving_points.contains(&b.object_id)){excluded.insert(dependent.id);}
+        }
+    }
     let mut best:Option<(Point,SnapHit)>=None;
     for anchor in geometry.anchors(o.schema,&o.payload)?{
         let at=o.transform.then(Transform::translation(raw)).apply(anchor);
@@ -1163,17 +1188,13 @@ fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment
                 let before=editing.handles(receiver.schema,&receiver.payload)?;
                 let after=if let Some(payload)=&edit.payload{editing.handles(receiver.schema,payload)?}else{before.clone()};
                 for (handle,binding) in &receiver.geometry_bindings{
-                    let Some(point)=doc.editable_object(binding.object_id)else{continue;};
-                    if !point.geometry_bindings.is_empty()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){continue;}
-                    let Some(p)=c.objects.get(&point.type_id)else{continue;};
-                    let Some(key)=p.0.geometry().and_then(|g|g.independent_point_handle())else{continue;};
-                    if key!=binding.feature.feature.as_str(){continue;}
+                    let Some(point)=independent_binding_target(c,doc,binding)else{continue;};
                     let Some(old)=before.iter().find(|h|h.key==*handle)else{continue;};
                     let Some(new)=after.iter().find(|h|h.key==*handle)else{continue;};
                     let old=receiver.transform.apply(old.position);
                     let new=edit.transform.apply(new.position);
                     if dist(old,new)<=1e-9{continue;}
-                    if let Some(prior)=moves.insert(point.id,new){
+                    if let Some(prior)=moves.insert(point,new){
                         if dist(prior,new)>1e-8{return Err("conflicting edits to shared point".into());}
                     }
                 }
