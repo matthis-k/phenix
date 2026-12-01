@@ -218,6 +218,8 @@ class CanvasItem : public QQuickPaintedItem {
     Q_PROPERTY(bool fingerDraw READ fingerDraw WRITE setFingerDraw NOTIFY fingerDrawChanged)
     Q_PROPERTY(QVariantList bindings READ bindings NOTIFY bindingsChanged)
     Q_PROPERTY(double viewScale READ viewScale NOTIFY viewScaleChanged)
+    Q_PROPERTY(bool rotationEnabled READ rotationEnabled WRITE setRotationEnabled NOTIFY rotationEnabledChanged)
+    Q_PROPERTY(double viewRotation READ viewRotation NOTIFY viewRotationChanged)
     Q_PROPERTY(bool gpuTexturesActive READ gpuTexturesActive CONSTANT)
     Q_PROPERTY(QString graphitePath READ graphitePath NOTIFY graphitePathChanged)
     Q_PROPERTY(QString rendererVersion READ rendererVersion CONSTANT)
@@ -238,6 +240,7 @@ public:
         m_window=window();
         if(m_window)m_window->installEventFilter(this);
         m_fingerDraw=QSettings().value("input/fingerInk",false).toBool();
+        m_rotationEnabled=QSettings().value("input/viewportRotation",true).toBool();
 
         m_hold.setSingleShot(true);
         m_hold.setInterval(550);
@@ -496,6 +499,19 @@ public:
         return object(canvas_menu(id.toUtf8().constData())).toVariantMap();
     }
     double viewScale() const {return m_view.value("scale").toDouble(1.);}
+    double viewRotation() const {return m_view.value("rotation").toDouble();}
+    bool rotationEnabled() const {return m_rotationEnabled;}
+    void setRotationEnabled(bool value){
+        if(m_rotationEnabled==value)return;
+        // Rebase any navigation on the next contact frame; never cancel ink.
+        m_navCount=0;m_rotationEnabled=value;
+        QSettings().setValue("input/viewportRotation",value);emit rotationEnabledChanged();
+    }
+    Q_INVOKABLE bool resetViewRotation(){
+        if(!m_open||m_drawing||m_navigating)return false;
+        const QPointF center(width()/2.,height()/2.);
+        return navigate(m_view,center,center,1.,false,-viewRotation());
+    }
     Q_INVOKABLE QVariantList parameterPreviews(const QVariantList &requests) {
         return parameterPreviewsImpl(requests,true);
     }
@@ -973,6 +989,22 @@ public:
             ok &= check(!m_drawing && m_order.size()==1,"touch cancellation does not commit");
             setFingerDraw(false);
             canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");reload();
+            setRotationEnabled(true);
+            const auto pair=[](QPointF a,QPointF b,bool reversed){
+                QJsonObject x{{"id",10},{"x",a.x()},{"y",a.y()},{"released",false}};
+                QJsonObject y{{"id",20},{"x",b.x()},{"y",b.y()},{"released",false}};
+                return reversed?QJsonArray{y,x}:QJsonArray{x,y};
+            };
+            const auto start=QPointF(80,100),end=QPointF(120,100);
+            const auto rotatedA=QPointF(100,80),rotatedB=QPointF(100,120);
+            handleTouch(QEvent::TouchBegin,{start,end},{},1000,Qt::NoModifier,pair(start,end,false));
+            handleTouch(QEvent::TouchUpdate,{rotatedB,rotatedA},{},1040,Qt::NoModifier,pair(rotatedA,rotatedB,true));
+            ok &= check(std::abs(viewRotation()-3.14159265358979323846/2.)<1e-8&&
+                QLineF(canvas_detail::viewTransform(m_view).map(QPointF(100,100)),QPointF(100,100)).length()<1e-6&&m_order.size()==1,
+                "touch rotation keeps centroid fixed despite reversed contact order");
+            handleTouch(QEvent::TouchCancel,{},{},1050,Qt::NoModifier);
+            ok &= check(resetViewRotation()&&viewRotation()==0.,"touch rotation reset");
+            canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");reload();
             setTool("phenix.geometry.rectangle-tool");
             handleTouch(QEvent::TouchBegin,{{100,90}},{},13,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{180,150}},{},14,Qt::NoModifier);
@@ -1018,8 +1050,17 @@ public:
             const auto beforePan=m_view;
             ok &= check(handleNativeGesture(Qt::PanNativeGesture,{50,50},0,{12,-8}),"native pan handled");
             ok &= check(m_view.value("offset")!=beforePan.value("offset"),"native pan translates");
+            setRotationEnabled(true);
             const auto beforeRotate=m_view;
-            ok &= check(!handleNativeGesture(Qt::RotateNativeGesture,{50,50},20,{}) && m_view==beforeRotate,"unsupported rotation is not misinterpreted");
+            const auto anchor=canvas_detail::viewTransform(beforeRotate).inverted().map(QPointF(50,50));
+            ok &= check(handleNativeGesture(Qt::RotateNativeGesture,{50,50},20,{}),"native rotation handled");
+            ok &= check(std::abs(viewRotation()-20.*3.14159265358979323846/180.)<1e-8&&
+                QLineF(canvas_detail::viewTransform(m_view).map(anchor),QPointF(50,50)).length()<1e-6&&m_order.size()==1,
+                "native rotation preserves anchor and document");
+            setRotationEnabled(false);const auto locked=m_view;
+            ok &= check(handleNativeGesture(Qt::RotateNativeGesture,{50,50},30,{})&&m_view==locked,"rotation lock consumes twist without changing view");
+            ok &= check(resetViewRotation()&&viewRotation()==0.&&viewScale()==locked.value("scale").toDouble(),"reset preserves zoom");
+            setRotationEnabled(true);
             mouse(QEvent::MouseButtonPress,{30,80},Qt::LeftButton,Qt::LeftButton);
             const auto during=m_view;
             scroll({10,10},{},Qt::NoModifier);
@@ -2814,6 +2855,8 @@ signals:
     void fingerDrawChanged();
     void bindingsChanged();
     void viewScaleChanged();
+    void viewRotationChanged();
+    void rotationEnabledChanged();
     void graphitePathChanged();
 protected:
     QSGNode *updatePaintNode(QSGNode *old,UpdatePaintNodeData *data) override{
@@ -2954,20 +2997,42 @@ protected:
         const int count=int(points.size());
         const QPointF center=count==1?points.first():(points[0]+points[1])/2;
         const double span=count==1?1.:QLineF(points[0],points[1]).length();
-        if(span<1)return;
-        if(!m_navigating||m_navCount!=count){
+        // Sort by stable contact identity, never by event list order.
+        QList<qint64> ids;
+        QPointF first,second;
+        if(count==2){
+            for(const auto &value:contacts){
+                const auto c=value.toObject();
+                if(c.value("released").toBool())continue;
+                const auto id=c.value("id").toInteger();
+                const QPointF at(c.value("x").toDouble(),c.value("y").toDouble());
+                if(ids.isEmpty()){ids.append(id);first=at;}
+                else if(id<ids.first()){ids.prepend(id);second=first;first=at;}
+                else{ids.append(id);second=at;}
+            }
+            if(ids.size()!=2||ids[0]==ids[1]||span<1.){m_navCount=0;return;}
+        }
+        const double angle=count==2?std::atan2(second.y()-first.y(),second.x()-first.x()):0.;
+        if(!m_navigating||m_navCount!=count||m_navIds!=ids){
             m_navigating=true;m_navCount=count;m_navCenter=center;m_navSpan=span;m_navBase=m_view;
+            m_navIds=ids;m_navAngle=angle;m_navRotationAcquired=false;
             return;
         }
+        // The small angular dead zone prevents incidental twist while
+        // pinching. After acquisition, angle is continuous to the anchor.
+        constexpr double pi=3.14159265358979323846;
+        double rotation=count==2&&m_rotationEnabled?std::remainder(angle-m_navAngle,2.*pi):0.;
+        if(std::abs(rotation)>=5.*pi/180.)m_navRotationAcquired=true;
+        if(!m_navRotationAcquired)rotation=0.;
         // Small stationary movements must not pan/zoom before a tap
         // resolves. Once disqualified, use the original navigation anchor.
-        if(tap!=1)navigate(m_navBase,m_navCenter,center,span/m_navSpan,true);
+        if(tap!=1)navigate(m_navBase,m_navCenter,center,span/m_navSpan,true,rotation);
     }
     void touchUngrabEvent() override { if (m_touchDrawing) cancel(); m_input.touchTap(3,0,{});m_navigating = false; m_touchContacts=false; m_touchBlocked=false; }
-    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false){
+    bool navigate(const QJsonObject &base,QPointF from,QPointF to,double factor,bool interactive=false,double rotation=0.){
         const auto previousView=viewTransform(m_view);
         m_prefetchIdle.stop();m_prefetchRequested=false;
-        if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor))return false;
+        if(!canvas_navigate(json(base).constData(),from.x(),from.y(),to.x(),to.y(),factor,rotation))return false;
         reload();
         if(interactive&&m_hybrid){
             m_rasterInteractive=true;
@@ -3003,6 +3068,7 @@ protected:
         if(kind==Qt::BeginNativeGesture||kind==Qt::EndNativeGesture)return true;
         if(kind==Qt::ZoomNativeGesture)return navigate(m_view,pivot,pivot,1+value,true);
         if(kind==Qt::PanNativeGesture)return navigate(m_view,pivot,pivot+delta,1.,true);
+        if(kind==Qt::RotateNativeGesture)return !m_rotationEnabled||navigate(m_view,pivot,pivot,1.,true,value*3.14159265358979323846/180.);
         return false;
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
@@ -3294,9 +3360,10 @@ private:
                 ++m_committedRepairs;
             }else{m_cache={};m_cachedCount=0;}
         }
-        const double oldScale=viewScale();
+        const double oldScale=viewScale(),oldRotation=viewRotation();
         m_view = scene.value("view").toObject();
         if(viewScale()!=oldScale)emit viewScaleChanged();
+        if(viewRotation()!=oldRotation)emit viewRotationChanged();
         const auto interaction=scene.value("interaction").toObject().toVariantMap();
         if(interaction!=m_interaction){m_interaction=interaction;emit interactionChanged();}
         const auto requested = scene.value("requested_tool").toString();
@@ -5007,6 +5074,8 @@ private:
     size_t m_sent=0;
     QJsonObject m_navBase;
     QPointF m_navCenter;
-    double m_navSpan=1;
+    double m_navSpan=1,m_navAngle=0.;
+    QList<qint64> m_navIds;
+    bool m_rotationEnabled=true,m_navRotationAcquired=false;
     bool m_open=false, m_drawing=false, m_tablet=false, m_navigating=false, m_fingerDraw=false, m_touchDrawing=false;
 };

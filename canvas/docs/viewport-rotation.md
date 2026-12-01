@@ -18,4 +18,4 @@ Viewport rotation is navigation, not object rotation or a document edit. Preserv
 - Actual CPU/GPU visual comparison, cache miss/hit and damage equivalence, integer pan reuse at constant rotation, distinct raster orientation keys, viewport-bounded performance, notebook-local restored view.
 - Physical tablet test for combined pinch/rotate and pen interruption.
 
-Steps 1–2 are implemented, including core similarity projection, brush/hover azimuth conversion, conservative four-corner guide clipping and the Qt camera transform. Native rotation gestures remain unavailable until the remaining host, presentation and performance checks are complete.
+Steps 1–2 are implemented, including core similarity projection, brush/hover azimuth conversion, conservative four-corner guide clipping and the Qt camera transform. The Qt host now integrates stable-ID two-contact twist, native trackpad rotation, an independent rotation lock and centered reset. Host smoke tests cover anchor preservation, reordered contacts, lock and reset. Rotated presentation, render/damage equivalence, performance and physical-device validation remain pending.

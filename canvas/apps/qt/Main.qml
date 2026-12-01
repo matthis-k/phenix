@@ -1559,6 +1559,15 @@ ApplicationWindow {
                 Accessible.name:"Finger drawing";Accessible.role:Accessible.CheckBox;Accessible.checked:checked
                 onToggled:canvas.fingerDraw=checked
             }
+            CheckBox {
+                text:"Allow canvas rotation";checked:canvas.rotationEnabled
+                onToggled:canvas.rotationEnabled=checked
+            }
+            Button {
+                text:"Reset canvas rotation";Layout.fillWidth:true
+                enabled:Math.abs(canvas.viewRotation)>0.000001
+                onClicked:{fileMenu.close();canvas.resetViewRotation();canvas.forceActiveFocus()}
+            }
             Label {
                 Layout.fillWidth:true
                 text:canvas.rendererVersion+"\n"+(canvas.gpuTexturesActive?"Accelerated backend":"Software backend")
