@@ -56,10 +56,11 @@ pub struct OrderedQuery(Vec<usize>);
 #[repr(C)]
 pub struct OrderedQueryView{indices:*const usize,count:usize}
 #[no_mangle]
-pub unsafe extern "C" fn canvas_ordered_bounds_query(index:*const OrderedBounds,bounds:Rect)->*mut OrderedQuery{
+pub unsafe extern "C" fn canvas_ordered_bounds_query(index:*const OrderedBounds,bounds:Rect,required:*const usize,count:usize)->*mut OrderedQuery{
     super::guard(std::ptr::null_mut(),||{
         let Some(index)= (unsafe{index.as_ref()})else{return Ok(std::ptr::null_mut());};
-        let mut slots=vec![];index.query(bounds,&[],&mut slots);
+        let Some(required)=(unsafe{slice(required,count)})else{return Ok(std::ptr::null_mut());};
+        let mut slots=vec![];index.query(bounds,required,&mut slots);
         Ok(Box::into_raw(Box::new(OrderedQuery(slots))))
     })
 }

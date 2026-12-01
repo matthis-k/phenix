@@ -89,7 +89,7 @@ void canvas_ordered_bounds_free(CanvasOrderedBounds *index);
 void canvas_ordered_bounds_set(CanvasOrderedBounds *index,size_t slot,CanvasDamageRect bounds);
 void canvas_ordered_bounds_remove(CanvasOrderedBounds *index,size_t slot);
 bool canvas_ordered_bounds_should_rebuild(const CanvasOrderedBounds *index);
-CanvasOrderedQuery *canvas_ordered_bounds_query(const CanvasOrderedBounds *index,CanvasDamageRect bounds);
+CanvasOrderedQuery *canvas_ordered_bounds_query(const CanvasOrderedBounds *index,CanvasDamageRect bounds,const size_t *required,size_t count);
 CanvasOrderedQueryView canvas_ordered_query_view(const CanvasOrderedQuery *query);
 void canvas_ordered_query_free(CanvasOrderedQuery *query);
 typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;

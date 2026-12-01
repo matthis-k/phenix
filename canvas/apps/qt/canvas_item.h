@@ -1961,7 +1961,9 @@ public:
                     begin(sample(pos(0),.7,0));
                     for(int j=1;j<64;++j)append(sample(pos(j),.7,j*4));
                     if(!timed(tool+"_preview",i,[&]{preview();m_frame.stop();return true;}))return false;
+                    const auto previewVisited=m_sceneVisited.load();
                     if(!timed(tool+"_live_frame_readback",i,[&]{return !capture().isNull();}))return false;
+                    if(!checkLocalWork(m_sceneVisited.load()-previewVisited,"live-edit-preview"))return false;
                     if(tool=="phenix.ink.eraser"){
                         if(!timed(tool+"_cancel",i,[&]{cancel();return true;}))return false;
                         continue;
@@ -3835,10 +3837,7 @@ private:
             backing.setClipRegion(localDamage);
             backing.setWorldTransform(device*QTransform::fromTranslate(-box.x(),-box.y()));
             if(m_uniformCoverage)drawCoverageScene(&backing,hidden,transforms,&localDamage);
-            else for(const auto &id:m_order){
-                const auto k=key(id);
-                if(!hidden.contains(k))drawCommitted(&backing,k,transforms.value(k).toArray(),&localDamage);
-            }
+            else drawOrderedEdited(&backing,hidden,transforms,&localDamage);
         }
         if(localized){
             const auto outside=QRegion(viewport).subtracted(damage);
@@ -4046,7 +4045,24 @@ private:
         if(canvas_ordered_bounds_should_rebuild(m_sceneBounds.get()))rebuildSceneBounds();
     }
     using SceneQuery=std::unique_ptr<CanvasOrderedQuery,decltype(&canvas_ordered_query_free)>;
-    SceneQuery sceneCandidates(const QTransform &device,const QRectF &extent,double padding,bool permitted)const{
+    // A replacement may enter from outside the committed viewport, or
+    // change the contact/raster boundary. Retain every changed slot and
+    // its immediate successor. Consecutive hidden slots automatically
+    // retain the first surviving successor as well.
+    std::vector<size_t> previewSceneSlots(const QSet<QString> &hidden,const QJsonObject &transforms)const{
+        std::vector<size_t> required;
+        auto add=[&](const QString &id){
+            const auto it=m_sceneSlots.constFind(id);
+            if(it==m_sceneSlots.cend())return;
+            const auto slot=it.value();
+            required.push_back(size_t(slot));
+            if(slot+1<m_order.size())required.push_back(size_t(slot+1));
+        };
+        for(const auto &id:hidden)add(id);
+        for(auto it=transforms.begin();it!=transforms.end();++it)add(it.key());
+        return required;
+    }
+    SceneQuery sceneCandidates(const QTransform &device,const QRectF &extent,double padding,bool permitted,const std::vector<size_t> &required={})const{
         SceneQuery result(nullptr,canvas_ordered_query_free);
         if(!permitted||!m_cull||!m_sceneBounds||!device.isAffine())return result;
         bool invertible=false;
@@ -4054,20 +4070,32 @@ private:
         if(!invertible||!std::isfinite(padding)||padding<0.)return result;
         // The inverse of all four corners encloses a rotated device region.
         const auto b=inverse.mapRect(extent.adjusted(-padding,-padding,padding,padding));
-        result.reset(canvas_ordered_bounds_query(m_sceneBounds.get(),{b.left(),b.top(),b.right(),b.bottom()}));
+        result.reset(canvas_ordered_bounds_query(m_sceneBounds.get(),{b.left(),b.top(),b.right(),b.bottom()},required.data(),required.size()));
         return result;
     }
-    SceneQuery cpuCandidates(QPainter *p,const QRegion *dirty=nullptr,bool permitted=true)const{
+    SceneQuery cpuCandidates(QPainter *p,const QRegion *dirty=nullptr,bool permitted=true,const std::vector<size_t> &required={})const{
         QRect extent(0,0,p->device()->width(),p->device()->height());
         if(dirty)extent=extent.intersected(dirty->boundingRect());
         // Retain exhaustive traversal for the existing direct-paint
         // benchmark path and reference mode. Unknown bounds are candidates.
-        return sceneCandidates(p->deviceTransform(),QRectF(extent),4.,permitted&&m_reuseTiles);
+        return sceneCandidates(p->deviceTransform(),QRectF(extent),4.,permitted&&m_reuseTiles,required);
     }
     void recordCpuTraversal(quint64 visited,const QElapsedTimer &clock){
         if(!m_measureFrameStages||m_hybrid)return;
         m_sceneVisited.fetch_add(visited,std::memory_order_relaxed);
         m_sceneTraversalNs.fetch_add(quint64(clock.nsecsElapsed()),std::memory_order_relaxed);
+    }
+    void drawOrderedEdited(QPainter *p,const QSet<QString> &hidden,const QJsonObject &transforms,const QRegion *dirty=nullptr){
+        QElapsedTimer clock;if(m_measureFrameStages&&!m_hybrid)clock.start();
+        const auto candidates=cpuCandidates(p,dirty,true,previewSceneSlots(hidden,transforms));
+        const auto query=canvas_ordered_query_view(candidates.get());
+        const auto count=candidates?query.count:size_t(m_order.size());
+        for(size_t i=0;i<count;++i){
+            const auto slot=candidates?qsizetype(query.indices[i]):qsizetype(i);
+            const auto k=key(m_order.at(slot));
+            if(!hidden.contains(k))drawCommitted(p,k,transforms.value(k).toArray(),dirty);
+        }
+        recordCpuTraversal(quint64(count),clock);
     }
     void drawOrderedCommitted(QPainter *p,const QRegion *dirty=nullptr,qsizetype first=0){
         QElapsedTimer clock;if(m_measureFrameStages&&!m_hybrid)clock.start();
@@ -4692,8 +4720,8 @@ private:
         };
         QElapsedTimer traversalClock;if(m_measureFrameStages&&!m_hybrid)traversalClock.start();
         // Coverage and contact groups remain unconditional candidates.
-        // Moving and replacement previews retain the exhaustive path.
-        const auto candidates=cpuCandidates(p,dirty,hidden.isEmpty()&&transforms.isEmpty());
+        // Explicit preview sources may have moved beyond their old bounds.
+        const auto candidates=cpuCandidates(p,dirty,true,previewSceneSlots(hidden,transforms));
         const auto query=canvas_ordered_query_view(candidates.get());
         const auto count=candidates?query.count:size_t(m_order.size());
         const auto slotAt=[&](size_t i){return qsizetype(candidates?query.indices[i]:i);};
@@ -5224,21 +5252,17 @@ private:
         QElapsedTimer traversalClock;if(m_measureFrameStages)traversalClock.start();
         // Query a conservative world AABB of the full device viewport
         // plus complete lattice tiles and the optional leading prefetch band.
-        // Direct-paint comparison and active replacement/transform previews
-        // retain exhaustive traversal. Contact and coverage barriers are
-        // already unconditional candidates in the index.
-        using Query=std::unique_ptr<CanvasOrderedQuery,decltype(&canvas_ordered_query_free)>;
-        Query candidates(nullptr,canvas_ordered_query_free);
-        if(m_sceneBounds&&m_cull&&m_hybridTiles&&hidden.isEmpty()&&transforms.isEmpty()){
-            bool invertible=false;
-            const auto inverse=(view*QTransform::fromScale(dpr,dpr)).inverted(&invertible);
+        // Direct-paint comparison retains exhaustive traversal. Contact
+        // and coverage barriers are unconditional candidates; changed
+        // preview sources and their successors are explicitly included.
+        SceneQuery candidates(nullptr,canvas_ordered_query_free);
+        if(m_sceneBounds&&m_cull&&m_hybridTiles){
             const double scale=canvas_detail::cameraScale(view)*dpr;
             const double rasterScale=canvas_render_interactive_scale(scale,m_zoomPreview&&!m_drawing);
             const double ratio=rasterScale/scale;
-            if(invertible&&view.isAffine()&&std::isfinite(ratio)&&ratio>0.){
+            if(std::isfinite(ratio)&&ratio>0.){
                 const double margin=(2.*CANVAS_RASTER_TILE_SIDE+2.*CANVAS_RASTER_TILE_GUTTER+8.)/std::min(1.,ratio);
-                const auto b=inverse.mapRect(QRectF(viewport).adjusted(-margin,-margin,margin,margin));
-                candidates.reset(canvas_ordered_bounds_query(m_sceneBounds.get(),{b.left(),b.top(),b.right(),b.bottom()}));
+                candidates=sceneCandidates(view*QTransform::fromScale(dpr,dpr),QRectF(viewport),margin,true,previewSceneSlots(hidden,transforms));
             }
         }
         const auto query=canvas_ordered_query_view(candidates.get());
