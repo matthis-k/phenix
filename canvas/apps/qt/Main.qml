@@ -1234,8 +1234,12 @@ ApplicationWindow {
                                             objectName:"quick-segment-"+quickEntry.descriptor.key+"-"+index
                                             width:root.sideDock?quickEntry.width-4:(quickEntry.width-4)/segmentLayout.columns
                                             height:root.touchTarget
-                                            checkable:true
+                                            // Selection is owned by the parameter value. Do not
+                                            // allow a second click on the chosen segment to toggle it off.
+                                            checkable:false
                                             checked:JSON.stringify(root.quickMenu.panel.values[quickEntry.descriptor.key])===JSON.stringify(modelData[1])
+                                            Accessible.checkable:true
+                                            Accessible.checked:checked
                                             Accessible.name:quickEntry.descriptor.label+": "+modelData[0]
                                             focusPolicy:Qt.NoFocus
                                             background:Rectangle{
