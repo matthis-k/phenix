@@ -279,7 +279,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(e.apply_gesture("phenix.geometry.rectangle-tool",0,&gesture((200.,200.),(300.,300.))).unwrap());
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&gesture((20.,3.),(80.,-5.))).unwrap();
-    assert!(e.document().objects()[2].payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
+    assert!(e.document().objects().last().unwrap().payload["samples"].as_array().unwrap().iter().all(|s|s["position"]["y"].as_f64().unwrap().abs()<1e-8));
 }
 
 #[test] fn overwriting_container_replaces_asset_id_collisions(){
@@ -403,7 +403,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let rotate=gesture((50.,-25.),(95.,20.));
     assert!(e.preview(rect,&rotate).unwrap().replace_overlay);
     assert!(e.apply_gesture(rect,0,&rotate).unwrap());
-    let o=&e.document().objects()[0];
+    let o=e.document().objects().last().unwrap();
+    let source=o.path_source.unwrap();
     let id=o.id;
     let payload=o.payload.clone();
     let q=o.transform.apply(Point::new(100.,20.));
@@ -420,8 +421,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let p=e.preview(tool,&samples).unwrap();
     assert_eq!(e.document(),&before);
     assert!(e.apply_gesture(tool,0,&samples).unwrap());
-    assert_eq!(e.document().objects()[0].transform,p.object_transforms[&id]);
-    assert_eq!(e.document().objects()[0].payload,payload);
+    assert_eq!(e.document().object(id).unwrap().transform,p.object_transforms[&source]);
+    assert_eq!(e.document().object(source).unwrap().transform,p.object_transforms[&source]);
+    assert_eq!(e.document().object(id).unwrap().payload,payload);
     assert!(e.undo());assert_eq!(e.document(),&before);
 }
 #[test] fn oval_direction_is_in_object_transform(){
@@ -1201,7 +1203,8 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
     let t="phenix.geometry.rectangle-tool";e.apply(t,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(t,0,&gesture((800.,100.),(830.,140.))).unwrap());
     assert!(e.apply_gesture(t,0,&gesture((784.,112.),(784.,112.))).unwrap());
-    assert_eq!(e.document().objects().len(),4);
+    assert_eq!(e.document().objects().len(),6);
+    assert_eq!(e.render().unwrap().groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),4);
 }
 
 #[test] fn semantic_details_are_shared_by_geometry_and_tables_but_not_quick_shapes_or_exports(){
@@ -1228,8 +1231,8 @@ fn merged_bounds_support_corner_resize_then_rotation_for_all_three_shapes()->Res
         let transform=canvas_core::Transform::rotation_about(Point::new(165.,155.),0.4);
         e.apply(tool,0,json!({"construction":{"kind":"rotate_draft","transform":transform}}))?;
         e.apply(tool,0,json!({"construction":{"kind":"confirm"}}))?;
-        assert_eq!(e.document().objects().len(),1);
-        assert!(e.document().objects()[0].transform.0[1].abs()>0.1);
+        assert_eq!(e.document().objects().len(),if tool=="phenix.geometry.rectangle-tool"{2}else{1});
+        assert!(e.document().objects().last().unwrap().transform.0[1].abs()>0.1);
         assert!(e.undo());
         assert!(e.document().objects().is_empty());
     }
@@ -1282,7 +1285,7 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     assert!(e.document().objects().is_empty());let status=e.interaction_status(t).unwrap().unwrap();assert!(status.confirm.is_some());
     let drag=gesture((100.,140.),(75.,150.));assert!(!e.apply_gesture(t,0,&drag).unwrap());
     let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
-    let o=&e.document().objects()[0];assert_eq!(o.construction.as_ref().unwrap()["boundaries"],json!(true));assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
+    let o=e.document().objects().last().unwrap();assert!(o.path_source.is_some());assert_eq!(o.construction.as_ref().unwrap()["boundaries"],json!(true));assert_eq!(o.payload["start"],json!({"x":75.,"y":100.}));assert_eq!(o.payload["end"],json!({"x":200.,"y":180.}));assert!(e.undo());assert!(e.document().objects().is_empty());
 }
 
 #[test] fn reversible_guide_traversal_trims_and_retains_dynamics(){
@@ -2178,7 +2181,7 @@ fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Re
         assert_eq!(e.parameter_panel(tool)?.unwrap().values["boundaries"],json!(false));
         assert!(e.apply_gesture(tool,0,&drag)?);
         assert!(!e.interaction_status(tool)?.unwrap().pending);
-        let quick=e.document().objects()[0].clone();
+        let quick=e.document().objects().last().unwrap().clone();
         assert_eq!(quick.construction.as_ref().unwrap()["boundaries"],json!(false));
         assert!(e.undo());
         e.set_interaction_profile(InteractionProfile::Construction)?;
@@ -2188,7 +2191,7 @@ fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Re
         assert!(e.set_interaction_profile(InteractionProfile::Normal).is_err());
         let confirm=e.interaction_status(tool)?.unwrap().confirm.unwrap();
         e.apply(tool,0,confirm)?;
-        let precise=&e.document().objects()[0];
+        let precise=e.document().objects().last().unwrap();
         assert_eq!(precise.payload,quick.payload);
         assert_eq!(precise.transform,quick.transform);
         assert_eq!(precise.construction.as_ref().unwrap()["boundaries"],json!(true));
@@ -2196,7 +2199,8 @@ fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Re
         let quick_mode=e.parameter_panel(tool)?.unwrap().construction_modes.into_iter().find(|m|m.label=="Quick diagonal").unwrap();
         e.apply(tool,0,json!({"settings":quick_mode.settings}))?;
         assert!(e.apply_gesture(tool,0,&gesture((300.,300.),(400.,360.)))?);
-        assert_eq!(e.document().objects().len(),2);
+        assert_eq!(e.document().objects().len(),if tool=="phenix.geometry.rectangle-tool"{4}else{2});
+        assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),2);
     }
     Ok(())
 }
@@ -2745,5 +2749,32 @@ fn shared_geometry_transform_plan_moves_each_identity_once()->Result<()>{
     let single=canvas_core::geometry_transform_plan(&e.read("phenix.selection.select"),&BTreeSet::from([visual]),change)?;
     assert_eq!(single.len(),1);
     assert_eq!(single[&source],change);
+    Ok(())
+}
+
+#[test]
+fn linked_rectangle_keeps_shape_style_and_tracks_reference_edits()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let quick="phenix.geometry.rectangle-tool";
+    e.apply(quick,0,json!({"settings":{"color":[120,40,20],"width":1.5}}))?;
+    assert!(e.apply_gesture(quick,0,&gesture((100.,100.),(200.,160.)))?);
+    let visual=e.document().objects().last().unwrap().clone();
+    let source=visual.path_source.unwrap();
+    assert_eq!(visual.type_id,"phenix.geometry.rectangle");
+    assert_eq!(e.document().object(source).unwrap().type_id,"phenix.geometry.guide.rectangle");
+    assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
+    let before=e.document().clone();
+    let edit=canvas_core::Adjustment{id:source,transform:visual.transform,payload:Some(json!({"start":{"x":100.,"y":100.},"end":{"x":230.,"y":180.}}))};
+    let guide="phenix.geometry.construct.rectangle";
+    let preview=canvas_core::preview_adjustment(&e.read(guide),&edit)?;
+    assert!(preview.hidden_objects.contains(&visual.id));
+    assert_eq!(e.document(),&before);
+    e.apply(guide,0,json!({"construction":{"kind":"adjust","edit":edit}}))?;
+    let updated=e.document().object(visual.id).unwrap();
+    assert_eq!(updated.payload,e.document().object(source).unwrap().payload);
+    assert_eq!(updated.payload["end"],json!({"x":230.,"y":180.}));
+    assert_eq!(updated.outline,visual.outline);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
     Ok(())
 }
