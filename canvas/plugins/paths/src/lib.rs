@@ -32,6 +32,16 @@ impl ObjectType for CubicType {
         let mid=at(0.5);out.measurement_origin=Some(mid);let before=at(0.49);let after=at(0.51);out.measure(canvas_core::Quantity::Length(len),"L ",mid,Point::new(after.y-before.y,before.x-after.x),14.);Ok(())
     }
     fn id(&self)-> &'static str { TYPE }
+    fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.paths.guide.cubic"{return Ok(None);}
+        let payload=serde_json::to_value(decode(source_schema,source)?)?;
+        self.validate(s,&payload)?;
+        Ok(Some(payload))
+    }
+    fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.paths.guide.cubic"||source_schema!=1{return Ok(None);}
+        Ok(Some(serde_json::to_value(decode(s,edited)?)?))
+    }
     fn validate(&self,schema:u32,payload:&Value)->Result<()> { decode(schema,payload).map(|_|()) }
     fn geometry(&self)->Option<&dyn GeometryProvider> { Some(self) }
     fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
@@ -62,6 +72,7 @@ impl GeometryProvider for CubicType {
     fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }
 impl Construction for CubicType{
+    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
     fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"start"),(2,"end")]}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
