@@ -50,6 +50,7 @@ impl ObjectType for CircleType {
     }
 }
 impl Construction for CircleType{
+    fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if s["circle_method"].as_str().is_none_or(|v|v=="radius"){vec![(0,"center")]}else{vec![]}}
     fn object(&self)->&dyn ObjectType{self}

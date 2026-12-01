@@ -96,6 +96,11 @@ pub fn scenario_samples(device:&str,points:&[Point])->Vec<PointerSample>{
 pub fn scenario_gesture(device:&str,points:&[Point])->ScenarioStep{
     ScenarioStep::Gesture{tool:None,samples:scenario_samples(device,points)}
 }
+/// Coordinate-only semantic gesture; use only for tools that ignore
+/// pressure, tilt and timing. Device adapter coverage is separate.
+pub fn scenario_position_gesture(points:&[Point])->ScenarioStep{
+    scenario_gesture("mouse",points)
+}
 fn file_action(editor:&mut Editor,tool:&str,input:&Value,files:&[(&str,&[u8])])->Result<()>{
     use std::sync::atomic::{AtomicU64,Ordering};
     static NEXT:AtomicU64=AtomicU64::new(0);
@@ -207,4 +212,15 @@ fn normalized_replay_groups_keep_distinct_dynamics_and_methods(){
     cases.push(different);
     let mut other=cases[0].clone();other.method="alternative".into();cases.push(other);
     assert_eq!(scenario_replay_groups(&cases),vec![vec![0,2,3],vec![1],vec![4],vec![5]]);
+}
+
+#[cfg(test)]
+#[test]
+fn coordinate_only_scenarios_share_all_pointer_devices(){
+    let points=[Point::new(0.,0.),Point::new(10.,20.)];
+    let cases:Vec<_>=POINTER_DEVICES.iter().map(|device|ToolScenario{
+        method:"drag".into(),device:(*device).into(),
+        steps:vec![scenario_position_gesture(&points),ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),..Default::default()})]
+    }).collect();
+    assert_eq!(scenario_replay_groups(&cases),vec![vec![0,1,2,3]]);
 }

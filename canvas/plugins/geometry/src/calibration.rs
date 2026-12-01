@@ -30,6 +30,7 @@ impl PayloadEditing for FrameType{
     fn edit(&self,s:u32,p:&Value,key:&str,at:Point)->Result<Value>{let mut f=decode(s,p)?;if key!="corner"{return Err("unknown frame handle".into());}f.rect[2]=(at.x-f.rect[0]).max(1.);f.rect[3]=(at.y-f.rect[1]).max(1.);Ok(serde_json::to_value(f)?)}
 }
 impl Construction for FrameType{
+    fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{FRAME_TOOL}
     fn label(&self)->&'static str{"Measurement frame"}

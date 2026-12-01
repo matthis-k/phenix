@@ -45,6 +45,9 @@ pub trait Construction: Send + Sync {
     /// The adapter expands these into every supported capture gesture/device.
     /// None leaves the cells visibly missing rather than inventing geometry.
     fn scenario_points(&self,_settings:&Value)->Option<Vec<Point>>{None}
+    /// Opt in only when all capture behavior, including tangent constraints,
+    /// ignores pressure, tilt and timing. Unknown providers retain dynamics.
+    fn scenario_position_only(&self)->bool{false}
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
@@ -104,6 +107,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn capture_mapping(&self,index:usize,prior:&[Point],s:&Value,format:MeasurementFormat)->Option<CaptureSnap>{self.shape.capture_mapping(index,prior,s,format)}
     fn constrain_tangent(&self,index:usize,anchor:Point,raw:Point,target:Option<&GeometryAnchor>,samples:&[PointerSample],ctx:&ToolRead<'_>,s:&Value)->Result<Point>{self.shape.constrain_tangent(index,anchor,raw,target,samples,ctx,s)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
+    fn scenario_position_only(&self)->bool{self.shape.scenario_position_only()}
     fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
@@ -440,20 +444,21 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let linked=!self.0.shows_references()&&self.0.linked_reference_type().is_some();
             let committed_objects=1+(if linked{1}else{0})+if (self.0.shows_references()||linked)&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
             for device in &method.devices{
+                let fixture_device=if self.0.scenario_position_only(){"mouse"}else{device.as_str()};
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
                 let mut i=0;
                 for (capture,mode) in captures.iter().zip(&modes){
                     let a=points[i];
                     match capture{
-                        Capture::Point=>steps.push(scenario_gesture(device,&[a])),
+                        Capture::Point=>steps.push(scenario_gesture(fixture_device,&[a])),
                         Capture::Endpoints if *mode!=0=>{
                             let b=points[i+1];
-                            steps.push(scenario_gesture(device,&[a]));
+                            steps.push(scenario_gesture(fixture_device,&[a]));
                             steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),pending:Some(true),..Default::default()}));
-                            if *mode==1{steps.push(scenario_gesture(device,&[b]));}
-                            else{steps.push(scenario_gesture(device,&[a,b]));}
+                            if *mode==1{steps.push(scenario_gesture(fixture_device,&[b]));}
+                            else{steps.push(scenario_gesture(fixture_device,&[a,b]));}
                         }
-                        _=>steps.push(scenario_gesture(device,&[a,points[i+1]])),
+                        _=>steps.push(scenario_gesture(fixture_device,&[a,points[i+1]])),
                     }
                     i+=capture.arity();
                 }
@@ -467,7 +472,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         back.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Back})});
                         back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()}));
                         let n=captures.last().ok_or("empty construction")?.arity();
-                        back.push(scenario_gesture(device,&points[points.len()-n..]));
+                        back.push(scenario_gesture(fixture_device,&points[points.len()-n..]));
                         back.push(ScenarioStep::Confirm);
                         back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                         cases.push(ToolScenario{method:format!("{}/back-and-recapture",method.id),device:device.clone(),steps:back});
@@ -477,7 +482,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                             let b=Point::new(pivot.x-(a.y-pivot.y),pivot.y+(a.x-pivot.x));
                             let angle=Transform::angle_between(pivot,a,b).ok_or("invalid scenario rotation")?;
                             let mut rotate=steps.clone();
-                            rotate.push(scenario_gesture(device,&[a,b]));
+                            rotate.push(scenario_gesture(fixture_device,&[a,b]));
                             rotate.push(ScenarioStep::Confirm);
                             rotate.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),payload:Some(expected.payload.clone()),transform:Some(expected.transform.then(Transform::rotation_about(pivot,angle))),pending:Some(false),..Default::default()}));
                             cases.push(ToolScenario{method:format!("{}/rotate-draft",method.id),device:device.clone(),steps:rotate});

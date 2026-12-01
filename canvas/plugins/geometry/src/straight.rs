@@ -132,6 +132,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
     }
 }
 impl<S:Shape> Construction for Provider<S>{
+    fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{S::LINKED_REFERENCE}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if !S::oriented()||(!crate::boundaries::enabled(s)&&s["free_orientation"].as_bool()!=Some(true)){vec![(0,"start"),(1,"end")]}else{vec![]}}
     fn defining_point_type(&self)->Option<&'static str>{GeometryProvider::defining_point_type(self)}

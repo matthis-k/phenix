@@ -58,6 +58,7 @@ impl PayloadEditing for PointType{
     }
 }
 impl Construction for PointType{
+    fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{POINT_TOOL}
     fn label(&self)->&'static str{"Point"}

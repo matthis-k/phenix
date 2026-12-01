@@ -73,6 +73,7 @@ impl GeometryProvider for CubicType {
     fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }
 impl Construction for CubicType{
+    fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
     fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"start"),(2,"end")]}
     fn object(&self)->&dyn ObjectType{self}

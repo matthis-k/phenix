@@ -67,6 +67,7 @@ impl PayloadEditing for AngleType{
     }
 }
 impl Construction for AngleType{
+    fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{ANGLE_TOOL}
     fn label(&self)->&'static str{"Angle"}

@@ -132,6 +132,7 @@ impl GeometryProvider for EllipseType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
 }
 impl Construction for EllipseType{
+    fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.ellipse")}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
@@ -271,6 +272,7 @@ impl GeometryProvider for OvalType{
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
 }
 impl Construction for OvalType{
+    fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.oval")}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{crate::boundaries::enabled(s)}
