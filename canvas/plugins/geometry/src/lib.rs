@@ -138,6 +138,7 @@ impl ObjectType for CircleType {
 impl Construction for CircleType{
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
+    fn intersection_point_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.point")}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{
         match s["circle_method"].as_str(){
             Some("diameter")=>vec![(0,"radius"),(1,"point-2")],
