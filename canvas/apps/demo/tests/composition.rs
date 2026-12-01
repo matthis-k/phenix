@@ -120,6 +120,28 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let payload=&e.document().objects()[0].payload;
     assert!((payload["center"]["x"].as_f64().unwrap()-world.x).abs()<1e-10);
 }
+#[test] fn rotated_camera_preserves_cross_plugin_editing_and_history() {
+    let mut e=Editor::new(Document::default(),standard()).unwrap();
+    let empty=e.document().clone();
+    let view=canvas_core::Viewport{offset:Point::new(300.,200.),scale:2.,rotation:std::f64::consts::FRAC_PI_2};
+    e.set_view(view).unwrap();
+    assert_eq!(e.document(),&empty);assert!(!e.undo());
+    let screen=|p:Point|{let at=view.to_screen(p);(at.x,at.y)};
+    let start=screen(Point::new(100.,100.));let end=screen(Point::new(150.,100.));
+    assert!(e.apply_gesture(canvas_ink::TOOL,0,&gesture(start,end)).unwrap());
+    let ink=e.document().objects()[0].id;
+    let before=e.document().clone();
+    let pick=screen(Point::new(125.,100.));
+    assert!(!e.apply_gesture("phenix.selection.select",0,&gesture(pick,pick)).unwrap());
+    assert!(e.selection().contains(&ink));
+    let moved=screen(Point::new(145.,130.));
+    assert!(e.apply_gesture("phenix.selection.select",0,&gesture(pick,moved)).unwrap());
+    let t=e.document().object(ink).unwrap().transform.0;
+    assert!((t[4]-20.).abs()<1e-8&&(t[5]-30.).abs()<1e-8);
+    assert_eq!(e.view(),view);
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    assert_eq!(e.view(),view);
+}
 #[test] fn selection_and_move_work_across_plugins() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();

@@ -19,3 +19,5 @@ Viewport rotation is navigation, not object rotation or a document edit. Preserv
 - Physical tablet test for combined pinch/rotate and pen interruption.
 
 Steps 1–2 are implemented, including core similarity projection, brush/hover azimuth conversion, conservative four-corner guide clipping and the Qt camera transform. The Qt host now integrates stable-ID two-contact twist, native trackpad rotation, an independent rotation lock and centered reset. Host smoke tests cover anchor preservation, reordered contacts, lock and reset. Rotated presentation, render/damage equivalence, performance and physical-device validation remain pending.
+
+Presentation labels now remain upright around their world anchors; collision estimates use screen axes. A cross-plugin regression exercises drawing, selecting, moving and undoing ink under a quarter-turn camera. These new assertions still require CI; rotated raster parity and performance checks remain open.

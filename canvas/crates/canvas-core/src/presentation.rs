@@ -29,7 +29,7 @@ impl Presentation{
     pub fn emit(self,view:Viewport,format:MeasurementFormat,out:&mut Vec<Primitive>){
         out.extend(self.guides);
         let mut occupied:Vec<[f64;4]>=out.iter().filter_map(|p|match p{
-            Primitive::OverlayLabel{position,text,size,..}=>Some(label_bounds(*position,text,*size)),_=>None
+            Primitive::OverlayLabel{position,text,size,..}=>Some(screen_label_bounds(view,*position,text,*size)),_=>None
         }).collect();
         let mut labels=self.labels;
         labels.sort_by_key(|l|l.direction.x!=0.||l.direction.y!=0.);
@@ -44,13 +44,19 @@ impl Presentation{
                 let shift=(l.offset_dp+extra)/view.scale;
                 let position=Point::new(l.anchor.x+direction.x*shift,l.anchor.y+direction.y*shift);
                 if !position.x.is_finite()||!position.y.is_finite(){continue;}
-                let bounds=label_bounds(position,&text,size);
+                let bounds=screen_label_bounds(view,position,&text,size);
                 if occupied.iter().all(|b|!overlap(*b,bounds)){
                     occupied.push(bounds);out.push(Primitive::OverlayLabel{position,text,size,color:Color(35,90,145)});break;
                 }
             }
         }
     }
+}
+// Keep upright label collision bounds in screen space, independent of
+// the camera angle. Preserve the existing unrotated coordinate arithmetic.
+fn screen_label_bounds(view:Viewport,p:Point,text:&str,size:f64)->[f64;4]{
+    if view.rotation==0.{label_bounds(p,text,size)}
+    else{label_bounds(view.to_screen(p),text,size*view.scale)}
 }
 // Conservative portable estimate; the frontend still measures glyphs for paint.
 fn label_bounds(p:Point,text:&str,size:f64)->[f64;4]{
@@ -127,6 +133,20 @@ pub fn present_details(provider:&dyn ObjectType,subject:PresentationSubject<'_>,
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn upright_label_collision_uses_rotated_screen_axes(){
+        let view=Viewport{rotation:std::f64::consts::FRAC_PI_2,..Viewport::default()};
+        let f=MeasurementFormat{radians:false,document_units_per_unit:1.,unit:"u"};
+        let mut p=Presentation::default();
+        p.label("A long horizontal label",Point::new(0.,0.),Point::new(0.,0.),0.);
+        p.label("Another horizontal label",Point::new(40.,0.),Point::new(0.,0.),0.);
+        let mut out=vec![];p.emit(view,f,&mut out);
+        assert_eq!(out.len(),2,"world X separation becomes screen Y separation");
+        let mut p=Presentation::default();
+        p.label("A long horizontal label",Point::new(0.,0.),Point::new(0.,0.),0.);
+        p.label("Another horizontal label",Point::new(0.,40.),Point::new(0.,0.),0.);
+        let mut out=vec![];p.emit(view,f,&mut out);
+        assert_eq!(out.len(),1,"world Y separation becomes screen X overlap");
+    }
     #[test]fn format_and_screen_offset_are_independent_of_zoom(){
         let f=MeasurementFormat{radians:false,document_units_per_unit:10.,unit:"cm"};
         assert_eq!(f.format(Quantity::Length(40.)).unwrap(),"4.00 cm");

@@ -4475,6 +4475,14 @@ private:
     void paintDynamic(QPainter *p,const QJsonObject &d,const QRegion *dirty=nullptr){
         if (d.contains("label")) {
             const auto pos = point(d.value("position").toArray(), 0);
+            // Presentation labels follow their document anchor, but their
+            // glyphs and background stay upright in the display frame.
+            p->save();
+            const auto linear=p->worldTransform();
+            const double degrees=std::atan2(linear.m12(),linear.m11())*180./3.14159265358979323846;
+            if(degrees!=0.){
+                p->translate(pos);p->rotate(-degrees);p->translate(-pos);
+            }
             QFont font = p->font(); font.setPixelSize(std::max(1, int(d.value("size").toDouble(12))));
             p->setFont(font);
             const QString label = d.value("label").toString();
@@ -4484,6 +4492,7 @@ private:
             const QRectF box = r.adjusted(-3,-3,3,3);
             p->setBrush(QColor(255,255,255,238)); p->drawRoundedRect(box,3,3);
             p->setPen(color(d.value("color").toArray())); p->drawText(box, Qt::AlignCenter, label);
+            p->restore();
         } else if (d.contains("image")) {
             const auto id = d.value("image").toInteger();
             const auto r=d.value("rect").toArray();
