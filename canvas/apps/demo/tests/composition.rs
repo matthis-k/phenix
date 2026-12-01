@@ -2580,3 +2580,23 @@ fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result
     }
     Ok(())
 }
+
+#[test]
+fn snapping_to_bound_reference_endpoint_reuses_point_identity()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
+    let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":100.,"y":100.}}))?;
+    let target=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    doc.bind_geometry(guide,"end",target.clone())?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.geometry.construct.line";
+    e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":true}}))?;
+    let captured=e.read(tool).snap_match(Point::new(100.,100.),5.)?.unwrap().target.unwrap();
+    assert!(captured.object_id==guide||captured.object_id==point);
+    assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(170.,145.)))?);
+    let child=e.document().objects().last().unwrap();
+    assert_eq!(child.geometry_bindings["start"],target);
+    assert_ne!(child.id,guide);
+    Ok(())
+}
