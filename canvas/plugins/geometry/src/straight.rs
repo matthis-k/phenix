@@ -118,6 +118,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
 }
 impl<S:Shape> Construction for Provider<S>{
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if !S::oriented()||(!crate::boundaries::enabled(s)&&s["free_orientation"].as_bool()!=Some(true)){vec![(0,"start"),(1,"end")]}else{vec![]}}
+    fn defining_point_type(&self)->Option<&'static str>{if S::closed(){None}else{Some("phenix.geometry.guide.point")}}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{S::oriented()&&crate::boundaries::enabled(s)}
     fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
