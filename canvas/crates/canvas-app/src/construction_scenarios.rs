@@ -506,6 +506,71 @@ fn simple_construct_case(device:&str)->ToolScenario{
     ToolScenario{method:"interaction/construct".into(),device:device.into(),steps}
 }
 
+const AREA:&str=canvas_geometry::AREA_TOOL;
+const SEGMENT:&str=canvas_geometry::SEGMENT_TOOL;
+const FILL:&str=canvas_geometry::FILL_TOOL;
+const OUTLINE:&str=canvas_geometry::OUTLINE_TOOL;
+fn region_fixture(device:&str)->Vec<ScenarioStep>{
+    let mut steps=vec![];setup_lines(&mut steps,GUIDE_LINE);
+    for (a,b) in [(p(100.,100.),p(300.,100.)),(p(300.,100.),p(300.,260.)),
+        (p(300.,260.),p(100.,260.)),(p(100.,260.),p(100.,100.)),
+        (p(200.,70.),p(200.,290.)),(p(70.,180.),p(330.,180.))]{
+        shape(&mut steps,device,GUIDE_LINE,a,b);
+    }
+    steps
+}
+fn selected_relation(editor:&Editor)->Result<&canvas_core::RegionRelation>{
+    let id=*editor.selection().first().ok_or("missing selected derived geometry")?;
+    editor.document().object(id).and_then(|o|o.region_source.as_ref()).ok_or_else(||"missing native region relation".into())
+}
+fn area_segments_case(device:&str)->ToolScenario{
+    let mut steps=region_fixture(device);
+    steps.push(gesture(device,AREA,&[p(140.,140.),p(260.,140.)]));
+    steps.push(ScenarioStep::Check(|e|{
+        let r=selected_relation(e)?;require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==6,"sweep should combine two top cells without internal boundary")
+    }));
+    steps.push(action(AREA,json!({"settings":{"operation":"add"}})));
+    steps.push(gesture(device,AREA,&[p(260.,220.)]));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==8,"add should extend selected region")));
+    steps.push(action(AREA,json!({"settings":{"operation":"subtract"}})));
+    steps.push(gesture(device,AREA,&[p(260.,220.)]));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"subtract should restore original area")));
+    steps.push(ScenarioStep::Check(|e|require(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()),"area reference must not paint")));
+    steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
+    // Resolve the source via the real status action rather than predicting IDs.
+    steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"selected area must offer fill")));
+    ToolScenario{method:"workflow/area-segment-selection".into(),device:device.into(),steps}
+}
+fn closed_outline_case(device:&str)->ToolScenario{
+    let mut steps=region_fixture(device);
+    steps.push(gesture(device,SEGMENT,&[p(102.,102.),p(198.,102.),p(298.,102.),p(298.,178.),p(298.,258.),p(202.,258.),p(102.,258.),p(102.,182.),p(102.,102.)]));
+    steps.push(ScenarioStep::Check(|e|{
+        let r=selected_relation(e)?;
+        require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==8,"rough outline must close around all four cells")
+    }));
+    // Scenario primary tool is PEN, so use deterministic object selection
+    // through an action only in the dedicated integration test below.
+    steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"closed outline must offer fill")));
+    ToolScenario{method:"workflow/closed-guide-outline".into(),device:device.into(),steps}
+}
+#[test]
+fn region_source_appearance_workflow()->Result<()>{
+    let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    let case=closed_outline_case("mouse");
+    canvas_core::run_tool_scenario(&mut editor,PEN,&case)?;
+    let source=*editor.selection().first().ok_or("missing outline")?;
+    let input=editor.interaction_status(FILL)?.and_then(|s|s.confirm).ok_or("missing fill action")?;
+    editor.apply(FILL,0,input)?;
+    let fill=editor.document().objects().last().ok_or("missing fill")?;
+    require(fill.path_source==Some(source),"fill must depend on closed outline")?;
+    require(editor.render()?.groups.iter().any(|(_,paths,_)|paths.iter().any(|p|matches!(p,canvas_core::Primitive::Path{fill:Some(_),..}))),"fill must produce visible area")?;
+    let input=editor.interaction_status(OUTLINE)?.and_then(|s|s.confirm).ok_or("missing outline action")?;
+    editor.apply(OUTLINE,0,input)?;
+    let outline=editor.document().objects().last().ok_or("missing outline artwork")?;
+    require(outline.type_id=="phenix.geometry.outline"&&outline.path_source.is_some(),"area to outline must retain source")?;
+    require(editor.undo()&&editor.redo(),"outline creation must be undoable")?;
+    Ok(())
+}
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
     for &device in POINTER_DEVICES {
@@ -548,6 +613,8 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(simple_normal_case(device));
         out.push(simple_insert_case(device));
         out.push(simple_construct_case(device));
+        out.push(area_segments_case(device));
+        out.push(closed_outline_case(device));
     }
     out.push(plate_case());
     out.push(slider_crank_case());

@@ -95,14 +95,18 @@ impl RegionTool{
         match ctx.settings["operation"].as_str(){Some("add")=>RegionSelectionMode::Add,Some("subtract")=>RegionSelectionMode::Subtract,
             Some("toggle")=>RegionSelectionMode::Toggle,_=>RegionSelectionMode::Replace}
     }
-    fn pick(&self,ctx:&ToolRead<'_>,stroke:&[Point])->Result<Option<Value>>{
+    fn arrangement(&self,ctx:&ToolRead<'_>)->Result<Arrangement>{
         let error=0.15/ctx.view.scale;
         let mut bounds=ctx.view.document_bounds(ctx.screen_extent);
         let pad=64./ctx.view.scale;
         bounds=[bounds[0]-pad,bounds[1]-pad,bounds[2]+pad,bounds[3]+pad];
         let edit=self.selected_region(ctx);
         let mut excluded=BTreeSet::new();if let Some(id)=edit{excluded.insert(id);}
-        let arrangement=ctx.construction_arrangement(bounds,error,&excluded)?;
+        ctx.construction_arrangement(bounds,error,&excluded)
+    }
+    fn pick(&self,ctx:&ToolRead<'_>,stroke:&[Point],arrangement:&Arrangement)->Result<Option<Value>>{
+        let error=0.15/ctx.view.scale;
+        let edit=self.selected_region(ctx);
         let operation=Self::operation(ctx);
         let prior=edit.and_then(|id|ctx.document.object(id)).and_then(|o|o.region_source.as_ref());
         let segments=self.0==Kind::Segment||self.0==Kind::Outline;
@@ -114,9 +118,11 @@ impl RegionTool{
             if segments{arrangement.relation_edges(prior)}else{arrangement.relation_faces(prior)?}
         }else{BTreeSet::new()};
         apply_region_selection(&mut selected,&hits,operation);
-        if selected.is_empty(){return Ok(None);}
-        let relation=if segments{ctx.arrangement_segment_relation(&arrangement,&selected,error)?}
-            else{ctx.arrangement_area_relation(&arrangement,&selected,error)?};
+        if selected.is_empty(){
+            return Ok(edit.map(|id|json!({"remove":id})));
+        }
+        let relation=if segments{ctx.arrangement_segment_relation(arrangement,&selected,error)?}
+            else{ctx.arrangement_area_relation(arrangement,&selected,error)?};
         if self.0.filled()&&!relation.is_fillable(){return Err("fill requires a closed region".into());}
         Ok(Some(json!({"relation":relation,"edit":edit})))
     }
@@ -168,6 +174,10 @@ impl Tool for RegionTool{
             ctx.document.bind_path_source(created,id)?;
             *ctx.selection=BTreeSet::from([created]);return Ok(());
         }
+        if let Some(id)=input["remove"].as_u64(){
+            if self.selected_region(&ctx.read())!=Some(id){return Err("region edit target changed".into());}
+            ctx.document.remove(id)?;ctx.selection.clear();return Ok(());
+        }
         let relation:RegionRelation=serde_json::from_value(input["relation"].clone())?;
         let paths=ctx.read().materialize_region(&relation)?;
         let payload=serde_json::to_value(self.style(&ctx.read(),paths)?)?;
@@ -181,13 +191,45 @@ impl Tool for RegionTool{
         *ctx.selection=BTreeSet::from([id]);Ok(())
     }
 }
-impl GestureTool for RegionTool{
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+#[derive(Clone)]
+struct RegionGesture{arrangement:std::sync::Arc<Arrangement>}
+impl RegionTool{
+    fn gesture_arrangement(&self,ctx:&ToolRead<'_>,previous:Option<&PreviewHistory>)->Result<RegionGesture>{
+        // Core only supplies history for an unchanged document/viewport
+        // and the exact prefix of this gesture. Never cache across gestures.
+        if let Some(state)=previous.and_then(|h|h.state.as_ref()).and_then(|s|s.get::<RegionGesture>()){
+            return Ok(state.clone());
+        }
+        Ok(RegionGesture{arrangement:std::sync::Arc::new(self.arrangement(ctx)?)})
+    }
+    fn pick_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],state:&RegionGesture)->Result<Option<Value>>{
         let stroke:Vec<_>=samples.iter().map(|s|ctx.view.to_document(s.position)).collect();
         if stroke.is_empty(){return Ok(None);}
-        self.pick(ctx,&stroke)
+        self.pick(ctx,&stroke,&state.arrangement)
+    }
+}
+impl GestureTool for RegionTool{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+        self.commit_input(samples,ctx,None)
+    }
+    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&PreviewHistory>)->Result<Option<Value>>{
+        let state=self.gesture_arrangement(ctx,previous)?;
+        self.pick_samples(ctx,samples,&state)
+    }
+    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
+        let state=self.gesture_arrangement(ctx,previous)?;
+        let mut preview=match self.pick_samples(ctx,samples,&state)?{
+            Some(input)=>self.preview(ctx,&input)?,None=>GesturePreview::new(ctx.view)
+        };
+        preview.state=Some(PreviewState::new(state));
+        Ok(preview)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        if let Some(id)=input["remove"].as_u64(){
+            let mut preview=GesturePreview::new(ctx.view);
+            preview.hidden_objects.insert(id);
+            return Ok(preview);
+        }
         let relation:RegionRelation=serde_json::from_value(input["relation"].clone())?;
         let paths=ctx.materialize_region(&relation)?;
         let mut preview=GesturePreview::new(ctx.view);
