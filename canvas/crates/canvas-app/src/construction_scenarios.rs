@@ -540,6 +540,26 @@ fn area_segments_case(device:&str)->ToolScenario{
     steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"selected area must offer fill")));
     ToolScenario{method:"workflow/area-segment-selection".into(),device:device.into(),steps}
 }
+fn corner_touching_area_case(device:&str)->ToolScenario{
+    let mut steps=region_fixture(device);
+    // Cross the shared vertex exactly. Neither of the other two cells
+    // has an interior traversed by this gesture.
+    steps.push(gesture(device,AREA,&[p(140.,132.),p(200.,180.),p(260.,228.)]));
+    steps.push(ScenarioStep::Check(|e|{
+        let r=selected_relation(e)?;
+        require(r.is_fillable()&&r.paths.len()==2&&r.paths.iter().all(|p|p.spans.len()==4),"corner-touching areas must retain two independent closed boundaries")
+    }));
+    steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
+    steps.push(action(FILL,json!({"selected_source":true})));
+    steps.push(ScenarioStep::Check(check_region_fill));
+    steps.push(action(OUTLINE,json!({"settings":{"color":[28,76,69],"width":3.}})));
+    steps.push(action(OUTLINE,json!({"selected_source":true})));
+    steps.push(ScenarioStep::Check(|e|{
+        let o=e.document().objects().last().ok_or("missing outline")?;
+        require(o.type_id=="phenix.geometry.outline"&&o.path_source.is_some(),"outline must retain the multi-area source")
+    }));
+    ToolScenario{method:"workflow/corner-touching-area-fill-outline".into(),device:device.into(),steps}
+}
 fn closed_outline_case(device:&str)->ToolScenario{
     let mut steps=region_fixture(device);
     steps.push(gesture(device,SEGMENT,&[p(102.,102.),p(198.,102.),p(298.,102.),p(298.,178.),p(298.,258.),p(202.,258.),p(102.,258.),p(102.,182.),p(102.,102.)]));
@@ -684,6 +704,7 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(simple_insert_case(device));
         out.push(simple_construct_case(device));
         out.push(area_segments_case(device));
+        out.push(corner_touching_area_case(device));
         out.push(closed_outline_case(device));
         out.push(painted_region_case(device,false));
         out.push(painted_region_case(device,true));
