@@ -3055,3 +3055,43 @@ fn copying_standalone_construction_preserves_defining_points_and_paste_origin()-
     assert_eq!(e.document().objects().len(),3);
     Ok(())
 }
+
+#[test]
+fn sparse_fast_oval_trace_follows_cap_and_not_the_pointer_chord()->Result<()>{
+    use canvas_core::PointerSample;
+    let mut e=Editor::new(Document::default(),standard())?;
+    // Horizontal stadium: right semicircle centered at (450,150), r=50.
+    e.apply("phenix.geometry.construct.oval",0,json!({"start":{"x":100.,"y":100.},"end":{"x":500.,"y":200.}}))?;
+    let tool=canvas_ink::FINELINER;
+    let mut reference=None;
+    for reversible in [true,false]{
+        e.apply(tool,0,json!({"settings":{"follow_guides":true,"reversible_guides":reversible,"snap_property":"off"}}))?;
+        for duration in [1.,1000.]{
+            let mut first=PointerSample::new(Point::new(450.,100.),1.);
+            let mut last=PointerSample::new(Point::new(450.,200.),1.);
+            first.time_ms=Some(0.);last.time_ms=Some(duration);
+            let input=[first,last];
+            let preview=e.preview(tool,&input)?;
+            assert!(!preview.paths.is_empty()||preview.groups.iter().any(|(_,p)|!p.is_empty()));
+            assert!(e.apply_gesture(tool,0,&input)?);
+            let stroke=e.document().objects().last().unwrap();
+            let samples:Vec<PointerSample>=serde_json::from_value(stroke.payload["samples"].clone())?;
+            assert!(samples.len()>40);
+            let points:Vec<_>=samples.iter().map(|s|s.position).collect();
+            for p in &points{
+                assert!(p.x>=450.-1e-5,"trace jumped to the other side: {p:?}");
+                assert!(((p.x-450.).hypot(p.y-150.)-50.).abs()<1e-5);
+            }
+            assert!(points.iter().any(|p|p.x>499.9),"missing semicircle extremum");
+            for w in points.windows(2){
+                let mid=Point::new((w[0].x+w[1].x)/2.,(w[0].y+w[1].y)/2.);
+                assert!((50.-(mid.x-450.).hypot(mid.y-150.))<=0.05+1e-8);
+                assert!((w[1].x-w[0].x).hypot(w[1].y-w[0].y)<=2.+1e-8);
+            }
+            if let Some(expected)=&reference{assert_eq!(&points,expected);}else{reference=Some(points);}
+            assert_eq!(samples.last().unwrap().time_ms,Some(duration));
+            assert!(e.undo());
+        }
+    }
+    Ok(())
+}
