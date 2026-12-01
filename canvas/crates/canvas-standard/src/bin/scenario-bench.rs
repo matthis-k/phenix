@@ -48,7 +48,14 @@ fn spatial_bench(out:&mut impl Write,repeats:usize)->Result<()>{
     let tool="phenix.geometry.rectangle-tool";
     seed.apply_gesture(tool,0,&[PointerSample::new(Point::new(0.,0.),1.),PointerSample::new(Point::new(8.,8.),1.)])?;
     if let Some(confirm)=seed.interaction_status(tool)?.and_then(|status|status.confirm){seed.apply(tool,0,confirm)?;}
-    let object=seed.document().objects().first().ok_or("rectangle benchmark fixture missing")?.clone();
+    // Seed independent painted rectangles, not their unpainted definitions.
+    // Keep the original spatial fixture size and every hit/snap assertion.
+    let scene=seed.render()?;
+    let mut painted=scene.groups.iter().filter(|(_,paths,_)|!paths.is_empty());
+    let id=painted.next().and_then(|(_,_,id)|*id).ok_or("painted rectangle benchmark fixture missing")?;
+    assert!(painted.next().is_none(),"expected exactly one painted rectangle");
+    let object=seed.document().object(id).ok_or("rectangle benchmark object missing")?.clone();
+    assert!(object.path_source.is_some(),"expected linked rectangle fixture");
     let mut doc=Document::default();
     let mut built=0;
     for count in [1000usize,10000,100000]{
