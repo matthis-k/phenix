@@ -40,7 +40,14 @@ impl ClipboardFragment{
         // Never follow reverse edges from implicit dependencies.
         let mut included=selected.clone();
         let mut visited=BTreeSet::new();
-        let mut sources:Vec<_>=selected.iter().filter_map(|id|d.object(*id)?.path_source).collect();
+        let mut sources=Vec::new();
+        for &id in &selected{
+            let object=d.object(id).ok_or("missing selected object")?;
+            sources.extend(object.path_source);
+            // Explicit construction-only selections need their mathematical
+            // prerequisites even if no painted appearance was selected.
+            if ctx.is_reference_only(id){sources.push(id);}
+        }
         while let Some(id)=sources.pop(){
             if !visited.insert(id){continue;}
             let source=d.object(id).ok_or("missing copied path source")?;
@@ -61,7 +68,15 @@ impl ClipboardFragment{
                 if o.attachment.as_ref().is_some_and(|a|!included.contains(&a.parent)){o.attachment=None;o.layout_base=None;}
                 o.geometry_bindings.retain(|_,a|included.contains(&a.object_id));
                 if selected.contains(&o.id){
-                    let b=ctx.bounds(o.id)?.unwrap_or([o.transform.0[4],o.transform.0[5],o.transform.0[4],o.transform.0[5]]);
+                    let mut extent=ctx.bounds(o.id)?;
+                    if extent.is_none()&&ctx.is_reference_only(o.id){
+                        if let Some(provider)=ctx.contributions.objects.get(&o.type_id){
+                            if let Some(paths)=crate::geometry::reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{
+                                extent=crate::interaction::conservative_bounds(&paths,Transform::default());
+                            }
+                        }
+                    }
+                    let b=extent.unwrap_or([o.transform.0[4],o.transform.0[5],o.transform.0[4],o.transform.0[5]]);
                     bounds=[bounds[0].min(b[0]),bounds[1].min(b[1]),bounds[2].max(b[2]),bounds[3].max(b[3])];
                 }
                 for id in &o.resources{assets.insert(*id,d.asset(*id).ok_or("missing asset")?.clone());}
