@@ -310,7 +310,10 @@ impl<S:Construction> ConstructionTool<S>{
             ctx.document.set_construction(id,Value::Object(method))?;
             if settings["lock_snaps"].as_bool().unwrap_or(false){
                 for (index,handle) in self.0.attachment_handles(&settings){
-                    if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){ctx.document.bind_geometry(id,handle,target.clone())?;}
+                    if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){
+                        let target=if self.0.shows_references(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
+                        ctx.document.bind_geometry(id,handle,target)?;
+                    }
                 }
             }
         }
