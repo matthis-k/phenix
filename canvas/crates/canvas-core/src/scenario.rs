@@ -33,7 +33,7 @@ pub enum ScenarioStep {
     Check(fn(&Editor)->Result<()>),
     Expect(ScenarioExpectation),
 }
-#[derive(Clone,Debug,Default)]
+#[derive(Clone,Debug,Default,PartialEq)]
 pub struct ScenarioExpectation {
     pub objects:Option<usize>,
     pub object_type:Option<String>,
@@ -52,6 +52,34 @@ pub struct ToolScenario {
     pub method:String,
     pub device:String,
     pub steps:Vec<ScenarioStep>,
+}
+impl ScenarioStep{
+    fn same_replay(&self,other:&Self)->bool{
+        match (self,other){
+            (Self::Gesture{tool:a,samples:x},Self::Gesture{tool:b,samples:y})=>a==b&&x==y,
+            (Self::Action{tool:a,input:x},Self::Action{tool:b,input:y})=>a==b&&x==y,
+            (Self::FileAction{input:a,files:x},Self::FileAction{input:b,files:y})=>a==b&&x==y,
+            (Self::Confirm,Self::Confirm)=>true,
+            (Self::Check(a),Self::Check(b))=>std::ptr::fn_addr_eq(*a,*b),
+            (Self::Expect(a),Self::Expect(b))=>a==b,
+            _=>false,
+        }
+    }
+}
+/// Share only exact normalized replays of the same semantic method.
+/// Device labels are metadata; pressure, tilt, time, tool IDs, actions
+/// and assertions all remain part of replay identity. Native adapter
+/// checks are deliberately separate. Keep first occurrence as canonical.
+pub fn scenario_replay_groups(cases:&[ToolScenario])->Vec<Vec<usize>>{
+    let mut groups:Vec<Vec<usize>>=Vec::new();
+    for (i,case) in cases.iter().enumerate(){
+        if let Some(group)=groups.iter_mut().find(|g|{
+            let other=&cases[g[0]];
+            case.method==other.method&&case.steps.len()==other.steps.len()
+                &&case.steps.iter().zip(&other.steps).all(|(a,b)|a.same_replay(b))
+        }){group.push(i);}else{groups.push(vec![i]);}
+    }
+    groups
 }
 /// Reusable normalized device fixture helper; this does not claim hardware
 /// coverage. Pen input carries pressure/tilt, mouse/trackpad/touch use unit
@@ -163,4 +191,20 @@ pub fn run_tool_scenario_observed(editor:&mut Editor,tool:&str,case:&ToolScenari
     // Verify that the resulting document is renderable, including overlays.
     timed!("render",tool,editor.render());timed!("overlay",tool,editor.overlay(tool));
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn normalized_replay_groups_keep_distinct_dynamics_and_methods(){
+    let points=[Point::new(0.,0.),Point::new(10.,20.)];
+    let mut cases:Vec<_>=POINTER_DEVICES.iter().map(|device|ToolScenario{
+        method:"drag".into(),device:(*device).into(),
+        steps:vec![scenario_gesture(device,&points),ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),..Default::default()})]
+    }).collect();
+    assert_eq!(scenario_replay_groups(&cases),vec![vec![0,2,3],vec![1]]);
+    let mut different=cases[0].clone();
+    different.steps.push(ScenarioStep::Confirm);
+    cases.push(different);
+    let mut other=cases[0].clone();other.method="alternative".into();cases.push(other);
+    assert_eq!(scenario_replay_groups(&cases),vec![vec![0,2,3],vec![1],vec![4],vec![5]]);
 }

@@ -1,6 +1,6 @@
 //! Release-mode performance replay of all plugin-owned scenarios. Each
 //! repetition gets a fresh editor; per-stage samples exclude setup/assertions.
-use canvas_core::{Document,Editor,Result,Point,PointerSample,Transform,run_tool_scenario_observed};
+use canvas_core::{Document,Editor,Result,Point,PointerSample,Transform,run_tool_scenario_observed,scenario_replay_groups};
 use std::{collections::BTreeMap,io::Write,time::Instant};
 type Samples=BTreeMap<(String,String),Vec<f64>>;
 fn percentile(sorted:&[f64],q:f64)->f64{
@@ -13,13 +13,17 @@ fn main()->Result<()>{
     let mut out=std::io::BufWriter::new(std::io::stdout().lock());
     writeln!(out,"tool\tmethod\tdevice\tstage\toperation_tool\titerations\tp50_ms\tp95_ms\tmax_ms")?;
     let mut cases=0;
+    let mut aliases=0;
     for tool in composition.tools(){
-        for case in tool.scenarios()?{
+        let fixtures=tool.scenarios()?;
+        for group in scenario_replay_groups(&fixtures){
+            let case=&fixtures[group[0]];
+            aliases+=group.len()-1;
             let mut data=Samples::new();
             for iteration in 0..=repeats{
                 let mut editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
                 let start=Instant::now();
-                run_tool_scenario_observed(&mut editor,tool.id(),&case,|stage,id,time|{
+                run_tool_scenario_observed(&mut editor,tool.id(),case,|stage,id,time|{
                     if iteration>0{
                         data.entry((stage.into(),id.into())).or_default().push(time.as_secs_f64()*1000.);
                     }
@@ -38,7 +42,7 @@ fn main()->Result<()>{
     live_geometry_bench(&mut out,repeats)?;
     document_draft_bench(&mut out,repeats)?;
     parameter_preview_bench(&mut out,repeats)?;
-    eprintln!("benchmarked {cases} scenario fixtures, {repeats} measured repeats + one warmup");
+    eprintln!("benchmarked {cases} unique scenario fixtures, {aliases} identical aliases not remeasured, {repeats} measured repeats + one warmup");
     if cases==0{return Err("no scenarios available".into());}
     Ok(())
 }

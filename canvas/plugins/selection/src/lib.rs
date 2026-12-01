@@ -117,7 +117,7 @@ fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive
 impl Tool for Select {
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)-> &'static str { SELECT }
-    fn label(&self)-> &'static str { "Select" }
+    fn label(&self)-> &'static str { "Normal" }
     fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{

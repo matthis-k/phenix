@@ -140,6 +140,74 @@ fn crossing_case(device: &str) -> ToolScenario {
     ToolScenario{method:"workflow/circle-intersections".into(),device:device.into(),steps}
 }
 
+const NORMAL:&str="phenix.selection.select";
+const GUIDE_OVAL:&str="phenix.geometry.construct.oval";
+fn plate_incidence(editor:&Editor,moved:bool)->Result<()>{
+    let lines:Vec<_>=editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
+    require(lines.len()==3,"expected three plate construction segments")?;
+    let shared=lines[0].geometry_bindings.get("end").ok_or("missing plate endpoint")?;
+    require(lines[2].geometry_bindings.get("start")==Some(shared),"brace did not share endpoint identity")?;
+    let point=editor.read(NORMAL).resolve_geometry_anchor(shared)?.ok_or("unresolved shared plate point")?;
+    let expected=if moved{p(520.,260.)}else{p(520.,220.)};
+    require(close(point,expected),"shared plate point did not move as expected")?;
+    for (line,key) in [(lines[0],"end"),(lines[2],"start")]{
+        let at:Point=serde_json::from_value(line.payload[key].clone())?;
+        require(close(line.transform.apply(at),expected),"plate incidence failed to propagate")?;
+    }
+    let y=if moved{240.}else{220.};
+    snap(editor,p(321.,y+1.),p(320.,y),SnapKind::Intersection)
+}
+fn check_plate_before(editor:&Editor)->Result<()>{plate_incidence(editor,false)}
+fn check_plate_after(editor:&Editor)->Result<()>{plate_incidence(editor,true)}
+fn check_plate_selected(editor:&Editor)->Result<()>{
+    let id=editor.selection().first().ok_or("normal tool did not select plate point")?;
+    let o=editor.document().object(*id).ok_or("missing selected point")?;
+    require(editor.selection().len()==1&&o.type_id=="phenix.geometry.guide.point","normal tool selected a curve instead of its defining point")
+}
+fn check_plate_art(editor:&Editor)->Result<()>{
+    let scene=editor.render()?;
+    require(scene.unavailable.is_empty(),"plate contains unavailable geometry")?;
+    require(scene.groups.iter().filter(|(_,paths,_)|!paths.is_empty()).count()==4,"plate requires outline, two holes and slot stroke")?;
+    let stroke=samples(editor,3)?;
+    require(stroke.len()>100,"slot trace undersampled")?;
+    let error=|q:Point|((q.x-q.x.clamp(230.,410.)).hypot(q.y-210.)-50.).abs();
+    require(stroke.iter().all(|s|error(s.position)<1e-4),"slot centerline escaped stadium")?;
+    require(stroke.windows(2).all(|w|error(p((w[0].position.x+w[1].position.x)/2.,(w[0].position.y+w[1].position.y)/2.))<=0.05+1e-8),"slot trace contains a chord shortcut")?;
+    require(close(stroke[0].position,stroke.last().unwrap().position),"slot did not close")?;
+    Ok(())
+}
+/// One representative end-to-end plate replay. The existing normal selector
+/// edits a shared point; the crossing is still a transient snap until the
+/// durable intersection relation contract is implemented.
+fn plate_case()->ToolScenario{
+    let device="pen";
+    let mut steps=vec![action(GUIDE_LINE,json!({"settings":{"lock_snaps":true,"snap_property":"off"}}))];
+    for (a,b) in [(p(120.,220.),p(520.,220.)),(p(320.,110.),p(320.,330.)),(p(520.,220.),p(490.,300.))]{
+        shape(&mut steps,device,GUIDE_LINE,a,b);
+    }
+    steps.push(action(GUIDE_LINE,json!({"construction":{"kind":"cancel"}})));
+    steps.push(ScenarioStep::Check(check_plate_before));
+    steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,220.)]));
+    steps.push(ScenarioStep::Check(check_plate_selected));
+    steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,260.)]));
+    steps.push(ScenarioStep::Check(check_plate_after));
+    shape(&mut steps,device,"phenix.geometry.rectangle-tool",p(80.,80.),p(560.,360.));
+    for center in [p(130.,130.),p(510.,310.)]{
+        shape(&mut steps,device,canvas_geometry::TOOL,center,p(center.x+18.,center.y));
+    }
+    steps.push(action(GUIDE_OVAL,json!({"settings":{"boundaries":false,"snap_property":"off"}})));
+    shape(&mut steps,device,GUIDE_OVAL,p(180.,160.),p(460.,260.));
+    steps.push(action(GUIDE_OVAL,json!({"construction":{"kind":"cancel"}})));
+    steps.push(action(PEN,json!({"settings":{"follow_guides":true,"reversible_guides":true,"snap_property":"off"}})));
+    steps.push(gesture(device,PEN,&[p(230.,160.),p(410.,160.),p(410.,260.),p(230.,260.),p(230.,160.)]));
+    steps.push(ScenarioStep::Check(check_plate_art));
+    steps.push(follow(false));
+    steps.push(ScenarioStep::Check(check_clean));
+    ToolScenario{method:"workflow/slotted-plate".into(),device:device.into(),steps}
+}
+
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
     for &device in POINTER_DEVICES {
@@ -180,15 +248,18 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(ToolScenario{method:"workflow/car/clean".into(),device:device.into(),steps});
         out.push(crossing_case(device));
     }
+    out.push(plate_case());
     out
 }
 
 #[cfg(test)]
 #[test]
 fn construction_car_workflow() -> Result<()> {
-    for case in cases() {
+    let fixtures=cases();
+    for group in canvas_core::scenario_replay_groups(&fixtures) {
+        let case=&fixtures[group[0]];
         let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
-        canvas_core::run_tool_scenario(&mut editor,PEN,&case)
+        canvas_core::run_tool_scenario(&mut editor,PEN,case)
             .map_err(|e| format!("{}/{}: {e}",case.method,case.device))?;
     }
     Ok(())

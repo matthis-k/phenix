@@ -175,8 +175,11 @@ pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
         let composition=canvas_standard::contributions()?;
         let mut rows=Vec::new();
         for tool in composition.tools(){
-            for (index,case) in gallery_cases(tool)?.iter().enumerate(){
-                rows.push(json!({"tool":tool.id(),"method":case.method,"device":case.device,"index":index}));
+            let cases=gallery_cases(tool)?;
+            for group in canvas_core::scenario_replay_groups(&cases){
+                let index=group[0];let case=&cases[index];
+                let devices:Vec<_>=group.iter().map(|&i|cases[i].device.as_str()).collect();
+                rows.push(json!({"tool":tool.id(),"method":case.method,"device":devices.join(", "),"devices":devices,"index":index}));
             }
         }
         Ok(json!({"cases":rows}))
