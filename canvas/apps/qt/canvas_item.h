@@ -1554,6 +1554,39 @@ public:
             }
             if(!check(m_hybridTileHits.load()>hits&&m_hybridTileRasters.load()>rasters,"hybrid tile pan retains raster work"))return false;
             report(48,"hybrid_pan_uncached",cold);report(48,"hybrid_pan_tiles",warm);
+            // Compare settled rotated tile paint against whole-run paint
+            // on the same backend and physical pixel lattice. Revisit
+            // angles and translate without changing their linear transform.
+            {
+                const QPointF pivot(width()/2.,height()/2.);
+                const double angles[]={.35,1.5707963267948966,-.6,.35,.35};
+                const QPointF offsets[]={{0,0},{0,0},{0,0},{0,0},{32,16}};
+                std::vector<QImage> rotatedReference;
+                std::vector<double> directTimes,tiledTimes;
+                m_hybridTiles=false;
+                for(int i=0;i<5;++i){
+                    if(!navigate(base,pivot,pivot+offsets[i],1.,false,angles[i]))return false;
+                    timer.restart();const auto image=capture();directTimes.push_back(timer.nsecsElapsed()/1e6);
+                    if(image.isNull())return false;
+                    rotatedReference.push_back(image);
+                }
+                m_hybridTiles=true;
+                const auto rotationHits=m_hybridTileHits.load();
+                const auto rotationRasters=m_hybridTileRasters.load();
+                for(int i=0;i<5;++i){
+                    if(!navigate(base,pivot,pivot+offsets[i],1.,false,angles[i]))return false;
+                    timer.restart();const auto image=capture();tiledTimes.push_back(timer.nsecsElapsed()/1e6);
+                    if(!image.save(artifactDir+"/contact-"+mode+"-rotated-"+QString::number(i)+".png"))return false;
+                    if(!check(image==rotatedReference[size_t(i)],"rotated hybrid tiles match direct paint")){
+                        rotatedReference[size_t(i)].save(artifactDir+"/contact-"+mode+"-rotated-reference-"+QString::number(i)+".png");
+                        return false;
+                    }
+                }
+                if(!check(m_hybridTileHits.load()>rotationHits&&m_hybridTileRasters.load()>rotationRasters,
+                    "rotated hybrid tiles build distinct lattices and reuse revisits"))return false;
+                report(48,"hybrid_rotation_direct",directTimes);report(48,"hybrid_rotation_tiles",tiledTimes);
+                if(!pan(0)||!check(capture()==reference[0],"rotation reset restores original mixed pixels"))return false;
+            }
             // Several nearby zoom factors share a raster resolution
             // during interaction; settling returns exact pixels.
             std::vector<double> exactZoom,interactiveZoom;
@@ -1718,7 +1751,7 @@ public:
             for(auto line:status.readAll().split('\n'))if(line.startsWith("VmRSS:"))return QString::fromUtf8(line.mid(6).trimmed());
             return "unavailable";
         };
-        QImage baseline;
+        QImage baseline,rotatedBaseline;
         for(const auto &c:cases){
             const QString name=QString::fromLatin1(c.name);
             const QString group=name.startsWith("scale-")?"scale":name.startsWith("random-")?"mixed":"workload";
@@ -1802,6 +1835,34 @@ public:
                 if(!viewFrame("zoom",i,{0.,0.},0.8+0.06*i,true))return false;
             }
             if(!viewFrame("zoom_settle",0,{0.,0.},1.,false))return false;
+            // Rotation trace measures navigation and rendered frames on
+            // both backends. Preserve the same local/remote fixture and
+            // include repeated angles and combined zoom/rotation.
+            const QPointF pivot(width()/2.,height()/2.);
+            const double angles[]={0.,.12,.35,.7,1.5707963267948966,-.35,.35,.12};
+            for(int i=0;i<8;++i){
+                const double scale=i%2?1.15:1.;
+                if(!timed("rotate_zoom_navigation",i,[&]{return navigate(home,pivot,pivot,scale,true,angles[i]);}))return false;
+                m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+                if(!timed("rotate_zoom_frame_readback",i,[&]{return !capture().isNull();}))return false;
+            }
+            if(!timed("rotation_settle_navigation",0,[&]{return navigate(home,pivot,pivot,1.,false,.35);}))return false;
+            QImage rotated;
+            if(!timed("rotation_settle_frame_readback",0,[&]{rotated=capture();return !rotated.isNull();}))return false;
+            if(!rotated.save(artifactDir+"/large-"+mode+"-"+name+"-rotated.png"))return false;
+            if(name=="scale-128")rotatedBaseline=rotated;
+            if(name.startsWith("scale-")&&rotated!=rotatedBaseline){
+                std::fprintf(stderr,"large canvas %s rotated visible-prefix parity: DIFF\n",qPrintable(name));return false;
+            }
+            // Revisit an exact settled rotated view after another angle.
+            if(!navigate(home,pivot,pivot,1.,false,-.6)||capture().isNull()||
+                !navigate(home,pivot,pivot,1.,false,.35)||capture()!=rotated){
+                std::fprintf(stderr,"large canvas %s rotated revisit parity: DIFF\n",qPrintable(name));return false;
+            }
+            if(!navigate(home,pivot,pivot,1.,false,0.)||capture()!=initial){
+                std::fprintf(stderr,"large canvas %s rotation reset parity: DIFF\n",qPrintable(name));return false;
+            }
+            std::fprintf(stderr,"large canvas %s rotation parity: match\n",qPrintable(name));
             // Replay normal production input over the local viewport.
             for(const QString &tool:QStringList{"phenix.ink.pen","phenix.ink.pencil","phenix.ink.eraser"}){
                 setTool(tool);

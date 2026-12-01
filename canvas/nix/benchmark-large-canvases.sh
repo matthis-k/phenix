@@ -63,7 +63,7 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         echo '|---|---|---:|---:|---|---:|---:|'
         for file in "$out"/large-canvas-*-summary.tsv; do
             [[ -f "$file" ]] || continue
-            awk -F '\t' 'NR>1 && ($9=="small_pan_frame_readback" || $9=="small_pan_navigation" || $9=="phenix.ink.pencil_preview" || $9=="open_and_prepare") {printf "| %s | %s | %s | %s | %s | %s | %s |\n",$1,$2,$4,$5,$9,$11,$12}' "$file"
+            awk -F '\t' 'NR>1 && ($9=="small_pan_frame_readback" || $9=="small_pan_navigation" || $9=="rotate_zoom_frame_readback" || $9=="rotate_zoom_navigation" || $9=="rotation_settle_frame_readback" || $9=="phenix.ink.pencil_preview" || $9=="open_and_prepare") {printf "| %s | %s | %s | %s | %s | %s | %s |\n",$1,$2,$4,$5,$9,$11,$12}' "$file"
         done
     } >> "$GITHUB_STEP_SUMMARY"
 fi
