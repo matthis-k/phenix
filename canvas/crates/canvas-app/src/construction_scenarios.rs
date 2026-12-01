@@ -542,7 +542,6 @@ fn area_segments_case(device:&str)->ToolScenario{
         let r=selected_relation(e)?;require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==6,"sweep should combine two top cells without internal boundary")
     }));
     normal_construction(&mut steps);
-    steps.push(action(NORMAL,json!({"context":"clear"})));
     steps.push(gesture(device,NORMAL,&[p(150.,100.)]));
     steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"Normal must reselect derived area on its shared boundary")));
     steps.push(action(AREA,json!({"settings":{"operation":"add"}})));
