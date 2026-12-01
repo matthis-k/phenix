@@ -2865,3 +2865,55 @@ fn linked_shapes_use_one_snap_curve_and_exclude_their_own_definition()->Result<(
     }
     Ok(())
 }
+
+#[test]
+fn copying_linked_geometry_preserves_dependencies_without_selecting_them()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.line-tool";
+    assert!(e.apply_gesture(tool,0,&gesture((20.,20.),(100.,20.)))?);
+    let visual=e.document().objects().last().unwrap().id;
+    let source=e.document().object(visual).unwrap().path_source.unwrap();
+    let original=e.document().object(source).unwrap().geometry_bindings.clone();
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"context":"duplicate","ids":[visual]}))?;
+    assert_eq!(e.document().objects().len(),8);
+    assert_eq!(e.selection().len(),1);
+    let duplicate=*e.selection().iter().next().unwrap();
+    let copy=e.document().object(duplicate).unwrap();
+    assert_eq!(copy.type_id,"phenix.geometry.line");
+    let new_source=copy.path_source.unwrap();
+    assert_ne!(new_source,source);
+    let new=e.document().object(new_source).unwrap();
+    assert_eq!(new.geometry_bindings.len(),2);
+    for (key,binding) in &new.geometry_bindings{
+        assert_ne!(binding.object_id,original[key].object_id);
+        assert!(e.document().object(binding.object_id).is_some());
+    }
+    assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),2);
+    assert!(e.undo());
+    assert_eq!(e.document().objects().len(),4);
+    // Copying both the source and appearance must still traverse source dependencies.
+    e.apply(select,0,json!({"context":"duplicate","ids":[source,visual]}))?;
+    assert_eq!(e.document().objects().len(),8);
+    assert_eq!(e.selection().len(),2);
+    Ok(())
+}
+
+#[test]
+fn cutting_construction_source_preserves_removed_linked_artwork()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let quick="phenix.geometry.rectangle-tool";
+    assert!(e.apply_gesture(quick,0,&gesture((100.,100.),(200.,160.)))?);
+    let visual=e.document().objects().last().unwrap().id;
+    let source=e.document().object(visual).unwrap().path_source.unwrap();
+    let select="phenix.selection.select";
+    assert!(e.apply(select,0,json!({"context":"cut","ids":[source]}))?);
+    assert!(e.document().objects().is_empty());
+    assert!(e.apply(select,0,json!({"context":"paste","at":{"x":300.,"y":300.}}))?);
+    assert_eq!(e.document().objects().len(),2);
+    let restored=e.document().objects().last().unwrap();
+    assert_eq!(restored.type_id,"phenix.geometry.rectangle");
+    assert!(e.document().object(restored.path_source.unwrap()).is_some());
+    assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
+    Ok(())
+}
