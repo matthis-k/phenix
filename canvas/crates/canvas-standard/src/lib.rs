@@ -147,7 +147,7 @@ pub fn desktop_input_profile()->Vec<canvas_input::Binding> {
     for (signal,operation) in [("mod.shift","add"),("mod.ctrl","subtract"),("mod.meta","subtract"),("mod.alt","subtract")] {
         let mut b=Binding::new(&["key.q",signal],&["mouse","pen","trackpad","touch"],Mode::Hold,canvas_selection::SELECT,21);
         b.exact_modifiers=true;
-        b.input=serde_json::json!({"settings":{"operation":operation}});
+        b.input=format!(r#"{{"settings":{{"operation":"{}"}}}}"#,operation).parse().expect("static selection operation");
         bindings.push(b);
     }
     for modifier in ["mod.ctrl","mod.meta"] {
