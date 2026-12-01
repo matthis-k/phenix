@@ -440,6 +440,18 @@ fn simple_normal_case(device:&str)->ToolScenario{
     steps.push(ScenarioStep::Check(check_normal_moved));
     steps.push(gesture(device,NORMAL,&[p(400.,320.)]));
     steps.push(expect_counts(3,Some(0)));
+    steps.push(ScenarioStep::Check(|editor|{
+        // A provisional tap must highlight the sloped guide itself,
+        // not an unrelated bounding rectangle around it.
+        let preview=editor.preview(NORMAL,&scenario_samples("mouse",&[p(170.,120.)]))?;
+        require(preview.paths.iter().any(|primitive|match primitive{
+            canvas_core::Primitive::Path{commands,stroke:Some(stroke),..}=>{
+                (stroke.width*editor.view().scale-3.).abs()<1e-8&&
+                matches!(commands.as_slice(),[canvas_core::PathCommand::Move(_),canvas_core::PathCommand::Line(_)])
+            },
+            _=>false
+        }),"provisional guide selection must highlight the actual curve")
+    }));
     steps.push(gesture(device,NORMAL,&[p(170.,120.)]));
     steps.push(ScenarioStep::Check(check_normal_properties));
     steps.push(action(NORMAL,json!({"context":"set-property","change":{"key":"angle","value":0.,"reference":"start"}})));
