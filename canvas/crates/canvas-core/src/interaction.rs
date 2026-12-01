@@ -737,9 +737,9 @@ fn distance(p: Point, a: Point, b: Point) -> f64 {
 pub(crate) fn reference_path_distance(paths:&[Primitive],t:Transform,query:Point)->Option<f64>{
     paths.iter().filter_map(|p|match p{
         Primitive::Path{commands,..}=>Some(commands),_=>None,
-    }).flat_map(|commands|flatten(commands,t)).flat_map(|path|{
-        if path.len()==1{vec![distance(query,path[0],path[0])]}
-        else{path.windows(2).map(|w|distance(query,w[0],w[1])).min_by(f64::total_cmp).into_iter().collect()}
+    }).flat_map(|commands|flatten(commands,t)).filter_map(|path|{
+        if path.len()==1{Some(distance(query,path[0],path[0]))}
+        else{path.windows(2).map(|w|distance(query,w[0],w[1])).min_by(f64::total_cmp)}
     }).min_by(f64::total_cmp)
 }
 fn swept_segment(points:&[Point],a:Point,b:Point,r:f64)->bool {
