@@ -87,6 +87,7 @@ fn edge<S:Shape>(a:Point,b:Point)->canvas_core::AffineCurve{
 struct Provider<S:Shape>(PhantomData<S>);
 impl<S:Shape> ObjectType for Provider<S>{
     fn id(&self)-> &'static str{S::TYPE}
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{S::LINKED_REFERENCE}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if S::LINKED_REFERENCE!=Some(source_type){return Ok(None);}
         let payload=serde_json::to_value(decode::<S>(source_schema,source)?)?;
