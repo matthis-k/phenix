@@ -725,7 +725,7 @@ impl ToolRead<'_> {
         self.reference_overlay_transformed(out,excluded,&BTreeMap::new())
     }
     pub(crate) fn selection_references_visible(&self)->Result<bool>{
-        if self.profile.is_construction(){return Ok(true);}
+        if self.profile.is_construction()||matches!(self.settings["scope"].as_str(),Some("construction"|"both")){return Ok(true);}
         for id in self.selection{
             if let Some(o)=self.document.object(*id){
                 if let Some(provider)=self.contributions.objects.get(&o.type_id){
