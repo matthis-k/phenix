@@ -371,7 +371,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let preview=e.preview(tool,&end).unwrap();
     assert!(preview.groups.iter().any(|(_,paths)|!paths.is_empty()));
     assert!(e.apply_gesture(tool,0,&end).unwrap());
-    assert_eq!(*e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.}));
+    assert_eq!(*e.document().objects()[0].payload,json!({"center":{"x":100.,"y":100.},"radius":50.,"definition":{"method":"radius","point":{"x":130.,"y":140.}}}));
     assert!(e.undo());assert!(!e.undo());
 }
 #[test] fn rotated_ellipse_and_stadium_are_guide_shapes(){
