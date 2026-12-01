@@ -192,6 +192,73 @@ impl ParameterPanel{
         Ok(Some(Self{parameters,values,construction_modes:vec![]}))
     }
 }
+/// Tool-owned radial presentation policy. The default derives a wheel from
+/// the ordinary parameter panel; plugins can choose a dedicated ordering,
+/// angle and palette without implementing another settings or input API.
+#[derive(Clone,Debug,Default)]
+pub enum RadialLayout{
+    #[default] Automatic,
+    Custom{controls:Vec<RadialControl>,palette:Option<&'static str>},
+    Disabled,
+}
+#[derive(Clone,Debug)]
+pub struct RadialControl{pub key:&'static str,pub degrees:f64}
+impl RadialControl{
+    pub fn new(key:&'static str,degrees:f64)->Self{Self{key,degrees}}
+}
+#[derive(Clone,Serialize)]
+pub struct RadialSector{
+    pub parameter:Parameter,pub start:f64,pub end:f64,
+}
+#[derive(Clone,Serialize)]
+pub struct RadialPanel{
+    pub sectors:Vec<RadialSector>,pub palette:Option<Parameter>,
+    pub palette_start:f64,
+}
+impl RadialLayout{
+    pub fn resolve(self,panel:&ParameterPanel)->Result<Option<RadialPanel>>{
+        let visible=|p:&Parameter|p.visible_when.as_ref().is_none_or(|(key,value)|panel.values.get(*key)==Some(value));
+        let supported=|p:&Parameter|match &p.kind{
+            ParameterKind::Number{min,max,..}=>max>min,
+            ParameterKind::Choice{choices}|ParameterKind::IconChoice{choices,..}=>choices.len()>1,
+            _=>false,
+        };
+        let color=|p:&Parameter|matches!(&p.kind,ParameterKind::Color{..});
+        let (controls,palette)=match self{
+            Self::Disabled=>return Ok(None),
+            Self::Automatic=>{
+                let basic:Vec<_>=panel.parameters.iter().filter(|p|!p.advanced&&visible(p)&&supported(p)).collect();
+                let quick=basic.iter().any(|p|p.quick);
+                let controls=basic.into_iter().filter(|p|!quick||p.quick).take(5).map(|p|RadialControl::new(p.key,30.)).collect();
+                let palette=panel.parameters.iter().filter(|p|!p.advanced&&visible(p)&&color(p))
+                    .min_by_key(|p|if p.key=="color"{0}else{1}).map(|p|p.key);
+                (controls,palette)
+            }
+            Self::Custom{controls,palette}=>(controls,palette),
+        };
+        let get=|key:&str|panel.parameters.iter().find(|p|p.key==key).ok_or_else(||format!("unknown radial parameter {key}"));
+        let palette=if let Some(key)=palette{
+            let p=get(key)?;
+            if !color(p){return Err("radial palette must reference a color parameter".into());}
+            visible(p).then(||p.clone())
+        }else{None};
+        let mut sectors=vec![];let mut angle=0.;let mut seen=BTreeSet::new();
+        for control in controls{
+            if !seen.insert(control.key){return Err("duplicate radial control".into());}
+            let p=get(control.key)?;
+            if !supported(p){return Err("unsupported radial control type".into());}
+            if !control.degrees.is_finite()||control.degrees<20.||control.degrees>180.{return Err("invalid radial sector angle".into());}
+            // Keep the angular identity stable even if a conditional control
+            // is hidden. Hidden space remains inert until next invocation.
+            let end=angle+control.degrees;
+            if end>if palette.is_some(){300.}else{360.}{return Err("radial layout exceeds angular budget".into());}
+            if visible(p){sectors.push(RadialSector{parameter:p.clone(),start:angle,end});}
+            angle=end;
+        }
+        Ok((!sectors.is_empty()||palette.is_some()).then_some(RadialPanel{sectors,palette,palette_start:angle}))
+    }
+}
+
 pub fn parameter_choices(spec:&[Parameter],current:&Value)->Result<Vec<MenuChoice>>{
     let current=resolve_parameters(spec,current)?;
     let mut result=vec![];
@@ -283,4 +350,29 @@ fn numeric_lists_validate_all_entries_and_allow_empty(){
     let spec=[Parameter::number_list("angles","Angles",&[0.,45.],0.,360.,3)];
     for v in [json!([]),json!([12.3,45.]),json!([360.])]{assert!(resolve_parameters(&spec,&json!({"angles":v})).is_ok());}
     for v in [json!([-1.]),json!([361.]),json!([1.,2.,3.,4.]),json!(45.)]{assert!(resolve_parameters(&spec,&json!({"angles":v})).is_err());}
+}
+
+#[cfg(test)]
+#[test]
+fn radial_layout_uses_current_tool_parameters_and_validates_custom_layouts()->Result<()>{
+    let panel=ParameterPanel::new(vec![
+        Parameter::number("width","Width",1.,0.1,100.,&[]).quick("M 0 0 L 1 1"),
+        Parameter::toggle("lock","Lock",true),
+        Parameter::color("color","Color",[1,2,3]),
+    ],&Value::Null)?.unwrap();
+    let auto=RadialLayout::Automatic.resolve(&panel)?.unwrap();
+    assert_eq!(auto.sectors.len(),1);
+    assert_eq!(auto.sectors[0].parameter.key,"width");
+    assert_eq!(auto.palette.unwrap().key,"color");
+    let custom=RadialLayout::Custom{controls:vec![RadialControl::new("lock",60.),RadialControl::new("width",20.)],palette:None}.resolve(&panel)?.unwrap();
+    assert_eq!(custom.sectors[0].parameter.key,"lock");
+    assert_eq!(custom.sectors[1].start,60.);
+    assert_eq!(custom.palette_start,80.);
+    assert!(RadialLayout::Disabled.resolve(&panel)?.is_none());
+    assert!(RadialLayout::Custom{controls:vec![RadialControl::new("unknown",30.)],palette:None}.resolve(&panel).is_err());
+    assert!(RadialLayout::Custom{controls:vec![RadialControl::new("width",30.),RadialControl::new("width",30.)],palette:None}.resolve(&panel).is_err());
+    assert!(RadialLayout::Custom{controls:vec![RadialControl::new("width",10.)],palette:None}.resolve(&panel).is_err());
+    let fallback=ParameterPanel::new(vec![Parameter::toggle("lock","Lock",true)],&Value::Null)?.unwrap();
+    assert_eq!(RadialLayout::Automatic.resolve(&fallback)?.unwrap().sectors[0].parameter.key,"lock");
+    Ok(())
 }

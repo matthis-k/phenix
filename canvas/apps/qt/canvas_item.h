@@ -377,13 +377,8 @@ public:
     Q_SIGNAL void radialRequested(const QString &tool,QPointF position);
     Q_INVOKABLE bool requestRadial(QPointF pos){
         if(!m_open||m_drawing||m_navigating||!contains(pos)||overInputExclusion(mapToScene(pos)))return false;
-        const auto panel=menu(m_tool).value("panel").toMap();
-        bool available=false;
-        for(const auto &entry:panel.value("parameters").toList()){
-            const auto p=entry.toMap(),kind=p.value("kind").toMap();
-            if(p.value("quick").toBool()&&(kind.value("type").toString()=="number"||kind.value("type").toString()=="color")){available=true;break;}
-        }
-        if(!available)return false;
+        const auto radial=menu(m_tool).value("radial").toMap();
+        if(radial.isEmpty())return false;
         emit radialRequested(m_tool,mapToScene(pos));return true;
     }
     bool showContext(QPointF pos){

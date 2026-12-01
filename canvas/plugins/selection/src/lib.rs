@@ -115,6 +115,10 @@ fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive
 }
 
 impl Tool for Select {
+    fn radial_layout(&self,_:&ToolRead<'_>)->canvas_core::RadialLayout{
+        use canvas_core::{RadialControl,RadialLayout};
+        RadialLayout::Custom{controls:[("scope",75.),("strategy",75.),("operation",75.),("contained",60.),("alignment_distance",75.)].into_iter().map(|(key,angle)|RadialControl::new(key,angle)).collect(),palette:None}
+    }
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Normal" }

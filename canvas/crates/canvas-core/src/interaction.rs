@@ -162,6 +162,8 @@ pub trait Tool: Send + Sync {
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
+    /// Optional per-tool override of the core-generated radial quick menu.
+    fn radial_layout(&self,_:&ToolRead<'_>)->RadialLayout{RadialLayout::Automatic}
     /// Optional read-only preview; neither document nor tool settings are mutated.
     fn parameter_sweep(&self,_:&ToolRead<'_>,_key:&str,_values:&Value,_viewport:SweepViewport)->Result<Option<ParameterSweep>>{Ok(None)}
     fn has_menu(&self)->bool {false}

@@ -691,6 +691,9 @@ impl Editor {
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
+    pub fn radial_panel(&self,id:&str,panel:&ParameterPanel)->Result<Option<RadialPanel>>{
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.radial_layout(&self.read(id)).resolve(panel)
+    }
     pub fn row_panel(&self,id:&str)->Result<Option<RowPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.row_panel(&self.read(id))
     }

@@ -1045,6 +1045,9 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
         if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
         if let Some(panel)=s.editor.parameter_panel(&id)?{
+            // The core resolves the selected tool's radial contract once
+            // from the same authoritative settings used by the regular dock.
+            menu["radial"]=serde_json::to_value(s.editor.radial_panel(&id,&panel)?)?;
             menu["panel"]=serde_json::to_value(panel)?;
         }
         Ok(menu)

@@ -693,6 +693,10 @@ type Fragments=BTreeMap<u64,std::sync::Arc<Vec<std::sync::Arc<Ink>>>>;
 struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>,contacts:BTreeMap<u64,std::sync::Arc<Vec<canvas_render::textured::Contact>>>}
 pub struct Eraser;
 impl Tool for Eraser {
+    fn radial_layout(&self,_:&ToolRead<'_>)->canvas_core::RadialLayout{
+        use canvas_core::{RadialControl,RadialLayout};
+        RadialLayout::Custom{controls:[("radius",120.),("mode",120.),("selection_only",120.)].into_iter().map(|(key,angle)|RadialControl::new(key,angle)).collect(),palette:None}
+    }
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
         Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())

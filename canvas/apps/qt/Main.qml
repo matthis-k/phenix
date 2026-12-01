@@ -1773,21 +1773,17 @@ ApplicationWindow {
         property var swatches:[]
         property var colorParameter:null
         property int activeSector:-1
-        property real sliderAngle:30
+        property real paletteStart:0
         property real outerRadius:162
         property real innerRadius:48
         property real center:180
         function openFor(tool,position){
             const menu=canvas.menu(tool)
-            if(!menu.panel)return false
+            if(tool!==canvas.tool||!menu.panel||!menu.radial)return false
             toolId=tool;panel=menu.panel
-            const parameters=panel.parameters||[]
-            const values=panel.values||({})
-            // Descriptor order is the plugin's ordering, including ranges
-            // and logarithmic scaling. Only continuous controls fit this UI.
-            sectors=parameters.filter(p=>p.quick&&!p.advanced&&p.kind.type==="number"&&p.kind.max>p.kind.min&&
-                (!p.visible_when||JSON.stringify(values[p.visible_when[0]])===JSON.stringify(p.visible_when[1]))).slice(0,5)
-            colorParameter=root.primaryColorParameter(menu)
+            sectors=menu.radial.sectors||[]
+            paletteStart=menu.radial.palette_start
+            colorParameter=menu.radial.palette||null
             swatches=colorParameter?root.paletteEntries(colorParameter).slice(0,10):[]
             if(!sectors.length&&!colorParameter)return false
             activeSector=-1
@@ -1799,6 +1795,10 @@ ApplicationWindow {
             return true
         }
         function fraction(parameter){
+            if(parameter.kind.type==="choice"){
+                const index=root.choiceIndex(parameter,panel.values[parameter.key])
+                return (Math.max(0,index)+1)/parameter.kind.choices.length
+            }
             const lo=parameter.kind.min,hi=parameter.kind.max
             const v=Number(panel.values[parameter.key])
             const n=parameter.logarithmic&&lo>0?Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)
@@ -1806,11 +1806,17 @@ ApplicationWindow {
         }
         function chooseNumber(index,radius){
             if(index<0||index>=sectors.length)return
-            const p=sectors[index],lo=p.kind.min,hi=p.kind.max
+            const p=sectors[index].parameter,lo=p.kind.min,hi=p.kind.max
             const f=Math.max(0,Math.min(1,(radius-innerRadius)/(outerRadius-innerRadius)))
-            let value=p.logarithmic&&lo>0?lo*Math.pow(hi/lo,f):lo+(hi-lo)*f
-            if(p.integer)value=Math.round(value)
-            if(Math.abs(value-Number(panel.values[p.key]))<1e-8)return
+            let value
+            if(p.kind.type==="choice"){
+                const choices=p.kind.choices
+                value=choices[Math.min(choices.length-1,Math.floor(f*choices.length))][1]
+            }else{
+                value=p.logarithmic&&lo>0?lo*Math.pow(hi/lo,f):lo+(hi-lo)*f
+                if(p.integer)value=Math.round(value)
+            }
+            if(JSON.stringify(value)===JSON.stringify(panel.values[p.key]))return
             if(root.applyParameter(toolId,p.key,value)){
                 panel=canvas.menu(toolId).panel
                 wheelPaint.requestPaint()
@@ -1823,12 +1829,12 @@ ApplicationWindow {
         function startAt(px,py){
             const pos=positionAt(px,py)
             if(pos.r<innerRadius||pos.r>outerRadius+7){close();return}
-            const sliderEnd=sectors.length*sliderAngle
-            if(pos.angle<sliderEnd){
-                activeSector=Math.floor(pos.angle/sliderAngle)
+            const indexOfSector=sectors.findIndex(s=>pos.angle>=s.start&&pos.angle<s.end)
+            if(indexOfSector>=0){
+                activeSector=indexOfSector
                 chooseNumber(activeSector,pos.r)
-            }else if(colorParameter){
-                const index=Math.min(swatches.length,Math.floor((pos.angle-sliderEnd)/(360-sliderEnd)*(swatches.length+1)))
+            }else if(colorParameter&&pos.angle>=paletteStart){
+                const index=Math.min(swatches.length,Math.floor((pos.angle-paletteStart)/(360-paletteStart)*(swatches.length+1)))
                 if(index<swatches.length){
                     root.applyParameter(toolId,colorParameter.key,swatches[index][1])
                     close()
@@ -1880,17 +1886,23 @@ ApplicationWindow {
                     const swatches=radialWheel.swatches
                     const accent=root.uiFocus
                     for(let i=0;i<sectors.length;i++){
-                        const p=sectors[i],a=i*radialWheel.sliderAngle,b=a+radialWheel.sliderAngle,mid=(a+b)/2
+                        const sector=sectors[i],p=sector.parameter,a=sector.start,b=sector.end,mid=(a+b)/2
                         wedge(a+1,b-1,inner,outer,"#37414d")
                         wedge(a+1,b-1,inner,inner+(outer-inner)*radialWheel.fraction(p),accent)
                         if(radialWheel.activeSector===i){
                             ctx.beginPath();ctx.arc(c,c,outer-1,radians(a+1),radians(b-1));ctx.strokeStyle="white";ctx.lineWidth=2;ctx.stroke()
                         }
-                        label(mid,132,p.key==="smoothing"?"Smooth":p.label,10,"white")
+                        if(p.kind.type==="choice"){
+                            for(let j=1;j<p.kind.choices.length;j++){
+                                const r=inner+(outer-inner)*j/p.kind.choices.length
+                                ctx.beginPath();ctx.arc(c,c,r,radians(a+1),radians(b-1));ctx.strokeStyle="#222831";ctx.lineWidth=1;ctx.stroke()
+                            }
+                        }
+                        label(mid,132,p.label,10,"white")
                         label(mid,105,root.parameterLabel(p,radialWheel.panel.values[p.key]),11,"white")
                     }
                     if(radialWheel.colorParameter){
-                        const start=sectors.length*radialWheel.sliderAngle
+                        const start=radialWheel.paletteStart
                         const step=(360-start)/(swatches.length+1)
                         const current=root.hex(radialWheel.panel.values[radialWheel.colorParameter.key])
                         for(let i=0;i<swatches.length;i++){
