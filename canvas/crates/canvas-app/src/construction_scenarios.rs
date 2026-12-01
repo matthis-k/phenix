@@ -142,29 +142,44 @@ fn crossing_case(device: &str) -> ToolScenario {
 
 const NORMAL:&str="phenix.selection.select";
 const GUIDE_OVAL:&str="phenix.geometry.construct.oval";
-fn plate_incidence(editor:&Editor,moved:bool)->Result<()>{
+fn plate_incidence(editor:&Editor,expected:Point)->Result<()>{
     let lines:Vec<_>=editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
     require(lines.len()==3,"expected three plate construction segments")?;
     let shared=lines[0].geometry_bindings.get("end").ok_or("missing plate endpoint")?;
     require(lines[2].geometry_bindings.get("start")==Some(shared),"brace did not share endpoint identity")?;
     let point=editor.read(NORMAL).resolve_geometry_anchor(shared)?.ok_or("unresolved shared plate point")?;
-    let expected=if moved{p(520.,260.)}else{p(520.,220.)};
-    require(close(point,expected),"shared plate point did not move as expected")?;
+     require(close(point,expected),"shared plate point did not move as expected")?;
     for (line,key) in [(lines[0],"end"),(lines[2],"start")]{
         let at:Point=serde_json::from_value(line.payload[key].clone())?;
         require(close(line.transform.apply(at),expected),"plate incidence failed to propagate")?;
     }
-    let y=if moved{240.}else{220.};
+    // The first guide starts at (120,220), the vertical guide is x=320.
+    let y=220.+(expected.y-220.)*200./(expected.x-120.);
     if let Some(point)=editor.document().objects().iter().find(|o|o.intersection.is_some()){
         let at:Point=serde_json::from_value((*point.payload).clone())?;
         require(close(point.transform.apply(at),p(320.,y)),"persistent crossing did not propagate")?;
-        require(point.intersection.as_ref().unwrap().curves.iter().all(|c|c.object_id==lines[0].id||c.object_id==lines[1].id),"crossing has incorrect parents")
+        require(point.intersection.as_ref().unwrap().curves.iter().all(|c|c.object_id==lines[0].id||c.object_id==lines[1].id),"crossing has incorrect parents")?;
+        if let Some(circle)=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.circle"){
+            require(circle.geometry_bindings.get("center").is_some_and(|a|a.object_id==point.id),"circle must depend on the persistent intersection")?;
+            let center:Point=serde_json::from_value(circle.payload["center"].clone())?;
+            require(close(circle.transform.apply(center),p(320.,y)),"dependent circle did not follow crossing")?;
+            require((circle.payload["radius"].as_f64().unwrap_or_default()-24.).abs()<1e-4,"dependent circle radius changed")?;
+        }
+        Ok(())
     }else{
         snap(editor,p(321.,y+1.),p(320.,y),SnapKind::Intersection)
     }
 }
-fn check_plate_before(editor:&Editor)->Result<()>{plate_incidence(editor,false)}
-fn check_plate_after(editor:&Editor)->Result<()>{plate_incidence(editor,true)}
+fn check_plate_before(editor:&Editor)->Result<()>{plate_incidence(editor,p(520.,220.))}
+fn check_plate_after(editor:&Editor)->Result<()>{plate_incidence(editor,p(520.,260.))}
+fn check_plate_dimensioned(editor:&Editor)->Result<()>{
+    plate_incidence(editor,p(540.,220.))?;
+    let id=*editor.selection().first().ok_or("missing selected dimensioned line")?;
+    let fields=editor.read(NORMAL).geometry_properties(id)?;
+    let length=fields.iter().find(|f|f.key=="length").ok_or("missing length property")?;
+    let angle=fields.iter().find(|f|f.key=="angle").ok_or("missing angle property")?;
+    require((length.value-420.).abs()<1e-4&&angle.value.abs()<1e-4,"numeric properties did not update")
+}
 fn check_plate_selected(editor:&Editor)->Result<()>{
     let id=editor.selection().first().ok_or("normal tool did not select plate point")?;
     let o=editor.document().object(*id).ok_or("missing selected point")?;
@@ -199,12 +214,32 @@ fn plate_case()->ToolScenario{
         require(editor.document().objects().last().is_some_and(|o|o.intersection.is_some()),"point capture failed to retain intersection relation")
     }));
     steps.push(ScenarioStep::Check(check_plate_before));
+    // Capture the existing intersection marker as a true circle center.
+    steps.push(action(GUIDE_CIRCLE,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}})));
+    steps.push(gesture(device,GUIDE_CIRCLE,&[p(320.,220.),p(344.,220.)]));
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.document().objects().last().is_some_and(|o|o.type_id=="phenix.geometry.guide.circle"&&o.geometry_bindings.contains_key("center")),"dependent circle was not constructed")?;
+        check_plate_before(editor)
+    }));
     steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
     steps.push(action(NORMAL,json!({"context":"clear"})));
     steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,220.)]));
     steps.push(ScenarioStep::Check(check_plate_selected));
     steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,260.)]));
     steps.push(ScenarioStep::Check(check_plate_after));
+    // Select the sloped guide away from its endpoints and intersection.
+    // Edit its angle and then length using the very same Normal actions
+    // consumed by the contextual property inspector.
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(gesture(device,NORMAL,&[p(220.,230.)]));
+    steps.push(ScenarioStep::Check(|editor|{
+        let id=*editor.selection().first().ok_or("missing selected centerline")?;
+        let line=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.line").ok_or("missing centerline")?;
+        require(id==line.id,"numeric edit selected the wrong guide")
+    }));
+    steps.push(action(NORMAL,json!({"context":"set-property","change":{"key":"angle","value":0.,"reference":"start"}})));
+    steps.push(action(NORMAL,json!({"context":"set-property","change":{"key":"length","value":420.,"reference":"start"}})));
+    steps.push(ScenarioStep::Check(check_plate_dimensioned));
     shape(&mut steps,device,"phenix.geometry.rectangle-tool",p(80.,80.),p(560.,360.));
     for center in [p(130.,130.),p(510.,310.)]{
         shape(&mut steps,device,canvas_geometry::TOOL,center,p(center.x+18.,center.y));
