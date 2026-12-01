@@ -776,21 +776,40 @@ impl ToolRead<'_> {
     /// Pick an editable reference of the requested type, including anchors
     /// with no curve representation.
     pub fn nearest_reference(&self,type_id:&str,query:Point,tolerance:f64)->Result<Option<u64>>{
-        self.nearest_reference_matching(Some(type_id),query,tolerance)
+        self.nearest_reference_matching(Some(type_id),query,tolerance,false)
     }
     /// Cross-tool selection is restricted to actual reference providers.
     pub fn nearest_editable_reference(&self,query:Point,tolerance:f64)->Result<Option<u64>>{
-        self.nearest_reference_matching(None,query,tolerance)
+        self.nearest_reference_matching(None,query,tolerance,false)
     }
-    fn nearest_reference_matching(&self,type_id:Option<&str>,query:Point,tolerance:f64)->Result<Option<u64>>{
+    /// Normal selection can select derived references with no payload
+    /// editing capability. Construction creation retains its stricter
+    /// editable-reference query.
+    pub fn nearest_selectable_reference(&self,query:Point,tolerance:f64)->Result<Option<u64>>{
+        self.nearest_reference_matching(None,query,tolerance,true)
+    }
+    fn nearest_reference_matching(&self,type_id:Option<&str>,query:Point,tolerance:f64,select_paths:bool)->Result<Option<u64>>{
         if !query.x.is_finite()||!query.y.is_finite()||!tolerance.is_finite()||tolerance<0.{return Err("invalid reference query".into());}
         let mut best:Option<(f64,u64)>=None;
         let mut best_point:Option<(f64,u64)>=None;
+        let mut best_path:Option<(f64,u64)>=None;
         let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
         for o in self.semantic_candidates(bounds){
             if type_id.is_some_and(|ty|o.type_id!=ty)||self.document.editable_object(o.id).is_none(){continue;}
             let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
-            if type_id.is_none()&&(provider.0.editing().is_none()||provider.0.reference_paths(o.schema,&o.payload)?.is_none()){continue;}
+            if select_paths{
+                if !provider.0.reference_only(){continue;}
+                if provider.0.geometry().is_none(){
+                    if let Some(paths)=provider.0.reference_paths(o.schema,&o.payload)?{
+                        if let Some(d)=crate::interaction::reference_path_distance(&paths,o.transform,query){
+                            if d<=tolerance&&best_path.is_none_or(|(old,id)|d<old||(d==old&&o.id>id)){
+                                best_path=Some((d,o.id));
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }else if type_id.is_none()&&(provider.0.editing().is_none()||provider.0.reference_paths(o.schema,&o.payload)?.is_none()){continue;}
             let Some(geometry)=provider.0.geometry()else{continue;};
             let curves=geometry.curves(o.schema,&o.payload)?;
             for distance in geometry.anchors(o.schema,&o.payload)?.into_iter().map(|p|{
@@ -802,6 +821,10 @@ impl ToolRead<'_> {
                 }
             }
         }
+        // A derived boundary overlaps its defining guides. Resolve near
+        // ties in favor of the derived object, without stealing a closer
+        // guide or a separately editable defining point.
+        let best=best_path.filter(|(d,_)|best.is_none_or(|(old,_)|*d<=old+0.5/self.view.scale)).or(best);
         Ok(best_point.or(best).map(|(_,id)|id))
     }
     /// Local arrangement for construction tools. Use the existing semantic
