@@ -365,7 +365,14 @@ mod stable_feature_tests{
         let feature=OvalType.capture_anchor(1,&wide,2)?.ok_or("missing stable anchor")?;
         assert_eq!(OvalType.evaluate_feature(1,&wide,&feature)?,Some(Point::new(20.,0.)));
         assert_eq!(OvalType.evaluate_feature(1,&tall,&feature)?,Some(Point::new(5.,0.)));
-        assert!(OvalType.capture_curve(1,&wide,0,0.5)?.is_none());
+        // The oval now exposes a named, arc-length perimeter with a
+        // positive-X seam. Its opposite point must stay on the local
+        // negative-X extremum even when the major axis changes.
+        let perimeter=OvalType.capture_curve(1,&wide,0,0.5)?.ok_or("missing oval perimeter")?;
+        for (payload,x) in [(&wide,-20.),(&tall,-5.)]{
+            let p=OvalType.evaluate_feature(1,payload,&perimeter)?.ok_or("missing perimeter point")?;
+            assert!((p.x-x).abs()<1e-9&&p.y.abs()<1e-9);
+        }
         Ok(())
     }
     #[test]
