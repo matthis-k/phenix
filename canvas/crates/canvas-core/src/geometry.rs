@@ -1087,6 +1087,18 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
         let Some(o)=next.object(id)else{continue;};
         if let Some(source_id)=o.path_source{
             let source=next.object(source_id).ok_or("missing path source")?;
+            let provider=c.objects.get(&o.type_id).ok_or("missing path consumer provider")?;
+            if let Some(payload)=provider.0.apply_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?{
+                provider.0.validate(o.schema,&payload)?;
+                let transform=source.transform;
+                if payload!=*o.payload||transform!=o.transform{
+                    let i=next.object_position(id).ok_or("missing shape receiver")?;
+                    let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+                    if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
+                    receiver.transform=transform;
+                }
+                continue;
+            }
             let source_provider=c.objects.get(&source.type_id).ok_or("missing path source provider")?;
             let paths=source_provider.0.source_paths(source.schema,&source.payload)?.ok_or("object has no finite source paths")?;
             let inverse=o.transform.inverse().ok_or("invalid path receiver transform")?;
