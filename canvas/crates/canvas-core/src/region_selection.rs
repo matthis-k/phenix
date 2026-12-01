@@ -193,6 +193,19 @@ mod tests{
         assert!(trace_area_faces(&faces,&[p(-5.,0.),p(45.,0.)]).unwrap().is_empty());
         assert_eq!(trace_area_faces(&faces,&[p(15.,5.)]).unwrap(),BTreeSet::from([1]));
     }
+    #[test]fn sparse_area_suffixes_preserve_crossings_and_corner_exclusion(){
+        let faces=vec![ArrangementFace{rings:vec![square(0.,0.,10.)]},
+            ArrangementFace{rings:vec![square(10.,0.,10.)]},
+            ArrangementFace{rings:vec![square(0.,10.,10.)]},
+            ArrangementFace{rings:vec![square(10.,10.,10.)]}];
+        let stroke=[p(3.,3.),p(10.,10.),p(17.,17.),p(17.,3.)];
+        let full=trace_area_faces(&faces,&stroke).unwrap();
+        assert_eq!(trace_area_faces(&faces,&stroke[..3]).unwrap(),BTreeSet::from([0,3]));
+        let mut cached=trace_area_faces(&faces,&stroke[..1]).unwrap();
+        for n in 1..stroke.len(){cached.extend(trace_area_faces(&faces,&stroke[n-1..=n]).unwrap());}
+        assert_eq!(cached,full);
+        assert_eq!(full,BTreeSet::from([0,1,3]));
+    }
     #[test]fn area_holes_and_add_subtract_are_not_ink(){
         let face=ArrangementFace{rings:vec![square(0.,0.,30.),square(10.,10.,10.)]};
         assert!(trace_area_faces(&[face.clone()],&[p(11.,15.),p(19.,15.)]).unwrap().is_empty());
