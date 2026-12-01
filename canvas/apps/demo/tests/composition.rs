@@ -2980,3 +2980,30 @@ fn linked_geometry_deletion_keeps_shared_definitions_and_detaches_removed_anchor
     assert!(e.undo());assert_eq!(e.document(),&before);
     Ok(())
 }
+
+#[test]
+fn linked_translation_alignment_excludes_its_definition_and_points()->Result<()>{
+    use std::collections::BTreeSet;
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.line-tool";
+    assert!(e.apply_gesture(tool,0,&gesture((20.,20.),(100.,20.)))?);
+    let visual=e.document().objects().last().unwrap().id;
+    let source=e.document().object(visual).unwrap().path_source.unwrap();
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"settings":{"alignment_distance":8.}}))?;
+    let raw=Point::new(4.,4.);
+    for id in [visual,source]{
+        let aligned=e.read(select).translation_alignment(&BTreeSet::from([id]),raw)?;
+        assert_eq!(aligned.delta,raw);
+        assert!(aligned.guides.is_empty());
+    }
+    // A standalone reference is eligible even when it has no painted paths.
+    e.apply("phenix.geometry.construct.line",0,json!({"start":{"x":120.,"y":50.},"end":{"x":200.,"y":50.}}))?;
+    let raw=Point::new(70.,26.);
+    let from_visual=e.read(select).translation_alignment(&BTreeSet::from([visual]),raw)?;
+    let from_source=e.read(select).translation_alignment(&BTreeSet::from([source]),raw)?;
+    assert_eq!(from_visual.delta,from_source.delta);
+    assert!((from_visual.delta.y-30.).abs()<1e-8);
+    assert!(!from_visual.guides.is_empty());
+    Ok(())
+}
