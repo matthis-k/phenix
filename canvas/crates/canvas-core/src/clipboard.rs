@@ -46,14 +46,13 @@ impl ClipboardFragment{
             sources.extend(object.path_source);
             // Explicit construction-only selections need their mathematical
             // prerequisites even if no painted appearance was selected.
-            if ctx.is_reference_only(id){sources.push(id);}
+            if ctx.is_reference_only(id)||object.intersection.is_some(){sources.push(id);}
         }
         while let Some(id)=sources.pop(){
             if !visited.insert(id){continue;}
             let source=d.object(id).ok_or("missing copied path source")?;
             included.insert(id);
-            sources.extend(source.geometry_bindings.values().map(|a|a.object_id));
-            sources.extend(source.path_source);
+            sources.extend(source.geometry_sources());
         }
         let mut objects=vec![];let mut assets=BTreeMap::new();let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
         // Group once, then preserve layer order and within-layer paint order.
@@ -115,6 +114,9 @@ impl ClipboardFragment{
             o.transform=o.transform.then(translation);
             if let Some(a)=&mut o.attachment{a.parent=ids[&a.parent];}else if self.selected.contains(&source.id){roots.insert(o.id);}
             for a in o.geometry_bindings.values_mut(){a.object_id=*ids.get(&a.object_id).ok_or("missing copied geometry target")?;}
+            if let Some(relation)=&mut o.intersection{
+                for a in &mut relation.curves{a.object_id=*ids.get(&a.object_id).ok_or("missing copied intersection parent")?;}
+            }
             if let Some(source)=&mut o.path_source{*source=*ids.get(source).ok_or("missing copied path source")?;}
             Arc::make_mut(&mut ctx.document.objects).push(o);
         }

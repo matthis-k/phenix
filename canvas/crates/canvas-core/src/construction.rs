@@ -212,7 +212,7 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors,#[serde(default,skip_serializing_if="Option::is_none")] intersection:Option<CurveIntersection>}, ReusePoint{id:u64}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
@@ -309,7 +309,7 @@ impl<S:Construction> ConstructionTool<S>{
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
     }
-    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors)->Result<()>{
+    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors,intersection:Option<CurveIntersection>)->Result<()>{
         self.0.object().validate(1,&shape.payload)?;
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
         let reference_type=if select&&!self.0.shows_references(){self.0.linked_reference_type()}else{None};
@@ -355,6 +355,12 @@ impl<S:Construction> ConstructionTool<S>{
                 ctx.document.bind_path_source(id,source)?;
             }
             for (handle,target) in bindings{ctx.document.bind_geometry(source.unwrap_or(id),handle,target)?;}
+        }
+        if let Some(relation)=intersection{
+            if !self.0.shows_references()||self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_none(){
+                return Err("intersection requires a construction point receiver".into());
+            }
+            ctx.document.bind_intersection(id,relation)?;
         }
         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
@@ -570,7 +576,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
             }
         }else if complete{
-            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:Vec::new()}}))?;
+            let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:Vec::new(),intersection:None}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
         }else{self.draw_capture_guides(&points,ctx,out)?;}
@@ -641,7 +647,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
-                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors)}
+                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors,None)}
                 Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("edit_reference");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
@@ -655,6 +661,13 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if let Some(s)=ctx.settings.as_object_mut(){
                         if prior.is_empty(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}else{s.insert("points".into(),serde_json::to_value(prior)?);s.insert("anchors".into(),serde_json::to_value(anchors)?);}
                     }
+                    Ok(())
+                }
+                Command::ReusePoint{id}=>{
+                    let o=ctx.document.editable_object(id).ok_or("point not editable")?;
+                    if o.type_id!=self.0.object().id()||self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_none(){return Err("not a reusable point".into());}
+                    ctx.selection.clear();ctx.selection.insert(id);
+                    if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}
                     Ok(())
                 }
                 Command::Select{id}|Command::Remove{id}=>{
@@ -679,16 +692,16 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     }
                     apply_adjustment(ctx,&edit)
                 }
-                Command::Capture{points,anchors,..}=>{
+                Command::Capture{points,anchors,intersection,..}=>{
                     if points.len()>self.count(ctx.settings,ctx.profile)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
-                    if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,anchors)}
+                    if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,anchors,intersection)}
                     else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.settings.as_object_mut().unwrap().remove("edit_reference");ctx.selection.clear();Ok(())}
                 }
             }
         }else{
             // Programmatic insertion uses the exact same object codec.
             let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ObjectDraft::local(input)};
-            self.insert(ctx,shape,false,Vec::new())
+            self.insert(ctx,shape,false,Vec::new(),None)
         }
     }
 }
@@ -730,11 +743,32 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     }
                     {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings_for(ctx.settings,ctx.profile)?)?}
                 }else{prior}
-            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new()}})));
+            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new(),intersection:None}})));
         }
-        if prior.is_empty(){
+        let explicit=ctx.settings["edit_reference"].as_u64().is_some_and(|id|ctx.selection.contains(&id));
+        let point_creator=self.0.shows_references()&&self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_some();
+        if prior.is_empty()&&point_creator&&!explicit{
+            let (_,at)=gesture_points(samples,ctx)?;
+            let settings=self.settings_for(ctx.settings,ctx.profile)?;
+            let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+            let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
+            if tolerance>0.{
+                if let Some(m)=ctx.snap_match(at,tolerance)?{
+                    if let Some(target)=&m.target{
+                        let target=canonical_point_target(ctx.contributions,ctx.document,target)?;
+                        if target.feature.coordinate.is_null()&&ctx.document.editable_object(target.object_id).is_some_and(|o|o.type_id==self.0.object().id()){
+                            return Ok(Some(json!({"construction":Command::ReusePoint{id:target.object_id}})));
+                        }
+                    }
+                    if lock&&m.hit.kind==SnapKind::Intersection{
+                        let relation=m.intersection.ok_or("intersection curve has no persistent feature identity")?;
+                        return Ok(Some(json!({"construction":Command::Capture{points:vec![m.hit.point],snap:Some(m.hit),anchors:Vec::new(),intersection:Some(relation)}})));
+                    }
+                }
+            }
+        }
+        if prior.is_empty()&&(!point_creator||explicit){
             let (a,b)=gesture_points(samples,ctx)?;
-            let explicit=ctx.settings["edit_reference"].as_u64().is_some_and(|id|ctx.selection.contains(&id));
             let only_type=if self.0.shows_references()&&explicit{None}else{Some(self.0.object().id())};
             if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
             // A slight pen drift must not create an unintended new guide.
@@ -760,12 +794,12 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             let format=ctx.measurement_format_at(prior.first().copied().unwrap_or(raw),false)?;
             Ok(self.0.capture_mapping(index,prior,&settings,format).map_or(raw,|mapping|mapping.apply(raw,&settings)))
         },|index,anchor,raw,target|self.0.constrain_tangent(index,anchor,raw,target,samples,ctx,&settings))?;
-        Ok(Some(json!({"construction":Command::Capture{points,snap,anchors}})))
+        Ok(Some(json!({"construction":Command::Capture{points,snap,anchors,intersection:None}})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
         let mut draft_transform=self.draft_transform(ctx.settings);
-        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:Vec::new()}},other=>other};
+        let command=match command{Command::RotateDraft{transform}=>{draft_transform=transform;Command::Capture{points:points(ctx)?,snap:None,anchors:Vec::new(),intersection:None}},other=>other};
         let mut preview=GesturePreview::new(ctx.view);preview.replace_overlay=true;
         match command{
             Command::Adjust{edit,feedback}=>{
@@ -778,7 +812,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             Command::Cancel=>{
                 if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
             }
-            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::Confirm|Command::Select{..}|Command::Remove{..}=>{},
+            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::Confirm|Command::Select{..}|Command::ReusePoint{..}|Command::Remove{..}=>{},
             Command::Capture{points,snap,..}=>{
                 if points.len()==self.count(ctx.settings,ctx.profile)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
@@ -1069,6 +1103,8 @@ pub fn geometry_transform_plan(ctx:&ToolRead<'_>,ids:&BTreeSet<u64>,change:Trans
     for id in ctx.selection_roots(ids){
         let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
         let o=ctx.document.editable_object(id).ok_or("object not editable")?;
+        // A derived intersection is never independently transformed.
+        if o.intersection.is_some(){continue;}
         targets.insert(id);
         if !o.geometry_bindings.is_empty(){
             if let Some(provider)=ctx.contributions.objects.get(&o.type_id){
@@ -1147,6 +1183,14 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         if snap_anchors&&only_type.is_none()&&!is_editable_reference(ctx,o)?{continue;}
         let Some(frame)=object_frame(ctx,o)?else{continue;};
+        if o.intersection.is_some(){
+            if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+                if g.anchors(o.schema,&o.payload)?.iter().any(|p|dist(a,o.transform.apply(*p))<=ctx.control_tolerance(8.)){
+                    return Ok(Some((Adjustment{id,transform:o.transform,payload:None},AdjustmentFeedback::default())));
+                }
+            }
+            continue;
+        }
         let pivot=selection_rotation_pivot(ctx,frame);let rotation=frame.rotation_handle(ctx.view);
         let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
@@ -1239,6 +1283,12 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
 /// path, with the editor transaction owning reconciliation and rollback.
 fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment)->Result<()>{
     let receiver=doc.editable_object(edit.id).ok_or("object not editable")?.clone();
+    if receiver.intersection.is_some(){
+        if edit.transform!=receiver.transform||edit.payload.as_ref().is_some_and(|p|p!=receiver.payload.as_ref()){
+            return Err("intersection position is derived; edit its parents or detach".into());
+        }
+        return Ok(());
+    }
     if let Some(source_id)=receiver.path_source{
         let source=doc.object(source_id).ok_or("missing appearance source")?;
         let p=c.objects.get(&receiver.type_id).ok_or("missing appearance provider")?;
@@ -1300,6 +1350,14 @@ fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mu
 }
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);
+    if o.intersection.is_some(){
+        if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+            for p in g.anchors(o.schema,&o.payload)?{
+                SnapHit{point:o.transform.apply(p),distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
+            }
+        }
+        return Ok(());
+    }
     if !highlight_reference(ctx,o,blue,3.,out)?{
         frame.draw(ctx.view,out);
         draw_selection_pivot(rotation_pivot_for(ctx,frame,Some(o)),ctx.view,out);

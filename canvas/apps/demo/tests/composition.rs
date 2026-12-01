@@ -2484,7 +2484,8 @@ fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()
     let id=e.document().objects().last().unwrap().id;
     // Switching tools leaves the old selection available for snapping,
     // but does not arm it for editing by the new tool.
-    e.apply_gesture(point,0,&gesture((60.,60.),(60.,60.)))?;
+    // Explicit reference edit remains available until Normal migration.
+    e.apply(point,0,json!({"construction":{"kind":"select","id":id}}))?;
     assert!(e.selection().contains(&id));
     let g=gesture((100.,100.),(130.,90.));
     let p=e.preview(point,&g)?;
@@ -2536,7 +2537,7 @@ fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
     let tool=canvas_geometry::POINT_TOOL;
     let unlock=json!({"construction":{"kind":"unlock","id":child,"handle":"start"}});
     assert!(e.apply(tool,0,unlock.clone()).is_err());
-    e.apply_gesture(tool,0,&gesture((60.,40.),(60.,40.)))?;
+    e.apply(tool,0,json!({"construction":{"kind":"select","id":child}}))?;
     assert!(e.selection().contains(&child));
     let menu=e.menu(tool)?.expect("construction menu");
     let choice=menu.choices.iter().find(|c|c.label=="Unlock start").expect("cross-provider unlock");
@@ -3093,5 +3094,60 @@ fn sparse_fast_oval_trace_follows_cap_and_not_the_pointer_chord()->Result<()>{
             assert!(e.undo());
         }
     }
+    Ok(())
+}
+
+#[test]
+fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let line="phenix.geometry.construct.line";
+    let point=canvas_geometry::POINT_TOOL;
+    let select="phenix.selection.select";
+    e.apply(line,0,json!({"settings":{"snap_property":"off","lock_snaps":true}}))?;
+    assert!(e.apply_gesture(line,0,&gesture((20.,100.),(220.,100.)))?);
+    let first=e.document().objects().last().unwrap().id;
+    let endpoint=e.document().object(first).unwrap().geometry_bindings["end"].object_id;
+    e.apply(line,0,json!({"construction":{"kind":"cancel"}}))?;
+    assert!(e.apply_gesture(line,0,&gesture((120.,20.),(120.,180.)))?);
+    let second=e.document().objects().last().unwrap().id;
+    assert!(e.apply_gesture(point,0,&gesture((121.,101.),(121.,101.)))?);
+    let id=e.document().objects().last().unwrap().id;
+    let relation=e.document().object(id).unwrap().intersection.clone().ok_or("point was not persistently bound")?;
+    assert_eq!(relation.curves.iter().map(|a|a.object_id).collect::<std::collections::BTreeSet<_>>(),std::collections::BTreeSet::from([first,second]));
+    let at=|e:&Editor,id:u64|->Result<Point>{
+        let o=e.document().object(id).ok_or("missing point")?;
+        Ok(o.transform.apply(serde_json::from_value((*o.payload).clone())?))
+    };
+    let close=|a:Point,b:Point|(a.x-b.x).hypot(a.y-b.y)<1e-5;
+    assert!(close(at(&e,id)?,Point::new(120.,100.)));
+    e.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(select,0,json!({"context":"clear"}))?;
+    e.apply_gesture(select,0,&gesture((220.,100.),(220.,100.)))?;
+    assert!(e.selection().contains(&endpoint));
+    let before=e.document().clone();
+    let drag=gesture((220.,100.),(220.,140.));
+    let preview=e.preview(select,&drag)?;
+    assert!(preview.hidden_objects.contains(&id)||preview.object_transforms.contains_key(&id));
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(select,0,&drag)?);
+    assert!(close(at(&e,id)?,Point::new(120.,120.)));
+    let after=e.document().clone();
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    assert!(e.redo());assert_eq!(e.document(),&after);
+    e.apply_gesture(select,0,&gesture((220.,140.),(220.,140.)))?;
+    assert!(e.apply_gesture(select,0,&gesture((220.,140.),(80.,140.))).is_err());
+    assert_eq!(e.document(),&after);
+    assert!(e.apply(select,0,json!({"context":"delete","ids":[first]})).is_err());
+    assert_eq!(e.document(),&after);
+    e.apply(select,0,json!({"context":"detach-intersection","ids":[id]}))?;
+    assert!(e.document().object(id).unwrap().intersection.is_none());
+    assert!(close(at(&e,id)?,Point::new(120.,120.)));
+    assert!(e.undo());assert_eq!(e.document(),&after);
+    e.apply(select,0,json!({"context":"duplicate","ids":[id]}))?;
+    let copy=*e.selection().first().ok_or("missing copied point")?;
+    assert_ne!(copy,id);
+    let copied=e.document().object(copy).unwrap().intersection.as_ref().unwrap();
+    assert!(copied.curves.iter().all(|a|a.object_id!=first&&a.object_id!=second));
+    assert!(close(at(&e,copy)?,Point::new(140.,140.)));
     Ok(())
 }

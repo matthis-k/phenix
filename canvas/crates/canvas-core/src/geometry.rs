@@ -584,23 +584,28 @@ impl CurveGuide<'_> {
 pub enum SnapKind{Anchor,Intersection,Curve}
 #[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 pub struct SnapHit{pub point:Point,pub distance:f64,pub kind:SnapKind}
-/// The same spatial winner as transient snapping, plus an optional durable
-/// target. Multi-feature intersections are not captured by this first slice.
+/// Named contributed curve and a native parameter seed. Curve providers
+/// opt into persistent feature identity through their curve name catalog.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct CurveLocation{pub object_id:u64,pub feature:String,pub parameter:f64}
+/// An oriented crossing retains both curve inputs atomically.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+pub struct CurveIntersection{pub curves:[CurveLocation;2],pub orientation:i8}
 #[derive(Clone,Debug,Serialize,Deserialize)]
-pub struct SnapMatch{pub hit:SnapHit,pub target:Option<GeometryAnchor>}
+pub struct SnapMatch{pub hit:SnapHit,pub target:Option<GeometryAnchor>,#[serde(default,skip_serializing_if="Option::is_none")]pub intersection:Option<CurveIntersection>}
 /// Refine a nearby crossing in the parameters of two contributed curves.
 /// Bounded local solver: parallel/coincident and ill-conditioned crossings
 /// deliberately do not masquerade as exact snap points.
-fn crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,query:Point,tolerance:f64)->Option<SnapHit>{
+fn refine_crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
     let derivative=|g:&CurveGuide<'_>,t:f64|{let h=1e-5;let p=g.point_at(t-h);let q=g.point_at(t+h);Point::new((q.x-p.x)/(2.*h),(q.y-p.y)/(2.*h))};
     for _ in 0..16{
         let p=a.point_at(u);let q=b.point_at(v);let d=Point::new(q.x-p.x,q.y-p.y);
         let x=derivative(a,u);let y=derivative(b,v);let det=x.y*y.x-x.x*y.y;
         let norm=x.x.hypot(x.y)*y.x.hypot(y.y);
         if !det.is_finite()||norm==0.||det.abs()<norm*1e-7{return None;}
-        if d.x.hypot(d.y)<=1e-7*tolerance.max(1.){
-            let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);let distance=(point.x-query.x).hypot(point.y-query.y);
-            return (distance<=tolerance).then_some(SnapHit{point,distance,kind:SnapKind::Intersection});
+        if d.x.hypot(d.y)<=error{
+            let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);
+            return Some((point,a.curve.constrain_parameter(u),b.curve.constrain_parameter(v),if det>0.{1}else{-1}));
         }
         let du=(-d.x*y.y+d.y*y.x)/det;let dv=(x.x*d.y-x.y*d.x)/det;
         if !du.is_finite()||!dv.is_finite(){return None;}
@@ -880,10 +885,26 @@ impl ToolRead<'_> {
                     }
                 }
         }
+        let mut intersection=None;
         for i in 0..curves.len(){for j in i+1..curves.len(){
-            let(a,x,_)=&curves[i];let(b,y,_)=&curves[j];
-            if let Some(hit)=crossing(a,b,x.parameter,y.parameter,query,tolerance){
-                if best.is_none_or(|(p,_)|hit.distance<p.distance){best=Some((hit,None));}
+            let(a,x,ai)=&curves[i];let(b,y,bi)=&curves[j];
+            if let Some((point,u,v,orientation))=refine_crossing(a,b,x.parameter,y.parameter,1e-7*tolerance.max(1.)){
+                let distance=(point.x-query.x).hypot(point.y-query.y);
+                if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance){
+                    best=Some((SnapHit{point,distance,kind:SnapKind::Intersection},None));
+                    intersection=None;
+                    if capture{
+                        let location=|guide:&CurveGuide<'_>,index:usize,parameter:f64|->Option<CurveLocation>{
+                            let object=self.document.object(guide.object_id)?;
+                            let g=self.contributions.objects.get(&object.type_id)?.0.geometry()?;
+                            let feature=g.curve_names().get(index)?.to_string();
+                            Some(CurveLocation{object_id:guide.object_id,feature,parameter})
+                        };
+                        if let (Some(a),Some(b))=(location(a,*ai,u),location(b,*bi,v)){
+                            intersection=Some(CurveIntersection{curves:[a,b],orientation});
+                        }
+                    }
+                }
             }
         }}
         let make_target=|id,index,t:Option<f64>|->Result<Option<GeometryAnchor>>{
@@ -895,11 +916,11 @@ impl ToolRead<'_> {
         };
         if let Some((hit,source))=best{
             let target=match source{Some((id,index))=>make_target(id,index,None)?,None=>None};
-            return Ok(Some(SnapMatch{hit,target}));
+            return Ok(Some(SnapMatch{hit,target,intersection}));
         }
         let Some((guide,p,index))=curves.first().filter(|(_,p,_)|p.distance<=tolerance)else{return Ok(None);};
         let target=make_target(guide.object_id,*index,Some(p.parameter))?;
-        Ok(Some(SnapMatch{hit:SnapHit{point:p.point,distance:p.distance,kind:SnapKind::Curve},target}))
+        Ok(Some(SnapMatch{hit:SnapHit{point:p.point,distance:p.distance,kind:SnapKind::Curve},target,intersection:None}))
     }
     pub fn snap(&self,query:Point,tolerance:f64)->Result<Point>{
         Ok(self.snap_hit(query,tolerance)?.map_or(query,|hit|hit.point))
@@ -914,6 +935,34 @@ fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<O
         .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
 }
 
+/// Resolve a named curve against a proposed document snapshot.
+fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
+    let o=d.object(location.object_id).ok_or("missing intersection parent")?;
+    let provider=c.objects.get(&o.type_id).ok_or("missing intersection curve provider")?;
+    let g=provider.0.geometry().ok_or("intersection parent has no geometry")?;
+    let index=g.curve_names().iter().position(|name|*name==location.feature.as_str()).ok_or("intersection feature no longer exists")?;
+    let curve=g.curves(o.schema,&o.payload)?.into_iter().nth(index).ok_or("intersection curve unavailable")?;
+    if !curve.domain().contains(location.parameter){return Err("intersection seed outside curve domain".into());}
+    Ok(CurveGuide{curve,transform:o.transform,object_id:o.id,_lease:provider})
+}
+fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection)>{
+    let a=relation_curve(c,d,&relation.curves[0])?;
+    let b=relation_curve(c,d,&relation.curves[1])?;
+    let (point,u,v,orientation)=refine_crossing(&a,&b,relation.curves[0].parameter,relation.curves[1].parameter,1e-7)
+        .ok_or("required intersection no longer exists")?;
+    if orientation!=relation.orientation{return Err("required intersection branch changed".into());}
+    let mut next=relation.clone();
+    next.curves[0].parameter=u;next.curves[1].parameter=v;
+    Ok((point,next))
+}
+impl Object{
+    pub fn has_geometry_dependencies(&self)->bool{!self.geometry_bindings.is_empty()||self.intersection.is_some()||self.path_source.is_some()}
+    pub fn geometry_sources(&self)->impl Iterator<Item=u64>+'_{
+        self.geometry_bindings.values().map(|a|a.object_id)
+            .chain(self.intersection.iter().flat_map(|r|r.curves.iter().map(|a|a.object_id)))
+            .chain(self.path_source)
+    }
+}
 /// Allocate a real independent point using the contributed codec.
 pub(crate) fn insert_independent_point(c:&Contributions,d:&mut Document,layer:u64,type_id:&str,world:Point)->Result<GeometryAnchor>{
     let point=c.objects.get(type_id).ok_or("missing defining point provider")?;
@@ -930,7 +979,7 @@ pub(crate) fn insert_independent_point(c:&Contributions,d:&mut Document,layer:u6
 /// Only editable, unbound point identities can be moved through a receiver.
 pub(crate) fn independent_binding_target(c:&Contributions,d:&Document,binding:&GeometryAnchor)->Option<u64>{
     let point=d.editable_object(binding.object_id)?;
-    if !point.geometry_bindings.is_empty()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){return None;}
+    if point.has_geometry_dependencies()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){return None;}
     let key=c.objects.get(&point.type_id)?.0.geometry()?.independent_point_handle()?;
     (key==binding.feature.feature.as_str()).then_some(point.id)
 }
@@ -984,6 +1033,19 @@ impl Document {
         Arc::make_mut(&mut self.objects)[i].geometry_bindings.insert(handle.into(),target);
         if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
         Ok(())
+    }
+    /// Bind an atomic relation to an existing point receiver.
+    pub fn bind_intersection(&mut self,receiver:u64,relation:CurveIntersection)->Result<()>{
+        let i=self.editable_position(receiver)?;
+        let old=self.objects.clone();
+        Arc::make_mut(&mut self.objects)[i].intersection=Some(relation);
+        if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
+        Ok(())
+    }
+    /// Explicitly detach both curve inputs, retaining the current point.
+    pub fn unbind_intersection(&mut self,receiver:u64)->Result<bool>{
+        let i=self.editable_position(receiver)?;
+        Ok(Arc::make_mut(&mut self.objects)[i].intersection.take().is_some())
     }
     /// Detach while preserving the last materialized geometry.
     pub fn unbind_geometry(&mut self,receiver:u64,handle:&str)->Result<bool>{
@@ -1065,7 +1127,7 @@ impl GeometryDependencies{
 
     fn from_document(d:&Document)->Result<Self>{
         let mut graph=Self::default();
-        for o in d.objects().iter().filter(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){
+        for o in d.objects().iter().filter(|o|o.has_geometry_dependencies()){
             // Container layout and associative placement need explicit joint
             // semantics; do not let two mechanisms fight over a placement.
             if o.attachment.is_some(){return Err("geometry-bound receiver cannot be a layout child".into());}
@@ -1073,6 +1135,17 @@ impl GeometryDependencies{
                 if !o.geometry_bindings.is_empty(){return Err("path receiver cannot also bind individual handles".into());}
                 if d.object(source).is_none(){return Err("missing path source".into());}
                 graph.connect(source,o.id);
+            }
+            if let Some(relation)=&o.intersection{
+                if o.path_source.is_some()||!o.geometry_bindings.is_empty(){return Err("intersection cannot also receive independent bindings".into());}
+                if !matches!(relation.orientation,-1|1){return Err("invalid intersection orientation".into());}
+                for a in &relation.curves{
+                    if a.feature.is_empty()||!a.parameter.is_finite()||d.object(a.object_id).is_none(){return Err("invalid intersection curve".into());}
+                    graph.connect(a.object_id,o.id);
+                }
+                if relation.curves[0].object_id==relation.curves[1].object_id&&relation.curves[0].feature==relation.curves[1].feature{
+                    return Err("intersection requires distinct curves".into());
+                }
             }
             for (handle,a) in &o.geometry_bindings{
                 if handle.is_empty()||a.feature.feature.is_empty()||d.object(a.object_id).is_none(){
@@ -1109,7 +1182,7 @@ impl GeometryDependencies{
     }
 }
 pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
-    if !d.objects().iter().any(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){return Ok(());}
+    if !d.objects().iter().any(Object::has_geometry_dependencies){return Ok(());}
     let graph=GeometryDependencies::from_document(d)?;
     graph.order(&graph.nodes)?;
     Ok(())
@@ -1117,11 +1190,11 @@ pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
 /// Apply each affected receiver once, after all affected parents. The
 /// enclosing editor snapshot transaction owns rollback, history and rendering.
 pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&mut Document)->Result<()>{
-    if !next.objects().iter().any(|o|!o.geometry_bindings.is_empty()||o.path_source.is_some()){return Ok(());}
+    if !next.objects().iter().any(Object::has_geometry_dependencies){return Ok(());}
     let graph=GeometryDependencies::from_document(next)?;
     let dirty=graph.nodes.iter().filter_map(|&id|{
         let after=next.object(id)?;
-        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.path_source!=after.path_source||before.construction!=after.construction);
+        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.intersection!=after.intersection||before.path_source!=after.path_source||before.construction!=after.construction);
         changed.then_some(id)
     }).collect();
     for id in graph.order(&graph.affected(dirty))?{
@@ -1161,6 +1234,20 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             }
             continue;
         }
+        if let Some(relation)=&o.intersection{
+            let (world,relation)=resolve_intersection(c,next,relation)?;
+            let provider=c.objects.get(&o.type_id).ok_or("missing intersection point provider")?;
+            let key=provider.0.geometry().and_then(|g|g.independent_point_handle()).ok_or("intersection receiver is not a point")?;
+            let local=o.transform.inverse().ok_or("invalid intersection transform")?.apply(world);
+            let points=BTreeMap::from([(key.to_owned(),local)]);
+            let payload=provider.0.editing().ok_or("intersection receiver is not editable")?.apply_geometry_points(o.schema,&o.payload,&points)?.ok_or("intersection receiver has no point binding")?;
+            provider.0.validate(o.schema,&payload)?;
+            let i=next.object_position(id).ok_or("missing intersection receiver")?;
+            let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+            if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
+            receiver.intersection=Some(relation);
+            continue;
+        }
         if o.geometry_bindings.is_empty(){continue;}
         let mut points=BTreeMap::new();
         let inverse=o.transform.inverse().ok_or("invalid geometry receiver transform")?;
@@ -1185,8 +1272,8 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
 /// Whether a proposed edit touches a receiver or a referenced object.
 /// Fast path for ordinary drawing: no speculative document or rendering.
 pub(crate) fn geometry_edit_relevant(d:&Document,ids:&BTreeSet<u64>)->bool{
-    d.objects().iter().any(|o|(!o.geometry_bindings.is_empty()||o.path_source.is_some())&&
-        (ids.contains(&o.id)||o.path_source.is_some_and(|id|ids.contains(&id))||o.geometry_bindings.values().any(|a|ids.contains(&a.object_id))))
+    d.objects().iter().any(|o|o.has_geometry_dependencies()&&
+        (ids.contains(&o.id)||o.geometry_sources().any(|id|ids.contains(&id))))
 }
 /// Preview uses exactly the materialized payloads from the normal resolver.
 /// Keep unaffected retained groups and avoid filling committed geometry caches.

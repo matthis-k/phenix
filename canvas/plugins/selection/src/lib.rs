@@ -217,6 +217,9 @@ impl Tool for Select {
             None=>std::collections::BTreeSet::new(),
         }};
         let mut choices=vec![];
+        if ids.len()==1&&ids.first().and_then(|id|ctx.document.object(*id)).is_some_and(|o|o.intersection.is_some()){
+            choices.push(canvas_core::MenuChoice{label:"Detach intersection".into(),input:json!({"context":"detach-intersection","ids":ids})});
+        }
         for (label,op) in [("Copy","copy"),("Cut","cut"),("Duplicate","duplicate"),("Delete","delete")]{
             if !ids.is_empty(){choices.push(canvas_core::MenuChoice{label:label.into(),input:json!({"context":op,"ids":ids})});}
         }
@@ -285,6 +288,12 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     let ids:BTreeSet<u64>=if input.get("ids").is_some(){serde_json::from_value(input["ids"].clone())?}else{ctx.selection.clone()};
     if ids.is_empty(){return Ok(());}
+    if op=="detach-intersection"{
+        if ids.len()!=1{return Err("select one intersection point".into());}
+        let id=*ids.first().unwrap();
+        if !ctx.document.unbind_intersection(id)?{return Err("selected point is not an intersection".into());}
+        *ctx.selection=ids;return Ok(());
+    }
     if op=="delete"{
         if ids.iter().any(|id|!ctx.document.editable_object(*id).is_some()){return Err("selection not editable".into());}
         ctx.document.remove_many(&ids)?;ctx.selection.clear();return Ok(());
