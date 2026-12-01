@@ -113,7 +113,7 @@ fn decode(input:&Value)->Result<(Point,Point)> {
 fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive>)->Result<()>{
     if let Some(o)=ctx.document.object(id){
         let mut o=o.clone();o.transform=o.transform.then(Transform::translation(delta));
-        if let Some(frame)=canvas_core::object_frame(ctx,&o)?{frame.draw_outline(ctx.view,out);}
+        canvas_core::draw_selection_outline(ctx,&o,out)?;
     }
     Ok(())
 }
