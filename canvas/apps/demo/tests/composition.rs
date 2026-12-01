@@ -3007,3 +3007,33 @@ fn linked_translation_alignment_excludes_its_definition_and_points()->Result<()>
     assert!(!from_visual.guides.is_empty());
     Ok(())
 }
+
+#[test]
+fn copying_standalone_construction_preserves_defining_points_and_paste_origin()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.construct.line";
+    assert!(e.apply_gesture(tool,0,&gesture((20.,20.),(100.,20.)))?);
+    let source=e.document().objects().last().unwrap().id;
+    let original=e.document().object(source).unwrap().geometry_bindings.clone();
+    assert_eq!(original.len(),2);
+    assert_eq!(e.document().objects().len(),3);
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"context":"copy","ids":[source]}))?;
+    assert_eq!(e.clipboard().unwrap().origin(),Point::new(60.,20.));
+    assert!(e.apply(select,0,json!({"context":"paste","at":{"x":300.,"y":200.}}))?);
+    assert_eq!(e.document().objects().len(),6);
+    assert_eq!(e.selection().len(),1);
+    let new=e.document().object(*e.selection().iter().next().unwrap()).unwrap();
+    assert_eq!(new.type_id,"phenix.geometry.guide.line");
+    assert_eq!(new.geometry_bindings.len(),2);
+    for (key,x) in [("start",260.),("end",340.)]{
+        let binding=&new.geometry_bindings[key];
+        assert_ne!(binding.object_id,original[key].object_id);
+        let point=e.read(select).resolve_geometry_anchor(binding)?.unwrap();
+        assert!((point.x-x).abs()<1e-8&&(point.y-200.).abs()<1e-8);
+    }
+    assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
+    assert!(e.undo());
+    assert_eq!(e.document().objects().len(),3);
+    Ok(())
+}
