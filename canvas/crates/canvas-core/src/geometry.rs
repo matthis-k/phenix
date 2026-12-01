@@ -838,6 +838,64 @@ impl ToolRead<'_> {
             }else{Ok(None)}
         })
     }
+    /// Convert selected face boundaries or selected guide chains into
+    /// persistent native span relations. Artificial viewport endpoints
+    /// cannot become authoritative construction vertices.
+    pub fn arrangement_region_relation(&self,arrangement:&Arrangement,paths:&[(bool,Vec<i64>)],error:f64)->Result<RegionRelation>{
+        let mut result=RegionRelation{paths:vec![],error};
+        let mut incident=BTreeMap::<usize,Vec<(usize,usize)>>::new();
+        for (i,e) in arrangement.edges.iter().enumerate(){
+            for j in 0..2{incident.entry(e.vertices[j]).or_default().push((i,j));}
+        }
+        for (closed,path) in paths{
+            let mut spans=vec![];
+            for &h in path{
+                let index=h.unsigned_abs().checked_sub(1).ok_or("invalid directed edge")? as usize;
+                let edge=arrangement.edges.get(index).ok_or("unknown arrangement edge")?;
+                let mut span=edge.span.clone();
+                let vertices=arrangement.directed_vertices(h)?;
+                if h<0{std::mem::swap(&mut span.start,&mut span.end);}
+                let guide=named_curve(self.contributions,self.document,span.object_id,&span.feature)?;
+                let mut crossings=[None,None];
+                for (j,vertex) in vertices.into_iter().enumerate(){
+                    if arrangement.clipped_vertices.get(vertex)!=Some(&false){return Err("segment ends at artificial viewport boundary".into());}
+                    let t=if j==0{span.start}else{span.end};
+                    let mut candidates=incident.get(&vertex).ok_or("missing arrangement vertex")?.clone();
+                    candidates.sort_unstable();
+                    for (other,k) in candidates{
+                        let e=&arrangement.edges[other];
+                        if e.span.object_id==span.object_id&&e.span.feature==span.feature{continue;}
+                        let other_guide=named_curve(self.contributions,self.document,e.span.object_id,&e.span.feature)?;
+                        let u=if k==0{e.span.start}else{e.span.end};
+                        if let Some((point,x,y,orientation))=refine_crossing(&guide,&other_guide,t,u,1e-8){
+                            if (point-arrangement.vertices[vertex]).hypot()>1e-6{continue;}
+                            crossings[j]=Some(CurveIntersection{curves:[
+                                CurveLocation{object_id:span.object_id,feature:span.feature.clone(),parameter:x},
+                                CurveLocation{object_id:e.span.object_id,feature:e.span.feature.clone(),parameter:y}],orientation});
+                            break;
+                        }
+                    }
+                    // Intrinsic endpoints and closed seams can remain fixed
+                    // parameters. A split interior needs a crossing branch.
+                    let domain=guide.curve.domain();
+                    let intrinsic=(t-domain.min).abs()<=1e-8||(t-domain.max).abs()<=1e-8;
+                    if crossings[j].is_none()&&!intrinsic{return Err("unresolved persistent segment endpoint".into());}
+                }
+                spans.push(RegionSpan{span,crossings});
+            }
+            result.paths.push(RegionPath{closed:*closed,spans});
+        }
+        result.validate()?;
+        // Prove connectivity with the same resolver used after edits.
+        Ok(resolve_region(self.contributions,self.document,&result,Transform::default())?.0)
+    }
+    pub fn arrangement_area_relation(&self,arrangement:&Arrangement,faces:&BTreeSet<usize>,error:f64)->Result<RegionRelation>{
+        let paths:Vec<_>=arrangement.selected_area_paths(faces)?.into_iter().map(|p|(true,p)).collect();
+        self.arrangement_region_relation(arrangement,&paths,error)
+    }
+    pub fn arrangement_segment_relation(&self,arrangement:&Arrangement,edges:&BTreeSet<usize>,error:f64)->Result<RegionRelation>{
+        self.arrangement_region_relation(arrangement,&arrangement.selected_edge_paths(edges)?,error)
+    }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
@@ -1058,6 +1116,9 @@ impl RegionRelation{
         }}
         Ok(())
     }
+    /// A closed outline can be consumed as an area; open chains are not
+    /// implicitly closed and never become valid fill sources.
+    pub fn is_fillable(&self)->bool{!self.paths.is_empty()&&self.paths.iter().all(|p|p.closed&&!p.spans.is_empty())}
     pub fn validate(&self)->Result<()>{
         if !self.error.is_finite()||self.error<=0.||self.paths.is_empty()||self.paths.iter().any(|p|p.spans.is_empty()){
             return Err("invalid region relation".into());

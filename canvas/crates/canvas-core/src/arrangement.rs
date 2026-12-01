@@ -71,6 +71,8 @@ pub fn sample_curve_interval(curve:&dyn Curve,transform:Transform,lo:f64,hi:f64,
 #[derive(Clone,Debug)]
 pub struct Arrangement{
     pub vertices:Vec<Point>,
+    /// True only at artificial viewport clipping endpoints.
+    pub clipped_vertices:Vec<bool>,
     pub edges:Vec<ArrangementEdge>,
     pub faces:Vec<ArrangementFace>,
     /// Directed edge indices: positive = forward, negative = reversed;
@@ -178,7 +180,7 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
             edges.push(ArrangementEdge{span:CurveSpan{object_id:c.object_id,feature:c.feature.clone(),start:a.t,end:b.t},vertices:[va,vb],samples});
         }
     }
-    let mut arrangement=Arrangement{vertices,edges,faces:vec![],boundaries:vec![]};
+    let mut arrangement=Arrangement{vertices,clipped_vertices:clipped.clone(),edges,faces:vec![],boundaries:vec![]};
     arrangement.extract_faces(&clipped,eps)?;
     Ok(arrangement)
 }
@@ -242,10 +244,8 @@ impl Arrangement{
         }
         Ok(())
     }
-    /// Cancel internal edges when combining faces. Return oriented native
-    /// spans, without changing source guides. A later boundary materializer
-    /// connects these into rings, including holes and disconnected parts.
-    pub fn selected_boundary(&self,faces:&BTreeSet<usize>)->Result<Vec<CurveSpan>>{
+    /// Cancel oppositely oriented internal half-edges of a face union.
+    fn boundary_edges(&self,faces:&BTreeSet<usize>)->Result<BTreeMap<usize,i32>>{
         let mut boundary=BTreeMap::<usize,i32>::new();
         for &face in faces{
             for ring in self.boundaries.get(face).ok_or("unknown arrangement face")?{
@@ -254,14 +254,101 @@ impl Arrangement{
                 }
             }
         }
-        let mut spans=vec![];
+        boundary.retain(|_,w|*w!=0);
+        if boundary.values().any(|w|w.abs()!=1){return Err("non-manifold area boundary".into());}
+        Ok(boundary)
+    }
+    pub fn selected_boundary(&self,faces:&BTreeSet<usize>)->Result<Vec<CurveSpan>>{
+        Ok(self.boundary_edges(faces)?.into_iter().map(|(index,winding)|{
+            let mut span=self.edges[index].span.clone();
+            if winding<0{std::mem::swap(&mut span.start,&mut span.end);}
+            span
+        }).collect())
+    }
+    pub fn directed_vertices(&self,edge:i64)->Result<[usize;2]>{
+        let index=edge.unsigned_abs().checked_sub(1).ok_or("invalid directed edge")? as usize;
+        let mut v=self.edges.get(index).ok_or("unknown directed edge")?.vertices;
+        if edge<0{v.swap(0,1);}Ok(v)
+    }
+    /// Return closed boundary cycles in their original winding. At a
+    /// vertex where islands touch, follow the clockwise-most outgoing
+    /// selected half-edge from the reverse incoming tangent.
+    pub fn selected_area_paths(&self,faces:&BTreeSet<usize>)->Result<Vec<Vec<i64>>>{
+        let boundary=self.boundary_edges(faces)?;
+        let mut outgoing=BTreeMap::<usize,Vec<i64>>::new();
+        let mut remaining=BTreeSet::new();
         for (index,winding) in boundary{
-            if winding==0{continue;}
-            if winding.abs()!=1{return Err("non-manifold area boundary".into());}
-            let mut span=self.edges[index].span.clone();if winding<0{std::mem::swap(&mut span.start,&mut span.end);}
-            spans.push(span);
+            let h=(index as i64+1)*i64::from(winding);
+            outgoing.entry(self.directed_vertices(h)?[0]).or_default().push(h);
+            remaining.insert(h);
         }
-        Ok(spans)
+        let angle=|h:i64|{
+            let p=&self.edges[h.unsigned_abs() as usize-1].samples;
+            let (a,b)=if h>0{(p[0],p.iter().copied().find(|q|*q!=p[0]).unwrap_or(p[1]))}
+                else{let a=*p.last().unwrap();(a,p.iter().rev().copied().find(|q|*q!=a).unwrap_or(p[p.len()-2]))};
+            (b.y-a.y).atan2(b.x-a.x)
+        };
+        let mut paths=vec![];
+        while let Some(&first)=remaining.first(){
+            let mut h=first;let mut path=vec![];
+            loop{
+                if !remaining.remove(&h){return Err("area boundary does not form independent cycles".into());}
+                path.push(h);
+                let end=self.directed_vertices(h)?[1];
+                let reverse=angle(-h);
+                let next=outgoing.get(&end).ok_or("open area boundary")?.iter().copied()
+                    .min_by(|&a,&b|(reverse-angle(a)).rem_euclid(std::f64::consts::TAU)
+                        .total_cmp(&(reverse-angle(b)).rem_euclid(std::f64::consts::TAU))).ok_or("open area boundary")?;
+                if next==first{break;}h=next;
+            }
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+    /// Decompose an undirected segment selection into maximal chains.
+    /// Degree-two loops are closed outlines; at junctions keep separate
+    /// paths rather than inventing a traversal or filling a branch.
+    pub fn selected_edge_paths(&self,edges:&BTreeSet<usize>)->Result<Vec<(bool,Vec<i64>)>>{
+        let mut incident=BTreeMap::<usize,Vec<i64>>::new();
+        for &i in edges{
+            let e=self.edges.get(i).ok_or("unknown selected segment")?;
+            let h=i as i64+1;
+            incident.entry(e.vertices[0]).or_default().push(h);
+            incident.entry(e.vertices[1]).or_default().push(-h);
+        }
+        let mut remaining=edges.clone();let mut paths=vec![];
+        let starts:Vec<i64>=incident.values().filter(|v|v.len()!=2).flatten().copied().collect();
+        let walk=|first:i64,remaining:&mut BTreeSet<usize>|->Result<(bool,Vec<i64>)>{
+            let mut h=first;let mut path=vec![];let start=self.directed_vertices(first)?[0];
+            loop{
+                if !remaining.remove(&(h.unsigned_abs() as usize-1)){return Err("repeated segment".into());}
+                path.push(h);let end=self.directed_vertices(h)?[1];
+                if end==start&&incident[&end].len()==2{return Ok((true,path));}
+                if incident[&end].len()!=2{return Ok((false,path));}
+                let Some(next)=incident[&end].iter().copied().find(|&q|remaining.contains(&(q.unsigned_abs() as usize-1)))else{return Ok((false,path));};
+                h=next;
+            }
+        };
+        for h in starts{
+            if remaining.contains(&(h.unsigned_abs() as usize-1)){paths.push(walk(h,&mut remaining)?);}
+        }
+        while let Some(&i)=remaining.first(){paths.push(walk(i as i64+1,&mut remaining)?);}
+        // Normalize nested closed outline winding for nonzero-fill renderers.
+        // A loop's containment depth decides whether it bounds a hole.
+        let rings:Vec<Vec<Point>>=paths.iter().map(|(_,p)|{
+            let h:Vec<_>=p.iter().map(|&v|2*(v.unsigned_abs() as usize-1)+usize::from(v<0)).collect();
+            directed_ring(&self.edges,&h)
+        }).collect();
+        for (i,(closed,path)) in paths.iter_mut().enumerate(){
+            if !*closed{continue;}
+            let signed_area=area(&rings[i]);
+            if signed_area.abs()<=1e-12{return Err("degenerate closed outline".into());}
+            let depth=rings.iter().enumerate().filter(|(j,r)|*j!=i&&area(r).abs()>signed_area.abs()&&inside(r,rings[i][0])).count();
+            if (signed_area>0.)!=(depth%2==0){
+                path.reverse();for h in path{*h= -*h;}
+            }
+        }
+        Ok(paths)
     }
 }
 #[cfg(test)]
@@ -283,6 +370,13 @@ mod tests{
         let hit=trace_area_faces(&a.faces,&[p(3.,5.),p(17.,5.)]).unwrap();assert_eq!(hit.len(),2);
         let boundary=a.selected_boundary(&hit).unwrap();assert_eq!(boundary.len(),6);
         assert!(boundary.iter().all(|s|s.object_id!=5));
+        let paths=a.selected_area_paths(&hit).unwrap();
+        assert_eq!(paths.len(),1);assert_eq!(paths[0].len(),6);
+        let edges=paths[0].iter().map(|h|h.unsigned_abs() as usize-1).collect();
+        let outlines=a.selected_edge_paths(&edges).unwrap();
+        assert_eq!(outlines.len(),1);assert!(outlines[0].0);
+        let mut open=edges;open.pop_first();
+        assert!(!a.selected_edge_paths(&open).unwrap()[0].0);
     }
     #[test]fn nested_loops_have_a_hole_and_a_separate_inner_face(){
         let mut c=vec![];
@@ -295,6 +389,10 @@ mod tests{
         assert_eq!(trace_area_faces(&a.faces,&[p(15.,15.)]).unwrap().len(),1);
         assert_eq!(trace_area_faces(&a.faces,&[p(5.,5.)]).unwrap().len(),1);
         assert_eq!(a.selected_boundary(&BTreeSet::from([0,1])).unwrap().len(),1);
+        let annulus=a.faces.iter().position(|f|f.rings.len()==2).unwrap();
+        assert_eq!(a.selected_area_paths(&BTreeSet::from([annulus])).unwrap().len(),2);
+        let outlines=a.selected_edge_paths(&(0..a.edges.len()).collect()).unwrap();
+        assert_eq!(outlines.len(),2);assert!(outlines.iter().all(|(closed,_)|*closed));
     }
     #[test]fn overlapping_analytic_circles_and_axis_produce_six_faces(){
         use crate::{AffineCurve,CurveDomain,geometry::refine_curve_crossing};
