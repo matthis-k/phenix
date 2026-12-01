@@ -2850,6 +2850,25 @@ public:
                    !balancedImage.save(artifactDir+"/coverage-union-balanced.png"))return false;
             }
             if(different)return false;
+            // Retain intermediate immutable results across a local edit.
+            // Compare cached execution with the identical uncached tree,
+            // not a different union order. Remove two neighboring shapes
+            // from the tail, then insert an uncached live shape.
+            for(size_t i=0;i<dense.shapes.size();++i)dense.shapes[i].identity="dense-"+QString::number(qulonglong(i));
+            CoverageUnionCache subtrees;
+            const auto cold=prepareCoverageComponent(dense,indices,&subtrees);
+            if(coverageImage(cold)!=balancedImage||!subtrees.builds)return false;
+            indices.pop_back();indices.pop_back();
+            const auto buildsBefore=subtrees.builds,hitsBefore=subtrees.hits;
+            const auto edited=prepareCoverageComponent(dense,indices,&subtrees);
+            if(coverageImage(edited)!=coverageImage(prepareCoverageComponent(dense,indices))||
+               subtrees.hits==hitsBefore||subtrees.builds-buildsBefore>=indices.size()/2)return false;
+            dense.shapes.back().identity.clear();
+            indices.push_back(dense.shapes.size()-1);
+            const auto live=prepareCoverageComponent(dense,indices,&subtrees);
+            if(coverageImage(live)!=coverageImage(prepareCoverageComponent(dense,indices)))return false;
+            std::fprintf(stderr,"coverage subtree reuse after edit: hits=%zu builds=%zu exact parity PASS\n",
+                subtrees.hits-hitsBefore,subtrees.builds-buildsBefore);
             // Directly verify disjoint odd-even holes are retained, even
             // if both members arrived from a plugin as ordinary paths.
             QPainterPath holed;holed.addRect(QRectF(10,10,30,30));holed.addRect(QRectF(20,20,10,10));
@@ -4751,34 +4770,64 @@ private:
         }
         return result;
     }
-    // Union is associative within one coverage color/opacity bucket.
-    // Avoid repeatedly clipping an ever-growing path against one stroke.
-    // Pair contiguous subranges so the operation is deterministic and
-    // expensive intermediate outlines have logarithmic tree depth.
-    static QPainterPath balancedCoverageUnion(std::vector<QPainterPath> paths){
+    // Memoize immutable intermediate unions, not just complete
+    // components. Exact tree identities retain the same boolean
+    // evaluation order as the uncached path, including fill rules.
+    struct CoverageUnionCache{
+        static constexpr qsizetype budget=8*1024*1024;
+        QCache<QString,QPainterPath> entries{budget};
+        size_t hits=0,builds=0;
+        bool get(const QString &key,QPainterPath &out){
+            if(const auto *path=entries.object(key)){out=*path;++hits;return true;}
+            return false;
+        }
+        void put(const QString &key,const QPainterPath &path){
+            if(key.isEmpty()||key.size()>budget/2)return;
+            const qsizetype cost=key.size()*2;
+            if(cost>budget-128||path.elementCount()>(budget-cost-128)/64)return;
+            entries.insert(key,new QPainterPath(path),cost+128+path.elementCount()*64);
+        }
+    };
+    struct CoverageUnionNode{QPainterPath path;QString identity;};
+    // Keep the balanced reduction deterministic. Cache only immutable
+    // leaves and their exact parenthesized ordered subtrees; a live or
+    // transformed member invalidates its ancestors, not its siblings.
+    static QPainterPath balancedCoverageUnion(std::vector<CoverageUnionNode> paths,CoverageUnionCache *cache=nullptr){
         if(paths.empty())return {};
         while(paths.size()>1){
             size_t out=0;
             for(size_t i=0;i<paths.size();i+=2){
                 if(out!=i)paths[out]=std::move(paths[i]);
-                if(i+1<paths.size())addCoveragePath(paths[out],paths[i+1]);
+                if(i+1<paths.size()){
+                    auto &left=paths[out];const auto &right=paths[i+1];
+                    QString key;
+                    if(cache&&!left.identity.isEmpty()&&!right.identity.isEmpty())
+                        key="("+QString::number(left.identity.size())+":"+left.identity+right.identity+")";
+                    if(key.isEmpty()||!cache->get(key,left.path)){
+                        addCoveragePath(left.path,right.path);
+                        if(cache){++cache->builds;cache->put(key,left.path);}
+                    }
+                    left.identity=std::move(key);
+                }
                 ++out;
             }
             paths.resize(out);
         }
-        return std::move(paths.front());
+        return std::move(paths.front().path);
     }
-    static CoverageFills prepareCoverageComponent(const CoverageColor &entry,const std::vector<size_t> &component){
+    static CoverageFills prepareCoverageComponent(const CoverageColor &entry,const std::vector<size_t> &component,
+                                                    CoverageUnionCache *cache=nullptr){
         CoverageFills fills;
-        QMap<int,std::vector<QPainterPath>> byAlpha;
+        QMap<int,std::vector<CoverageUnionNode>> byAlpha;
         for(auto index:component){
             const auto &shape=entry.shapes[index];
-            byAlpha[shape.alpha].push_back(shape.path);
+            const auto key=cache&&!shape.identity.isEmpty()?"L"+QString::number(shape.identity.size())+":"+shape.identity:QString{};
+            byAlpha[shape.alpha].push_back({shape.path,key});
         }
         QPainterPath stronger;
         for(auto it=byAlpha.end();it!=byAlpha.begin();){
             --it;
-            auto shape=balancedCoverageUnion(std::move(it.value()));
+            auto shape=balancedCoverageUnion(std::move(it.value()),cache);
             const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
             QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
             fills.emplace_back(color,visible);
@@ -4990,6 +5039,7 @@ private:
         // demand entries. Same generic cache, keys and resource handles.
         canvas_tiles::Cache<RasterTexture> prefetched{4u*1024u*1024u,CANVAS_RASTER_TILE_SIDE};
         CoveragePlanCache coveragePlans;
+        CoverageUnionCache coverageUnions;
     };
     QSGNode *updateHybridScene(QSGNode *old){
         auto *root=old?static_cast<HybridRoot*>(old):new HybridRoot;
@@ -5363,7 +5413,7 @@ private:
                         auto local=key.isEmpty()?CoveragePlan{}:root->coveragePlans.get(key);
                         if(local)++m_hybridCoverageReuses;
                         else{
-                            local=std::make_shared<const CoverageFills>(prepareCoverageComponent(colors[i],component));
+                            local=std::make_shared<const CoverageFills>(prepareCoverageComponent(colors[i],component,&root->coverageUnions));
                             if(!key.isEmpty())root->coveragePlans.put(key,local);
                             ++m_hybridCoverageCompiles;
                         }
