@@ -216,7 +216,10 @@ fn plate_case()->ToolScenario{
     steps.push(ScenarioStep::Check(check_plate_before));
     // Capture the existing intersection marker as a true circle center.
     steps.push(action(GUIDE_CIRCLE,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}})));
-    steps.push(gesture(device,GUIDE_CIRCLE,&[p(320.,220.),p(344.,220.)]));
+    // Keep the radius point away from both intersecting guides: this fixture
+    // tests a moving center with an unconstrained radius, not a second lock.
+    let radial=24./2_f64.sqrt();
+    steps.push(gesture(device,GUIDE_CIRCLE,&[p(320.,220.),p(320.+radial,220.+radial)]));
     steps.push(ScenarioStep::Check(|editor|{
         require(editor.document().objects().last().is_some_and(|o|o.type_id=="phenix.geometry.guide.circle"&&o.geometry_bindings.contains_key("center")),&format!("dependent circle was not constructed: {:?}",editor.document().objects().last()))?;
         check_plate_before(editor)
@@ -926,4 +929,49 @@ fn all_curve_guides_intersections_segments_and_fill()->Result<()>{
     eprintln!("curve guide matrix: {pairs}/36 intersection pairs, {segments}/8 segment outlines, {fills}/4 area fills");
     if !failures.is_empty(){return Err(failures.join("\n").into());}
     require(pairs==36&&segments==8&&fills==4,"incomplete curve guide matrix")
+}
+
+
+#[test]
+fn circle_retains_off_axis_intersection_as_defining_point()->Result<()>{
+    use canvas_core::{Document,GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let horizontal=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":p(100.,230.),"end":p(400.,230.)}))?;
+    let vertical=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":p(260.,100.),"end":p(260.,400.)}))?;
+    let mut e=Editor::new(doc,canvas_standard::contributions()?)?;
+    e.apply(POINT,0,json!({"settings":{"lock_snaps":true}}))?;
+    e.apply_gesture(POINT,0,&scenario_samples("mouse",&[p(260.,230.)]))?;
+    let crossing=e.document().objects().last().ok_or("missing point")?.id;
+    require(e.document().object(crossing).unwrap().intersection.is_some(),"crossing must have a persistent relation")?;
+    e.apply(GUIDE_CIRCLE,0,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}}))?;
+    e.apply_gesture(GUIDE_CIRCLE,0,&scenario_samples("mouse",&[p(180.,180.),p(260.,230.)]))?;
+    let circle=e.document().objects().last().ok_or("missing circle")?.id;
+    let check=|e:&Editor,expected:Point|->Result<()>{
+        let object=e.document().object(circle).ok_or("lost circle")?;
+        require(object.geometry_bindings.get("radius").is_some_and(|b|b.object_id==crossing),"circle must retain defining intersection identity")?;
+        let anchor=GeometryAnchor{object_id:circle,feature:FeatureCoordinate{feature:"radius".into(),coordinate:Value::Null}};
+        let actual=e.read(GUIDE_CIRCLE).resolve_geometry_anchor(&anchor)?.ok_or("missing named radius feature")?;
+        require(close(actual,expected),"defining point does not follow crossing")?;
+        let center:Point=serde_json::from_value(object.payload["center"].clone())?;
+        require((object.payload["radius"].as_f64().unwrap_or_default()-distance(object.transform.apply(center),expected)).abs()<1e-6,
+            "circle supporting radius is inconsistent with defining point")
+    };
+    check(&e,p(260.,230.))?;
+    // The full transaction is exercised via a normal construction edit.
+    e.apply(NORMAL,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(NORMAL,0,json!({"context":"clear"}))?;
+    e.apply_gesture(NORMAL,0,&scenario_samples("mouse",&[p(260.,100.)]))?;
+    e.apply_gesture(NORMAL,0,&scenario_samples("mouse",&[p(260.,100.),p(300.,100.)]))?;
+    // Moving the upper endpoint of the vertical guide changes the
+    // crossing. Read the actual resolved intersection rather than
+    // assume a particular editing gesture's transform semantics.
+    let moved=e.document().object(crossing).ok_or("lost intersection")?;
+    let target=world_point(moved)?;
+    require(!close(target,p(260.,230.)),"source edit did not move crossing")?;
+    require(moved.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|c|c.object_id==horizontal)&&r.curves.iter().any(|c|c.object_id==vertical)),"intersection changed parents")?;
+    check(&e,target)?;
+    require(e.undo(),"missing source edit undo")?;
+    check(&e,p(260.,230.))?;
+    require(e.redo(),"missing source edit redo")?;
+    check(&e,target)
 }
