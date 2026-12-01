@@ -24,6 +24,7 @@ impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
     fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.circle"{return Ok(None);}
         let circle=decode(source_schema,source)?;
