@@ -1529,6 +1529,44 @@ public:
             if(!check(!lowerCommit.isNull()&&lowerLive==lowerCommit,"lower layer preview matches commit"))return false;
             if(!lowerCommit.save(artifactDir+"/contact-"+mode+"-layers.png"))return false;
         }
+        {
+            // Exercise a real document edit while a rotated view is warm,
+            // then compare against direct paint with raster reuse disabled.
+            setTool(pen);
+            const auto base=m_view;
+            const QPointF pivot(width()/2.,height()/2.);
+            if(!navigate(base,pivot,pivot,1.,false,.35))return false;
+            const auto rotated=m_view;
+            const auto before=capture();
+            const auto count=m_order.size();
+            if(before.isNull())return false;
+            auto direct=[&]{
+                const bool tiles=m_hybridTiles,views=m_reuseViews,world=m_reuseTiles,pan=m_reusePan;
+                m_hybridTiles=false;m_reuseViews=false;m_reuseTiles=false;m_reusePan=false;
+                m_cache={};m_cachedCount=0;update();
+                const auto image=capture();
+                m_hybridTiles=tiles;m_reuseViews=views;m_reuseTiles=world;m_reusePan=pan;
+                update();return image;
+            };
+            // Draw in display coordinates; rotated projection and damage
+            // calculation must agree about the changed document region.
+            stroke(pen,pivot+QPointF(-72.,-34.),pivot+QPointF(64.,23.));
+            const auto edited=capture();
+            if(!check(m_order.size()==count+1&&m_view==rotated&&!edited.isNull()&&edited!=before,
+                "rotated edit changes pixels without changing camera"))return false;
+            if(!edited.save(artifactDir+"/contact-"+mode+"-rotated-edit.png"))return false;
+            if(!check(edited==direct(),"rotated edit matches full raster repaint"))return false;
+            if(!navigate(rotated,{0,0},{8192,8192},1.)||capture().isNull())return false;
+            if(!navigate(rotated,{0,0},{0,0},1.)||!check(capture()==edited,"rotated edit survives cached revisit"))return false;
+            undo();
+            if(!check(m_order.size()==count&&m_view==rotated&&capture()==before,"rotated undo restores prior pixels"))return false;
+            if(!check(direct()==before,"rotated undo matches full raster repaint"))return false;
+            redo();
+            if(!check(m_order.size()==count+1&&capture()==edited,"rotated redo restores edited pixels"))return false;
+            undo();
+            if(!check(capture()==before,"rotated edit fixture restores baseline"))return false;
+            if(!navigate(base,{0,0},{0,0},1.))return false;
+        }
         if(expectGpu){
             // Dense ordinary content in the mixed renderer. Measure cold
             // whole-run raster vs warm world tiles on nonidentical views.
