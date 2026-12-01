@@ -60,6 +60,9 @@ pub trait Construction: Send + Sync {
     /// plugin names a registered point provider and supplies its codec;
     /// the core owns identity allocation, incidence, and transactions.
     fn defining_point_type(&self)->Option<&'static str>{None}
+    /// Optional paired reference codec for a quick shape. The visual
+    /// provider, not the core or a brush, owns its appearance.
+    fn linked_reference_type(&self)->Option<&'static str>{None}
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
@@ -308,17 +311,18 @@ impl<S:Construction> ConstructionTool<S>{
     fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors)->Result<()>{
         self.0.object().validate(1,&shape.payload)?;
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
+        let reference_type=if select&&!self.0.shows_references(){self.0.linked_reference_type()}else{None};
         let mut bindings=Vec::new();
         if select{
             let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
             let handles=self.0.attachment_handles(&settings);
-            let factory=if self.0.shows_references(){self.0.defining_point_type()}else{None};
+            let factory=if self.0.shows_references()||reference_type.is_some(){self.0.defining_point_type()}else{None};
             let controls=if factory.is_some(){
                 self.0.object().editing().ok_or("defining points require editable handles")?.handles(1,&shape.payload)?
             }else{vec![]};
             for (index,handle) in handles{
                 if let Some((_,target))=anchors.iter().find(|(i,_)|lock&&*i==index){
-                    let target=if self.0.shows_references(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
+                    let target=if self.0.shows_references()||reference_type.is_some(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
                     bindings.push((handle,target));
                 }else if let Some(type_id)=factory{
                     let control=controls.iter().find(|c|c.key==handle).ok_or("missing defining point control")?;
@@ -330,12 +334,26 @@ impl<S:Construction> ConstructionTool<S>{
                 }
             }
         }
+        let source=if let Some(type_id)=reference_type{
+            let provider=ctx.contributions.objects.get(type_id).ok_or("missing paired reference provider")?;
+            provider.0.validate(1,&shape.payload)?;
+            if self.0.object().apply_source_geometry(1,&shape.payload,type_id,1,&shape.payload)?.is_none(){
+                return Err("appearance does not consume paired geometry".into());
+            }
+            let source=ctx.document.insert(ctx.layer,type_id,1,shape.payload.clone())?;
+            ctx.document.set_transform(source,shape.transform)?;
+            Some(source)
+        }else{None};
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
         if select{
             let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
-            ctx.document.set_construction(id,Value::Object(method))?;
-            for (handle,target) in bindings{ctx.document.bind_geometry(id,handle,target)?;}
+            ctx.document.set_construction(id,Value::Object(method.clone()))?;
+            if let Some(source)=source{
+                ctx.document.set_construction(source,Value::Object(method))?;
+                ctx.document.bind_path_source(id,source)?;
+            }
+            for (handle,target) in bindings{ctx.document.bind_geometry(source.unwrap_or(id),handle,target)?;}
         }
         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
@@ -378,7 +396,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
             let expected=self.0.build(&points,&full)?;
-            let committed_objects=1+if self.0.shows_references()&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
+            let linked=!self.0.shows_references()&&self.0.linked_reference_type().is_some();
+            let committed_objects=1+(if linked{1}else{0})+if (self.0.shows_references()||linked)&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
             for device in &method.devices{
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
                 let mut i=0;
@@ -1183,6 +1202,16 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
 /// path, with the editor transaction owning reconciliation and rollback.
 fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment)->Result<()>{
     let receiver=doc.editable_object(edit.id).ok_or("object not editable")?.clone();
+    if let Some(source_id)=receiver.path_source{
+        let source=doc.object(source_id).ok_or("missing appearance source")?;
+        let p=c.objects.get(&receiver.type_id).ok_or("missing appearance provider")?;
+        let edited=edit.payload.as_ref().unwrap_or(&receiver.payload);
+        if let Some(payload)=p.0.edit_source_geometry(receiver.schema,edited,&source.type_id,source.schema,&source.payload)?{
+            let transform=edit.transform;
+            let source_edit=Adjustment{id:source_id,transform,payload:Some(payload)};
+            return apply_geometry_adjustment(c,doc,&source_edit);
+        }
+    }
     let mut moves=BTreeMap::<u64,Point>::new();
     if !receiver.geometry_bindings.is_empty(){
         let provider=c.objects.get(&receiver.type_id).ok_or("missing receiver provider")?;
