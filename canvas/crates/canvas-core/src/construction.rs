@@ -56,6 +56,10 @@ pub trait Construction: Send + Sync {
     /// Map captured point indices to persistent receiver handles. A shape
     /// opts in only where a captured point has well-defined edit semantics.
     fn attachment_handles(&self,_settings:&Value)->Vec<(usize,&'static str)>{vec![]}
+    /// Optional point factory for independent defining positions. The
+    /// plugin names a registered point provider and supplies its codec;
+    /// the core owns identity allocation, incidence, and transactions.
+    fn defining_point_type(&self)->Option<&'static str>{None}
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
     fn shows_references(&self)->bool{false}
@@ -100,6 +104,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{self.shape.attachment_handles(s)}
+    fn defining_point_type(&self)->Option<&'static str>{self.shape.defining_point_type()}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
@@ -302,20 +307,42 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors)->Result<()>{
         self.0.object().validate(1,&shape.payload)?;
+        let settings=self.settings_for(ctx.settings,ctx.profile)?;
+        let mut bindings=Vec::new();
+        if select&&settings["lock_snaps"].as_bool().unwrap_or(false){
+            let handles=self.0.attachment_handles(&settings);
+            let factory=if self.0.shows_references(){self.0.defining_point_type()}else{None};
+            let controls=if factory.is_some(){
+                self.0.object().editing().ok_or("defining points require editable handles")?.handles(1,&shape.payload)?
+            }else{vec![]};
+            for (index,handle) in handles{
+                if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){
+                    let target=if self.0.shows_references(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
+                    bindings.push((handle,target));
+                }else if let Some(type_id)=factory{
+                    let control=controls.iter().find(|c|c.key==handle).ok_or("missing defining point control")?;
+                    let world=shape.transform.apply(control.position);
+                    let point=ctx.contributions.objects.get(type_id).ok_or("missing defining point provider")?;
+                    let geometry=point.0.geometry().ok_or("missing defining point geometry")?;
+                    let key=geometry.independent_point_handle().ok_or("point provider is not independent")?;
+                    let (schema,payload)=geometry.create_independent_point(world)?.ok_or("point provider cannot create a position")?;
+                    point.0.validate(schema,&payload)?;
+                    let feature=FeatureCoordinate{feature:key.into(),coordinate:Value::Null};
+                    let actual=geometry.evaluate_feature(schema,&payload,&feature)?.ok_or("new defining point has no position")?;
+                    if !finite(actual)||dist(actual,world)>1e-8{return Err("defining point does not match requested position".into());}
+                    // Insert dependencies first, keeping the constructed
+                    // shape last in stacking and scenario expectations.
+                    let point_id=ctx.document.insert(ctx.layer,type_id,schema,payload)?;
+                    bindings.push((handle,GeometryAnchor{object_id:point_id,feature}));
+                }
+            }
+        }
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
         if select{
-            let settings=self.settings_for(ctx.settings,ctx.profile)?;
             let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
             ctx.document.set_construction(id,Value::Object(method))?;
-            if settings["lock_snaps"].as_bool().unwrap_or(false){
-                for (index,handle) in self.0.attachment_handles(&settings){
-                    if let Some((_,target))=anchors.iter().find(|(i,_)|*i==index){
-                        let target=if self.0.shows_references(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
-                        ctx.document.bind_geometry(id,handle,target)?;
-                    }
-                }
-            }
+            for (handle,target) in bindings{ctx.document.bind_geometry(id,handle,target)?;}
         }
         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
         if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
@@ -358,6 +385,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
             let expected=self.0.build(&points,&full)?;
+            let committed_objects=1+if self.0.shows_references()&&self.0.defining_point_type().is_some()&&full["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&full).len()}else{0};
             for device in &method.devices{
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
                 let mut i=0;
@@ -388,7 +416,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         let n=captures.last().ok_or("empty construction")?.arity();
                         back.push(scenario_gesture(device,&points[points.len()-n..]));
                         back.push(ScenarioStep::Confirm);
-                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                        back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                         cases.push(ToolScenario{method:format!("{}/back-and-recapture",method.id),device:device.clone(),steps:back});
                         if let Some(bounds)=self.0.draft_rotation_bounds(&points,&full){
                             let frame=SelectionFrame{bounds,transform:Transform::default()};
@@ -398,7 +426,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                             let mut rotate=steps.clone();
                             rotate.push(scenario_gesture(device,&[a,b]));
                             rotate.push(ScenarioStep::Confirm);
-                            rotate.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform.then(Transform::rotation_about(pivot,angle))),pending:Some(false),..Default::default()}));
+                            rotate.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),payload:Some(expected.payload.clone()),transform:Some(expected.transform.then(Transform::rotation_about(pivot,angle))),pending:Some(false),..Default::default()}));
                             cases.push(ToolScenario{method:format!("{}/rotate-draft",method.id),device:device.clone(),steps:rotate});
                         }
                     }
@@ -421,10 +449,10 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     back.push(ScenarioStep::Action{tool:None,input:json!({"construction":Command::Back})});
                     back.push(cleared);
                     back.extend(steps[1..].iter().cloned());
-                    back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                    back.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                     cases.push(ToolScenario{method:format!("{}/back-and-recapture-partial",method.id),device:device.clone(),steps:back});
                 }
-                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
                 cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});
             }
         }
