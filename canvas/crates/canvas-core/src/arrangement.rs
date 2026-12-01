@@ -60,9 +60,23 @@ pub fn sample_curve_interval(curve:&dyn Curve,transform:Transform,lo:f64,hi:f64,
         refine(at,a,probes[1],error,depth+1,out)?;
         refine(at,probes[1],b,error,depth+1,out)
     }
+    let mut cuts:Vec<f64>=(1..=16).map(|i|lo+(hi-lo)*i as f64/16.).collect();
+    let joints=curve.breakpoints();
+    let low=lo.min(hi);let high=lo.max(hi);
+    if !joints.is_empty(){
+        if curve.closed(){
+            let first=low.floor();let last=high.floor();
+            if last-first>8192.{return Err("curve arrangement exceeds sampling budget".into());}
+            for k in 0..=(last-first) as usize{
+                let base=first+k as f64;
+                cuts.extend(std::iter::once(0.).chain(joints.iter().copied()).map(|u|base+u).filter(|u|*u>low&&*u<high));
+            }
+        }else{cuts.extend(joints.into_iter().filter(|u|*u>low&&*u<high));}
+    }
+    cuts.sort_by(f64::total_cmp);cuts.dedup();
+    if hi<lo{cuts.reverse();}
     let mut samples=vec![(lo,at(lo))];
-    for i in 1..=16{
-        let t=lo+(hi-lo)*i as f64/16.;
+    for t in cuts{
         let a=*samples.last().unwrap();
         refine(&at,a,(t,at(t)),error,0,&mut samples)?;
     }
