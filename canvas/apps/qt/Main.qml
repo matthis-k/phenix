@@ -772,6 +772,7 @@ ApplicationWindow {
         property bool previewed:false
         property bool showVariantLabel:false
         property bool stackedVariantLabel:false
+        property bool compactRootLabel:false
         property var toolColor:null
         readonly property string toolColorHex:root.hex(toolColor)
         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
@@ -785,7 +786,7 @@ ApplicationWindow {
             anchors.horizontalCenter:parent.horizontalCenter
             anchors.top:parent.top
             width:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
-            height:iconButton.stackedVariantLabel?width:iconButton.showVariantLabel?36:parent.height
+            height:iconButton.compactRootLabel?32:iconButton.stackedVariantLabel?width:iconButton.showVariantLabel?36:parent.height
             ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
             Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
             // Independent corner overlays, with no hit targets or layout width.
@@ -818,9 +819,9 @@ ApplicationWindow {
                 visible:iconButton.showVariantLabel||iconButton.stackedVariantLabel
                 x:0
                 width:parent.width
-                y:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):37
-                text:iconButton.label;font.pixelSize:iconButton.stackedVariantLabel?10:11
-                wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
+                y:iconButton.compactRootLabel?34:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):37
+                text:iconButton.label;font.pixelSize:iconButton.compactRootLabel?9:iconButton.stackedVariantLabel?10:11
+                wrapMode:iconButton.compactRootLabel?Text.NoWrap:Text.WordWrap;maximumLineCount:iconButton.compactRootLabel?1:2;elide:Text.ElideRight
                 horizontalAlignment:Text.AlignHCenter;color:root.uiOnSurface
             }
         }
@@ -1053,10 +1054,17 @@ ApplicationWindow {
                                     id: dockToolButton
                                     previewFamily:toolSlot.modelData.gesture?toolSlot.modelData:null
                                     objectName: "dockTool-"+toolSlot.modelData.id
-                                    glyph: toolSlot.modelData.group && toolSlot.modelData.group.id==="canvas.construction.references"
-                                        ? "M 3 20 L 20 20 L 20 3 Z M 9 20 L 9 17 M 14 20 L 14 17 M 20 14 L 17 14"
-                                        : root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
-                                    label: root.dockMembers(toolSlot.modelData).length>1?toolSlot.modelData.group.label:toolSlot.modelData.label
+                                    // The root uses the remembered tool's sharp vector
+                                    // glyph just like the child rail; the corner cue
+                                    // and group caption distinguish expandable families.
+                                    glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
+                                    label: root.dockMembers(toolSlot.modelData).length>1
+                                        ? (toolSlot.modelData.group.id==="canvas.construction.references"?"Guides":toolSlot.modelData.group.label)
+                                        : toolSlot.modelData.label
+                                    padding:2
+                                    stackedVariantLabel:true
+                                    compactRootLabel:true
+                                    implicitHeight:56
                                     checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
                                     hasVariants:root.dockMembers(toolSlot.modelData).length>1
                                     toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
@@ -1511,32 +1519,55 @@ ApplicationWindow {
         objectName:"interactionStatusStrip"
         z:6
         visible:(!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
-        width:Math.max(1,Math.min(360,root.guidanceRight-root.guidanceLeft-16))
-        height:statusBody.implicitHeight+12+root.guidanceContentInset
+        width:Math.max(1,Math.min(statusBody.implicitWidth+12,root.guidanceRight-root.guidanceLeft-16))
+        height:statusBody.implicitHeight+6+root.guidanceContentInset
         x:(root.guidanceLeft+root.guidanceRight-width)/2
         y:root.guidanceTop
         radius:10;topLeftRadius:0;topRightRadius:0
         color:root.uiSurface;border.color:root.uiOutline
         // Hide the top border so the U-shaped tab joins the edge/bar.
         Rectangle {anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:parent.color}
-        ColumnLayout {
+        RowLayout {
             id:statusBody
-            anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:6
-            anchors.topMargin:6+root.guidanceContentInset
+            objectName:"interactionStatusRow"
+            anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
+            anchors.leftMargin:6;anchors.rightMargin:6;anchors.topMargin:3+root.guidanceContentInset
+            spacing:4
             Label {
-                visible:root.activeToolDescriptor.readiness!=="approved"
-                Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
-                text:(root.activeToolDescriptor.label||"Tool")+" · Work in progress"
-                     +(canvas.tool==="phenix.ink.pencil"?"\n"+canvas.graphitePath:"")
+                id:statusText
+                objectName:"interactionStatusText"
+                Layout.fillWidth:true;Layout.minimumWidth:0
+                Layout.alignment:Qt.AlignVCenter
+                elide:Text.ElideRight;maximumLineCount:1;font.pixelSize:11
+                text:canvas.interaction.pending&&canvas.interaction.hint
+                    ?canvas.interaction.hint
+                    :(root.activeToolDescriptor.label||"Tool")+" · WIP"
+                      +(canvas.tool==="phenix.ink.pencil"?" · "+canvas.graphitePath:"")
                 color:root.uiOnSurfaceVariant
+                ToolTip.visible:statusHover.hovered&&truncated
+                ToolTip.text:text
+                HoverHandler{id:statusHover}
             }
-            Label {visible:!!canvas.interaction.pending&&!!canvas.interaction.hint;text:canvas.interaction.hint||"";Layout.fillWidth:true;wrapMode:Text.WordWrap}
-            Flow {
-                visible:!!canvas.interaction.pending
-                Layout.fillWidth:true;spacing:4
-                Button {text:"Back";visible:!!canvas.interaction.back;onClicked:canvas.action(canvas.tool,canvas.interaction.back)}
-                Button {text:"Confirm";visible:!!canvas.interaction.confirm;onClicked:canvas.action(canvas.tool,canvas.interaction.confirm)}
-                Button {text:"Cancel";visible:!!canvas.interaction.cancel;onClicked:canvas.action(canvas.tool,canvas.interaction.cancel)}
+            ToolButton {
+                objectName:"interactionStatusBack"
+                text:"Back";visible:!!canvas.interaction.pending&&!!canvas.interaction.back
+                font.pixelSize:11;padding:3;implicitHeight:28
+                Layout.alignment:Qt.AlignVCenter
+                onClicked:canvas.action(canvas.tool,canvas.interaction.back)
+            }
+            ToolButton {
+                objectName:"interactionStatusConfirm"
+                text:"Confirm";visible:!!canvas.interaction.pending&&!!canvas.interaction.confirm
+                font.pixelSize:11;padding:3;implicitHeight:28
+                Layout.alignment:Qt.AlignVCenter
+                onClicked:canvas.action(canvas.tool,canvas.interaction.confirm)
+            }
+            ToolButton {
+                objectName:"interactionStatusCancel"
+                text:"Cancel";visible:!!canvas.interaction.pending&&!!canvas.interaction.cancel
+                font.pixelSize:11;padding:3;implicitHeight:28
+                Layout.alignment:Qt.AlignVCenter
+                onClicked:canvas.action(canvas.tool,canvas.interaction.cancel)
             }
         }
     }
