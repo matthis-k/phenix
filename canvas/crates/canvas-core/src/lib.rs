@@ -696,12 +696,20 @@ impl Editor {
         let layout=tool.radial_layout(&self.read(id));
         if matches!(&layout,RadialLayout::Disabled){return Ok(None);}
         let mut radial=match panel{Some(panel)=>layout.resolve(panel)?,None=>None};
-        if let Some(group)=tool.group(){
-            let members=self.contributions.tools().filter(|t|t.gesture().is_some()&&t.file_input().is_none()&&t.group().is_some_and(|g|g.id==group.id))
-                .map(|t|RadialVariant{id:t.id(),label:t.label(),icon:t.icon()}).collect::<Vec<_>>();
-            if members.len()>1{
-                radial.get_or_insert_with(RadialPanel::empty).add_family(group.label,members);
-            }
+        // Every registered gesture tool is reachable through the same tree
+        // as the dock. Ungrouped tools are singleton groups; command/file
+        // actions are not mistaken for selectable gesture tools.
+        let mut groups:BTreeMap<String,RadialGroup>=BTreeMap::new();
+        for t in self.contributions.tools().filter(|t|t.gesture().is_some()&&t.file_input().is_none()){
+            let (key,label)=match t.group(){
+                Some(g)=>(format!("group:{}",g.id),g.label),
+                None=>(format!("tool:{}",t.id()),t.label()),
+            };
+            let entry=groups.entry(key.clone()).or_insert_with(||RadialGroup{id:key,label,icon:t.icon(),members:vec![]});
+            entry.members.push(RadialVariant{id:t.id(),label:t.label(),icon:t.icon()});
+        }
+        if tool.gesture().is_some()&&!groups.is_empty(){
+            radial.get_or_insert_with(RadialPanel::empty).groups=groups.into_values().collect();
         }
         Ok(radial)
     }

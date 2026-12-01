@@ -823,24 +823,40 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Radial value or latched-sector isolation failed\n");return 8;
                 }
                 if(!capture("qt-radial-adjusted"))return 8;
-                const auto family=canvas->menu(canvas->tool()).value("radial").toMap().value("family").toMap();
-                const auto members=family.value("members").toList();
-                const auto familyTap=radialPoint((family.value("start").toDouble()+family.value("end").toDouble())/2.,130.);
+                const auto groups=canvas->menu(canvas->tool()).value("radial").toMap().value("groups").toList();
+                qsizetype groupIndex=-1,pencilIndex=-1;QVariantList members;
+                for(qsizetype i=0;i<groups.size();++i){
+                    const auto candidates=groups[i].toMap().value("members").toList();
+                    for(qsizetype j=0;j<candidates.size();++j){
+                        if(candidates[j].toMap().value("id").toString()=="phenix.ink.pencil"){
+                            groupIndex=i;pencilIndex=j;members=candidates;
+                        }
+                    }
+                }
+                if(groupIndex<0||pencilIndex<0||groups.size()<2||members.size()<2)return 8;
                 auto tapAt=[&](QPointF at){
                     event(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
                     event(QEvent::MouseButtonRelease,at,Qt::LeftButton,Qt::NoButton);
                     settle();
                 };
-                if(members.size()<2)return 8;
-                tapAt(familyTap);
-                if(!visible("radialQuickSettings")||canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-family"))return 8;
-                // Returning to settings must not change the selected tool.
-                tapAt(radialPoint(0.,0.));
-                tapAt(familyTap);
-                qsizetype pencilIndex=-1;
-                for(qsizetype i=0;i<members.size();++i)
-                    if(members[i].toMap().value("id").toString()=="phenix.ink.pencil")pencilIndex=i;
-                if(pencilIndex<0)return 8;
+                const auto centerTap=radialPoint(0.,0.);
+                const auto groupTap=radialPoint((groupIndex+.5)*360./groups.size(),115.);
+                auto *radialPopup=findUi("radialQuickSettings");
+                if(!radialPopup)return 8;
+                tapAt(centerTap);
+                if(!visible("radialQuickSettings")||radialPopup->property("page").toInt()!=1||
+                   canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-groups"))return 8;
+                tapAt(groupTap);
+                if(radialPopup->property("page").toInt()!=2||
+                   canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-family"))return 8;
+                // Each center tap backs out precisely one level; exploring
+                // the tree never activates a different tool.
+                tapAt(centerTap);
+                if(radialPopup->property("page").toInt()!=1)return 8;
+                tapAt(centerTap);
+                if(radialPopup->property("page").toInt()!=0||canvas->tool()!="phenix.ink.pen")return 8;
+                tapAt(centerTap);tapAt(groupTap);
+                if(radialPopup->property("page").toInt()!=2)return 8;
                 tapAt(radialPoint((pencilIndex+.5)*360./members.size(),115.));
                 if(canvas->tool()!="phenix.ink.pencil"||visible("radialQuickSettings")){
                     std::fprintf(stderr,"Radial family selection failed\n");return 8;
