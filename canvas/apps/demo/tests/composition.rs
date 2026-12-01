@@ -2719,3 +2719,31 @@ fn quick_circle_owns_appearance_and_has_a_linked_construction_definition()->Resu
     assert!(e.undo());assert_eq!(e.document(),&before);
     Ok(())
 }
+
+#[test]
+fn shared_geometry_transform_plan_moves_each_identity_once()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate,Transform};
+    use std::collections::BTreeSet;
+    let mut doc=Document::default();
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
+    let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
+    let a=doc.insert(0,"phenix.geometry.guide.line",1,ends(20.,100.,100.,100.))?;
+    let b=doc.insert(0,"phenix.geometry.guide.line",1,ends(100.,100.,180.,180.))?;
+    let target=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    doc.bind_geometry(a,"end",target.clone())?;
+    doc.bind_geometry(b,"start",target)?;
+    let source=doc.insert(0,"phenix.geometry.guide.circle",1,json!({"center":{"x":300.,"y":200.},"radius":40.}))?;
+    let visual=doc.insert(0,canvas_geometry::TYPE,1,json!({"center":{"x":300.,"y":200.},"radius":40.}))?;
+    doc.bind_path_source(visual,source)?;
+    let e=Editor::new(doc,standard())?;
+    let change=Transform::translation(Point::new(25.,15.));
+    let ids=BTreeSet::from([a,b,point,source,visual]);
+    let plan=canvas_core::geometry_transform_plan(&e.read("phenix.selection.select"),&ids,change)?;
+    assert_eq!(plan.len(),4);
+    for id in [point,a,b,source]{assert_eq!(plan[&id],change);}
+    assert!(!plan.contains_key(&visual));
+    let single=canvas_core::geometry_transform_plan(&e.read("phenix.selection.select"),&BTreeSet::from([visual]),change)?;
+    assert_eq!(single.len(),1);
+    assert_eq!(single[&source],change);
+    Ok(())
+}
