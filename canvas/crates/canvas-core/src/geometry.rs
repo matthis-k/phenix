@@ -868,6 +868,29 @@ fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<O
         .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
 }
 
+/// A captured reference endpoint may already be backed by a point object.
+/// Resolve that incidence to the point identity before creating another
+/// binding. The capture itself retains the source feature for tangent
+/// continuation; only persistent positional bindings are canonicalized.
+/// Never collapse an interior curve coordinate or an unrelated anchor.
+pub(crate) fn canonical_point_target(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<GeometryAnchor>{
+    if !target.feature.coordinate.is_null(){return Ok(target.clone());}
+    let Some(source)=d.object(target.object_id)else{return Ok(target.clone());};
+    let Some(provider)=c.objects.get(&source.type_id)else{return Ok(target.clone());};
+    if provider.0.reference_paths(source.schema,&source.payload)?.is_none(){return Ok(target.clone());}
+    let Some(binding)=source.geometry_bindings.get(&target.feature.feature)else{return Ok(target.clone());};
+    if !binding.feature.coordinate.is_null(){return Ok(target.clone());}
+    let Some(point)=d.object(binding.object_id)else{return Ok(target.clone());};
+    let Some(handle)=c.objects.get(&point.type_id).and_then(|p|p.0.geometry()).and_then(|g|g.independent_point_handle())else{return Ok(target.clone());};
+    if handle!=binding.feature.feature.as_str(){return Ok(target.clone());}
+    // A provider can expose distinct semantic anchors and edit handles.
+    // Require their evaluated positions to coincide before sharing identity.
+    if let (Some(a),Some(b))=(resolve_anchor(c,d,target)?,resolve_anchor(c,d,binding)?){
+        if (a.x-b.x).hypot(a.y-b.y)<=1e-8{return Ok(binding.clone());}
+    }
+    Ok(target.clone())
+}
+
 impl Document {
     /// Establish or replace a directional binding. Semantic capability and
     /// payload validity are checked during editor transaction reconciliation.
