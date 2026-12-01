@@ -104,15 +104,12 @@ impl RegionTool{
         let mut excluded=BTreeSet::new();if let Some(id)=edit{excluded.insert(id);}
         ctx.construction_arrangement(bounds,error,&excluded)
     }
-    fn pick(&self,ctx:&ToolRead<'_>,stroke:&[Point],arrangement:&Arrangement)->Result<Option<Value>>{
+    fn pick(&self,ctx:&ToolRead<'_>,hits:BTreeSet<usize>,arrangement:&Arrangement)->Result<Option<Value>>{
         let error=0.15/ctx.view.scale;
         let edit=self.selected_region(ctx);
         let operation=Self::operation(ctx);
         let prior=edit.and_then(|id|ctx.document.object(id)).and_then(|o|o.region_source.as_ref());
         let segments=self.0==Kind::Segment||self.0==Kind::Outline;
-        let hits=if segments{
-            trace_curve_segments(&arrangement.edges,stroke,ctx.control_tolerance(8.))?.into_iter().collect::<BTreeSet<_>>()
-        }else{trace_area_faces(&arrangement.faces,stroke)?};
         if hits.is_empty(){return Ok(None);}
         let mut selected=if operation==RegionSelectionMode::Replace{BTreeSet::new()}else if let Some(prior)=prior{
             if segments{arrangement.relation_edges(prior)}else{arrangement.relation_faces(prior)?}
@@ -198,7 +195,13 @@ impl Tool for RegionTool{
     }
 }
 #[derive(Clone)]
-struct RegionGesture{arrangement:std::sync::Arc<Arrangement>}
+struct RegionGesture{
+    arrangement:std::sync::Arc<Arrangement>,
+    // Area sweeps accumulate a set of visited interiors. Unlike the
+    // connected curve trace, earlier hits cannot change with new samples.
+    area_hits:BTreeSet<usize>,
+    sample_count:usize,
+}
 impl RegionTool{
     fn gesture_arrangement(&self,ctx:&ToolRead<'_>,previous:Option<&PreviewHistory>)->Result<RegionGesture>{
         // Core only supplies history for an unchanged document/viewport
@@ -206,12 +209,28 @@ impl RegionTool{
         if let Some(state)=previous.and_then(|h|h.state.as_ref()).and_then(|s|s.get::<RegionGesture>()){
             return Ok(state.clone());
         }
-        Ok(RegionGesture{arrangement:std::sync::Arc::new(self.arrangement(ctx)?)})
+        Ok(RegionGesture{arrangement:std::sync::Arc::new(self.arrangement(ctx)?),area_hits:BTreeSet::new(),sample_count:0})
     }
-    fn pick_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],state:&RegionGesture)->Result<Option<Value>>{
-        let stroke:Vec<_>=samples.iter().map(|s|ctx.view.to_document(s.position)).collect();
-        if stroke.is_empty(){return Ok(None);}
-        self.pick(ctx,&stroke,&state.arrangement)
+    fn pick_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],state:&mut RegionGesture)->Result<Option<Value>>{
+        if samples.is_empty(){return Ok(None);}
+        let hits=if matches!(self.0,Kind::Segment|Kind::Outline){
+            // Viterbi tracing can revise the earlier route; do not cache
+            // its provisional hits as if they were final area membership.
+            let stroke:Vec<_>=samples.iter().map(|s|ctx.view.to_document(s.position)).collect();
+            trace_curve_segments(&state.arrangement.edges,&stroke,ctx.control_tolerance(8.))?.into_iter().collect()
+        }else{
+            if state.sample_count>samples.len(){state.sample_count=0;state.area_hits.clear();}
+            if state.sample_count<samples.len(){
+                // Include the last old point to retain the bridge from the
+                // cached prefix to the first newly delivered observation.
+                let from=state.sample_count.saturating_sub(1);
+                let suffix:Vec<_>=samples[from..].iter().map(|s|ctx.view.to_document(s.position)).collect();
+                state.area_hits.extend(trace_area_faces(&state.arrangement.faces,&suffix)?);
+                state.sample_count=samples.len();
+            }
+            state.area_hits.clone()
+        };
+        self.pick(ctx,hits,&state.arrangement)
     }
 }
 impl GestureTool for RegionTool{
@@ -219,12 +238,12 @@ impl GestureTool for RegionTool{
         self.commit_input(samples,ctx,None)
     }
     fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&PreviewHistory>)->Result<Option<Value>>{
-        let state=self.gesture_arrangement(ctx,previous)?;
-        self.pick_samples(ctx,samples,&state)
+        let mut state=self.gesture_arrangement(ctx,previous)?;
+        self.pick_samples(ctx,samples,&mut state)
     }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
-        let state=self.gesture_arrangement(ctx,previous)?;
-        let mut preview=match self.pick_samples(ctx,samples,&state)?{
+        let mut state=self.gesture_arrangement(ctx,previous)?;
+        let mut preview=match self.pick_samples(ctx,samples,&mut state)?{
             Some(input)=>self.preview(ctx,&input)?,None=>GesturePreview::new(ctx.view)
         };
         preview.state=Some(PreviewState::new(state));
