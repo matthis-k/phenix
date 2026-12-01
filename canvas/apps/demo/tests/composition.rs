@@ -1417,10 +1417,11 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     let transform=canvas_core::Transform::rotation_about(Point::new(150.,140.),0.5);
     e.apply(t,0,json!({"construction":{"kind":"rotate_draft","transform":transform}})).unwrap();
     e.apply(t,0,json!({"construction":{"kind":"confirm"}})).unwrap();
-    let before=e.document().objects()[0].clone();assert_eq!(before.transform,transform);
+    let before=e.document().objects().last().unwrap().clone();let source=before.path_source.unwrap();assert_eq!(before.transform,transform);
     e.apply(t,0,json!({"construction":{"kind":"convert","id":before.id,"method":{"free_orientation":true}}})).unwrap();
-    let after=&e.document().objects()[0];assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
-    assert!(e.undo());assert_eq!(e.document().objects()[0],before);
+    let after=e.document().object(before.id).unwrap();assert_eq!(after.payload,before.payload);assert_eq!(after.transform,before.transform);assert_eq!(after.construction.as_ref().unwrap()["free_orientation"],json!(true));
+    assert_eq!(e.document().object(source).unwrap().construction,after.construction);
+    assert!(e.undo());assert_eq!(e.document().object(before.id).unwrap(),&before);
 }
 
 #[test] fn contextual_parameter_sweeps_use_the_actual_brush_without_mutating_state()->Result<()>{
@@ -2944,5 +2945,38 @@ fn remembered_selection_scope_controls_tap_region_and_select_all()->Result<()>{
     assert_eq!(e.selection().len(),4);
     e.apply(select,0,region)?;
     assert_eq!(e.selection().len(),4);
+    Ok(())
+}
+
+#[test]
+fn linked_geometry_deletion_keeps_shared_definitions_and_detaches_removed_anchors()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":20.,"y":20.}))?;
+    let ends=json!({"start":{"x":20.,"y":20.},"end":{"x":100.,"y":20.}});
+    let guide=doc.insert(0,"phenix.geometry.guide.line",1,ends.clone())?;
+    doc.bind_geometry(guide,"start",GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}})?;
+    let a=doc.insert(0,"phenix.geometry.line",1,ends.clone())?;
+    let b=doc.insert(0,"phenix.geometry.line",1,ends)?;
+    doc.bind_path_source(a,guide)?;
+    doc.bind_path_source(b,guide)?;
+    let mut e=Editor::new(doc,standard())?;
+    let select="phenix.selection.select";
+    let before=e.document().clone();
+    e.apply(select,0,json!({"context":"delete","ids":[a]}))?;
+    assert!(e.document().object(a).is_none());
+    assert!(e.document().object(guide).is_some());
+    assert!(e.document().object(b).is_some());
+    assert!(e.document().object(point).is_some());
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    e.apply(select,0,json!({"context":"delete","ids":[point]}))?;
+    assert!(e.document().object(guide).unwrap().geometry_bindings.is_empty());
+    assert_eq!(e.document().object(guide).unwrap().payload,before.object(guide).unwrap().payload);
+    assert!(e.document().object(a).is_some()&&e.document().object(b).is_some());
+    assert!(e.undo());assert_eq!(e.document(),&before);
+    e.apply(select,0,json!({"context":"delete","ids":[guide]}))?;
+    assert_eq!(e.document().objects().len(),1);
+    assert!(e.document().object(point).is_some());
+    assert!(e.undo());assert_eq!(e.document(),&before);
     Ok(())
 }
