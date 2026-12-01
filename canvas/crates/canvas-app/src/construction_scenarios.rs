@@ -626,6 +626,39 @@ fn indexed_selection_includes_path_only_references()->Result<()>{
     Ok(())
 }
 #[test]
+fn area_membership_survives_pan_to_disconnected_region()->Result<()>{
+    let mut steps=region_fixture("mouse");
+    for (a,b) in [(p(800.,100.),p(1000.,100.)),(p(1000.,100.),p(1000.,260.)),
+        (p(1000.,260.),p(800.,260.)),(p(800.,260.),p(800.,100.))]{
+        shape(&mut steps,"mouse",GUIDE_LINE,a,b);
+    }
+    let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    let fixture=ToolScenario{method:"cross-viewport-area-fixture".into(),device:"mouse".into(),steps};
+    canvas_core::run_tool_scenario(&mut editor,PEN,&fixture)?;
+    // Force the indexed path: an exhaustive scan of finite guides can
+    // accidentally mask missing offscreen sources in the query bounds.
+    let mut doc=editor.document().clone();
+    let mut seed=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    seed.apply_gesture(PEN,0,&scenario_samples("mouse",&[p(900.,900.),p(920.,920.)]))?;
+    let ink=seed.document().objects().last().ok_or("missing ink fixture")?;
+    for _ in 0..128{doc.insert(0,&ink.type_id,ink.schema,(*ink.payload).clone())?;}
+    let mut editor=Editor::new(doc,canvas_standard::contributions()?)?;
+    editor.set_screen_extent(400.,400.)?;
+    for _ in 0..4{
+        editor.read(AREA).construction_arrangement([0.,0.,400.,400.],0.15,&std::collections::BTreeSet::new())?;
+    }
+    editor.apply_gesture(AREA,0,&scenario_samples("mouse",&[p(140.,140.)]))?;
+    let id=*editor.selection().first().ok_or("missing initial area")?;
+    require(selected_relation(&editor)?.paths.len()==1,"initial area should be one loop")?;
+    editor.set_view(canvas_core::Viewport{offset:p(-700.,0.),..Default::default()})?;
+    editor.apply(AREA,0,json!({"settings":{"operation":"add"}}))?;
+    editor.apply_gesture(AREA,0,&scenario_samples("mouse",&[p(200.,180.)]))?;
+    require(editor.selection().first()==Some(&id)&&selected_relation(&editor)?.paths.len()==2,"adding an offscreen-separated face must preserve the initial region")?;
+    editor.apply(AREA,0,json!({"settings":{"operation":"subtract"}}))?;
+    editor.apply_gesture(AREA,0,&scenario_samples("mouse",&[p(200.,180.)]))?;
+    require(editor.selection().first()==Some(&id)&&selected_relation(&editor)?.paths.len()==1,"subtracting the second face must preserve the offscreen region")
+}
+#[test]
 fn region_complete_subtraction_is_undoable()->Result<()>{
     let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
     let case=area_segments_case("mouse");
