@@ -345,6 +345,10 @@ pub trait Curve: Send + Sync {
     fn point_at(&self, t: f64) -> Point;
     fn closed(&self)->bool{false}
     fn domain(&self)->CurveDomain{CurveDomain::UNIT}
+    /// Optional intrinsic subdivision points, expressed in native parameters.
+    /// Composite curves expose their joints so adaptive sampling cannot
+    /// miss short pieces or sharp corners between coarse probes.
+    fn breakpoints(&self)->Vec<f64>{Vec::new()}
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
