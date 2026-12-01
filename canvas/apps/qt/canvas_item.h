@@ -1860,8 +1860,25 @@ public:
             if(!canvas_view(json(home).constData()))return false;
             reload();
             QImage initial;
+            const auto firstVisited=m_sceneVisited.load();
             if(!timed("first_frame_readback",0,[&]{initial=capture();return !initial.isNull();}))return false;
+            const auto initialVisited=m_sceneVisited.load()-firstVisited;
             if(m_order.size()!=qsizetype(c.local+c.remote))return false;
+            // Scale fixtures place every remote ordinary path beyond
+            // (4096,4096); the local prefix is identical. At most the
+            // first remote slot can be an unconditional contact barrier.
+            // Count work, not elapsed time: a cold viewport may run more
+            // than one paint during readback, but must not scan 100k.
+            const auto checkLocalWork=[&](quint64 visited,const char *stage){
+                if(!name.startsWith("scale-")||c.remote==0)return true;
+                const auto bound=quint64(4*(c.local+1));
+                const bool ok=visited<=bound;
+                std::fprintf(stderr,"viewport-bounded work %s %s %s visited=%llu bound=%llu %s\n",
+                    qPrintable(mode),qPrintable(name),stage,
+                    static_cast<unsigned long long>(visited),static_cast<unsigned long long>(bound),ok?"PASS":"FAIL");
+                return ok;
+            };
+            if(!checkLocalWork(initialVisited,"cold-local-frame"))return false;
             if(name=="scale-128")baseline=initial;
             // Correctness is mandatory; timing thresholds remain observational.
             if(name.startsWith("scale-")){
@@ -1904,7 +1921,24 @@ public:
             }
             if(!timed("rotation_settle_navigation",0,[&]{return navigate(home,pivot,pivot,1.,false,.35);}))return false;
             QImage rotated;
+            const auto rotatedVisited=m_sceneVisited.load();
             if(!timed("rotation_settle_frame_readback",0,[&]{rotated=capture();return !rotated.isNull();}))return false;
+            if(!checkLocalWork(m_sceneVisited.load()-rotatedVisited,"settled-rotated-frame"))return false;
+            if(name.startsWith("scale-")){
+                // Inspect the actual shared index as well as traversal
+                // counters, independently of exact-view cache hits.
+                const auto device=viewTransform(m_view)*QTransform::fromScale(window()->devicePixelRatio(),window()->devicePixelRatio());
+                const double pad=2.*CANVAS_RASTER_TILE_SIDE+2.*CANVAS_RASTER_TILE_GUTTER+8.;
+                const QRectF extent(0.,0.,width()*window()->devicePixelRatio(),height()*window()->devicePixelRatio());
+                const auto candidates=sceneCandidates(device,extent,pad,true);
+                const auto query=canvas_ordered_query_view(candidates.get());
+                if(!candidates||query.count==0||query.count>c.local+1){
+                    std::fprintf(stderr,"viewport-bounded index %s %s candidates=%zu local=%zu FAIL\n",
+                        qPrintable(mode),qPrintable(name),query.count,c.local);return false;
+                }
+                std::fprintf(stderr,"viewport-bounded index %s %s candidates=%zu local=%zu PASS\n",
+                    qPrintable(mode),qPrintable(name),query.count,c.local);
+            }
             if(!rotated.save(artifactDir+"/large-"+mode+"-"+name+"-rotated.png"))return false;
             if(name=="scale-128")rotatedBaseline=rotated;
             if(name.startsWith("scale-")&&rotated!=rotatedBaseline){
