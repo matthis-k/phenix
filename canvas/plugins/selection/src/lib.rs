@@ -80,7 +80,7 @@ fn scoped_hit(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
         if let Some(id)=ctx.hit_test(a,8./ctx.view.scale)?{return Ok(Some(id));}
     }
     if scope!=Scope::Artwork{
-        return ctx.nearest_editable_reference(a,8./ctx.view.scale);
+        return ctx.nearest_selectable_reference(a,8./ctx.view.scale);
     }
     Ok(None)
 }
