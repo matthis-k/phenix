@@ -171,7 +171,9 @@ fn check_plate_art(editor:&Editor)->Result<()>{
     let stroke=samples(editor,3)?;
     require(stroke.len()>100,"slot trace undersampled")?;
     let error=|q:Point|((q.x-q.x.clamp(230.,410.)).hypot(q.y-210.)-50.).abs();
-    require(stroke.iter().all(|s|error(s.position)<1e-4),"slot centerline escaped stadium")?;
+    let oval=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.oval").ok_or("missing slot guide")?;
+    let max_error=stroke.iter().map(|s|error(s.position)).fold(0.,f64::max);
+    require(max_error<1e-4,&format!("slot centerline escaped stadium: max error {max_error}, guide {:?}, transform {:?}",oval.payload,oval.transform))?;
     require(stroke.windows(2).all(|w|error(p((w[0].position.x+w[1].position.x)/2.,(w[0].position.y+w[1].position.y)/2.))<=0.05+1e-8),"slot trace contains a chord shortcut")?;
     require(close(stroke[0].position,stroke.last().unwrap().position),"slot did not close")?;
     Ok(())
@@ -197,7 +199,9 @@ fn plate_case()->ToolScenario{
     for center in [p(130.,130.),p(510.,310.)]{
         shape(&mut steps,device,canvas_geometry::TOOL,center,p(center.x+18.,center.y));
     }
-    steps.push(action(GUIDE_OVAL,json!({"settings":{"boundaries":false,"snap_property":"off"}})));
+    // The slot dimensions are independent of the nearby adjustable brace.
+    // Disable capture snapping for this dimensioned oval only.
+    steps.push(action(GUIDE_OVAL,json!({"settings":{"boundaries":false,"snap_property":"off","geometry_snap_distance":0.}})));
     shape(&mut steps,device,GUIDE_OVAL,p(180.,160.),p(460.,260.));
     steps.push(action(GUIDE_OVAL,json!({"construction":{"kind":"cancel"}})));
     steps.push(action(PEN,json!({"settings":{"follow_guides":true,"reversible_guides":true,"snap_property":"off"}})));
