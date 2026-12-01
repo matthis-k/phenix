@@ -1224,7 +1224,22 @@ int main(int argc,char **argv) {
                 auto selectionValue=[&](const char *key){
                     return canvas->menu("phenix.selection.select").value("panel").toMap().value("values").toMap().value(key);
                 };
-                if(dockItem->width()>120.||!visible("interactionStatusStrip")||
+                auto *statusStrip=qobject_cast<QQuickItem*>(findUi("interactionStatusStrip"));
+                auto centeredStatus=[&](){
+                    if(!statusStrip||!statusStrip->isVisible())return false;
+                    const bool right=dockItem->x()>1.;
+                    const double left=right?0.:dockItem->x()+dockItem->width();
+                    const double end=right?dockItem->x():window->width();
+                    return std::abs(statusStrip->x()+statusStrip->width()/2.-(left+end)/2.)<1.&&
+                        std::abs(statusStrip->y()-window->property("safeMargin").toDouble())<1.;
+                };
+                if(!centeredStatus()||
+                   !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
+                settle();
+                if(!centeredStatus()||
+                   !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
+                settle();
+                if(!centeredStatus()||dockItem->width()>120.||!visible("interactionStatusStrip")||
                    !invoke("fullSettingsToggle","clicked")||dockItem->width()>444.||
                    !visible("inspectorReadiness")||!capture("qt-selection-bounded-inspector")||
                    !invoke("collapseFullSettings","clicked")){

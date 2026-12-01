@@ -1495,6 +1495,13 @@ ApplicationWindow {
             }
         }
     }
+    // Center guidance within the unobstructed canvas, not beside the
+    // dock. ApplicationWindow headers already reserve content-item space.
+    // An in-content horizontal top dock additionally reserves its bottom edge.
+    readonly property real guidanceLeft: dock.visible&&sideDock&&dockX<=0.5?dock.x+dock.width:0
+    readonly property real guidanceRight: dock.visible&&sideDock&&dockX>0.5?dock.x:contentItem.width
+    readonly property real guidanceTop: Math.max(safeMargin,
+        dock.visible&&!sideDock&&dock.y<=safeMargin?dock.y+dock.height+8:0)
     // Guidance is not a dock layout child. Idle guidance is available in
     // the inspector; pending construction actions keep a bounded surface.
     Rectangle {
@@ -1502,10 +1509,10 @@ ApplicationWindow {
         objectName:"interactionStatusStrip"
         z:6
         visible:(!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
-        width:Math.max(1,Math.min(360,root.width-(root.sideDock?dock.width:0)-32))
+        width:Math.max(1,Math.min(360,root.guidanceRight-root.guidanceLeft-16))
         height:statusBody.implicitHeight+12
-        x:root.sideDock?(root.dockX>0.5?Math.max(8,dock.x-width-8):dock.x+dock.width+8):Math.max(8,(root.width-width)/2)
-        y:root.sideDock?root.safeMargin:Math.max(root.safeMargin,dock.y-height-8)
+        x:(root.guidanceLeft+root.guidanceRight-width)/2
+        y:root.guidanceTop
         radius:10;color:root.uiSurface;border.color:root.uiOutline
         ColumnLayout {
             id:statusBody
@@ -1528,9 +1535,12 @@ ApplicationWindow {
         }
     }
     Label {
-        anchors.top:parent.top;anchors.topMargin:root.safeMargin
-        anchors.horizontalCenter:parent.horizontalCenter
+        objectName:"canvasErrorStatus"
+        width:Math.max(1,Math.min(implicitWidth,root.guidanceRight-root.guidanceLeft-16))
+        x:(root.guidanceLeft+root.guidanceRight-width)/2
+        y:root.guidanceTop+(interactionStrip.visible?interactionStrip.height+8:0)
         visible:canvas.error.length>0; text:canvas.error; color:"#a32020";z:6
+        wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter
         padding:8; background:Rectangle{radius:8;color:"#fff1f0"}
     }
     Popup {
