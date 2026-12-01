@@ -399,6 +399,8 @@ mod scenario;
 pub use scenario::*;
 mod geometry;
 pub use geometry::*;
+mod curve_primitives;
+pub use curve_primitives::*;
 mod region_selection;
 pub use region_selection::*;
 mod arrangement;
