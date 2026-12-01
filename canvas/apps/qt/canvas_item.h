@@ -1825,10 +1825,10 @@ public:
                 const auto before=frame?snapshotWork():std::array<quint64,14>{};
                 auto stageSnapshot=[&]{return std::array<quint64,7>{m_sceneVisited.load(),m_sceneRasterEntries.load(),
                     m_sceneTraversalNs.load(),m_sceneRasterFlushNs.load(),m_sceneContactFlushNs.load(),m_sceneCoverageFlushNs.load(),m_scenePlanNs.load()};};
-                const auto stagesBefore=frame&&expectGpu?stageSnapshot():std::array<quint64,7>{};
+                const auto stagesBefore=frame?stageSnapshot():std::array<quint64,7>{};
                 clock.restart();const bool ok=work();const double elapsed=clock.nsecsElapsed()/1e6;
                 const auto after=frame?snapshotWork():std::array<quint64,14>{};
-                if(frame&&expectGpu){
+                if(frame){
                     const auto stagesAfter=stageSnapshot();
                     stageRows<<mode<<'\t'<<name<<'\t'<<stage<<'\t'<<i;
                     for(size_t n=0;n<stagesBefore.size();++n){
@@ -2941,6 +2941,7 @@ public:
         }
         else if (!(stable?drawCached(p):drawEdited(p,hidden,transforms))) {
             if(m_uniformCoverage)drawCoverageScene(p,hidden,transforms);
+            else if(stable)drawOrderedCommitted(p);
             else{
             for (const auto &id : m_order) {
                 const auto k = key(id);
@@ -3690,7 +3691,7 @@ private:
         backing.setRenderHint(QPainter::SmoothPixmapTransform);
         backing.setWorldTransform(m_cacheTransform);
         if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&damage);
-        else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&damage);
+        else drawOrderedCommitted(&backing,&damage);
     }
     bool shiftRaster(const QTransform &next,QRegion &dirty) {
         if(!m_reusePan||m_cache.isNull()||m_cachedCount!=m_order.size()||
@@ -3723,9 +3724,16 @@ private:
         // intersecting either viewport boundary. Merely painting the new
         // strips leaves a seam in retained pixels.
         const auto oldViewport=viewport.translated(dx,dy);
-        for(const auto &id:m_order){
+        QElapsedTimer traversalClock;if(m_measureFrameStages&&!m_hybrid)traversalClock.start();
+        const auto candidates=sceneCandidates(next,QRectF(viewport),4.,m_reuseTiles);
+        const auto query=canvas_ordered_query_view(candidates.get());
+        const auto count=candidates?query.count:size_t(m_order.size());
+        quint64 visited=0;
+        for(size_t i=0;i<count;++i){
+            ++visited;
+            const auto slot=candidates?qsizetype(query.indices[i]):qsizetype(i);
             QRectF bounds;
-            if(!committedBounds(key(id),next,bounds)){
+            if(!committedBounds(key(m_order.at(slot)),next,bounds)){
                 dirty=QRegion(viewport);break;
             }
             const QRect extent=bounds.toAlignedRect();
@@ -3733,6 +3741,7 @@ private:
             if((extent.intersects(oldViewport)&&!oldViewport.contains(extent))||!viewport.contains(extent))
                 dirty+=extent.intersected(viewport);
         }
+        recordCpuTraversal(visited,traversalClock);
         // Clear all expanded damage, including retained pixels, before
         // recompositing translucent marks.
         for(const QRect &rect:dirty){
@@ -3891,7 +3900,7 @@ private:
             backing.setClipRegion(dirty);
             backing.setWorldTransform(transform);
             if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&dirty);
-            else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&dirty);
+            else drawOrderedCommitted(&backing,&dirty);
         }
         if (m_cache.size()!=size || m_cacheTransform!=transform || m_cachedCount>m_order.size()) {
             retainView();
@@ -3909,7 +3918,7 @@ private:
                 backing.setRenderHint(QPainter::SmoothPixmapTransform);
                 backing.setClipRegion(missing);backing.setWorldTransform(transform);
                 if(m_uniformCoverage)drawCoverageScene(&backing,{}, {},&missing);
-                else for(const auto &id:m_order)drawCommitted(&backing,key(id),{},&missing);
+                else drawOrderedCommitted(&backing,&missing);
                 m_cachedCount=m_order.size();
             }
         }
@@ -3919,8 +3928,7 @@ private:
             backing.setRenderHint(QPainter::SmoothPixmapTransform);
             backing.setWorldTransform(transform);
             if(m_uniformCoverage)drawCoverageScene(&backing);
-            else for (qsizetype i=m_cachedCount;i<m_order.size();++i)
-                drawCommitted(&backing,key(m_order.at(i)));
+            else drawOrderedCommitted(&backing,nullptr,m_cachedCount);
             m_cachedCount=m_order.size();
         }
         return blitDevice(p,m_cache,QPoint(0,0),clip);
@@ -3980,7 +3988,6 @@ private:
         m_sceneBounds.reset(canvas_ordered_bounds_new(bounds.data(),bounds.size()));
     }
     void updateSceneBounds(const QJsonArray &old,const QJsonArray &groups,bool reset){
-        if(!m_hybrid)return; // CPU integration follows separately.
         if(reset||!m_sceneBounds){rebuildSceneBounds();return;}
         const auto common=std::min(old.size(),m_order.size());
         if(old!=m_order)for(qsizetype i=0;i<common;++i){
@@ -4003,6 +4010,44 @@ private:
         }
         for(auto slot:changed)canvas_ordered_bounds_set(m_sceneBounds.get(),size_t(slot),sceneSlotBounds(slot));
         if(canvas_ordered_bounds_should_rebuild(m_sceneBounds.get()))rebuildSceneBounds();
+    }
+    using SceneQuery=std::unique_ptr<CanvasOrderedQuery,decltype(&canvas_ordered_query_free)>;
+    SceneQuery sceneCandidates(const QTransform &device,const QRectF &extent,double padding,bool permitted)const{
+        SceneQuery result(nullptr,canvas_ordered_query_free);
+        if(!permitted||!m_cull||!m_sceneBounds||!device.isAffine())return result;
+        bool invertible=false;
+        const auto inverse=device.inverted(&invertible);
+        if(!invertible||!std::isfinite(padding)||padding<0.)return result;
+        // The inverse of all four corners encloses a rotated device region.
+        const auto b=inverse.mapRect(extent.adjusted(-padding,-padding,padding,padding));
+        result.reset(canvas_ordered_bounds_query(m_sceneBounds.get(),{b.left(),b.top(),b.right(),b.bottom()}));
+        return result;
+    }
+    SceneQuery cpuCandidates(QPainter *p,const QRegion *dirty=nullptr,bool permitted=true)const{
+        QRect extent(0,0,p->device()->width(),p->device()->height());
+        if(dirty)extent=extent.intersected(dirty->boundingRect());
+        // Retain exhaustive traversal for the existing direct-paint
+        // benchmark path and reference mode. Unknown bounds are candidates.
+        return sceneCandidates(p->deviceTransform(),QRectF(extent),4.,permitted&&m_reuseTiles);
+    }
+    void recordCpuTraversal(quint64 visited,const QElapsedTimer &clock){
+        if(!m_measureFrameStages||m_hybrid)return;
+        m_sceneVisited.fetch_add(visited,std::memory_order_relaxed);
+        m_sceneTraversalNs.fetch_add(quint64(clock.nsecsElapsed()),std::memory_order_relaxed);
+    }
+    void drawOrderedCommitted(QPainter *p,const QRegion *dirty=nullptr,qsizetype first=0){
+        QElapsedTimer clock;if(m_measureFrameStages&&!m_hybrid)clock.start();
+        // Small append suffixes are already bounded and need no query.
+        const auto candidates=cpuCandidates(p,dirty,first==0||m_order.size()-first>128);
+        const auto query=canvas_ordered_query_view(candidates.get());
+        const auto count=candidates?query.count:size_t(m_order.size()-first);
+        quint64 visited=0;
+        for(size_t i=0;i<count;++i){
+            const auto slot=candidates?qsizetype(query.indices[i]):first+qsizetype(i);
+            if(slot<first)continue;
+            ++visited;drawCommitted(p,key(m_order.at(slot)),{},dirty);
+        }
+        recordCpuTraversal(visited,clock);
     }
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
         const auto stroke=d.value("stroke").toObject();
@@ -4611,29 +4656,38 @@ private:
             }
             draw(g,transforms.value(k).toArray(),false);
         };
-        qsizetype position=0;
+        QElapsedTimer traversalClock;if(m_measureFrameStages&&!m_hybrid)traversalClock.start();
+        // Coverage and contact groups remain unconditional candidates.
+        // Moving and replacement previews retain the exhaustive path.
+        const auto candidates=cpuCandidates(p,dirty,hidden.isEmpty()&&transforms.isEmpty());
+        const auto query=canvas_ordered_query_view(candidates.get());
+        const auto count=candidates?query.count:size_t(m_order.size());
+        const auto slotAt=[&](size_t i){return qsizetype(candidates?query.indices[i]:i);};
+        quint64 visited=0;
+        size_t position=0;
         for(const auto &layerId:m_layerOrder){
             const auto layer=key(layerId);
-            while(position<m_order.size()){
-                const auto k=key(m_order.at(position));
+            while(position<count){
+                const auto k=key(m_order.at(slotAt(position)));
                 const auto it=m_preparedGroups.constFind(k);
                 if(it==m_preparedGroups.cend()){++position;continue;}
                 if(it->layer!=layer)break;
-                drawObject(k,it.value());++position;
+                ++visited;drawObject(k,it.value());++position;
             }
             flush(layer);
         }
         QString remainingLayer;bool remaining=false;
-        for(;position<m_order.size();++position){
-            const auto k=key(m_order.at(position));
+        for(;position<count;++position){
+            const auto k=key(m_order.at(slotAt(position)));
             const auto it=m_preparedGroups.constFind(k);
             if(it==m_preparedGroups.cend())continue;
             if(remaining&&remainingLayer!=it->layer)flush(remainingLayer);
-            remainingLayer=it->layer;remaining=true;drawObject(k,it.value());
+            remainingLayer=it->layer;remaining=true;++visited;drawObject(k,it.value());
         }
         if(remaining)flush(remainingLayer);
         if(includePreview)for(const auto &g:m_preparedPreview)
             if(g.replacement.isEmpty()&&(g.contact||g.coverageCount))flush(g.layer);
+        recordCpuTraversal(visited,traversalClock);
     }
     void drawCommitted(QPainter *p,const QString &id,const QJsonArray &replacement={},const QRegion *dirty=nullptr){
         if(m_prepare||m_numericScene){
