@@ -2187,7 +2187,22 @@ public:
                 if(!canvas_commit(tool.toUtf8().constData(),json(samples).constData()))return false;
             }
             setTool("phenix.ink.pen");reload();
-            if(m_order.size()!=count)return false;
+            // The workload count denotes tool invocations. A guide may
+            // materialize several independent defining points, and a
+            // painted quick shape may own an additional reference.
+            qsizetype painted=0,definitions=0;
+            for(const auto &id:m_order){
+                const auto group=m_preparedGroups.constFind(key(id));
+                if(group==m_preparedGroups.cend())return smokeFailure("mixed benchmark","missing prepared group");
+                if(!group->primitives.empty()||group->contact)++painted;
+                else ++definitions;
+            }
+            qsizetype expectedPainted=0;
+            for(int i=0;i<count;++i)if(mix.at(i%mix.size())!="phenix.geometry.construct.line")++expectedPainted;
+            std::fprintf(stderr,"mixed fixture invocations=%d stored=%lld painted=%lld definitions=%lld\n",count,
+                static_cast<long long>(m_order.size()),static_cast<long long>(painted),static_cast<long long>(definitions));
+            if(!benchCheck(painted==expectedPainted&&definitions>=count-expectedPainted,
+                "mixed fixture preserves painted and guide workload",__LINE__))return false;
             m_cull=false;
             measure("mixed_cold_unculled_1080p",count,0,21,[&](int){m_cache={};m_cachedCount=0;frame();});
             const QImage full=image.copy();
