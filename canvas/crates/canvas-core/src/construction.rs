@@ -1009,8 +1009,11 @@ pub fn snapped_rotation_about(ctx:&ToolRead<'_>,frame:SelectionFrame,pivot:Point
         let cx=(l+r)/2.;let cy=(t+b)/2.;
         let pose=frame.transform.then(Transform::rotation_about(pivot,raw));
         let mut best:Option<(f64,f64)>=None;
+        let mut excluded=ctx.selection.clone();
+        excluded.extend(exclude);
+        let excluded=ctx.geometry_snap_exclusions(&excluded);
         for p in [Point::new(l,t),Point::new(r,t),Point::new(r,b),Point::new(l,b),Point::new(cx,t),Point::new(cx,b),Point::new(l,cy),Point::new(r,cy)]{
-            for (distance,direction) in ctx.nearby_tangents(pose.apply(p),tolerance,|id|Some(id)!=exclude&&!ctx.selection.contains(&id))?{
+            for (distance,direction) in ctx.nearby_tangents(pose.apply(p),tolerance,|id|!excluded.contains(&id))?{
                 for axis in [base,w.atan2(u)]{
                     let correction=(direction.y.atan2(direction.x)-axis-raw+std::f64::consts::FRAC_PI_2).rem_euclid(std::f64::consts::PI)-std::f64::consts::FRAC_PI_2;
                     if correction.abs()<=limit&&best.is_none_or(|(c,d)|correction.abs()<c.abs()||(correction.abs()==c.abs()&&distance<d)){
