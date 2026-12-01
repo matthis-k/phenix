@@ -152,13 +152,13 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
     assert!(!e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((43.,51.),(60.,60.))).unwrap());
     assert!(e.apply_gesture("phenix.paths.cubic-tool",0,&gesture((100.,80.),(120.,80.))).unwrap());
-    let path=&e.document().objects()[1].payload;
+    let path=&e.document().objects().last().unwrap().payload;
     assert_eq!(path["points"][0],json!({"x":40.,"y":50.}));
     // Trace a circle using the ink plugin without a dependency on geometry.
     let samples=gesture((30.,61.),(18.,50.));
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&samples).unwrap();
-    let stroke=&e.document().objects()[2].payload;
+    let stroke=&e.document().objects().last().unwrap().payload;
     for sample in stroke["samples"].as_array().unwrap() {
         let p=&sample["position"];
         let r=(p["x"].as_f64().unwrap()-30.).hypot(p["y"].as_f64().unwrap()-50.);
@@ -322,7 +322,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     };
     assert_eq!(curve(&before),curve(&after));
     assert!(e.apply_gesture(tool,0,&dense).unwrap());
-    assert_eq!(e.document().objects()[0].payload["points"],json!([
+    assert_eq!(e.document().objects().last().unwrap().payload["points"],json!([
         {"x":0.,"y":0.},{"x":20.,"y":0.},{"x":100.,"y":70.},{"x":100.,"y":50.}
     ]));
     assert!(e.undo());assert!(e.document().objects().is_empty());
@@ -463,12 +463,12 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let path="phenix.paths.cubic-tool";
     assert!(!e.apply_gesture(path,0,&gesture((10.,10.),(30.,10.))).unwrap());
     assert!(e.apply_gesture(path,0,&gesture((100.,50.),(120.,50.))).unwrap());
-    let id=e.document().objects()[0].id;
+    let id=e.document().objects().last().unwrap().id;
     let drag=gesture((30.,10.),(30.,35.));
     let p=e.preview("phenix.selection.select",&drag).unwrap();
     assert!(p.hidden_objects.contains(&id));
     assert!(e.apply_gesture("phenix.selection.select",0,&drag).unwrap());
-    assert_eq!(e.document().objects()[0].payload["points"][1],json!({"x":30.,"y":35.}));
+    assert_eq!(e.document().object(id).unwrap().payload["points"][1],json!({"x":30.,"y":35.}));
 }
 
 #[test] fn external_plugin_can_construct_and_adjust_without_standard_plugins(){
@@ -1653,7 +1653,7 @@ fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
     assert_eq!(e.parameter_panel(line)?.unwrap().values["distance_step"],json!(1.));
     e.apply(line,0,json!({"settings":{"snap_property":"length","distance_step":5.,"snap_distances":[23.],"distance_snap_tolerance":1.}}))?;
     e.apply_gesture(line,0,&gesture((0.,0.),(23.7,0.)))?;
-    let end:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
+    let end:Point=serde_json::from_value(e.document().objects().last().unwrap().payload["end"].clone())?;
     assert!((end.x-23.).abs()<1e-8);
     assert!(end.y.abs()<1e-8);
 
@@ -1772,7 +1772,7 @@ fn only_selected_snap_property_changes_geometry()->Result<()>{
         e.apply(tool,0,json!({"settings":{"snap_property":mode,"angle_step":5.,"distance_step":5.}}))?;
         let raw=43_f64.to_radians();
         e.apply_gesture(tool,0,&gesture((0.,0.),(23.7*raw.cos(),23.7*raw.sin())))?;
-        let end:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
+        let end:Point=serde_json::from_value(e.document().objects().last().unwrap().payload["end"].clone())?;
         assert!((end.x.hypot(end.y)-length).abs()<1e-8);
         assert!((end.y.atan2(end.x).to_degrees()-angle).abs()<1e-8);
     }
@@ -1798,7 +1798,7 @@ fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Re
         let a: f64=raw;
         let b=(100.*a.to_radians().cos(),100.*a.to_radians().sin());
         e.apply_gesture(tool,0,&gesture((0.,0.),b))?;
-        let o=&e.document().objects()[0];
+        let o=&e.document().objects().last().unwrap();
         let p:Point=serde_json::from_value(o.payload["end"].clone())?;
         assert!((p.y.atan2(p.x).to_degrees()-expected).abs()<1e-8);
         assert!((p.x.hypot(p.y)-100.).abs()<1e-8);
@@ -1808,7 +1808,7 @@ fn line_capture_uses_configurable_steps_priorities_and_geometry_precedence()->Re
     e.apply(tool,0,json!({"settings":{"snap_property":"angle","angle_step":5.,"snap_angles":[17.],"angle_snap_tolerance":3.}}))?;
     let raw=18_f64.to_radians();
     e.apply_gesture(tool,0,&gesture((0.,0.),(100.*raw.cos(),100.*raw.sin())))?;
-    let p:Point=serde_json::from_value(e.document().objects()[0].payload["end"].clone())?;
+    let p:Point=serde_json::from_value(e.document().objects().last().unwrap().payload["end"].clone())?;
     assert!((p.y.atan2(p.x).to_degrees()-17.).abs()<1e-8);
     let mut doc=Document::default();
     doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":20.},"end":{"x":100.,"y":50.}}))?;
@@ -1832,12 +1832,17 @@ fn construction_snaps_can_lock_explicitly_and_support_free_mode()->Result<()>{
     let child=e.document().objects().last().unwrap();
     assert_eq!(child.type_id,"phenix.geometry.line");
     let child_id=child.id;
+    let source=child.path_source.unwrap();
+    let child=e.document().object(source).unwrap();
     assert_eq!(child.geometry_bindings["start"].object_id,guide);
     assert!((child.geometry_bindings["start"].feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-10);
     e.apply(line,0,json!({"construction":{"kind":"unlock","id":child_id,"handle":"start"}}))?;
-    assert!(e.document().object(child_id).unwrap().geometry_bindings.is_empty());
+    let detached=&e.document().object(source).unwrap().geometry_bindings["start"];
+    assert_ne!(detached.object_id,guide);
+    assert_eq!(e.document().object(detached.object_id).unwrap().type_id,"phenix.geometry.guide.point");
+    assert_eq!(e.document().object(child_id).unwrap().payload["start"],json!({"x":60.,"y":0.}));
     assert!(e.undo());
-    assert!(e.document().object(child_id).unwrap().geometry_bindings.contains_key("start"));
+    assert_eq!(e.document().object(source).unwrap().geometry_bindings["start"].object_id,guide);
     // Use a different tool so the selected line's adjustment handles do not
     // intercept a fresh construction gesture.
     let free="phenix.paths.cubic-tool";
@@ -1846,7 +1851,7 @@ fn construction_snaps_can_lock_explicitly_and_support_free_mode()->Result<()>{
     e.apply_gesture(free,0,&gesture((120.,60.),(100.,80.)))?;
     let child=e.document().objects().last().unwrap();
     assert_eq!(child.type_id,"phenix.paths.cubic");
-    assert!(child.geometry_bindings.is_empty());
+    assert!(e.document().object(child.path_source.unwrap()).unwrap().geometry_bindings.is_empty());
     let p:Point=serde_json::from_value(child.payload["points"][0].clone())?;
     assert!((p.x-30.).abs()<1e-10&&p.y.abs()<1e-10);
     Ok(())
@@ -1903,6 +1908,7 @@ fn bezier_endpoints_can_share_one_persistent_feature()->Result<()>{
     e.apply_gesture(tool,0,&gesture((60.,1.),(90.,30.)))?;
     e.apply_gesture(tool,0,&gesture((60.,1.),(30.,30.)))?;
     let o=e.document().objects().last().unwrap();
+    let o=e.document().object(o.path_source.unwrap()).unwrap();
     assert_eq!(o.geometry_bindings.len(),2);
     assert_eq!(o.geometry_bindings["start"],o.geometry_bindings["end"]);
     assert_eq!(o.geometry_bindings["start"].object_id,guide);
@@ -1995,7 +2001,8 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     e.apply_gesture(bezier,0,&gesture((41.,40.),(70.,60.)))?;
     e.apply_gesture(bezier,0,&gesture((150.,90.),(120.,110.)))?;
     let b=e.document().objects().last().unwrap().id;
-    assert_eq!(e.document().object(b).unwrap().geometry_bindings["start"].object_id,id);
+    let source=e.document().object(b).unwrap().path_source.unwrap();
+    assert_eq!(e.document().object(source).unwrap().geometry_bindings["start"].object_id,id);
     e.apply(point,0,json!({"construction":{"kind":"select","id":id}}))?;
     let samples=gesture((40.,40.),(55.,65.));
     assert!(e.preview(point,&samples)?.hidden_objects.contains(&b));
@@ -2155,7 +2162,9 @@ fn resize_snaps_to_other_geometry_and_preview_reports_actual_target()->Result<()
     let mut e=Editor::new(Document::default(),standard())?;
     let tool="phenix.geometry.line-tool";
     e.apply_gesture(tool,0,&gesture((20.,20.),(60.,20.)))?;
-    let id=e.document().objects()[0].id;
+    let id=e.document().objects().last().unwrap().id;
+    let source=e.document().object(id).unwrap().path_source.unwrap();
+    let endpoint_id=e.document().object(source).unwrap().geometry_bindings["end"].object_id;
     // The reference must not select itself; insert it before selecting the receiver again.
     e.apply("phenix.geometry.construct.point",0,json!({"x":100.,"y":40.}))?;
     e.apply("phenix.selection.select",0,json!({"start":{"x":40.,"y":20.},"end":{"x":40.,"y":20.}}))?;
@@ -2170,7 +2179,8 @@ fn resize_snaps_to_other_geometry_and_preview_reports_actual_target()->Result<()
     e.apply_gesture("phenix.selection.select",0,&samples)?;
     let endpoint:Point=serde_json::from_value(e.document().object(id).unwrap().payload["end"].clone())?;
     assert_eq!(endpoint,Point::new(100.,40.));
-    assert!(e.document().object(id).unwrap().geometry_bindings.is_empty());
+    assert_eq!(e.document().object(source).unwrap().geometry_bindings["end"].object_id,endpoint_id);
+    assert_eq!(e.document().object(source).unwrap().payload["end"],json!({"x":100.,"y":40.}));
     Ok(())
 }
 
@@ -2809,5 +2819,28 @@ fn rounded_quick_shapes_follow_reference_edits_without_losing_style()->Result<()
         assert!(e.undo());
         assert_eq!(e.document(),&before);
     }
+    Ok(())
+}
+
+#[test]
+fn quick_line_materializes_endpoints_and_moves_appearance_with_reference()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let quick="phenix.geometry.line-tool";
+    assert!(e.apply_gesture(quick,0,&gesture((20.,20.),(100.,20.)))?);
+    let visual=e.document().objects().last().unwrap().clone();
+    let source=visual.path_source.unwrap();
+    let guide=e.document().object(source).unwrap();
+    assert_eq!(guide.type_id,"phenix.geometry.guide.line");
+    assert_eq!(guide.geometry_bindings.len(),2);
+    assert_eq!(e.document().objects().len(),4);
+    assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
+    let endpoint=guide.geometry_bindings["end"].object_id;
+    let before=e.document().clone();
+    assert!(e.apply_gesture(quick,0,&gesture((100.,20.),(130.,50.)))?);
+    assert_eq!(e.document().object(visual.id).unwrap().payload["end"],json!({"x":130.,"y":50.}));
+    assert_eq!(e.document().object(source).unwrap().payload,e.document().object(visual.id).unwrap().payload);
+    assert_eq!(e.document().object(source).unwrap().geometry_bindings["end"].object_id,endpoint);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
     Ok(())
 }
