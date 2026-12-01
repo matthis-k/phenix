@@ -297,6 +297,24 @@ impl ToolRead<'_> {
     /// Only semantic visible artwork participates; ink and invisible guides
     /// do not drag otherwise freehand translations onto arbitrary bounds.
     pub fn aligned_translation(&self,ids:&BTreeSet<u64>,raw:Point)->Result<Point>{Ok(self.translation_alignment(ids,raw)?.delta)}
+    /// Use the same finite reference extent for a linked definition and its
+    /// equivalent appearance. Ordinary artwork retains its paint bounds.
+    fn alignment_bounds(&self,o:&Object)->Result<Option<[f64;4]>>{
+        let source=crate::geometry::equivalent_source(self.contributions,self.document,o).unwrap_or(o);
+        if let Some(provider)=self.contributions.objects.get(&source.type_id){
+            if provider.0.reference_only(){
+                if let Some(g)=provider.0.geometry(){
+                    if g.curves(source.schema,&source.payload)?.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
+                        return Ok(None);
+                    }
+                }
+                if let Some(paths)=provider.0.reference_paths(source.schema,&source.payload)?{
+                    return Ok(conservative_bounds(&paths,source.transform));
+                }
+            }
+        }
+        self.object_bounds(o)
+    }
     pub fn translation_alignment(&self,ids:&BTreeSet<u64>,raw:Point)->Result<TranslationAlignment>{
         if ids.is_empty()||!raw.x.is_finite()||!raw.y.is_finite(){return Ok(TranslationAlignment::free(raw));}
         let distance=self.settings["alignment_distance"].as_f64().or_else(||self.settings["style"]["alignment_distance"].as_f64()).unwrap_or(self.profile.snap_distance());
@@ -306,7 +324,7 @@ impl ToolRead<'_> {
         for &id in ids{
             let Some(o)=self.document.object(id)else{return Ok(TranslationAlignment::free(raw));};
             if self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry()).is_none(){return Ok(TranslationAlignment::free(raw));}
-            let Some(b)=self.bounds(id)?else{return Ok(TranslationAlignment::free(raw));};
+            let Some(b)=self.alignment_bounds(o)?else{return Ok(TranslationAlignment::free(raw));};
             bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
         }
         let Some([l,t,r,b])=bounds else{return Ok(TranslationAlignment::free(raw));};
@@ -315,16 +333,18 @@ impl ToolRead<'_> {
         let query=[moved[0]-pad,moved[1]-pad,moved[2]+pad,moved[3]+pad];
         let mut best:[Option<(f64,f64,[f64;4],u64)>;2]=[None,None];
         let features=|a:[f64;4],axis:usize|[a[axis],(a[axis]+a[axis+2])*0.5,a[axis+2]];
+        let excluded_ids=self.geometry_snap_exclusions(ids);
         for candidate in self.semantic_candidates(query){
+            if !self.unique_snap_candidate(candidate,&excluded_ids){continue;}
             let mut parent=Some(candidate.id);
             let mut excluded=false;
             while let Some(id)=parent{
-                if ids.contains(&id){excluded=true;break;}
+                if excluded_ids.contains(&id){excluded=true;break;}
                 parent=self.document.object(id).and_then(|o|o.attachment.as_ref().map(|a|a.parent));
             }
             if excluded{continue;}
             if self.contributions.objects.get(&candidate.type_id).and_then(|p|p.0.geometry()).is_none(){continue;}
-            let Some(target)=self.bounds(candidate.id)?else{continue;};
+            let Some(target)=self.alignment_bounds(candidate)?else{continue;};
             if target[0]>query[2]||target[2]<query[0]||target[1]>query[3]||target[3]<query[1]{continue;}
             for axis in 0..2{
                 for a in features(moved,axis){for b in features(target,axis){
