@@ -25,6 +25,7 @@ trait Shape:Send+Sync+'static{
 struct Line;
 impl Shape for Line{
     const TYPE:&'static str="phenix.geometry.line";
+    const LINKED_REFERENCE:Option<&'static str>=Some("phenix.geometry.guide.line");
     const TOOL:&'static str=LINE_TOOL;
     const LABEL:&'static str="Line";
     const HINT:&'static str="Drag start to end";
