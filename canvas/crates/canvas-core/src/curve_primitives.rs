@@ -37,6 +37,10 @@ impl EllipticArc {
 }
 impl Curve for EllipticArc{
     fn closed(&self)->bool{self.sweep.abs()==TAU}
+    fn implicit_equation(&self,t:Transform)->Option<Box<dyn crate::ImplicitEquation>>{
+        let (center,x,y)=self.world_frame(t);
+        Some(Box::new(crate::ConicEquation::from_ellipse(center,x,y).ok()?))
+    }
     fn point_at(&self,t:f64)->Point{
         let (s,c)=(self.start+self.sweep*t).sin_cos();
         Point::new(self.center.x+self.x_axis.x*c+self.y_axis.x*s,self.center.y+self.x_axis.y*c+self.y_axis.y*s)
