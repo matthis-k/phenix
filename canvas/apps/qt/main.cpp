@@ -890,6 +890,33 @@ int main(int argc,char **argv) {
                    radialPopup->property("page").toInt()!=0||
                    radialPopup->property("toolId").toString()!="phenix.ink.pencil"||
                    !invoke("radialQuickSettings","close"))return 8;
+                // The original tap path remains covered above. A center-out
+                // flick previews a sector, commits only at release, and can
+                // be canceled by returning to the center.
+                canvas->setTool("phenix.ink.pen");settle();
+                if(!canvas->requestRadial({window->width()/2.,window->height()/2.}))return 8;
+                settle();
+                if(!navigationGesture(centerTap,centerTap,0,1))return 8;
+                event(QEvent::MouseButtonPress,centerTap,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,groupTap,Qt::NoButton,Qt::LeftButton);
+                if(radialPopup->property("page").toInt()!=1||
+                   radialPopup->property("flickTarget").toInt()!=groupIndex||
+                   canvas->tool()!="phenix.ink.pen")return 8;
+                event(QEvent::MouseMove,centerTap,Qt::NoButton,Qt::LeftButton);
+                event(QEvent::MouseButtonRelease,centerTap,Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(radialPopup->property("page").toInt()!=1||!sameRadialAnchor())return 8;
+                if(!navigationGesture(centerTap,groupTap,1,2))return 8;
+                event(QEvent::MouseButtonPress,centerTap,Qt::LeftButton,Qt::LeftButton);
+                event(QEvent::MouseMove,pencilTap,Qt::NoButton,Qt::LeftButton);
+                if(radialPopup->property("page").toInt()!=2||
+                   radialPopup->property("flickTarget").toInt()!=pencilIndex||
+                   canvas->tool()!="phenix.ink.pen")return 8;
+                event(QEvent::MouseButtonRelease,pencilTap,Qt::LeftButton,Qt::NoButton);
+                settle();
+                if(canvas->tool()!="phenix.ink.pencil"||visible("radialQuickSettings")){
+                    std::fprintf(stderr,"Radial flick selection failed\n");return 8;
+                }
                 if(visible("compactSettingsPanel")||visible("toolFamilyRail")||visible("toolSettingsPanel")){
                     std::fprintf(stderr,"Radial tool selection opened the closed dock\n");return 8;
                 }

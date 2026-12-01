@@ -1779,6 +1779,9 @@ ApplicationWindow {
         readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
         property int pendingNavigation:-3 // -3 none, -2 back, -1 open groups
         property int activeSector:-1
+        // Center-origin outward flicks are available on navigation pages.
+        property bool flickArmed:false
+        property int flickTarget:-3
         property real paletteStart:0
         property real outerRadius:162
         property real innerRadius:48
@@ -1847,8 +1850,9 @@ ApplicationWindow {
         function startAt(px,py){
             const pos=positionAt(px,py)
             pendingNavigation=navigationAt(pos)
-            // Navigation is committed only on release, never on contact-down.
-            // A single gesture cannot open the next page and select a tool.
+            flickArmed=false;flickTarget=-3
+            // Commit only on release. Center-out flicks choose one sector
+            // on the current navigation page; ring-origin taps stay latched.
             if(pendingNavigation!==-3){wheelPaint.requestPaint();return}
             if(pos.r<innerRadius||pos.r>outerRadius+7){close();return}
             if(page!==0)return
@@ -1872,13 +1876,27 @@ ApplicationWindow {
                 }
             }
         }
+        function updateFlick(pos){
+            if(page===0||pendingNavigation!==-2)return
+            if(pos.r>=innerRadius+12)flickArmed=true
+            if(flickArmed){
+                const target=navigationAt(pos)
+                flickTarget=pos.r>=innerRadius+12&&target>=0?target:-3
+            }
+        }
         function dragAt(px,py){
-            if(activeSector>=0)chooseNumber(activeSector,positionAt(px,py).r)
+            const pos=positionAt(px,py)
+            if(activeSector>=0)chooseNumber(activeSector,pos.r)
+            else if(page!==0&&pendingNavigation===-2){
+                updateFlick(pos);wheelPaint.requestPaint()
+            }
         }
         function finishAt(px,py){
-            const pending=pendingNavigation
-            pendingNavigation=-3;activeSector=-1
-            if(pending!==-3&&navigationAt(positionAt(px,py))===pending){
+            const pos=positionAt(px,py)
+            updateFlick(pos)
+            const pending=flickArmed?flickTarget:pendingNavigation
+            pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3
+            if(pending!==-3&&navigationAt(pos)===pending){
                 if(pending===-2){
                     page=Math.max(0,page-1)
                     if(page!==2)selectedGroup=null
@@ -1895,8 +1913,8 @@ ApplicationWindow {
             }
             wheelPaint.requestPaint()
         }
-        function cancelAt(){pendingNavigation=-3;activeSector=-1;wheelPaint.requestPaint()}
-        onClosed:{pendingNavigation=-3;page=0;selectedGroup=null;activeSector=-1;canvas.forceActiveFocus()}
+        function cancelAt(){pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3;wheelPaint.requestPaint()}
+        onClosed:{pendingNavigation=-3;page=0;selectedGroup=null;activeSector=-1;flickArmed=false;flickTarget=-3;canvas.forceActiveFocus()}
         contentItem:Item{
             Canvas {
                 id:wheelPaint
@@ -1934,7 +1952,7 @@ ApplicationWindow {
                         for(let i=0;i<items.length;i++){
                             const member=items[i]
                             const selected=radialWheel.page===1?member.members.some(t=>t.id===radialWheel.toolId):member.id===radialWheel.toolId
-                            wedge(i*step+1,(i+1)*step-1,inner,outer,selected||radialWheel.pendingNavigation===i?accent:"#37414d",selected?"white":null)
+                            wedge(i*step+1,(i+1)*step-1,inner,outer,selected||radialWheel.pendingNavigation===i||radialWheel.flickTarget===i?accent:"#37414d",selected?"white":null)
                             const words=member.label.split(" ")
                             if(words.length>1){
                                 label((i+.5)*step,137,words.slice(0,-1).join(" "),11,"white")
