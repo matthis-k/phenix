@@ -92,9 +92,13 @@ fn scoped_region(ctx:&ToolRead<'_>,polygon:&[Point],contained:bool)->Result<BTre
     Ok(ctx.selection_roots(&ids))
 }
 fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
-    // Once selected, the interior of its outline is also a drag handle.
+    // Artwork retains frame-interior dragging. Reference-only geometry
+    // must use its actual curve, defining points and adjustment handles,
+    // otherwise empty corners of a diagonal guide become false targets.
+    // The core adjustment resolver handles those controls before this
+    // fallback; scoped_hit handles ordinary reference contact.
     for &id in ctx.selection {
-        if ctx.document.editable_object(id).is_none()||!Scope::read(ctx).accepts(ctx,id){continue;}
+        if ctx.document.editable_object(id).is_none()||!Scope::read(ctx).accepts(ctx,id)||ctx.is_reference_only(id){continue;}
         if let Some(o)=ctx.document.object(id){
             if let Some(frame)=canvas_core::object_frame(ctx,o)?{
                 if frame.contains(a){return Ok(Some(id));}
