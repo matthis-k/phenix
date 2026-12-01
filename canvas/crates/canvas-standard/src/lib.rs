@@ -42,6 +42,7 @@ pub const ACTIVE_TOOLS:&[&str]=&[
     "phenix.geometry.construct.ellipse","phenix.geometry.construct.oval","phenix.paths.construct.cubic",
     canvas_layers::TOOL,canvas_media::IMPORT,canvas_geometry::POINT_TOOL,
     "phenix.geometry.construct.infinite-line","phenix.geometry.construct.ray",canvas_geometry::ANGLE_TOOL,
+    canvas_geometry::SEGMENT_TOOL,canvas_geometry::AREA_TOOL,canvas_geometry::FILL_TOOL,canvas_geometry::OUTLINE_TOOL,
 ];
 
 pub fn contributions() -> Result<Contributions> {

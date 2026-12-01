@@ -7,6 +7,8 @@ mod boundaries;
 mod calibration;
 mod point;
 mod angle;
+mod regions;
+pub use regions::{SEGMENT_TOOL,AREA_TOOL,FILL_TOOL,OUTLINE_TOOL};
 pub use angle::ANGLE_TOOL;
 pub use point::POINT_TOOL;
 pub const TYPE: &str = "phenix.geometry.circle";
@@ -150,6 +152,7 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         calibration::register(into)?;
         point::register(into)?;
         angle::register(into)?;
+        regions::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }

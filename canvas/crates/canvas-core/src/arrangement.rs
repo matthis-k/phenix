@@ -258,6 +258,69 @@ impl Arrangement{
         if boundary.values().any(|w|w.abs()!=1){return Err("non-manifold area boundary".into());}
         Ok(boundary)
     }
+    /// Recover the current arrangement membership of a persistent region.
+    /// Subdivision may introduce new cuts; compare native intervals rather
+    /// than transient edge indices or rounded coordinates.
+    pub fn relation_edges(&self,relation:&crate::RegionRelation)->BTreeSet<usize>{
+        self.edges.iter().enumerate().filter_map(|(i,e)|{
+            relation.paths.iter().flat_map(|p|&p.spans).any(|s|{
+                let s=&s.span;let e=&e.span;
+                if s.object_id!=e.object_id||s.feature!=e.feature{return false;}
+                let (lo,hi)=(s.start.min(s.end),s.start.max(s.end));
+                let (a,b)=(e.start.min(e.end),e.start.max(e.end));
+                a>=lo-1e-8&&b<=hi+1e-8
+            }).then_some(i)
+        }).collect()
+    }
+    /// Recover face membership via the oriented boundary and the dual
+    /// graph. Across an unselected edge both incident faces must agree;
+    /// at a selected boundary only the left-hand face is inside.
+    pub fn relation_faces(&self,relation:&crate::RegionRelation)->Result<BTreeSet<usize>>{
+        let mut boundary=BTreeMap::<usize,i32>::new();
+        for i in self.relation_edges(relation){
+            let e=&self.edges[i].span;
+            for s in relation.paths.iter().flat_map(|p|&p.spans).map(|s|&s.span){
+                if s.object_id==e.object_id&&s.feature==e.feature&&
+                    e.start.min(e.end)>=s.start.min(s.end)-1e-8&&e.start.max(e.end)<=s.start.max(s.end)+1e-8{
+                    *boundary.entry(i).or_default()+=if (s.end-s.start)*(e.end-e.start)>0.{1}else{-1};
+                }
+            }
+        }
+        let mut sides=vec![[None,None];self.edges.len()];
+        for (face,rings) in self.boundaries.iter().enumerate(){
+            for &h in rings.iter().flatten(){
+                let slot=&mut sides[h.unsigned_abs() as usize-1][usize::from(h<0)];
+                if slot.replace(face).is_some(){return Err("non-manifold arrangement".into());}
+            }
+        }
+        let mut values=vec![None;self.faces.len()];
+        let assign=|values:&mut [Option<bool>],face:Option<usize>,value:bool|->Result<bool>{
+            let Some(i)=face else{if value{return Err("region crosses the arrangement exterior".into());}return Ok(false);};
+            match values[i]{Some(old) if old!=value=>Err("region boundary changed topology".into()),Some(_)=>Ok(false),None=>{values[i]=Some(value);Ok(true)}}
+        };
+        let mut adjacent=vec![Vec::<usize>::new();self.faces.len()];
+        for (i,[left,right]) in sides.into_iter().enumerate(){
+            match boundary.get(&i).copied().unwrap_or(0){
+                1=>{assign(&mut values,left,true)?;assign(&mut values,right,false)?;}
+                -1=>{assign(&mut values,left,false)?;assign(&mut values,right,true)?;}
+                0=>match (left,right){
+                    (Some(a),Some(b))=>{adjacent[a].push(b);adjacent[b].push(a);}
+                    (Some(a),None)|(None,Some(a))=>{assign(&mut values,Some(a),false)?;}
+                    _=>{}
+                },
+                _=>return Err("non-manifold selected region".into())
+            }
+        }
+        let mut pending:Vec<_>=values.iter().enumerate().filter_map(|(i,v)|v.map(|_|i)).collect();
+        while let Some(i)=pending.pop(){
+            let value=values[i].unwrap();
+            for &j in &adjacent[i]{if assign(&mut values,Some(j),value)?{pending.push(j);}}
+        }
+        if values.iter().any(Option::is_none){return Err("unresolved region membership".into());}
+        let hits:BTreeSet<_>=values.iter().enumerate().filter_map(|(i,v)|(*v==Some(true)).then_some(i)).collect();
+        if hits.is_empty(){return Err("region is outside the current arrangement".into());}
+        Ok(hits)
+    }
     pub fn selected_boundary(&self,faces:&BTreeSet<usize>)->Result<Vec<CurveSpan>>{
         Ok(self.boundary_edges(faces)?.into_iter().map(|(index,winding)|{
             let mut span=self.edges[index].span.clone();

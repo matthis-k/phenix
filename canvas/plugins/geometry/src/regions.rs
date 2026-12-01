@@ -1,0 +1,216 @@
+//! Plugin-owned interaction and appearance for derived construction paths.
+//! The core owns arrangement mathematics and associative reconciliation.
+use canvas_core::*;
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+pub const SEGMENT_TOOL:&str="phenix.geometry.construct.segment";
+pub const AREA_TOOL:&str="phenix.geometry.construct.area";
+pub const FILL_TOOL:&str="phenix.geometry.fill";
+pub const OUTLINE_TOOL:&str="phenix.geometry.outline";
+const SEGMENT:&str="phenix.geometry.guide.segment";
+const AREA:&str="phenix.geometry.guide.area";
+const FILL:&str="phenix.geometry.fill";
+const OUTLINE:&str="phenix.geometry.outline";
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Kind{Segment,Area,Fill,Outline}
+impl Kind{
+    fn reference(self)->bool{matches!(self,Self::Segment|Self::Area)}
+    fn filled(self)->bool{self==Self::Fill}
+    fn object(self)->&'static str{match self{Self::Segment=>SEGMENT,Self::Area=>AREA,Self::Fill=>FILL,Self::Outline=>OUTLINE}}
+    fn tool(self)->&'static str{match self{Self::Segment=>SEGMENT_TOOL,Self::Area=>AREA_TOOL,Self::Fill=>FILL_TOOL,Self::Outline=>OUTLINE_TOOL}}
+    fn label(self)->&'static str{match self{Self::Segment=>"Curve segments",Self::Area=>"Area segments",Self::Fill=>"Fill",Self::Outline=>"Outline"}}
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+struct Payload{paths:Vec<Vec<PathCommand>>,color:[u8;3],width:f64}
+fn closed_paths(paths:&[Vec<PathCommand>])->bool{
+    !paths.is_empty()&&paths.iter().all(|p|{
+        matches!(p.first(),Some(PathCommand::Move(_)))&&matches!(p.last(),Some(PathCommand::Close))&&
+        p.len()>=4&&!p[1..p.len()-1].iter().any(|c|matches!(c,PathCommand::Move(_)|PathCommand::Close))
+    })
+}
+fn decode(s:u32,v:&Value,kind:Kind)->Result<Payload>{
+    if s!=1{return Err("unsupported region schema".into());}
+    let p:Payload=serde_json::from_value(v.clone())?;
+    if p.paths.is_empty()||!p.width.is_finite()||p.width<=0.||p.paths.iter().any(|path|{
+        !matches!(path.first(),Some(PathCommand::Move(_)))||path.len()<2||path.iter().any(|c|{
+            let finite=|p:&Point|p.x.is_finite()&&p.y.is_finite();
+            match c{PathCommand::Move(p)|PathCommand::Line(p)=>!finite(p),PathCommand::Cubic(a,b,c)=>!finite(a)||!finite(b)||!finite(c),PathCommand::Close=>false}
+        })
+    }){return Err("invalid region paths".into());}
+    if matches!(kind,Kind::Area|Kind::Fill)&&!closed_paths(&p.paths){return Err("area requires closed paths".into());}
+    Ok(p)
+}
+fn paint(p:&Payload,kind:Kind)->Primitive{
+    let [r,g,b]=p.color;
+    Primitive::Path{commands:p.paths.iter().flatten().cloned().collect(),fill:kind.filled().then_some(Color(r,g,b)),
+        stroke:(!kind.filled()).then_some(Stroke{color:Color(r,g,b),width:p.width,opacity:1.})}
+}
+struct Provider(Kind);
+impl ObjectType for Provider{
+    fn id(&self)->&'static str{self.0.object()}
+    fn validate(&self,s:u32,v:&Value)->Result<()>{decode(s,v,self.0).map(|_|())}
+    fn reference_only(&self)->bool{self.0.reference()}
+    fn render(&self,s:u32,v:&Value,out:&mut Vec<Primitive>)->Result<()>{
+        if !self.0.reference(){out.push(paint(&decode(s,v,self.0)?,self.0));}Ok(())
+    }
+    fn reference_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Primitive>>>{
+        if self.0.reference(){Ok(Some(vec![paint(&decode(s,v,self.0)?,self.0)]))}else{Ok(None)}
+    }
+    fn source_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Vec<PathCommand>>>>{Ok(Some(decode(s,v,self.0)?.paths))}
+    fn apply_source_paths(&self,s:u32,v:&Value,paths:&[Vec<PathCommand>])->Result<Option<Value>>{
+        let mut p=decode(s,v,self.0)?;p.paths=paths.to_vec();
+        let value=serde_json::to_value(p)?;self.validate(s,&value)?;Ok(Some(value))
+    }
+}
+struct RegionTool(Kind);
+impl RegionTool{
+    fn params(&self)->Vec<Parameter>{
+        if self.0.reference(){
+            vec![Parameter::choice("operation","Selection",json!("replace"),vec![("Replace",json!("replace")),("Add",json!("add")),("Subtract",json!("subtract")),("Toggle",json!("toggle"))])]
+        }else{
+            let mut p=vec![Parameter::color("color","Color",[36,107,93])];
+            if self.0==Kind::Outline{p.push(Parameter::number("width","Width",2.,0.25,40.,&[1.,2.,4.,8.]));}p
+        }
+    }
+    fn style(&self,ctx:&ToolRead<'_>,paths:Vec<Vec<PathCommand>>)->Result<Payload>{
+        let s=resolve_parameters(&self.params(),ctx.settings)?;
+        let color=if self.0.reference(){[70,140,230]}else{serde_json::from_value(s["color"].clone())?};
+        Ok(Payload{paths,color,width:s["width"].as_f64().unwrap_or(2.)})
+    }
+    fn selected_region(&self,ctx:&ToolRead<'_>)->Option<u64>{
+        if ctx.selection.len()!=1{return None;}
+        let id=*ctx.selection.first()?;
+        let o=ctx.document.editable_object(id)?;
+        (o.type_id==self.0.object()&&o.region_source.is_some()).then_some(id)
+    }
+    fn selected_source(&self,ctx:&ToolRead<'_>)->Result<Option<u64>>{
+        if self.0.reference()||ctx.selection.len()!=1{return Ok(None);}
+        let id=*ctx.selection.first().unwrap();
+        let Some(paths)=ctx.source_paths_world(id)?else{return Ok(None);};
+        if self.0.filled()&&!closed_paths(&paths){return Ok(None);}
+        Ok((!paths.is_empty()).then_some(id))
+    }
+    fn operation(ctx:&ToolRead<'_>)->RegionSelectionMode{
+        match ctx.settings["operation"].as_str(){Some("add")=>RegionSelectionMode::Add,Some("subtract")=>RegionSelectionMode::Subtract,
+            Some("toggle")=>RegionSelectionMode::Toggle,_=>RegionSelectionMode::Replace}
+    }
+    fn pick(&self,ctx:&ToolRead<'_>,stroke:&[Point])->Result<Option<Value>>{
+        let error=0.15/ctx.view.scale;
+        let mut bounds=ctx.view.document_bounds(ctx.screen_extent);
+        let pad=64./ctx.view.scale;
+        bounds=[bounds[0]-pad,bounds[1]-pad,bounds[2]+pad,bounds[3]+pad];
+        let edit=self.selected_region(ctx);
+        let mut excluded=BTreeSet::new();if let Some(id)=edit{excluded.insert(id);}
+        let arrangement=ctx.construction_arrangement(bounds,error,&excluded)?;
+        let operation=Self::operation(ctx);
+        let prior=edit.and_then(|id|ctx.document.object(id)).and_then(|o|o.region_source.as_ref());
+        let segments=self.0==Kind::Segment||self.0==Kind::Outline;
+        let hits=if segments{
+            trace_curve_segments(&arrangement.edges,stroke,ctx.control_tolerance(8.))?.into_iter().collect::<BTreeSet<_>>()
+        }else{trace_area_faces(&arrangement.faces,stroke)?};
+        if hits.is_empty(){return Ok(None);}
+        let mut selected=if operation==RegionSelectionMode::Replace{BTreeSet::new()}else if let Some(prior)=prior{
+            if segments{arrangement.relation_edges(prior)}else{arrangement.relation_faces(prior)?}
+        }else{BTreeSet::new()};
+        apply_region_selection(&mut selected,&hits,operation);
+        if selected.is_empty(){return Ok(None);}
+        let relation=if segments{ctx.arrangement_segment_relation(&arrangement,&selected,error)?}
+            else{ctx.arrangement_area_relation(&arrangement,&selected,error)?};
+        if self.0.filled()&&!relation.is_fillable(){return Err("fill requires a closed region".into());}
+        Ok(Some(json!({"relation":relation,"edit":edit})))
+    }
+}
+impl Tool for RegionTool{
+    fn id(&self)->&'static str{self.0.tool()}
+    fn label(&self)->&'static str{self.0.label()}
+    fn icon(&self)->Option<&'static str>{Some(match self.0{
+        Kind::Segment=>"M 2 19 L 22 5 M 6 16 L 6 16 M 18 8 L 18 8",
+        Kind::Area=>"M 3 3 H 21 V 21 H 3 Z M 12 3 V 21 M 3 12 H 21 M 5 5 H 10 V 10 H 5 Z",
+        Kind::Fill=>"M 3 13 L 12 4 L 21 13 L 12 22 Z M 3 13 H 21",
+        Kind::Outline=>"M 3 4 H 21 V 20 H 3 Z M 6 7 H 18 V 17 H 6 Z",
+    })}
+    fn group(&self)->Option<ToolGroup>{Some(if self.0.reference(){ToolGroup{id:"canvas.construction.references",label:"Construction guides"}}else{ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"}})}
+    fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
+    fn has_menu(&self)->bool{true}
+    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(self.params(),ctx.settings)}
+    fn validate_gesture_settings(&self,ctx:&ToolRead<'_>,patch:&Value)->Result<()>{
+        update_parameter_overrides(&self.params(),ctx.settings,patch)?;Ok(())
+    }
+    fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        ctx.reference_overlay(out)?;
+        if let Some(id)=self.selected_region(ctx){
+            if let Some(paths)=ctx.source_paths_world(id)?{
+                out.push(Primitive::Path{commands:paths.into_iter().flatten().collect(),fill:None,
+                    stroke:Some(Stroke{color:Color(229,168,75),width:3./ctx.view.scale,opacity:1.})});
+            }
+        }
+        Ok(())
+    }
+    fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
+        let source=self.selected_source(ctx)?;
+        let hint=match self.0{Kind::Area=>"Tap or sweep through enclosed areas",Kind::Segment=>"Trace along construction guides",
+            Kind::Fill=>"Sweep through areas or fill the selected closed outline",Kind::Outline=>"Trace guides or outline selected geometry"};
+        Ok(Some(InteractionStatus{hint:hint.into(),pending:source.is_some(),cancel:None,back:None,
+            confirm:source.map(|id|json!({"source":id}))}))
+    }
+    fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
+        if let Some(patch)=input.get("settings"){
+            *ctx.settings=update_parameter_overrides(&self.params(),ctx.settings,patch)?;return Ok(());
+        }
+        if let Some(id)=input["source"].as_u64(){
+            if self.0.reference(){return Err("reference tool cannot paint a source".into());}
+            let paths=ctx.read().source_paths_world(id)?.ok_or("source has no paths")?;
+            if self.0.filled()&&!closed_paths(&paths){return Err("fill requires closed paths".into());}
+            let payload=serde_json::to_value(self.style(&ctx.read(),paths)?)?;
+            let created=ctx.document.insert(ctx.layer,self.0.object(),1,payload)?;
+            ctx.document.bind_path_source(created,id)?;
+            *ctx.selection=BTreeSet::from([created]);return Ok(());
+        }
+        let relation:RegionRelation=serde_json::from_value(input["relation"].clone())?;
+        let paths=ctx.read().materialize_region(&relation)?;
+        let payload=serde_json::to_value(self.style(&ctx.read(),paths)?)?;
+        let id=if let Some(id)=input["edit"].as_u64(){
+            if self.selected_region(&ctx.read())!=Some(id){return Err("region edit target changed".into());}
+            // Materialized paths in the receiver's actual local coordinates
+            // are refreshed by transaction reconciliation.
+            ctx.document.set_payload(id,payload)?;id
+        }else{ctx.document.insert(ctx.layer,self.0.object(),1,payload)?};
+        ctx.document.bind_region_source(id,relation)?;
+        *ctx.selection=BTreeSet::from([id]);Ok(())
+    }
+}
+impl GestureTool for RegionTool{
+    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
+        let stroke:Vec<_>=samples.iter().map(|s|ctx.view.to_document(s.position)).collect();
+        if stroke.is_empty(){return Ok(None);}
+        self.pick(ctx,&stroke)
+    }
+    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
+        let relation:RegionRelation=serde_json::from_value(input["relation"].clone())?;
+        let paths=ctx.materialize_region(&relation)?;
+        let mut preview=GesturePreview::new(ctx.view);
+        let mut p=self.style(ctx,paths)?;
+        if self.0.reference(){p.color=[229,168,75];p.width=3./ctx.view.scale;}
+        preview.paths.push(paint(&p,self.0));Ok(preview)
+    }
+}
+pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
+    for kind in [Kind::Segment,Kind::Area,Kind::Fill,Kind::Outline]{
+        r.add(ObjectContribution(Box::new(Provider(kind))))?;
+        r.add(ToolContribution(Box::new(RegionTool(kind))))?;
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn closed_outline_can_fill_and_open_path_cannot(){
+        let mut p=Payload{paths:vec![vec![PathCommand::Move(Point::new(0.,0.)),PathCommand::Line(Point::new(10.,0.)),PathCommand::Line(Point::new(10.,10.)),PathCommand::Close]],color:[1,2,3],width:2.};
+        assert!(Provider(Kind::Fill).validate(1,&serde_json::to_value(&p).unwrap()).is_ok());
+        p.paths[0].pop();
+        assert!(Provider(Kind::Fill).validate(1,&serde_json::to_value(&p).unwrap()).is_err());
+        assert!(Provider(Kind::Outline).validate(1,&serde_json::to_value(&p).unwrap()).is_ok());
+    }
+}

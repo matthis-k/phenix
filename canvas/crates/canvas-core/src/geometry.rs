@@ -896,6 +896,17 @@ impl ToolRead<'_> {
     pub fn arrangement_segment_relation(&self,arrangement:&Arrangement,edges:&BTreeSet<usize>,error:f64)->Result<RegionRelation>{
         self.arrangement_region_relation(arrangement,&arrangement.selected_edge_paths(edges)?,error)
     }
+    /// Read-only materialization used by plugin preview and commit alike.
+    pub fn materialize_region(&self,relation:&RegionRelation)->Result<Vec<Vec<PathCommand>>>{
+        Ok(resolve_region(self.contributions,self.document,relation,Transform::default())?.1)
+    }
+    /// Read an object's finite source geometry in document coordinates.
+    pub fn source_paths_world(&self,id:u64)->Result<Option<Vec<Vec<PathCommand>>>>{
+        let Some(o)=self.document.object(id)else{return Ok(None);};
+        let Some(provider)=self.contributions.objects.get(&o.type_id)else{return Ok(None);};
+        Ok(provider.0.source_paths(o.schema,&o.payload)?.map(|paths|paths.into_iter().map(|p|
+            p.iter().map(|c|c.transformed(o.transform)).collect()).collect()))
+    }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {
         if !tolerance.is_finite() || tolerance<0. || !query.x.is_finite() || !query.y.is_finite() { return Err("invalid snap query".into()); }
