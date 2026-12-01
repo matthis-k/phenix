@@ -412,6 +412,100 @@ fn diamond_case()->ToolScenario{
     ToolScenario{method:"workflow/inscribed-square".into(),device:device.into(),steps}
 }
 
+
+fn expect_counts(objects:usize,selection:Option<usize>)->ScenarioStep{
+    ScenarioStep::Expect(canvas_core::ScenarioExpectation{objects:Some(objects),selection,..Default::default()})
+}
+fn check_normal_moved(editor:&Editor)->Result<()>{
+    let line=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.line").ok_or("missing selected guide")?;
+    require(close(endpoint(line,"start")?,p(80.,100.))&&close(endpoint(line,"end")?,p(260.,140.)),"Normal endpoint drag failed")?;
+    require(editor.selection().len()==1,"Normal lost selected endpoint")
+}
+fn check_normal_properties(editor:&Editor)->Result<()>{
+    let line=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.line").ok_or("missing selected guide")?;
+    let menu=editor.context_menu(NORMAL,p(170.,120.))?.ok_or("missing Normal context menu")?;
+    let action=menu.choices.iter().find(|c|c.label=="Properties").ok_or("Properties missing from Normal menu")?;
+    require(action.input["object"].as_str()==Some(line.id.to_string().as_str()),"Properties targets wrong guide")?;
+    let fields=editor.read(NORMAL).geometry_properties(line.id)?;
+    require(fields.iter().any(|f|f.key=="length"&&f.read_only_reason.is_none()),"free line length must be editable")
+}
+fn simple_normal_case(device:&str)->ToolScenario{
+    let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);
+    steps.push(gesture(device,GUIDE_LINE,&[p(80.,100.),p(220.,100.)]));
+    normal_construction(&mut steps);
+    steps.push(gesture(device,NORMAL,&[p(220.,100.)]));
+    steps.push(ScenarioStep::Check(check_plate_selected));
+    steps.push(gesture(device,NORMAL,&[p(220.,100.),p(260.,140.)]));
+    steps.push(ScenarioStep::Check(check_normal_moved));
+    steps.push(gesture(device,NORMAL,&[p(400.,320.)]));
+    steps.push(expect_counts(3,Some(0)));
+    steps.push(gesture(device,NORMAL,&[p(170.,120.)]));
+    steps.push(ScenarioStep::Check(check_normal_properties));
+    steps.push(action(NORMAL,json!({"context":"set-property","change":{"key":"angle","value":0.,"reference":"start"}})));
+    steps.push(ScenarioStep::Check(|editor|{
+        let line=editor.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.line").ok_or("missing line")?;
+        let a=endpoint(line,"start")?;let b=endpoint(line,"end")?;
+        require(close(a,p(80.,100.))&&(b.y-100.).abs()<1e-4&&(distance(a,b)-180_f64.hypot(40.)).abs()<1e-4,"numeric angle did not preserve length and start")
+    }));
+    steps.push(follow(true));
+    ToolScenario{method:"interaction/normal".into(),device:device.into(),steps}
+}
+fn simple_insert_case(device:&str)->ToolScenario{
+    let mut steps=vec![follow(false)];
+    steps.push(gesture(device,PEN,&[p(80.,80.),p(110.,100.),p(140.,80.)]));
+    steps.push(expect_counts(1,None));
+    steps.push(gesture(device,PEN,&[p(140.,80.),p(180.,100.),p(210.,80.)]));
+    steps.push(expect_counts(2,None));
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.selection().is_empty(),"continuous ink must not auto-select")?;
+        require(editor.document().objects().iter().all(|o|o.type_id==canvas_ink::TYPE),"ink insertion produced non-ink objects")
+    }));
+    let rect="phenix.geometry.rectangle-tool";
+    steps.push(gesture(device,rect,&[p(80.,160.),p(240.,260.)]));
+    steps.push(expect_counts(4,Some(1)));
+    steps.push(ScenarioStep::Check(|editor|{
+        let o=editor.document().objects().last().ok_or("missing rectangle")?;
+        require(o.type_id=="phenix.geometry.rectangle"&&o.path_source.is_some(),"quick shape must have linked definition")
+    }));
+    steps.push(action(NORMAL,json!({"settings":{"scope":"artwork","alignment_distance":0.}})));
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(gesture(device,NORMAL,&[p(160.,160.)]));
+    steps.push(expect_counts(4,Some(1)));
+    steps.push(ScenarioStep::Check(|editor|{
+        let id=*editor.selection().first().ok_or("no selected artwork")?;
+        require(editor.document().object(id).is_some_and(|o|o.type_id=="phenix.geometry.rectangle"),"Normal must select painted rectangle")
+    }));
+    steps.push(follow(false));
+    ToolScenario{method:"interaction/insert".into(),device:device.into(),steps}
+}
+fn simple_construct_case(device:&str)->ToolScenario{
+    let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);
+    steps.push(gesture(device,GUIDE_LINE,&[p(80.,100.)]));
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.document().objects().is_empty()&&editor.interaction_status(GUIDE_LINE)?.is_some_and(|s|s.pending),"first endpoint must remain draft-only")
+    }));
+    steps.push(action(GUIDE_LINE,json!({"construction":{"kind":"cancel"}})));
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.document().objects().is_empty()&&!editor.interaction_status(GUIDE_LINE)?.is_some_and(|s|s.pending),"cancel must discard the entire draft")
+    }));
+    steps.push(gesture(device,GUIDE_LINE,&[p(80.,100.)]));
+    steps.push(gesture(device,GUIDE_LINE,&[p(220.,100.)]));
+    steps.push(expect_counts(3,None));
+    // No acceptance gesture between connected segments.
+    steps.push(gesture(device,GUIDE_LINE,&[p(220.,100.),p(220.,240.)]));
+    steps.push(expect_counts(5,None));
+    steps.push(ScenarioStep::Check(|editor|{
+        let lines:Vec<_>=editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
+        require(lines.len()==2&&close(endpoint(lines[0],"end")?,p(220.,100.)),"second creation modified first guide")?;
+        require(lines[0].geometry_bindings["end"]==lines[1].geometry_bindings["start"],"second guide must reuse point")?;
+        require(editor.render()?.groups.iter().all(|(_,paths,_)|paths.is_empty()),"construction must not paint artwork")
+    }));
+    steps.push(follow(true));
+    ToolScenario{method:"interaction/construct".into(),device:device.into(),steps}
+}
+
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
     for &device in POINTER_DEVICES {
@@ -451,6 +545,9 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         steps.push(ScenarioStep::Check(check_car));
         out.push(ToolScenario{method:"workflow/car/clean".into(),device:device.into(),steps});
         out.push(crossing_case(device));
+        out.push(simple_normal_case(device));
+        out.push(simple_insert_case(device));
+        out.push(simple_construct_case(device));
     }
     out.push(plate_case());
     out.push(slider_crank_case());
