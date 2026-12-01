@@ -691,8 +691,19 @@ impl Editor {
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
     }
-    pub fn radial_panel(&self,id:&str,panel:&ParameterPanel)->Result<Option<RadialPanel>>{
-        self.contributions.tools.get(id).ok_or("unknown tool")?.0.radial_layout(&self.read(id)).resolve(panel)
+    pub fn radial_panel(&self,id:&str,panel:Option<&ParameterPanel>)->Result<Option<RadialPanel>>{
+        let tool=&self.contributions.tools.get(id).ok_or("unknown tool")?.0;
+        let layout=tool.radial_layout(&self.read(id));
+        if matches!(&layout,RadialLayout::Disabled){return Ok(None);}
+        let mut radial=match panel{Some(panel)=>layout.resolve(panel)?,None=>None};
+        if let Some(group)=tool.group(){
+            let members=self.contributions.tools().filter(|t|t.gesture().is_some()&&t.file_input().is_none()&&t.group().is_some_and(|g|g.id==group.id))
+                .map(|t|RadialVariant{id:t.id(),label:t.label(),icon:t.icon()}).collect::<Vec<_>>();
+            if members.len()>1{
+                radial.get_or_insert_with(RadialPanel::empty).add_family(group.label,members);
+            }
+        }
+        Ok(radial)
     }
     pub fn row_panel(&self,id:&str)->Result<Option<RowPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.row_panel(&self.read(id))

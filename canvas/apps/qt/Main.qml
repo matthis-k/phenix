@@ -1772,6 +1772,9 @@ ApplicationWindow {
         property var sectors:[]
         property var swatches:[]
         property var colorParameter:null
+        property var family:null
+        property bool familyPage:false
+        property int pendingNavigation:-3 // -3 none, -2 back, -1 open family
         property int activeSector:-1
         property real paletteStart:0
         property real outerRadius:162
@@ -1779,13 +1782,15 @@ ApplicationWindow {
         property real center:180
         function openFor(tool,position){
             const menu=canvas.menu(tool)
-            if(tool!==canvas.tool||!menu.panel||!menu.radial)return false
-            toolId=tool;panel=menu.panel
+            if(tool!==canvas.tool||!menu.radial)return false
+            toolId=tool;panel=menu.panel||({values:{}})
+            family=menu.radial.family||null
+            familyPage=false;pendingNavigation=-3
             sectors=menu.radial.sectors||[]
             paletteStart=menu.radial.palette_start
             colorParameter=menu.radial.palette||null
             swatches=colorParameter?root.paletteEntries(colorParameter).slice(0,10):[]
-            if(!sectors.length&&!colorParameter)return false
+            if(!sectors.length&&!colorParameter&&!family)return false
             activeSector=-1
             const at=root.contentItem.mapFromItem(null,position.x,position.y)
             x=Math.max(8,Math.min(root.width-width-8,at.x-width/2))
@@ -1826,15 +1831,30 @@ ApplicationWindow {
             const x=px*360/width-center,y=py*360/height-center
             return {r:Math.hypot(x,y),angle:(Math.atan2(y,x)*180/Math.PI+450)%360}
         }
+        function navigationAt(pos){
+            if(pos.r>outerRadius+7)return -3
+            if(familyPage){
+                if(pos.r<innerRadius)return -2
+                return Math.min(family.members.length-1,Math.floor(pos.angle/360*family.members.length))
+            }
+            if(family&&pos.r>=innerRadius&&pos.angle>=family.start&&pos.angle<family.end)return -1
+            return -3
+        }
         function startAt(px,py){
             const pos=positionAt(px,py)
+            pendingNavigation=navigationAt(pos)
+            // Navigation is committed only on release, never on contact-down.
+            // A single gesture cannot open the next page and select a tool.
+            if(pendingNavigation!==-3){wheelPaint.requestPaint();return}
             if(pos.r<innerRadius||pos.r>outerRadius+7){close();return}
+            if(familyPage)return
             const indexOfSector=sectors.findIndex(s=>pos.angle>=s.start&&pos.angle<s.end)
             if(indexOfSector>=0){
                 activeSector=indexOfSector
                 chooseNumber(activeSector,pos.r)
-            }else if(colorParameter&&pos.angle>=paletteStart){
-                const index=Math.min(swatches.length,Math.floor((pos.angle-paletteStart)/(360-paletteStart)*(swatches.length+1)))
+            }else if(colorParameter&&pos.angle>=paletteStart&&pos.angle<(family?family.start:360)){
+                const end=family?family.start:360
+                const index=Math.min(swatches.length,Math.floor((pos.angle-paletteStart)/(end-paletteStart)*(swatches.length+1)))
                 if(index<swatches.length){
                     root.applyParameter(toolId,colorParameter.key,swatches[index][1])
                     close()
@@ -1852,8 +1872,22 @@ ApplicationWindow {
         function dragAt(px,py){
             if(activeSector>=0)chooseNumber(activeSector,positionAt(px,py).r)
         }
-        function finishAt(){activeSector=-1;wheelPaint.requestPaint()}
-        onClosed:{activeSector=-1;canvas.forceActiveFocus()}
+        function finishAt(px,py){
+            const pending=pendingNavigation
+            pendingNavigation=-3;activeSector=-1
+            if(pending!==-3&&navigationAt(positionAt(px,py))===pending){
+                if(pending===-2){familyPage=false}
+                else if(pending===-1){familyPage=true}
+                else if(familyPage&&family.members[pending]){
+                    const id=family.members[pending].id
+                    close()
+                    Qt.callLater(()=>canvas.activate(id))
+                }
+            }
+            wheelPaint.requestPaint()
+        }
+        function cancelAt(){pendingNavigation=-3;activeSector=-1;wheelPaint.requestPaint()}
+        onClosed:{pendingNavigation=-3;familyPage=false;activeSector=-1;canvas.forceActiveFocus()}
         contentItem:Item{
             Canvas {
                 id:wheelPaint
@@ -1885,6 +1919,23 @@ ApplicationWindow {
                     const sectors=radialWheel.sectors
                     const swatches=radialWheel.swatches
                     const accent=root.uiFocus
+                    const family=radialWheel.family
+                    if(radialWheel.familyPage&&family){
+                        const step=360/family.members.length
+                        for(let i=0;i<family.members.length;i++){
+                            const member=family.members[i]
+                            const selected=member.id===radialWheel.toolId
+                            wedge(i*step+1,(i+1)*step-1,inner,outer,selected||radialWheel.pendingNavigation===i?accent:"#37414d",selected?"white":null)
+                            const words=member.label.split(" ")
+                            if(words.length>1){
+                                label((i+.5)*step,137,words.slice(0,-1).join(" "),11,"white")
+                                label((i+.5)*step,151,words[words.length-1],11,"white")
+                            }else label((i+.5)*step,140,member.label,11,"white")
+                        }
+                        ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
+                        label(0,0,"Back",13,"#303842")
+                        return
+                    }
                     for(let i=0;i<sectors.length;i++){
                         const sector=sectors[i],p=sector.parameter,a=sector.start,b=sector.end,mid=(a+b)/2
                         wedge(a+1,b-1,inner,outer,"#37414d")
@@ -1903,7 +1954,7 @@ ApplicationWindow {
                     }
                     if(radialWheel.colorParameter){
                         const start=radialWheel.paletteStart
-                        const step=(360-start)/(swatches.length+1)
+                        const step=((family?family.start:360)-start)/(swatches.length+1)
                         const current=root.hex(radialWheel.panel.values[radialWheel.colorParameter.key])
                         for(let i=0;i<swatches.length;i++){
                             const color=root.hex(swatches[i][1])
@@ -1913,6 +1964,12 @@ ApplicationWindow {
                         for(let i=0;i<24;i++)wedge(a+1+(step-2)*i/24,a+1+(step-2)*(i+1)/24,inner,outer,Qt.hsva(i/24,.75,.9,1).toString())
                         label(a+step/2,126,"Custom",10,"white")
                     }
+                    if(family){
+                        wedge(family.start+1,family.end-1,inner,outer,radialWheel.pendingNavigation===-1?accent:"#536476","white")
+                        const mid=(family.start+family.end)/2
+                        label(mid,132,family.label,10,"white")
+                        label(mid,105,"›",19,"white")
+                    }
                     ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
                 }
             }
@@ -1921,7 +1978,21 @@ ApplicationWindow {
                 width:parent.width*80/360;height:parent.height*46/360
                 sample:true;sampleHeight:Math.round(height)
                 toolId:radialWheel.toolId;values:radialWheel.panel.values||({})
-                previewEnabled:radialWheel.visible
+                visible:!radialWheel.familyPage
+                previewEnabled:radialWheel.visible&&visible
+            }
+            Repeater {
+                model:radialWheel.familyPage&&radialWheel.family?radialWheel.family.members:[]
+                delegate:ToolGlyph{
+                    required property var modelData
+                    required property int index
+                    readonly property real angle:((index+.5)*360/radialWheel.family.members.length-90)*Math.PI/180
+                    width:parent.width*32/360;height:width
+                    x:parent.width/2+Math.cos(angle)*parent.width*105/360-width/2
+                    y:parent.height/2+Math.sin(angle)*parent.height*105/360-height/2
+                    svg:modelData.icon||""
+                    ink:"white"
+                }
             }
             MouseArea {
                 objectName:"radialSectorInput"
@@ -1929,8 +2000,8 @@ ApplicationWindow {
                 preventStealing:true
                 onPressed:mouse=>radialWheel.startAt(mouse.x,mouse.y)
                 onPositionChanged:mouse=>{if(pressed)radialWheel.dragAt(mouse.x,mouse.y)}
-                onReleased:radialWheel.finishAt()
-                onCanceled:radialWheel.finishAt()
+                onReleased:mouse=>radialWheel.finishAt(mouse.x,mouse.y)
+                onCanceled:radialWheel.cancelAt()
             }
         }
     }

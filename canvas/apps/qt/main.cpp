@@ -822,8 +822,34 @@ int main(int argc,char **argv) {
                    value("opacity")!=beforeRadialOpacity||!visible("radialQuickSettings")){
                     std::fprintf(stderr,"Radial value or latched-sector isolation failed\n");return 8;
                 }
-                if(!capture("qt-radial-adjusted")||!invoke("radialQuickSettings","close")||
-                   !canvas->setParameter("phenix.ink.pen","width",beforeRadialWidth))return 8;
+                if(!capture("qt-radial-adjusted"))return 8;
+                const auto family=canvas->menu(canvas->tool()).value("radial").toMap().value("family").toMap();
+                const auto members=family.value("members").toList();
+                const auto familyTap=radialPoint((family.value("start").toDouble()+family.value("end").toDouble())/2.,130.);
+                auto tapAt=[&](QPointF at){
+                    event(QEvent::MouseButtonPress,at,Qt::LeftButton,Qt::LeftButton);
+                    event(QEvent::MouseButtonRelease,at,Qt::LeftButton,Qt::NoButton);
+                    settle();
+                };
+                if(members.size()<2)return 8;
+                tapAt(familyTap);
+                if(!visible("radialQuickSettings")||canvas->tool()!="phenix.ink.pen"||!capture("qt-radial-tool-family"))return 8;
+                // Returning to settings must not change the selected tool.
+                tapAt(radialPoint(0.,0.));
+                tapAt(familyTap);
+                qsizetype pencilIndex=-1;
+                for(qsizetype i=0;i<members.size();++i)
+                    if(members[i].toMap().value("id").toString()=="phenix.ink.pencil")pencilIndex=i;
+                if(pencilIndex<0)return 8;
+                tapAt(radialPoint((pencilIndex+.5)*360./members.size(),115.));
+                if(canvas->tool()!="phenix.ink.pencil"||visible("radialQuickSettings")){
+                    std::fprintf(stderr,"Radial family selection failed\n");return 8;
+                }
+                if(!canvas->requestRadial({window->width()/2.,window->height()/2.})||
+                   !capture("qt-radial-pencil-settings")||!visible("radialQuickSettings")||
+                   !invoke("radialQuickSettings","close"))return 8;
+                canvas->setTool("phenix.ink.pen");
+                if(!canvas->setParameter("phenix.ink.pen","width",beforeRadialWidth))return 8;
                 if(!capture("qt-tablet-side-dock"))return 8;
                 auto *compactRail=qobject_cast<QQuickItem*>(findUi("compactSettingsPanel"));
                 auto *toolButton=qobject_cast<QQuickItem*>(findUi("dockTool-phenix.ink.pen"));

@@ -214,6 +214,32 @@ pub struct RadialSector{
 pub struct RadialPanel{
     pub sectors:Vec<RadialSector>,pub palette:Option<Parameter>,
     pub palette_start:f64,
+    pub family:Option<RadialFamily>,
+}
+/// The core derives family members from the same registered tools as the
+/// dock. This is a navigation contribution, not a parameter or a second tool.
+#[derive(Clone,Serialize)]
+pub struct RadialVariant{
+    pub id:&'static str,pub label:&'static str,pub icon:Option<&'static str>,
+}
+#[derive(Clone,Serialize)]
+pub struct RadialFamily{
+    pub label:&'static str,pub start:f64,pub end:f64,pub members:Vec<RadialVariant>,
+}
+impl RadialPanel{
+    pub fn empty()->Self{Self{sectors:vec![],palette:None,palette_start:0.,family:None}}
+    pub fn add_family(&mut self,label:&'static str,members:Vec<RadialVariant>){
+        if members.len()<2{return;}
+        // Reserve the final 30 degrees. Preserve the existing slider angles
+        // whenever possible; otherwise fit the whole control group uniformly.
+        let limit=330.;
+        if self.palette_start>limit{
+            let scale=limit/self.palette_start;
+            for sector in &mut self.sectors{sector.start*=scale;sector.end*=scale;}
+            self.palette_start=limit;
+        }
+        self.family=Some(RadialFamily{label,start:limit,end:360.,members});
+    }
 }
 impl RadialLayout{
     pub fn resolve(self,panel:&ParameterPanel)->Result<Option<RadialPanel>>{
@@ -255,7 +281,7 @@ impl RadialLayout{
             if visible(p){sectors.push(RadialSector{parameter:p.clone(),start:angle,end});}
             angle=end;
         }
-        Ok((!sectors.is_empty()||palette.is_some()).then_some(RadialPanel{sectors,palette,palette_start:angle}))
+        Ok((!sectors.is_empty()||palette.is_some()).then_some(RadialPanel{sectors,palette,palette_start:angle,family:None}))
     }
 }
 
@@ -374,5 +400,30 @@ fn radial_layout_uses_current_tool_parameters_and_validates_custom_layouts()->Re
     assert!(RadialLayout::Custom{controls:vec![RadialControl::new("width",10.)],palette:None}.resolve(&panel).is_err());
     let fallback=ParameterPanel::new(vec![Parameter::toggle("lock","Lock",true)],&Value::Null)?.unwrap();
     assert_eq!(RadialLayout::Automatic.resolve(&fallback)?.unwrap().sectors[0].parameter.key,"lock");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn radial_family_reserves_sector_without_changing_normal_slider_angles()->Result<()>{
+    let panel=ParameterPanel::new(vec![
+        Parameter::number("width","Width",1.,0.1,100.,&[]).quick("M 0 0 L 1 1"),
+        Parameter::color("color","Color",[1,2,3]),
+    ],&Value::Null)?.unwrap();
+    let mut radial=RadialLayout::Automatic.resolve(&panel)?.unwrap();
+    radial.add_family("Pens",vec![
+        RadialVariant{id:"example.pen",label:"Pen",icon:None},
+        RadialVariant{id:"example.pencil",label:"Pencil",icon:None},
+    ]);
+    assert_eq!(radial.sectors[0].end,30.);
+    assert_eq!(radial.palette_start,30.);
+    let family=radial.family.unwrap();
+    assert_eq!((family.start,family.end),(330.,360.));
+    assert_eq!(family.members.len(),2);
+    let mut dense=RadialLayout::Custom{controls:vec![RadialControl::new("width",180.),RadialControl::new("other",180.)],palette:None}
+        .resolve(&ParameterPanel::new(vec![Parameter::number("width","Width",1.,0.1,100.,&[]),Parameter::number("other","Other",1.,0.,2.,&[])],&Value::Null)?.unwrap())?.unwrap();
+    dense.add_family("Pens",family.members);
+    assert_eq!(dense.sectors[1].end,330.);
+    assert_eq!(dense.palette_start,330.);
     Ok(())
 }

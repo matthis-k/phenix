@@ -1044,12 +1044,13 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
         if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
-        if let Some(panel)=s.editor.parameter_panel(&id)?{
-            // The core resolves the selected tool's radial contract once
-            // from the same authoritative settings used by the regular dock.
-            menu["radial"]=serde_json::to_value(s.editor.radial_panel(&id,&panel)?)?;
-            menu["panel"]=serde_json::to_value(panel)?;
+        let panel=s.editor.parameter_panel(&id)?;
+        // A family selector is also available for grouped tools without
+        // numeric settings. All members come from the resolved registry.
+        if let Some(radial)=s.editor.radial_panel(&id,panel.as_ref())?{
+            menu["radial"]=serde_json::to_value(radial)?;
         }
+        if let Some(panel)=panel{menu["panel"]=serde_json::to_value(panel)?;}
         Ok(menu)
     })})
 }
