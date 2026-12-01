@@ -340,6 +340,10 @@ pub trait ObjectType: Send + Sync {
     /// Optional path-consuming representation. Paths arrive in receiver
     /// coordinates; only the provider determines how to paint them.
     fn apply_source_paths(&self,_schema:u32,_payload:&Value,_paths:&[Vec<PathCommand>])->Result<Option<Value>>{Ok(None)}
+    /// A shape-owned appearance may consume the source's mathematical
+    /// definition instead of paths. Return None to use the path contract.
+    /// The receiver adopts the source placement for this representation.
+    fn apply_source_geometry(&self,_schema:u32,_payload:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
     fn editing(&self) -> Option<&dyn PayloadEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
