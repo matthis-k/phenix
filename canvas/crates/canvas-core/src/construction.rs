@@ -79,6 +79,7 @@ pub struct ReferenceConstruction<S>{
 }
 impl<S:Construction> ObjectType for ReferenceConstruction<S>{
     fn id(&self)->&'static str{self.object_id}
+    fn reference_only(&self)->bool{true}
     fn validate(&self,s:u32,v:&Value)->Result<()>{self.shape.object().validate(s,v)}
     fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{self.shape.object().geometry()}
@@ -963,7 +964,7 @@ pub fn group_frame(ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
     for id in ids{
         if let Some(o)=editable(ctx,id){
             let mut o=o.clone();o.transform=o.transform.then(inv);
-            if let Some(b)=ctx.object_bounds(&o)?{bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});}
+            if let Some(b)=ctx.object_bounds(&o)?.or(provider(ctx,&o).map(|p|p.reference_paths(o.schema,&o.payload)).transpose()?.flatten().and_then(|paths|crate::interaction::conservative_bounds(&paths,o.transform))){bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});}
         }
     }
     Ok(bounds.map(|bounds|SelectionFrame{bounds,transform:frame}))
