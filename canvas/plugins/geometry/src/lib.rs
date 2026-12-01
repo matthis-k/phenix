@@ -31,6 +31,10 @@ impl ObjectType for CircleType {
         self.validate(s,&payload)?;
         Ok(Some(payload))
     }
+    fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
+        if source_type!="phenix.geometry.guide.circle"||source_schema!=1{return Ok(None);}
+        Ok(Some(serde_json::to_value(decode(s,edited)?)?))
+    }
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
         let c=decode(s.schema,s.payload)?;let a=s.transform.apply(c.center);let b=s.transform.apply(Point::new(c.center.x+c.radius,c.center.y));out.measurement_origin=Some(a);
         out.distance(a,b,"R ",Point::new(b.y-a.y,a.x-b.x));Ok(())
@@ -45,6 +49,7 @@ impl ObjectType for CircleType {
     }
 }
 impl Construction for CircleType{
+    fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if s["circle_method"].as_str().is_none_or(|v|v=="radius"){vec![(0,"center")]}else{vec![]}}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
