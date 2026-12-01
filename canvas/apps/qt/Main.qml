@@ -1500,8 +1500,10 @@ ApplicationWindow {
     // An in-content horizontal top dock additionally reserves its bottom edge.
     readonly property real guidanceLeft: dock.visible&&sideDock&&dockX<=0.5?dock.x+dock.width:0
     readonly property real guidanceRight: dock.visible&&sideDock&&dockX>0.5?dock.x:contentItem.width
-    readonly property real guidanceTop: Math.max(safeMargin,
-        dock.visible&&!sideDock&&dock.y<=safeMargin?dock.y+dock.height+8:0)
+    readonly property real guidanceTop: dock.visible&&!sideDock&&dock.y<=safeMargin?dock.y+dock.height:0
+    // On platforms with an overlaid system bar, extend the tab background
+    // to the top edge but keep its controls inside the safe area.
+    readonly property real guidanceContentInset: Math.max(0,safeMargin-guidanceTop)
     // Guidance is not a dock layout child. Idle guidance is available in
     // the inspector; pending construction actions keep a bounded surface.
     Rectangle {
@@ -1510,13 +1512,17 @@ ApplicationWindow {
         z:6
         visible:(!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
         width:Math.max(1,Math.min(360,root.guidanceRight-root.guidanceLeft-16))
-        height:statusBody.implicitHeight+12
+        height:statusBody.implicitHeight+12+root.guidanceContentInset
         x:(root.guidanceLeft+root.guidanceRight-width)/2
         y:root.guidanceTop
-        radius:10;color:root.uiSurface;border.color:root.uiOutline
+        radius:10;topLeftRadius:0;topRightRadius:0
+        color:root.uiSurface;border.color:root.uiOutline
+        // Hide the top border so the U-shaped tab joins the edge/bar.
+        Rectangle {anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:parent.color}
         ColumnLayout {
             id:statusBody
             anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top;anchors.margins:6
+            anchors.topMargin:6+root.guidanceContentInset
             Label {
                 visible:root.activeToolDescriptor.readiness!=="approved"
                 Layout.fillWidth:true;wrapMode:Text.WordWrap;font.pixelSize:11
@@ -1541,7 +1547,8 @@ ApplicationWindow {
         y:root.guidanceTop+(interactionStrip.visible?interactionStrip.height+8:0)
         visible:canvas.error.length>0; text:canvas.error; color:"#a32020";z:6
         wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter
-        padding:8; background:Rectangle{radius:8;color:"#fff1f0"}
+        padding:8;topPadding:8+(interactionStrip.visible?0:root.guidanceContentInset)
+        background:Rectangle{radius:8;topLeftRadius:interactionStrip.visible?8:0;topRightRadius:interactionStrip.visible?8:0;color:"#fff1f0"}
     }
     Popup {
         id:fileMenu

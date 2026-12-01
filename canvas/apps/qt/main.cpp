@@ -1231,7 +1231,10 @@ int main(int argc,char **argv) {
                     const double left=right?0.:dockItem->x()+dockItem->width();
                     const double end=right?dockItem->x():window->width();
                     return std::abs(statusStrip->x()+statusStrip->width()/2.-(left+end)/2.)<1.&&
-                        std::abs(statusStrip->y()-window->property("safeMargin").toDouble())<1.;
+                        std::abs(statusStrip->y())<1.&&
+                        statusStrip->property("topLeftRadius").toDouble()==0.&&
+                        statusStrip->property("topRightRadius").toDouble()==0.&&
+                        statusStrip->property("radius").toDouble()>0.;
                 };
                 if(!centeredStatus()||
                    !QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;
