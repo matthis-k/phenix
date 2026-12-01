@@ -734,6 +734,19 @@ public:
             std::fprintf(stderr,"input/%s: %s: %s\n",qPrintable(name),step,ok?"PASS":"FAIL");
             return ok;
         };
+        // A quick shape commits an unpainted mathematical definition and a
+        // painted appearance. Test both storage and visible content.
+        auto paintedIds=[&](){
+            QStringList result;
+            for(const auto &id:m_order){
+                const auto k=key(id);
+                const auto g=m_preparedGroups.constFind(k);
+                if(g!=m_preparedGroups.cend()){
+                    if(!g->primitives.empty())result.append(k);
+                }else if(!m_groups.value(k).value("paths").toArray().isEmpty())result.append(k);
+            }
+            return result;
+        };
         if(!check(open(QUrl::fromLocalFile(path)),"open")) return false;
         if(!check(installBindings(InputAdapter::defaults()),"default profile")) return false;
         setTool("phenix.ink.pen");
@@ -885,12 +898,13 @@ public:
             handleTouch(QEvent::TouchBegin,{{100,90}},{},13,Qt::NoModifier);
             handleTouch(QEvent::TouchUpdate,{{180,150}},{},14,Qt::NoModifier);
             handleTouch(QEvent::TouchEnd,{},QPointF(180,150),15,Qt::NoModifier);
-            ok &= check(m_order.size()==2,"touch construction works with finger ink disabled");
+            ok &= check(m_order.size()==3 && paintedIds().size()==2,"touch construction works with finger ink disabled");
+            const auto definition=key(m_order.size()==3?m_order.at(1):QJsonValue());
             setTool("phenix.selection.select");
             handleTouch(QEvent::TouchBegin,{{140,90}},{},16,Qt::NoModifier);
             handleTouch(QEvent::TouchEnd,{},QPointF(140,90),17,Qt::NoModifier);
             action("phenix.selection.delete",QVariant());
-            ok &= check(m_order.size()==1,"touch selection works without finger ink");
+            ok &= check(m_order.size()==2 && paintedIds().size()==1 && m_order.size()>1 && key(m_order.at(1))==definition,"touch selection deletes artwork but preserves construction");
         }else if(name=="trackpad"){
             drag({30,40},{90,50});
             auto scroll=[&](QPoint pixels,QPoint angles,Qt::KeyboardModifiers mods){
@@ -955,12 +969,16 @@ public:
                     setFingerDraw(false);setTool("phenix.geometry.rectangle-tool");
                     if(taps){gesture(kind,{100,80},{100,80});ok &= check(m_order.isEmpty() && m_interaction.value("pending").toBool(),"first point remains pending");gesture(kind,{220,170},{220,170});}
                     else gesture(kind,{100,80},{220,170});
-                    ok &= check(m_order.size()==1,"rectangle commits through device adapter");
-                    if(m_order.size()!=1)continue;
-                    // Compare native geometry by rendering the single group,
+                    const auto painted=paintedIds();
+                    const bool committed=m_order.size()==2 && painted.size()==1;
+                    ok &= check(committed,"rectangle and definition commit through device adapter");
+                    if(!committed)continue;
+                    const auto definition=key(m_order.first());
+                    ok &= check(painted.first()!=definition,"definition is unpainted");
+                    // Compare native geometry by rendering the painted group,
                     // independent of the chosen transport representation.
                     QImage image(640,480,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::white);
-                    {QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);drawCommitted(&painter,key(m_order.last()));}
+                    {QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);drawCommitted(&painter,painted.first());}
                     QByteArray pixels(reinterpret_cast<const char *>(image.constBits()),image.sizeInBytes());
                     QJsonObject group{{"pixels",QString::fromLatin1(QCryptographicHash::hash(pixels,QCryptographicHash::Sha256).toHex())}};
                     if(reference.isEmpty())reference=group;
@@ -968,7 +986,7 @@ public:
                     setTool("phenix.selection.select");
                     gesture(kind,{160,80},{160,80});
                     action("phenix.selection.delete",QVariant());
-                    ok &= check(m_order.isEmpty(),"same selection and deletion outcome");
+                    ok &= check(m_order.size()==1 && paintedIds().isEmpty() && key(m_order.first())==definition,"same artwork deletion and retained definition across devices");
                 }
             }
         }else if(name=="media"){
