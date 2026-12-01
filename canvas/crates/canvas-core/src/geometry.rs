@@ -501,6 +501,8 @@ pub trait GeometryProvider: Send + Sync {
     /// editable handle. A point with incoming dependencies is not free,
     /// even if its provider declares this capability.
     fn independent_point_handle(&self)->Option<&str>{None}
+    /// Provider of independent defining positions for this geometry.
+    fn defining_point_type(&self)->Option<&'static str>{None}
     /// Construct an independent point at a document-space position, with
     /// identity placement. Providers own schema and payload mathematics.
     fn create_independent_point(&self,_position:Point)->Result<Option<(u32,Value)>>{Ok(None)}
@@ -869,6 +871,27 @@ fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<O
     let Some(g)=c.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
     Ok(g.evaluate_feature(o.schema,&o.payload,&target.feature)?
         .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
+}
+
+/// Allocate a real independent point using the contributed codec.
+pub(crate) fn insert_independent_point(c:&Contributions,d:&mut Document,layer:u64,type_id:&str,world:Point)->Result<GeometryAnchor>{
+    let point=c.objects.get(type_id).ok_or("missing defining point provider")?;
+    let geometry=point.0.geometry().ok_or("missing defining point geometry")?;
+    let key=geometry.independent_point_handle().ok_or("point provider is not independent")?;
+    let (schema,payload)=geometry.create_independent_point(world)?.ok_or("point provider cannot create a position")?;
+    point.0.validate(schema,&payload)?;
+    let feature=FeatureCoordinate{feature:key.into(),coordinate:Value::Null};
+    let actual=geometry.evaluate_feature(schema,&payload,&feature)?.ok_or("new defining point has no position")?;
+    if !actual.x.is_finite()||!actual.y.is_finite()||(actual.x-world.x).hypot(actual.y-world.y)>1e-8{return Err("defining point does not match requested position".into());}
+    let object_id=d.insert(layer,type_id,schema,payload)?;
+    Ok(GeometryAnchor{object_id,feature})
+}
+/// Only editable, unbound point identities can be moved through a receiver.
+pub(crate) fn independent_binding_target(c:&Contributions,d:&Document,binding:&GeometryAnchor)->Option<u64>{
+    let point=d.editable_object(binding.object_id)?;
+    if !point.geometry_bindings.is_empty()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){return None;}
+    let key=c.objects.get(&point.type_id)?.0.geometry()?.independent_point_handle()?;
+    (key==binding.feature.feature.as_str()).then_some(point.id)
 }
 
 /// A captured reference endpoint may already be backed by a point object.
