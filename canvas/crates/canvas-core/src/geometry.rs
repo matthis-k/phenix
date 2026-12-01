@@ -623,7 +623,41 @@ impl SnapHit{
         out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(25,140,90),width:1.5/view.scale,opacity:1.})});
     }
 }
+// Opt-in equivalence is stronger than path consumption or reverse editing.
+fn equivalent_source<'a>(c:&Contributions,d:&'a Document,o:&Object)->Option<&'a Object>{
+    let source=d.object(o.path_source?)?;
+    let provider=c.objects.get(&o.type_id)?;
+    (provider.0.equivalent_geometry_source_type()==Some(source.type_id.as_str())).then_some(source)
+}
 impl ToolRead<'_> {
+    /// Expand exclusions to source identities and their movable defining
+    /// points. External constrained geometry remains eligible for snapping.
+    pub(crate) fn geometry_snap_exclusions(&self,ids:&BTreeSet<u64>)->BTreeSet<u64>{
+        let mut excluded=ids.clone();
+        let mut pending:Vec<_>=ids.iter().copied().collect();
+        while let Some(id)=pending.pop(){
+            let Some(o)=self.document.object(id)else{continue;};
+            if let Some(source)=equivalent_source(self.contributions,self.document,o){
+                if excluded.insert(source.id){pending.push(source.id);}
+            }
+            for point in o.geometry_bindings.values().filter_map(|b|independent_binding_target(self.contributions,self.document,b)){
+                excluded.insert(point);
+            }
+        }
+        excluded
+    }
+    fn unique_snap_candidate(&self,o:&Object,excluded:&BTreeSet<u64>)->bool{
+        if excluded.contains(&o.id){return false;}
+        if let Some(source)=equivalent_source(self.contributions,self.document,o){
+            if excluded.contains(&source.id){return false;}
+            // Hidden definitions must not suppress a visible appearance.
+            if self.document.layers().iter().any(|l|l.id==source.layer&&l.visible)
+                && self.contributions.objects.get(&source.type_id).and_then(|p|p.0.geometry()).is_some(){
+                return false;
+            }
+        }
+        true
+    }
     /// Align a moving semantic handle along its permitted world-space axis.
     /// A nearby anchor may share the axial coordinate without coinciding
     /// with the handle. The caller validates that the edited shape really
@@ -636,8 +670,9 @@ impl ToolRead<'_> {
         let radius=reach+tolerance;
         let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
         let mut best:Option<(f64,f64,u64,Point,Point)>=None;
+        let excluded=self.geometry_snap_exclusions(exclude);
         for o in self.semantic_candidates(bounds){
-            if exclude.contains(&o.id){continue;}
+            if !self.unique_snap_candidate(o,&excluded){continue;}
             let Some(g)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
             for local in g.anchors(o.schema,&o.payload)?{
                 let anchor=o.transform.apply(local);
@@ -664,7 +699,9 @@ impl ToolRead<'_> {
         let mut best:Option<(Point,SnapHit)>=None;
         let pad=tolerance*2.;
         let bounds=[a.x.min(b.x)-pad,a.y.min(b.y)-pad,a.x.max(b.x)+pad,a.y.max(b.y)+pad];
+        let excluded=BTreeSet::new();
         for o in self.semantic_candidates(bounds){
+                if !self.unique_snap_candidate(o,&excluded){continue;}
                 let Some(geometry)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
                 for local in geometry.anchors(o.schema,&o.payload)?{
                     let point=o.transform.apply(local);let d=Point::new(point.x-a.x,point.y-a.y);
@@ -760,7 +797,9 @@ impl ToolRead<'_> {
         let mut best:Option<CurveGuide<'_>>=None;
         let mut distance=tolerance;
         let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
+        let excluded=BTreeSet::new();
         for object in self.semantic_candidates(bounds) {
+                if !self.unique_snap_candidate(object,&excluded){continue;}
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str()) else { continue; };
                 let Some(geometry)=provider.0.geometry() else { continue; };
                 for curve in geometry.curves(object.schema,&object.payload)? {
@@ -780,8 +819,9 @@ impl ToolRead<'_> {
         if !tolerance.is_finite()||tolerance<0.||!query.x.is_finite()||!query.y.is_finite(){return Err("invalid tangent query".into());}
         let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
         let mut out=vec![];
+        let excluded=BTreeSet::new();
         for object in self.semantic_candidates(bounds){
-            if !eligible(object.id){continue;}
+            if !eligible(object.id)||!self.unique_snap_candidate(object,&excluded)||equivalent_source(self.contributions,self.document,object).is_some_and(|s|!eligible(s.id)){continue;}
             let Some(g)=self.contributions.objects.get(&object.type_id).and_then(|p|p.0.geometry())else{continue;};
             for curve in g.curves(object.schema,&object.payload)?{
                 if let Some(hit)=curve.project(query,object.transform).filter(|p|p.distance<=tolerance&&p.parameter.is_finite()){
@@ -823,8 +863,9 @@ impl ToolRead<'_> {
         let mut curves:Vec<(CurveGuide<'_>,Projection,usize)>=vec![];
         let radius=tolerance*2.;
         let bounds=[query.x-radius,query.y-radius,query.x+radius,query.y+radius];
+        let excluded=self.geometry_snap_exclusions(exclude);
         for object in self.semantic_candidates(bounds){
-                if exclude.contains(&object.id){continue;}
+                if !self.unique_snap_candidate(object,&excluded){continue;}
                 let Some(provider)=self.contributions.objects.get(object.type_id.as_str())else{continue;};
                 let Some(geometry)=provider.0.geometry()else{continue;};
                 for (index,anchor) in geometry.anchors(object.schema,&object.payload)?.into_iter().enumerate(){
