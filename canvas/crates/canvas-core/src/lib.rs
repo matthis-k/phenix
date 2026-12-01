@@ -344,6 +344,11 @@ pub trait ObjectType: Send + Sync {
     /// definition instead of paths. Return None to use the path contract.
     /// The receiver adopts the source placement for this representation.
     fn apply_source_geometry(&self,_schema:u32,_payload:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
+    /// Opt in only when the source exposes the same semantic anchors, curves
+    /// and feature coordinates as this appearance, at the same placement.
+    /// This lets spatial queries use one mathematical identity, without
+    /// collapsing independently styled or geometrically different consumers.
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{None}
     /// Translate an edit of this appearance's geometry into its source
     /// codec. None means this consumer has no reverse editing semantics.
     fn edit_source_geometry(&self,_schema:u32,_edited:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
