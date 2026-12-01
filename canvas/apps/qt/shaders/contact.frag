@@ -73,8 +73,9 @@ void main(){
     // opacity. This allows successive passes to fill paper valleys and
     // retains the additive finite-sweep law. The field is independent of
     // stroke origin, camera position, pressure, and target tile.
+    float broad=0.5;
     if(broadLod<0.999){
-        float broad=paperNoise(cell*0.18+vec2(43.1,83.7));
+        broad=paperNoise(cell*0.18+vec2(43.1,83.7));
         pigment*=1.0+0.65*vGrain.y*(2.0*broad-1.0)*(1.0-broadLod);
     }
     // Valleys have a load-dependent minimum transfer AFTER every
@@ -83,10 +84,14 @@ void main(){
     // Preserve light-pressure texture; dense deposits converge to the
     // selected pigment color through ordinary exponential source-over.
     pigment=max(pigment,meanCoverage*(0.25+0.65*meanCoverage));
-    // Edge attenuation is confined to the contact boundary, not
-    // the whole cross-section. Grain modulates pigment, not geometry.
+    // Paper-dependent erosion of the outer contact only. Retain the
+    // existing support and additive sweep integral, but allow valleys
+    // to interrupt the contour instead of producing an airbrushed rim.
+    // Reuse the resolved broad tooth; unresolved grain leaves no pattern.
     float rim=smoothstep(0.85,1.0,edge);
-    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*rim)*pigment;
+    float edgeLoss=clamp(vGrain.y,0.0,1.0)*(1.0-broadLod)*
+        (1.0-smoothstep(0.2,0.8,broad))*smoothstep(0.72,0.96,edge);
+    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*rim)*pigment*(1.0-edgeLoss);
     float alpha=(1.0-exp(-dose*mass*vMaterial.a))*ubuf.qt_Opacity;
     fragColor=vec4(vMaterial.rgb*alpha,alpha);
 }
