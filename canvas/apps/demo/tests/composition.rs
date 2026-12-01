@@ -422,8 +422,13 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let p=e.preview(tool,&samples).unwrap();
     assert_eq!(e.document(),&before);
     assert!(e.apply_gesture(tool,0,&samples).unwrap());
-    assert_eq!(e.document().object(id).unwrap().transform,p.object_transforms[&source]);
-    assert_eq!(e.document().object(source).unwrap().transform,p.object_transforms[&source]);
+    // Linked edits replace the reconciled preview groups, rather than
+    // publishing a transform-only override for the selected appearance.
+    assert!(p.hidden_objects.contains(&id)&&p.hidden_objects.contains(&source));
+    let scene=e.render().unwrap();
+    let committed:Vec<_>=scene.groups.into_iter().filter(|(_,_,id)|id.is_some_and(|id|p.hidden_objects.contains(&id))).map(|(transform,paths,_)|(transform,paths)).collect();
+    assert_eq!(p.groups,committed);
+    assert_eq!(e.document().object(id).unwrap().transform,e.document().object(source).unwrap().transform);
     assert_eq!(e.document().object(id).unwrap().payload,payload);
     assert!(e.undo());assert_eq!(e.document(),&before);
 }
@@ -2537,7 +2542,10 @@ fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
     let choice=menu.choices.iter().find(|c|c.label=="Unlock start").expect("cross-provider unlock");
     assert_eq!(choice.input,unlock);
     assert!(e.apply(tool,0,choice.input.clone())?);
-    assert!(e.document().object(child).unwrap().geometry_bindings.is_empty());
+    let detached=&e.document().object(child).unwrap().geometry_bindings["start"];
+    assert_ne!(detached.object_id,parent);
+    assert_eq!(e.document().object(detached.object_id).unwrap().type_id,"phenix.geometry.guide.point");
+    assert_eq!(e.read(tool).resolve_geometry_anchor(detached)?,Some(Point::new(60.,0.)));
     assert!(e.undo());
     assert_eq!(e.document().object(child).unwrap().geometry_bindings["start"].object_id,parent);
     Ok(())
@@ -2651,7 +2659,12 @@ fn construction_creates_and_reuses_free_defining_points()->Result<()>{
     assert_ne!(c,a);assert_ne!(c,b);
     assert_eq!(e.document().objects().len(),5);
     assert!(e.undo());
-    assert_eq!(e.document(),&before);
+    // Undo restores content, but allocated identities are never recycled.
+    assert_eq!(e.document().objects(),before.objects());
+    assert_eq!(e.document().layers(),before.layers());
+    let restored=serde_json::to_value(e.document())?;
+    let original=serde_json::to_value(&before)?;
+    assert!(restored["next_id"].as_u64().unwrap()>original["next_id"].as_u64().unwrap());
     assert!(e.redo());
     assert_eq!(e.document().objects().len(),5);
     Ok(())
@@ -2676,7 +2689,12 @@ fn unlock_shared_defining_point_splits_incidence_without_losing_position()->Resu
     assert_eq!(e.read(tool).resolve_geometry_anchor(&detached)?,e.read(tool).resolve_geometry_anchor(&shared)?);
     assert_eq!(e.document().object(first).unwrap().geometry_bindings["end"],shared);
     assert!(e.undo());
-    assert_eq!(e.document(),&before);
+    // Undo restores content, but allocated identities are never recycled.
+    assert_eq!(e.document().objects(),before.objects());
+    assert_eq!(e.document().layers(),before.layers());
+    let restored=serde_json::to_value(e.document())?;
+    let original=serde_json::to_value(&before)?;
+    assert!(restored["next_id"].as_u64().unwrap()>original["next_id"].as_u64().unwrap());
     Ok(())
 }
 
