@@ -239,6 +239,12 @@ fn paper_noise(p:[f32;2])->f32{
     mix(mix(paper_hash(i),paper_hash([i[0]+1.,i[1]]),t[0]),
         mix(paper_hash([i[0],i[1]+1.]),paper_hash([i[0]+1.,i[1]+1.]),t[0]),t[1])
 }
+// Match contact.frag: only resolved paper valleys erode the rim.
+// This factor is independent of stroke length and segment endpoints.
+fn paper_rim_transfer(edge:f32,broad:f32,broad_lod:f32,roughness:f32)->f32{
+    1.-roughness.clamp(0.,1.)*(1.-broad_lod)*
+        (1.-smoothstep(0.2,0.8,broad))*smoothstep(0.72,0.96,edge)
+}
 struct CpuContact<'a>{contact:&'a Contact,frame:SweepFrame}
 impl<'a> CpuContact<'a>{
     fn new(contact:&'a Contact)->Option<Self>{
@@ -278,14 +284,16 @@ impl<'a> CpuContact<'a>{
             let floor_dose=0.025+0.35*squared*squared;
             pigment=mix(mix(floor_dose,1.,recruited)*rough,pigment,lod);
         }
+        let mut broad=0.5;
         if broad_lod<0.999{
-            let broad=paper_noise([cell[0]*0.18+43.1,cell[1]*0.18+83.7]);
+            broad=paper_noise([cell[0]*0.18+43.1,cell[1]*0.18+83.7]);
             pigment*=1.+0.65*c.grain[1]*(2.*broad-1.)*(1.-broad_lod);
         }
         // Match the native shader's post-band valley transfer floor.
         pigment=pigment.max(mean*(0.25+0.65*mean));
         let rim=smoothstep(0.85,1.,edge);
-        let mass=c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment;
+        let mass=c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment*
+            paper_rim_transfer(edge,broad,broad_lod,c.grain[1]);
         let alpha=1.-(-dose*mass*c.material[3]).exp();
         [c.material[0]*alpha,c.material[1]*alpha,c.material[2]*alpha,alpha]
     }
@@ -366,11 +374,22 @@ mod cpu_contact_tests{
         Contact{start:[2.,4.],end:[14.,4.],axes:[2.,1.5,1.,0.],
             transfer:[0.9,0.2,3.,0.7],grain:[0.4,0.6,0.,0.],material:[0.1,0.3,0.5,0.8]}
     }
+    #[test]fn paper_tooth_erodes_only_resolved_contact_rims(){
+        for tooth in [0.,0.5,1.]{
+            assert_eq!(paper_rim_transfer(0.72,tooth,0.,0.6),1.);
+            assert_eq!(paper_rim_transfer(0.96,tooth,1.,0.6),1.);
+            assert_eq!(paper_rim_transfer(0.96,tooth,0.,0.),1.);
+        }
+        let valley=paper_rim_transfer(0.96,0.1,0.,0.6);
+        let peak=paper_rim_transfer(0.96,0.9,0.,0.6);
+        assert!(valley>0.&&valley<0.5&&peak==1.);
+        assert!(paper_rim_transfer(0.96,0.1,0.5,0.6)>valley);
+    }
     #[test]fn finite_sweep_is_additive_and_repeated_passes_fill(){
         let c=contact();
         let a=Contact{end:[8.,4.],..c};let b=Contact{start:[8.,4.],..c};
         for fwidth in [0.05,0.4,2.,10.]{
-            for y in [2.,3.,4.,4.9,6.]{
+            for y in [2.,2.65,3.,4.,4.9,5.35,6.]{
                 for x in [0.,2.,6.,8.,9.,14.,16.]{
                     let p=[x,y];
                     let whole=contact_pixel(&c,p,fwidth).unwrap();
