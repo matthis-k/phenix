@@ -551,10 +551,59 @@ impl InkBrush{
         Ok(ink)
     }
 }
+/// Constant-width Fineliner on exact contributed geometry. The source
+/// path is materialized by core; style remains owned by this ink provider.
+pub const FINELINER_PATH_TYPE:&str="phenix.ink.fineline-path";
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct FinelinerPath{
+    pub paths:Vec<Vec<PathCommand>>,
+    pub color:[u8;3],
+    pub width:f64,
+    pub opacity:f64,
+}
+impl Default for FinelinerPath{
+    fn default()->Self{Self{paths:vec![],color:default_color(),width:FINE.width,opacity:1.}}
+}
+struct FinelinerPathType;
+fn decode_fine_path(schema:u32,payload:&Value)->Result<FinelinerPath>{
+    if schema!=1{return Err("unsupported fineliner path schema".into());}
+    let path=FinelinerPath::deserialize(payload)?;
+    if !path.width.is_finite()||path.width<=0.||!(0.01..=1.).contains(&path.opacity){return Err("invalid fineliner path style".into());}
+    let finite=|p:Point|p.x.is_finite()&&p.y.is_finite();
+    for commands in &path.paths{
+        if !matches!(commands.first(),Some(PathCommand::Move(_))){return Err("path requires initial move".into());}
+        for c in commands{
+            if !match c{PathCommand::Move(p)|PathCommand::Line(p)=>finite(*p),PathCommand::Cubic(a,b,c)=>finite(*a)&&finite(*b)&&finite(*c),PathCommand::Close=>true}{
+                return Err("invalid fineliner path coordinate".into());
+            }
+        }
+    }
+    Ok(path)
+}
+impl ObjectType for FinelinerPathType{
+    fn id(&self)->&'static str{FINELINER_PATH_TYPE}
+    fn validate(&self,s:u32,p:&Value)->Result<()>{decode_fine_path(s,p).map(|_|())}
+    fn erasable(&self)->bool{true}
+    fn render(&self,s:u32,p:&Value,out:&mut Vec<Primitive>)->Result<()>{
+        let path=decode_fine_path(s,p)?;
+        for commands in path.paths{
+            out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(path.color[0],path.color[1],path.color[2]),width:path.width,opacity:path.opacity})});
+        }
+        Ok(())
+    }
+    fn apply_source_paths(&self,s:u32,p:&Value,paths:&[Vec<PathCommand>])->Result<Option<Value>>{
+        let mut path=decode_fine_path(s,p)?;
+        path.paths=paths.to_vec();
+        let payload=serde_json::to_value(path)?;
+        self.validate(s,&payload)?;
+        Ok(Some(payload))
+    }
+}
 pub struct InkPlugin;
 impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
+        into.add(canvas_core::ObjectContribution(Box::new(FinelinerPathType)))?;
         for brush in [PEN,FINE,GRAPHITE,MARKER]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
         into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
