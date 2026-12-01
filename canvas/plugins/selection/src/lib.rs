@@ -248,7 +248,7 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         if ids.iter().any(|id|!ctx.document.editable_object(*id).is_some()){return Err("selection not editable".into());}
         ctx.document.remove_many(&ids)?;ctx.selection.clear();return Ok(());
     }
-    let fragment=canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?;
+    let fragment=if op=="cut"{canvas_core::ClipboardFragment::capture_for_cut(&ctx.read(),&ids)?}else{canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?};
     match op{
         "copy"=>{*ctx.clipboard=Some(fragment);*ctx.selection=ids;}
         "cut"=>{ctx.document.remove_many(&ids)?;*ctx.clipboard=Some(fragment);ctx.selection.clear();}
