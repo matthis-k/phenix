@@ -699,7 +699,7 @@ impl Tool for Eraser {
     }
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","partial-retrace-complete","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
@@ -715,6 +715,13 @@ impl Tool for Eraser {
             steps.push(scenario_gesture(device,&sweep));
             steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(24),object_type:Some(TYPE.into()),..Default::default()}));
             out.push(ToolScenario{method:"partial-long-sweep".into(),device:(*device).into(),steps});
+            out.push(ToolScenario{method:"partial-retrace-complete".into(),device:(*device).into(),steps:vec![
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(60.,40.),Point::new(70.,40.)])},
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(60.,100.),Point::new(70.,100.)])},
+                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":20.}})},
+                scenario_gesture(device,&[Point::new(65.,20.),Point::new(65.,60.),Point::new(65.,20.),Point::new(65.,120.),Point::new(65.,20.)]),
+                ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()})
+            ]});
             out.push(ToolScenario{method:"partial-crossing".into(),device:(*device).into(),steps:vec![
                 ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(130.,40.)])},
                 ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial"}})},
@@ -785,10 +792,17 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
     let mut hidden=previous.map_or_else(BTreeSet::new,|p|p.hidden_objects.clone());
     let mut state=previous.and_then(|p|p.state.as_ref()).and_then(|p|p.get::<EraseState>()).cloned().unwrap_or_default();
     if previous.is_none_or(|p|p.sample_count<samples.len()){
-        let exclude=BTreeSet::new();
-        let hits=ctx.hits_along_excluding(&points,radius,if partial{&exclude}else{&hidden})?;
+        let hits=ctx.hits_along_where(&points,radius,|object|{
+            // A whole-stroke hit is terminal. In partial mode only a
+            // completely removed source is terminal; surviving fragments
+            // may still be cut by a subsequent sweep.
+            if partial{
+                if object.type_id!=TYPE||object.attachment.is_some()||!object.geometry_bindings.is_empty()||
+                    state.fragments.get(&object.id).is_some_and(|pieces|pieces.is_empty()){return false;}
+            }else if hidden.contains(&object.id){return false;}
+            may_erase(ctx,object.id,&settings)
+        })?;
         for id in hits{
-            if !may_erase(ctx,id,&settings){continue;}
             if !partial{hidden.insert(id);continue;}
             let Some(o)=ctx.document.object(id).filter(|o|o.type_id==TYPE)else{continue;};
             if o.attachment.is_some()||!o.geometry_bindings.is_empty(){continue;}
