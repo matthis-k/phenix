@@ -409,18 +409,29 @@ private:
         if(!m_dirty)return;
         m_dirty=false;
         if(!m_window||!m_cache||m_members.empty()||!m_view.isAffine()||!m_transform.isAffine()||
-           m_viewport.isEmpty()||!std::isfinite(m_dpr)||m_dpr<=0.||m_view.m11()<=0.){fallback();return;}
+           m_viewport.isEmpty()||!std::isfinite(m_dpr)||m_dpr<=0.){fallback();return;}
         auto *rhi=m_window->rhi();
         auto *iface=m_window->rendererInterface();
         auto *swapchain=static_cast<QRhiSwapChain*>(iface->getResource(m_window,QSGRendererInterface::RhiSwapchainResource));
         auto *cb=swapchain?swapchain->currentFrameCommandBuffer():static_cast<QRhiCommandBuffer*>(iface->getResource(m_window,QSGRendererInterface::RhiRedirectCommandBuffer));
         if(!rhi||!cb){fallback();return;}
         constexpr int side=CANVAS_RASTER_TILE_SIDE,gutter=CANVAS_RASTER_TILE_GUTTER;
-        const double scale=canvas_render_interactive_scale(m_view.m11()*m_dpr,m_interactive);
-        const double ratio=scale/(m_view.m11()*m_dpr);
-        const double ox=m_view.dx()*m_dpr*ratio,oy=m_view.dy()*m_dpr*ratio;
-        if(!std::isfinite(scale)||!std::isfinite(ratio)||scale<=0.||ratio<=0.){fallback();return;}
-        const QTransform documentPixels=m_transform*QTransform(scale,0,0,scale,ox,oy);
+        // A camera's m11 alone is not its scale once rotated. The
+        // live mesh uses the entire affine, and committed tiles must
+        // use the same linear map and physical sampling phase.
+        const double cameraScale=std::hypot(m_view.m11(),m_view.m12())*m_dpr;
+        if(!std::isfinite(cameraScale)||cameraScale<=0.){fallback();return;}
+        const double scale=canvas_render_interactive_scale(cameraScale,m_interactive);
+        const double ratio=scale/cameraScale;
+        const double physical=m_dpr*ratio;
+        const double rawX=m_view.dx()*physical,rawY=m_view.dy()*physical;
+        if(!std::isfinite(scale)||!std::isfinite(ratio)||scale<=0.||ratio<=0.||
+           !std::isfinite(rawX)||!std::isfinite(rawY)){fallback();return;}
+        const double ox=m_interactive?rawX:std::floor(rawX),oy=m_interactive?rawY:std::floor(rawY);
+        const double phaseX=rawX-ox,phaseY=rawY-oy;
+        const QTransform cameraPixels(m_view.m11()*physical,m_view.m12()*physical,
+            m_view.m21()*physical,m_view.m22()*physical,rawX,rawY);
+        const QTransform documentPixels=m_transform*cameraPixels;
         const CanvasDamageRect extent{m_viewport.left()*m_dpr*ratio,m_viewport.top()*m_dpr*ratio,
             m_viewport.right()*m_dpr*ratio,m_viewport.bottom()*m_dpr*ratio};
         std::vector<CanvasDamageRect> bounds;bounds.reserve(m_members.size());
@@ -435,6 +446,10 @@ private:
         // Stable domain and physical resolution; camera translation is not
         // part of identity. Local object transforms must match within a run.
         QString scope=m_scope+":"+QString::number(scale,'g',17);
+        // Translation by whole physical pixels can reuse world tiles;
+        // fractional settled phase and rotation change raster identity.
+        for(double v:{cameraPixels.m11(),cameraPixels.m12(),cameraPixels.m21(),cameraPixels.m22(),phaseX,phaseY})
+            scope+=":"+QString::number(v,'g',17);
         for(double v:{m_transform.m11(),m_transform.m12(),m_transform.m21(),m_transform.m22(),m_transform.dx(),m_transform.dy()})
             scope+=":"+QString::number(v,'g',17);
         const auto domain=scope.toStdString();
@@ -462,8 +477,9 @@ private:
                 return true;
             };
             const QSize size(side+2*gutter,side+2*gutter);
-            const QTransform local=m_transform*QTransform(scale,0,0,scale,
-                gutter-double(tile.key_x)*side,gutter-double(tile.key_y)*side);
+            const QTransform local=m_transform*QTransform(cameraPixels.m11(),cameraPixels.m12(),
+                cameraPixels.m21(),cameraPixels.m22(),
+                gutter-double(tile.key_x)*side+phaseX,gutter-double(tile.key_y)*side+phaseY);
             QMatrix4x4 projection;projection.ortho(0.f,float(size.width()),float(size.height()),0.f,-1.f,1.f);
             const auto matrix=rhi->clipSpaceCorrMatrix()*projection*QMatrix4x4(local);
             const canvas_tiles::Key key{tile.key_x,tile.key_y};

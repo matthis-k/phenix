@@ -1268,6 +1268,36 @@ public:
             }
             m_measureContactCull=false;
             if(!check(capture()==committed,"contact culling restores visible stroke"))return false;
+            // Crossing the three-member tile-run threshold on pen-up must
+            // not move graphite. Exercise rotation, non-unit zoom, and
+            // fractional translation together, rather than only identity
+            // cameras where discarding the off-diagonal terms is invisible.
+            const QPointF pivot(width()/2.,height()/2.);
+            if(!navigate(base,pivot,pivot+QPointF(.375,.625),1.25,false,.47))return false;
+            const auto priorCount=m_order.size();
+            stroke(pencil,{70,260},{570,260});
+            const auto two=capture();
+            begin(sample({70,350},.9,0));append(sample({570,350},.9,8));preview();m_frame.stop();
+            const auto rotatedLive=capture();finish();const auto rotatedCommit=capture();
+            if(two.isNull()||rotatedLive.size()!=two.size()||rotatedCommit.size()!=two.size())return false;
+            if(!rotatedLive.save(artifactDir+"/contact-"+mode+"-rotated-pen-up-live.png")||
+               !rotatedCommit.save(artifactDir+"/contact-"+mode+"-rotated-pen-up-committed.png"))return false;
+            // Tile/direct paths can differ slightly at antialiased edges.
+            // Compare changed-pixel support, not exact optical intensity.
+            size_t both=0,either=0;
+            const auto changed=[](QRgb a,QRgb b){
+                return std::abs(qRed(a)-qRed(b))+std::abs(qGreen(a)-qGreen(b))+std::abs(qBlue(a)-qBlue(b))>96;
+            };
+            for(int y=0;y<two.height();++y)for(int x=0;x<two.width();++x){
+                const auto b=two.pixel(x,y);
+                const bool l=changed(b,rotatedLive.pixel(x,y)),r=changed(b,rotatedCommit.pixel(x,y));
+                both+=l&&r;either+=l||r;
+            }
+            std::fprintf(stderr,"rotated graphite pen-up support intersection=%zu union=%zu\\n",both,either);
+            if(!check(m_order.size()==priorCount+2&&either>100&&double(both)/double(either)>.85,
+                "rotated graphite pen-up preserves pixel placement"))return false;
+            undo();undo();
+            if(!navigate(base,{0,0},{0,0},1.)||!check(capture()==committed,"rotated graphite fixture restores baseline"))return false;
         }
         QFile file(artifactDir+"/contact-"+mode+"-performance.tsv");
         if(!file.open(QIODevice::WriteOnly|QIODevice::Text))return false;
