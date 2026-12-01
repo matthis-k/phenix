@@ -633,6 +633,9 @@ fn area_membership_survives_pan_to_disconnected_region()->Result<()>{
         shape(&mut steps,"mouse",GUIDE_LINE,a,b);
     }
     let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").count()==10,"fixture must contain both disconnected regions")
+    }));
     let fixture=ToolScenario{method:"cross-viewport-area-fixture".into(),device:"mouse".into(),steps};
     canvas_core::run_tool_scenario(&mut editor,PEN,&fixture)?;
     // Force the indexed path: an exhaustive scan of finite guides can
