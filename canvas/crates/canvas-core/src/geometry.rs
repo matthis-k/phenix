@@ -1121,7 +1121,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     let graph=GeometryDependencies::from_document(next)?;
     let dirty=graph.nodes.iter().filter_map(|&id|{
         let after=next.object(id)?;
-        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.path_source!=after.path_source);
+        let changed=old.object(id).is_none_or(|before|!before.same_render(after)||before.geometry_bindings!=after.geometry_bindings||before.path_source!=after.path_source||before.construction!=after.construction);
         changed.then_some(id)
     }).collect();
     for id in graph.order(&graph.affected(dirty))?{
@@ -1132,11 +1132,18 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             if let Some(payload)=provider.0.apply_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?{
                 provider.0.validate(o.schema,&payload)?;
                 let transform=source.transform;
-                if payload!=*o.payload||transform!=o.transform{
+                // Equivalent mathematical definitions also own construction
+                // method metadata. Independent path consumers keep theirs.
+                let method=if provider.0.equivalent_geometry_source_type()==Some(source.type_id.as_str()){
+                    &source.construction
+                }else{&o.construction};
+                if payload!=*o.payload||transform!=o.transform||method!=&o.construction{
+                    let method=method.clone();
                     let i=next.object_position(id).ok_or("missing shape receiver")?;
                     let receiver=&mut Arc::make_mut(&mut next.objects)[i];
                     if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
                     receiver.transform=transform;
+                    receiver.construction=method;
                 }
                 continue;
             }
