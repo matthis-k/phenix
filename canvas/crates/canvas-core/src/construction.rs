@@ -491,7 +491,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         let mut choices=parameter_choices(&self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?;
         if points(ctx)?.is_empty(){
             for &id in ctx.selection{if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
-                for handle in o.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
+                let source=ctx.document.object(geometry_edit_target(ctx.contributions,ctx.document,id)?).ok_or("missing geometry target")?;
+                for handle in source.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
                 // Representation conversion remains owned by the active
                 // shape provider; removing a binding is generic.
                 if o.type_id==self.0.object().id(){
@@ -607,6 +608,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     // position's identity. Shape-specific factory lookup
                     // is valid only for the active provider; cross-tool
                     // detachment uses the receiver's registered capability.
+                    let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
                     let receiver=ctx.document.object(id).ok_or("missing receiver")?;
                     let binding=receiver.geometry_bindings.get(&handle).cloned().ok_or("missing geometry binding")?;
                     let type_id=if let Some(provider)=ctx.contributions.objects.get(&receiver.type_id){
@@ -1042,20 +1044,25 @@ pub fn group_adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_a
     }else{let aligned=ctx.translation_alignment(&ctx.selection_roots(ctx.selection),delta(a,b))?;feedback.guides=aligned.guides;Transform::translation(aligned.delta)};
     Ok(Some((frame,change,feedback)))
 }
+/// Resolve the authority of an editable shape without redirecting ordinary
+/// path consumers whose providers do not offer reverse editing.
+fn geometry_edit_target(c:&Contributions,doc:&Document,mut id:u64)->Result<u64>{
+    loop{
+        let o=doc.editable_object(id).ok_or("object not editable")?;
+        let Some(source_id)=o.path_source else{return Ok(id);};
+        let source=doc.object(source_id).ok_or("missing appearance source")?;
+        let provider=c.objects.get(&o.type_id).ok_or("missing appearance provider")?;
+        if provider.0.edit_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?.is_none(){return Ok(id);}
+        id=source_id;
+    }
+}
 /// Plan a transform against the original snapshot. A source-owned
 /// appearance redirects to its geometry; shared free defining points
 /// are included exactly once, even when both guides and points are selected.
 pub fn geometry_transform_plan(ctx:&ToolRead<'_>,ids:&BTreeSet<u64>,change:Transform)->Result<BTreeMap<u64,Transform>>{
     let mut targets=BTreeSet::new();
-    for mut id in ctx.selection_roots(ids){
-        loop{
-            let o=ctx.document.editable_object(id).ok_or("object not editable")?;
-            let Some(source_id)=o.path_source else{break;};
-            let source=ctx.document.object(source_id).ok_or("missing appearance source")?;
-            let provider=ctx.contributions.objects.get(&o.type_id).ok_or("missing appearance provider")?;
-            if provider.0.edit_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?.is_none(){break;}
-            id=source_id;
-        }
+    for id in ctx.selection_roots(ids){
+        let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
         let o=ctx.document.editable_object(id).ok_or("object not editable")?;
         targets.insert(id);
         if !o.geometry_bindings.is_empty(){
