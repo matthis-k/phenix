@@ -103,6 +103,7 @@ impl<S:Shape> ObjectType for Provider<S>{
     }
 }
 impl<S:Shape> GeometryProvider for Provider<S>{
+    fn defining_point_type(&self)->Option<&'static str>{if S::closed(){None}else{Some("phenix.geometry.guide.point")}}
     fn anchor_names(&self)->&[&str]{if S::closed(){&["start","corner-x","end","corner-y"]}else{&["start","end"]}}
     fn curve_names(&self)->&[&str]{if S::closed(){&["edge-start-x","edge-x-end","edge-end-y","edge-y-start"]}else if S::domain()==canvas_core::CurveDomain::UNIT{&["segment"]}else{&["axis"]}}
     fn snap_bounds(&self,s:u32,p:&Value)->Result<Option<[f64;4]>>{
@@ -118,7 +119,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
 }
 impl<S:Shape> Construction for Provider<S>{
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if !S::oriented()||(!crate::boundaries::enabled(s)&&s["free_orientation"].as_bool()!=Some(true)){vec![(0,"start"),(1,"end")]}else{vec![]}}
-    fn defining_point_type(&self)->Option<&'static str>{if S::closed(){None}else{Some("phenix.geometry.guide.point")}}
+    fn defining_point_type(&self)->Option<&'static str>{GeometryProvider::defining_point_type(self)}
     fn object(&self)->&dyn ObjectType{self}
     fn confirm_required(&self,s:&Value)->bool{S::oriented()&&crate::boundaries::enabled(s)}
     fn draft_rotation_bounds(&self,p:&[Point],s:&Value)->Option<[f64;4]>{if self.confirm_required(s){crate::boundaries::bounds(p)}else{None}}
