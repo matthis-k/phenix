@@ -32,6 +32,7 @@ impl ObjectType for CubicType {
         let mid=at(0.5);out.measurement_origin=Some(mid);let before=at(0.49);let after=at(0.51);out.measure(canvas_core::Quantity::Length(len),"L ",mid,Point::new(after.y-before.y,before.x-after.x),14.);Ok(())
     }
     fn id(&self)-> &'static str { TYPE }
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.paths.guide.cubic"{return Ok(None);}
         let payload=serde_json::to_value(decode(source_schema,source)?)?;
