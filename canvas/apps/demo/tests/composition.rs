@@ -2439,10 +2439,11 @@ fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     let p=e.preview(tool,&gesture((102.,100.),(170.,130.)))?;
     assert!(!p.groups.is_empty()||!p.paths.is_empty());
     e.apply_gesture(tool,0,&gesture((102.,100.),(170.,130.)))?;
-    assert_eq!(e.document().objects().len(),2);
+    assert_eq!(e.document().objects().len(),6);
     let last=e.document().objects().last().unwrap();
     let start:Point=serde_json::from_value(last.payload["start"].clone())?;
     assert_eq!(last.transform.apply(start),Point::new(100.,100.));
+    assert_ne!(last.geometry_bindings["start"],e.document().object(first).unwrap().geometry_bindings["end"]);
     Ok(())
 }
 
@@ -2465,7 +2466,7 @@ fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()
     let o=e.document().object(id).unwrap();
     let end:Point=serde_json::from_value(o.payload["end"].clone())?;
     assert_eq!(o.transform.apply(end),Point::new(130.,90.));
-    assert_eq!(e.document().objects().len(),1);
+    assert_eq!(e.document().objects().len(),3);
     Ok(())
 }
 
@@ -2531,11 +2532,15 @@ fn construction_default_lock_binds_and_explicit_off_does_not()->Result<()>{
         e.apply_gesture(tool,0,&gesture((60.,1.),(60.,80.)))?;
         let child=e.document().objects().last().unwrap();
         assert_ne!(child.id,parent);
-        assert_eq!(child.geometry_bindings.contains_key("start"),locked);
+        let start=&child.geometry_bindings["start"];
         if locked{
-            assert_eq!(child.geometry_bindings["start"].object_id,parent);
-            assert!((child.geometry_bindings["start"].feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-10);
+            assert_eq!(start.object_id,parent);
+            assert!((start.feature.coordinate.as_f64().unwrap()-2./3.).abs()<1e-10);
+        }else{
+            assert_ne!(start.object_id,parent);
+            assert_eq!(e.document().object(start.object_id).unwrap().type_id,"phenix.geometry.guide.point");
         }
+        assert_eq!(e.document().object(child.geometry_bindings["end"].object_id).unwrap().type_id,"phenix.geometry.guide.point");
     }
     Ok(())
 }
@@ -2627,5 +2632,28 @@ fn construction_creates_and_reuses_free_defining_points()->Result<()>{
     assert_eq!(e.document(),&before);
     assert!(e.redo());
     assert_eq!(e.document().objects().len(),5);
+    Ok(())
+}
+
+#[test]
+fn unlock_shared_defining_point_splits_incidence_without_losing_position()->Result<()>{
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.construct.line";
+    e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":true}}))?;
+    assert!(e.apply_gesture(tool,0,&gesture((20.,30.),(100.,100.)))?);
+    let first=e.document().objects().last().unwrap().id;
+    let shared=e.document().object(first).unwrap().geometry_bindings["end"].clone();
+    e.apply_gesture(tool,0,&gesture((250.,250.),(250.,250.)))?;
+    assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
+    let second=e.document().objects().last().unwrap().id;
+    let before=e.document().clone();
+    assert_eq!(before.object(second).unwrap().geometry_bindings["start"],shared);
+    assert!(e.apply(tool,0,json!({"construction":{"kind":"unlock","id":second,"handle":"start"}}))?);
+    let detached=e.document().object(second).unwrap().geometry_bindings["start"].clone();
+    assert_ne!(detached.object_id,shared.object_id);
+    assert_eq!(e.read(tool).resolve_geometry_anchor(&detached)?,e.read(tool).resolve_geometry_anchor(&shared)?);
+    assert_eq!(e.document().object(first).unwrap().geometry_bindings["end"],shared);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
     Ok(())
 }
