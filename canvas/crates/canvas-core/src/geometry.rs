@@ -956,6 +956,14 @@ impl ToolRead<'_> {
         Ok(provider.0.source_paths(o.schema,&o.payload)?.map(|paths|paths.into_iter().map(|p|
             p.iter().map(|c|c.transformed(o.transform)).collect()).collect()))
     }
+    /// Conservative world-space extent of finite source geometry, without
+    /// paint width or view clipping. Useful when editing a persistent
+    /// selection whose defining curves are outside the current viewport.
+    pub fn source_path_bounds_world(&self,id:u64)->Result<Option<[f64;4]>>{
+        let Some(paths)=self.source_paths_world(id)?else{return Ok(None);};
+        let primitives:Vec<_>=paths.into_iter().map(|commands|Primitive::Path{commands,fill:None,stroke:None}).collect();
+        Ok(crate::interaction::conservative_bounds(&primitives,Transform::default()))
+    }
     /// Resolve a source-capable object or follow its existing path-source
     /// chain (e.g. a quick shape whose definition owns the exact paths).
     /// Return the actual source identity to bind, not a copied appearance.
