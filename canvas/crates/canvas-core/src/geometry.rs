@@ -349,6 +349,9 @@ pub trait Curve: Send + Sync {
     /// Composite curves expose their joints so adaptive sampling cannot
     /// miss short pieces or sharp corners between coarse probes.
     fn breakpoints(&self)->Vec<f64>{Vec::new()}
+    /// Optional supporting level-set in document coordinates. A zero of
+    /// this equation is not necessarily on the trimmed curve domain.
+    fn implicit_equation(&self,_transform:Transform)->Option<Box<dyn ImplicitEquation>>{None}
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
@@ -412,6 +415,9 @@ where C:ParamCurve+ParamCurveArclen+ParamCurveNearest+Clone+Send+Sync,
 pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
 impl Curve for AffineCurve{
     fn domain(&self)->CurveDomain{self.domain}
+    fn implicit_equation(&self,t:Transform)->Option<Box<dyn ImplicitEquation>>{
+        Some(Box::new(LineEquation::from_points(t.apply(self.origin),t.apply(self.direction_point)).ok()?))
+    }
     fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
         let a=t.apply(self.point_at(self.domain.clamp(start)));
         let b=t.apply(self.point_at(self.domain.clamp(end)));
