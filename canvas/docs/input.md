@@ -13,3 +13,7 @@ Android translates AXIS_TILT and AXIS_ORIENTATION, including historical values, 
 A short, stationary two-finger tap emits `touch.tap2` and a three-finger tap emits `touch.tap3`. The neutral input router recognizes stable contact identities and final releases; the default profile maps them to undo and redo. The existing input settings can remove or remap these bindings. Previously saved custom profiles remain authoritative.
 
 Recognition allows at most 300 ms from first contact and 8 logical screen pixels of displacement per contact. Pinch or pan motion, cancellation, replacement contacts, four or more contacts and pen-owned sequences disqualify the chord. The Qt adapter defers small navigation changes while recognition remains eligible, and never commits provisional finger ink when a second finger takes over. Device-specific event translation stays outside the router.
+
+## Temporary selection
+
+Hold Q and use a mouse, pen, trackpad or touch contact to invoke Normal selection without changing the persistent drawing tool. Q+Shift adds and Q+Ctrl/Meta/Alt subtracts. The resolved gesture and its settings are latched at contact-down, so releasing Q during a drag cannot convert an edit into ink. The saved scope and selection strategy remain authoritative. Release Q before the next stroke to return to the active tool. These are configurable bindings; standalone touch-only selection remains an explicit tool choice.

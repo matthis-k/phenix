@@ -159,3 +159,30 @@ fn pen(x:f64,y:f64,pressure:f64)->PointerSample{
     h.route("mouse",&[])?;h.route("mouse",&["mod.ctrl","key.z"])?;assert_eq!(h.count(),1);
     Ok(())
 }
+
+#[test]
+fn temporary_selection_preserves_active_tool_and_latches_gesture()->Result<()>{
+    for device in ["mouse","pen","touch","trackpad"]{
+        let mut h=Harness::new(&format!("temporary-select-{device}"))?;
+        h.stroke("mouse",&["mouse.left"],point(20.,30.),point(70.,30.))?;
+        h.stroke("mouse",&["mouse.left"],point(20.,90.),point(70.,90.))?;
+        assert_eq!(h.start(device,&["key.q"],point(45.,30.))?,SELECT);
+        h.move_to(device,&[],point(45.,30.))?;
+        h.end(device,&[])?;
+        assert_eq!(h.tool,INK);
+        assert_eq!(h.session.editor.selection().len(),1);
+        assert_eq!(h.start(device,&["key.q","mod.shift"],point(45.,90.))?,SELECT);
+        h.end(device,&[])?;
+        assert_eq!(h.session.editor.selection().len(),2);
+        assert_eq!(h.start(device,&["key.q","mod.ctrl"],point(45.,90.))?,SELECT);
+        h.end(device,&[])?;
+        assert_eq!(h.session.editor.selection().len(),1);
+        assert_eq!(h.count(),2);
+        assert_eq!(h.start(device,&[],point(20.,150.))?,INK);
+        h.move_to(device,&[],point(70.,150.))?;
+        h.end(device,&[])?;
+        assert_eq!(h.count(),3);
+        assert_eq!(h.tool,INK);
+    }
+    Ok(())
+}

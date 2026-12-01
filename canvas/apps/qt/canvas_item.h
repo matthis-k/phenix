@@ -820,6 +820,16 @@ public:
             canvas_view("{\"offset\":{\"x\":0,\"y\":0},\"scale\":1}");
             reload();
             drag({30,100},{90,100});
+            keyEvent(Qt::Key_Q,Qt::NoModifier,true);
+            mouse(QEvent::MouseButtonPress,{55,44},Qt::LeftButton,Qt::LeftButton);
+            ok &= check(m_gestureTool=="phenix.selection.select"&&m_tool=="phenix.ink.pen",
+                "Q temporarily selects without switching active ink");
+            keyEvent(Qt::Key_Q,Qt::NoModifier,false);
+            ok &= check(m_gestureTool=="phenix.selection.select","temporary selection stays latched through release");
+            mouse(QEvent::MouseButtonRelease,{55,44},Qt::LeftButton,Qt::NoButton);
+            ok &= check(m_order.size()==2&&m_tool=="phenix.ink.pen"&&!m_drawing,"temporary selection commits without adding ink");
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,true);
+            keyEvent(Qt::Key_Escape,Qt::NoModifier,false);
             keyEvent(Qt::Key_V,Qt::NoModifier,true);
             keyEvent(Qt::Key_V,Qt::NoModifier,false);
             mouse(QEvent::MouseButtonPress,{55,44},Qt::LeftButton,Qt::LeftButton);
