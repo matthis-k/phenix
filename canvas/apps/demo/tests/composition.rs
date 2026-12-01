@@ -2539,3 +2539,44 @@ fn construction_default_lock_binds_and_explicit_off_does_not()->Result<()>{
     }
     Ok(())
 }
+
+#[test]
+fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result<()>{
+    use canvas_core::{GeometryAnchor,FeatureCoordinate};
+    let mut doc=Document::default();
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
+    let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
+    let a=doc.insert(0,"phenix.geometry.guide.line",1,ends(20.,100.,100.,100.))?;
+    let b=doc.insert(0,"phenix.geometry.guide.line",1,ends(100.,100.,180.,180.))?;
+    let anchor=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    doc.bind_geometry(a,"end",anchor.clone())?;
+    doc.bind_geometry(b,"start",anchor.clone())?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.geometry.construct.line";
+    let at=|doc:&Document,id:u64,handle:&str|->Result<Point>{
+        let o=doc.object(id).unwrap();
+        let p:Point=serde_json::from_value(if handle=="point"{(*o.payload).clone()}else{o.payload[handle].clone()})?;
+        Ok(o.transform.apply(p))
+    };
+    for (selected,from,to) in [(a,(100.,100.),(112.,85.)),(b,(112.,85.),(130.,110.))]{
+        e.apply(tool,0,json!({"construction":{"kind":"select","id":selected}}))?;
+        let before=e.document().clone();
+        let g=gesture(from,to);
+        let preview=e.preview(tool,&g)?;
+        assert!(preview.hidden_objects.contains(&point));
+        assert!(preview.hidden_objects.contains(&a));
+        assert!(preview.hidden_objects.contains(&b));
+        assert_eq!(e.document(),&before);
+        assert!(e.apply_gesture(tool,0,&g)?);
+        let p=Point::new(to.0,to.1);
+        assert_eq!(at(e.document(),point,"point")?,p);
+        assert_eq!(at(e.document(),a,"end")?,p);
+        assert_eq!(at(e.document(),b,"start")?,p);
+        assert_eq!(e.document().object(a).unwrap().geometry_bindings["end"],anchor);
+        assert_eq!(e.document().object(b).unwrap().geometry_bindings["start"],anchor);
+        let after=e.document().clone();
+        assert!(e.undo());assert_eq!(e.document(),&before);
+        assert!(e.redo());assert_eq!(e.document(),&after);
+    }
+    Ok(())
+}
