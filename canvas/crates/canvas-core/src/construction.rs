@@ -565,7 +565,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         Ok(None)
     }
     fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
-        if !points(ctx)?.is_empty()||ctx.selection.len()!=1{return Ok(None);}
+        if self.0.shows_references()||!points(ctx)?.is_empty()||ctx.selection.len()!=1{return Ok(None);}
         let Some(o)=ctx.selection.iter().find_map(|id|editable(ctx,*id))else{return Ok(None);};
         if !self.editable_target(ctx,o)?{return Ok(None);}
         object_frame(ctx,o)
@@ -575,7 +575,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         // Hover uses the same document-space semantic query and tolerance
         // as capture. Selected edit controls take precedence over capture.
         let prior=points(ctx)?;
-        if prior.is_empty(){
+        if prior.is_empty()&&!self.0.shows_references(){
             for &id in ctx.selection{
                 if let Some(o)=editable(ctx,id){
                     if !self.editable_target(ctx,o)?{continue;}
@@ -605,7 +605,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             for &id in ctx.selection{
                 if let Some(o)=editable(ctx,id){
                     if !self.editable_target(ctx,o)?{continue;}
-                    adjustment_overlay(ctx,id,out)?;
+                    if !self.0.shows_references(){adjustment_overlay(ctx,id,out)?;}
                     if self.profile(ctx.profile).is_construction(){if let Some(p)=provider(ctx,o){present_details(p,PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}}
                 }
             }
@@ -616,14 +616,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         }else{self.draw_capture_guides(&points,ctx,out)?;}
         Ok(())
     }
-    fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<ToolMenu>>{
-        if !self.0.shows_references(){return Ok(None);}
-        // Use the same provider-neutral editable-reference query as tap
-        // selection. Curve-only queries miss standalone construction points
-        // and may pick ordinary artwork or a locked reference instead.
-        let Some(id)=ctx.nearest_editable_reference(at,10./ctx.view.scale)?else{return Ok(None);};
-        Ok(Some(ToolMenu{title:"Construction guide".into(),choices:vec![MenuChoice{label:"Delete guide".into(),input:json!({"construction":Command::Remove{id}})}]}))
-    }
+    fn context_menu(&self,_ctx:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
             let old=self.settings_for(ctx.settings,ctx.profile)?;
@@ -645,30 +638,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         let Some(o)=editable(&read,id)else{return Err("not a selected compatible object".into());};
                         if !points(&read)?.is_empty()||!read.selection.contains(&id)||!self.editable_target(&read,o)?{return Err("not a selected compatible object".into());}
                     }
-                    // Detach an incidence without losing the defining
-                    // position's identity. Shape-specific factory lookup
-                    // is valid only for the active provider; cross-tool
-                    // detachment uses the receiver's registered capability.
-                    let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
-                    let receiver=ctx.document.object(id).ok_or("missing receiver")?;
-                    let binding=receiver.geometry_bindings.get(&handle).cloned().ok_or("missing geometry binding")?;
-                    let type_id=if let Some(provider)=ctx.contributions.objects.get(&receiver.type_id){
-                        if provider.0.reference_paths(receiver.schema,&receiver.payload)?.is_some(){
-                            provider.0.geometry().and_then(|g|g.defining_point_type())
-                        }else{None}
-                    }else{None};
-                    if let Some(type_id)=type_id{
-                        let world=ctx.read().resolve_geometry_anchor(&binding)?.ok_or("unavailable defining position")?;
-                        let layer=receiver.layer;
-                        // A sole, already independent defining point needs
-                        // no replacement. Shared or constrained targets do.
-                        let independent=independent_binding_target(ctx.contributions,ctx.document,&binding).is_some();
-                        let references=ctx.document.objects().iter().flat_map(|o|o.geometry_bindings.values()).filter(|b|b.object_id==binding.object_id).take(2).count();
-                        if independent&&references==1{return Ok(());}
-                        let target=insert_independent_point(ctx.contributions,ctx.document,layer,type_id,world)?;
-                        ctx.document.bind_geometry(id,&handle,target)?;
-                    }else{ctx.document.unbind_geometry(id,&handle)?;}
-                    Ok(())
+                    detach_geometry_handle(ctx,id,&handle)
                 }
                 Command::Convert{id,method}=>{
                     if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
@@ -779,9 +749,8 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }else{prior}
             }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new(),intersection:None}})));
         }
-        let explicit=ctx.settings["edit_reference"].as_u64().is_some_and(|id|ctx.selection.contains(&id));
         let point_creator=self.0.shows_references()&&self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_some();
-        if prior.is_empty()&&point_creator&&!explicit{
+        if prior.is_empty()&&point_creator{
             let (_,at)=gesture_points(samples,ctx)?;
             let settings=self.settings_for(ctx.settings,ctx.profile)?;
             let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
@@ -801,23 +770,10 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }
             }
         }
-        if prior.is_empty()&&(!point_creator||explicit){
+        if prior.is_empty()&&!self.0.shows_references(){
             let (a,b)=gesture_points(samples,ctx)?;
-            let only_type=if self.0.shows_references()&&explicit{None}else{Some(self.0.object().id())};
+            let only_type=Some(self.0.object().id());
             if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
-            // A slight pen drift must not create an unintended new guide.
-            if dist(a,b)*ctx.view.scale<=8.&&self.0.accept_on_outside_tap(){
-                for &id in ctx.selection{
-                    if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
-                        return Ok(Some(json!({"construction":Command::Cancel})));
-                    }}
-                }
-            }
-            if self.0.shows_references()&&dist(a,b)*ctx.view.scale<=8.{
-                if let Some(id)=ctx.nearest_editable_reference(a,8./ctx.view.scale)?{
-                    return Ok(Some(json!({"construction":Command::Select{id}})));
-                }
-            }
         }
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
         let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
@@ -1129,7 +1085,35 @@ fn geometry_edit_target(c:&Contributions,doc:&Document,mut id:u64)->Result<u64>{
         id=source_id;
     }
 }
+/// Detach an incidence without losing the defining position. Shared or
+/// constrained targets become new independent points where supported.
+pub fn detach_geometry_handle(ctx:&mut ToolContext<'_>,id:u64,handle:&str)->Result<()>{
+    let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
+    let receiver=ctx.document.object(id).ok_or("missing receiver")?;
+    let binding=receiver.geometry_bindings.get(handle).cloned().ok_or("missing geometry binding")?;
+    let type_id=if let Some(provider)=ctx.contributions.objects.get(&receiver.type_id){
+        if provider.0.reference_paths(receiver.schema,&receiver.payload)?.is_some(){
+            provider.0.geometry().and_then(|g|g.defining_point_type())
+        }else{None}
+    }else{None};
+    if let Some(type_id)=type_id{
+        let world=ctx.read().resolve_geometry_anchor(&binding)?.ok_or("unavailable defining position")?;
+        let layer=receiver.layer;
+        // A sole, already independent defining point needs
+        // no replacement. Shared or constrained targets do.
+        let independent=independent_binding_target(ctx.contributions,ctx.document,&binding).is_some();
+        let references=ctx.document.objects().iter().flat_map(|o|o.geometry_bindings.values()).filter(|b|b.object_id==binding.object_id).take(2).count();
+        if independent&&references==1{return Ok(());}
+        let target=insert_independent_point(ctx.contributions,ctx.document,layer,type_id,world)?;
+        ctx.document.bind_geometry(id,handle,target)?;
+    }else{ctx.document.unbind_geometry(id,handle)?;}
+    Ok(())
+}
 impl ToolRead<'_>{
+    pub fn geometry_binding_handles(&self,id:u64)->Result<Vec<String>>{
+        let id=geometry_edit_target(self.contributions,self.document,id)?;
+        Ok(self.document.object(id).ok_or("missing geometry target")?.geometry_bindings.keys().cloned().collect())
+    }
     fn property_subject(&self,id:u64)->Result<(PropertySubject<'_>,&dyn PayloadEditing)>{
         let id=geometry_edit_target(self.contributions,self.document,id)?;
         let object=self.document.editable_object(id).ok_or("object not editable")?;
@@ -1275,6 +1259,9 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
         let Some(o)=editable(ctx,id)else{continue;};
         if only_type.is_some_and(|ty|ty!=o.type_id){continue;}
         if snap_anchors&&only_type.is_none()&&!is_editable_reference(ctx,o)?{continue;}
+        let reference=is_editable_reference(ctx,o)?;
+        let snap_anchors=snap_anchors||reference;
+        let anchor_pixels=if reference&&only_type.is_none(){ctx.settings["alignment_distance"].as_f64().unwrap_or(ctx.profile.snap_distance())}else{anchor_pixels};
         let Some(frame)=object_frame(ctx,o)?else{continue;};
         if o.intersection.is_some(){
             if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){

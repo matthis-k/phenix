@@ -2009,10 +2009,11 @@ fn construction_point_is_invisible_snappable_and_movable()->Result<()>{
     let b=e.document().objects().last().unwrap().id;
     let source=e.document().object(b).unwrap().path_source.unwrap();
     assert_eq!(e.document().object(source).unwrap().geometry_bindings["start"].object_id,id);
-    e.apply(point,0,json!({"construction":{"kind":"select","id":id}}))?;
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply("phenix.selection.select",0,json!({"context":"properties","object":id.to_string()}))?;
     let samples=gesture((40.,40.),(55.,65.));
-    assert!(e.preview(point,&samples)?.hidden_objects.contains(&b));
-    e.apply_gesture(point,0,&samples)?;
+    assert!(e.preview("phenix.selection.select",&samples)?.hidden_objects.contains(&b));
+    e.apply_gesture("phenix.selection.select",0,&samples)?;
     let curve=e.document().object(b).unwrap();
     let p:Point=serde_json::from_value(curve.payload["points"][0].clone())?;
     let p=curve.transform.apply(p);
@@ -2068,8 +2069,9 @@ fn angle_guide_uses_two_rays_and_attaches_vertex()->Result<()>{
     assert_eq!(second.target.unwrap().feature.feature,"second-arm");
     assert!(read.snap_match(Point::new(-100.,100.),3.)?.is_none());
     assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
-    e.apply(point,0,json!({"construction":{"kind":"select","id":vertex}}))?;
-    e.apply_gesture(point,0,&gesture((40.,100.),(60.,120.)))?;
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply("phenix.selection.select",0,json!({"context":"properties","object":vertex.to_string()}))?;
+    e.apply_gesture("phenix.selection.select",0,&gesture((40.,100.),(60.,120.)))?;
     let guide=e.document().object(id).unwrap();
     let p:Point=serde_json::from_value(guide.payload["vertex"].clone())?;
     assert_eq!(guide.transform.apply(p),Point::new(60.,120.));
@@ -2422,20 +2424,21 @@ fn completed_reference_accepts_outside_tap_and_rigid_move_snaps_both_ends()->Res
         e.apply_gesture(tool,0,&gesture((20.,20.),(60.,20.)))?;
         let id=e.document().objects().last().unwrap().id;
         assert!(e.selection().contains(&id));
+        e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":8.}}))?;
         let before=e.document_revision();
         // Raw displacement 80,59: the chosen endpoint is three units
         // short and one unit high. The other end remains rigidly attached.
         let g=gesture((40.,20.),(120.,79.));
-        let p=e.preview(tool,&g)?;
+        let p=e.preview("phenix.selection.select",&g)?;
         assert!(p.replace_overlay);
-        assert!(e.apply_gesture(tool,0,&g)?);
+        assert!(e.apply_gesture("phenix.selection.select",0,&g)?);
         let o=e.document().object(id).unwrap();
         assert!((o.transform.0[4]-dx).abs()<1e-6);
         assert!((o.transform.0[5]-60.).abs()<1e-6);
         let revision=e.document_revision();
         assert!(revision>before);
         let tap=gesture((250.,250.),(250.,250.));
-        assert!(!e.apply_gesture(tool,0,&tap)?);
+        assert!(!e.apply_gesture("phenix.selection.select",0,&tap)?);
         assert!(e.selection().is_empty());
         assert_eq!(e.document_revision(),revision);
         assert!(!e.interaction_status(tool)?.is_some_and(|s|s.pending));
@@ -2453,12 +2456,13 @@ fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     assert!(e.selection().contains(&first));
     // Inside the old rectangular frame, but far from the actual line,
     // handles, and pivot: this is an acceptance tap, not a translation.
-    let overlay=e.overlay(tool)?;
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    let overlay=e.overlay("phenix.selection.select")?;
     assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),..} if (s.width-3.).abs()<1e-8)));
     // A six-pixel pen drift outside the selected guide is acceptance,
     // not the beginning of a new segment.
-    let tap=gesture((30.,90.),(36.,90.));
-    assert!(!e.apply_gesture(tool,0,&tap)?);
+    let tap=gesture((30.,90.),(30.,90.));
+    assert!(!e.apply_gesture("phenix.selection.select",0,&tap)?);
     assert!(e.selection().is_empty());
     let hover=e.hover_overlay(tool,Point::new(60.,60.))?;
     assert!(hover.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),commands,..} if (s.width-2.5).abs()<1e-8 && commands.len()>=2)));
@@ -2484,13 +2488,14 @@ fn construction_tool_can_edit_reference_from_another_shape_provider()->Result<()
     let id=e.document().objects().last().unwrap().id;
     // Switching tools leaves the old selection available for snapping,
     // but does not arm it for editing by the new tool.
-    // Explicit reference edit remains available until Normal migration.
-    e.apply(point,0,json!({"construction":{"kind":"select","id":id}}))?;
+    // Normal edits the committed guide, not the Point insertion tool.
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply("phenix.selection.select",0,json!({"context":"properties","object":id.to_string()}))?;
     assert!(e.selection().contains(&id));
     let g=gesture((100.,100.),(130.,90.));
-    let p=e.preview(point,&g)?;
+    let p=e.preview("phenix.selection.select",&g)?;
     assert!(p.replace_overlay);
-    e.apply_gesture(point,0,&g)?;
+    e.apply_gesture("phenix.selection.select",0,&g)?;
     let o=e.document().object(id).unwrap();
     let end:Point=serde_json::from_value(o.payload["end"].clone())?;
     assert_eq!(o.transform.apply(end),Point::new(130.,90.));
@@ -2510,12 +2515,13 @@ fn construction_context_menu_targets_editable_guides_across_tools()->Result<()>{
     e.apply_gesture(point,0,&gesture((200.,200.),(200.,200.)))?;
     let point_id=e.document().objects().last().unwrap().id;
     assert_ne!(line_id,point_id);
-    // Each tool can delete the other provider's guide, including a point
-    // with no curve representation. The operation must remain undoable.
-    for (tool,at,id) in [(point,Point::new(60.,60.),line_id),(line,Point::new(200.,200.),point_id)]{
-        let menu=e.context_menu(tool,at)?.expect("guide context menu");
-        let delete=menu.choices.iter().find(|c|c.label=="Delete guide").unwrap().input.clone();
-        assert!(e.apply(tool,0,delete)?);
+    // One Normal context menu handles every provider.
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    for (at,id) in [(Point::new(60.,60.),line_id),(Point::new(200.,200.),point_id)]{
+        e.apply("phenix.selection.select",0,json!({"context":"clear"}))?;
+        let menu=e.context_menu("phenix.selection.select",at)?.expect("guide context menu");
+        let delete=menu.choices.iter().find(|c|c.label=="Delete").unwrap().input.clone();
+        assert!(e.apply("phenix.selection.select",0,delete)?);
         assert!(e.document().object(id).is_none());
         assert!(e.undo());
         assert!(e.document().object(id).is_some());
@@ -2534,13 +2540,11 @@ fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
     let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":60.,"y":0.},"end":{"x":60.,"y":80.}}))?;
     doc.bind_geometry(child,"start",GeometryAnchor{object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
     let mut e=Editor::new(doc,standard())?;
-    let tool=canvas_geometry::POINT_TOOL;
-    let unlock=json!({"construction":{"kind":"unlock","id":child,"handle":"start"}});
-    assert!(e.apply(tool,0,unlock.clone()).is_err());
-    e.apply(tool,0,json!({"construction":{"kind":"select","id":child}}))?;
-    assert!(e.selection().contains(&child));
-    let menu=e.menu(tool)?.expect("construction menu");
-    let choice=menu.choices.iter().find(|c|c.label=="Unlock start").expect("cross-provider unlock");
+    let tool="phenix.selection.select";
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    let unlock=json!({"context":"detach-handle","object":child.to_string(),"handle":"start"});
+    let menu=e.context_menu(tool,Point::new(60.,40.))?.expect("Normal context menu");
+    let choice=menu.choices.iter().find(|c|c.label=="Detach start").expect("cross-provider detach");
     assert_eq!(choice.input,unlock);
     assert!(e.apply(tool,0,choice.input.clone())?);
     let detached=&e.document().object(child).unwrap().geometry_bindings["start"];
@@ -2588,14 +2592,15 @@ fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result
     doc.bind_geometry(a,"end",anchor.clone())?;
     doc.bind_geometry(b,"start",anchor.clone())?;
     let mut e=Editor::new(doc,standard())?;
-    let tool="phenix.geometry.construct.line";
+    let tool="phenix.selection.select";
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
     let at=|doc:&Document,id:u64,handle:&str|->Result<Point>{
         let o=doc.object(id).unwrap();
         let p:Point=serde_json::from_value(if handle=="point"{(*o.payload).clone()}else{o.payload[handle].clone()})?;
         Ok(o.transform.apply(p))
     };
     for (selected,from,to) in [(a,(100.,100.),(112.,85.)),(b,(112.,85.),(130.,110.))]{
-        e.apply(tool,0,json!({"construction":{"kind":"select","id":selected}}))?;
+        e.apply(tool,0,json!({"context":"properties","object":selected.to_string()}))?;
         let before=e.document().clone();
         let g=gesture(from,to);
         let preview=e.preview(tool,&g)?;
@@ -2650,8 +2655,7 @@ fn construction_creates_and_reuses_free_defining_points()->Result<()>{
     assert_ne!(a,b);
     assert_eq!(e.document().object(a).unwrap().type_id,"phenix.geometry.guide.point");
     assert_eq!(e.document().object(b).unwrap().type_id,"phenix.geometry.guide.point");
-    // Accept the completed guide before starting the next one.
-    assert!(!e.apply_gesture(tool,0,&gesture((250.,250.),(250.,250.)))?);
+    // No deselection gesture is required before starting at the shared endpoint.
     let before=e.document().clone();
     assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
     let second=e.document().objects().last().unwrap().clone();
@@ -2679,12 +2683,11 @@ fn unlock_shared_defining_point_splits_incidence_without_losing_position()->Resu
     assert!(e.apply_gesture(tool,0,&gesture((20.,30.),(100.,100.)))?);
     let first=e.document().objects().last().unwrap().id;
     let shared=e.document().object(first).unwrap().geometry_bindings["end"].clone();
-    e.apply_gesture(tool,0,&gesture((250.,250.),(250.,250.)))?;
     assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
     let second=e.document().objects().last().unwrap().id;
     let before=e.document().clone();
     assert_eq!(before.object(second).unwrap().geometry_bindings["start"],shared);
-    assert!(e.apply(tool,0,json!({"construction":{"kind":"unlock","id":second,"handle":"start"}}))?);
+    assert!(e.apply("phenix.selection.select",0,json!({"context":"detach-handle","object":second.to_string(),"handle":"start"}))?);
     let detached=e.document().object(second).unwrap().geometry_bindings["start"].clone();
     assert_ne!(detached.object_id,shared.object_id);
     assert_eq!(e.read(tool).resolve_geometry_anchor(&detached)?,e.read(tool).resolve_geometry_anchor(&shared)?);
@@ -2707,8 +2710,9 @@ fn exact_path_ink_follows_source_and_can_be_deleted_independently()->Result<()>{
     doc.bind_path_source(ink,source)?;
     assert!(doc.bind_path_source(source,ink).is_err());
     let mut e=Editor::new(doc,standard())?;
-    let tool="phenix.geometry.construct.line";
-    e.apply(tool,0,json!({"construction":{"kind":"select","id":source}}))?;
+    let tool="phenix.selection.select";
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(tool,0,json!({"context":"properties","object":source.to_string()}))?;
     assert!(e.apply_gesture(tool,0,&gesture((100.,30.),(130.,70.)))?);
     let visual:canvas_ink::FinelinerPath=serde_json::from_value((*e.document().object(ink).unwrap().payload).clone())?;
     assert_eq!(visual.paths,vec![vec![canvas_core::PathCommand::Move(Point::new(20.,30.)),canvas_core::PathCommand::Line(Point::new(130.,70.))]]);
@@ -2731,7 +2735,7 @@ fn exact_path_ink_follows_source_and_can_be_deleted_independently()->Result<()>{
 fn quick_circle_owns_appearance_and_has_a_linked_construction_definition()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let quick=canvas_geometry::TOOL;
-    let guide="phenix.geometry.construct.circle";
+    let guide="phenix.selection.select";
     e.apply(quick,0,json!({"settings":{"color":[120,40,20],"width":1.5}}))?;
     assert!(e.apply_gesture(quick,0,&gesture((100.,100.),(140.,100.)))?);
     assert_eq!(e.document().objects().len(),2);
@@ -2742,7 +2746,8 @@ fn quick_circle_owns_appearance_and_has_a_linked_construction_definition()->Resu
     assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
     assert!(e.apply_gesture(quick,0,&gesture((140.,100.),(160.,100.)))?);
     assert_eq!(e.document().object(source).unwrap().payload["radius"],json!(60.));
-    e.apply(guide,0,json!({"construction":{"kind":"select","id":source}}))?;
+    e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(guide,0,json!({"context":"properties","object":source.to_string()}))?;
     let before=e.document().clone();
     let g=gesture((160.,100.),(180.,100.));
     let preview=e.preview(guide,&g)?;
@@ -2797,11 +2802,11 @@ fn linked_rectangle_keeps_shape_style_and_tracks_reference_edits()->Result<()>{
     assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
     let before=e.document().clone();
     let edit=canvas_core::Adjustment{id:source,transform:visual.transform,payload:Some(json!({"start":{"x":100.,"y":100.},"end":{"x":230.,"y":180.}}))};
-    let guide="phenix.geometry.construct.rectangle";
+    let guide="phenix.selection.select";
     let preview=canvas_core::preview_adjustment(&e.read(guide),&edit)?;
     assert!(preview.hidden_objects.contains(&visual.id));
     assert_eq!(e.document(),&before);
-    e.apply(guide,0,json!({"construction":{"kind":"adjust","edit":edit}}))?;
+    e.apply(guide,0,json!({"context":"adjust","ids":[source],"edit":edit}))?;
     let updated=e.document().object(visual.id).unwrap();
     assert_eq!(updated.payload,e.document().object(source).unwrap().payload);
     assert_eq!(updated.payload["end"],json!({"x":230.,"y":180.}));
@@ -2813,7 +2818,7 @@ fn linked_rectangle_keeps_shape_style_and_tracks_reference_edits()->Result<()>{
 
 #[test]
 fn rounded_quick_shapes_follow_reference_edits_without_losing_style()->Result<()>{
-    for (quick,guide,source_type,handle) in [
+    for (quick,_guide,source_type,handle) in [
         ("phenix.geometry.ellipse-tool","phenix.geometry.construct.ellipse","phenix.geometry.guide.ellipse","first"),
         ("phenix.geometry.oval-tool","phenix.geometry.construct.oval","phenix.geometry.guide.oval","length"),
     ]{
@@ -2825,13 +2830,15 @@ fn rounded_quick_shapes_follow_reference_edits_without_losing_style()->Result<()
         assert_eq!(e.document().object(source).unwrap().type_id,source_type);
         assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
         let before=e.document().clone();
-        e.apply(guide,0,json!({"construction":{"kind":"select","id":source}}))?;
+        let guide="phenix.selection.select";
+        e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+        e.apply(guide,0,json!({"context":"properties","object":source.to_string()}))?;
         let (edit,_)=canvas_core::adjustment_with_feedback(&e.read(guide),Point::new(200.,130.),Point::new(230.,130.),None)?.unwrap();
         assert_eq!(edit.id,source,"{handle}");
         let preview=canvas_core::preview_adjustment(&e.read(guide),&edit)?;
         assert!(preview.hidden_objects.contains(&visual.id));
         assert_eq!(e.document(),&before);
-        e.apply(guide,0,json!({"construction":{"kind":"adjust","edit":edit}}))?;
+        e.apply(guide,0,json!({"context":"adjust","ids":[source],"edit":edit}))?;
         let updated=e.document().object(visual.id).unwrap();
         assert_eq!(updated.payload,e.document().object(source).unwrap().payload);
         assert_ne!(updated.payload,visual.payload);

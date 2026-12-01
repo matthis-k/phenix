@@ -155,7 +155,13 @@ fn plate_incidence(editor:&Editor,moved:bool)->Result<()>{
         require(close(line.transform.apply(at),expected),"plate incidence failed to propagate")?;
     }
     let y=if moved{240.}else{220.};
-    snap(editor,p(321.,y+1.),p(320.,y),SnapKind::Intersection)
+    if let Some(point)=editor.document().objects().iter().find(|o|o.intersection.is_some()){
+        let at:Point=serde_json::from_value((*point.payload).clone())?;
+        require(close(point.transform.apply(at),p(320.,y)),"persistent crossing did not propagate")?;
+        require(point.intersection.as_ref().unwrap().curves.iter().all(|c|c.object_id==lines[0].id||c.object_id==lines[1].id),"crossing has incorrect parents")
+    }else{
+        snap(editor,p(321.,y+1.),p(320.,y),SnapKind::Intersection)
+    }
 }
 fn check_plate_before(editor:&Editor)->Result<()>{plate_incidence(editor,false)}
 fn check_plate_after(editor:&Editor)->Result<()>{plate_incidence(editor,true)}
@@ -178,9 +184,8 @@ fn check_plate_art(editor:&Editor)->Result<()>{
     require(close(stroke[0].position,stroke.last().unwrap().position),"slot did not close")?;
     Ok(())
 }
-/// One representative end-to-end plate replay. The existing normal selector
-/// edits a shared point; the crossing is still a transient snap until the
-/// durable intersection relation contract is implemented.
+/// One representative end-to-end plate replay with persistent crossing
+/// and shared-point movement through Normal.
 fn plate_case()->ToolScenario{
     let device="pen";
     let mut steps=vec![action(GUIDE_LINE,json!({"settings":{"lock_snaps":true,"snap_property":"off"}}))];
@@ -188,6 +193,11 @@ fn plate_case()->ToolScenario{
         shape(&mut steps,device,GUIDE_LINE,a,b);
     }
     steps.push(action(GUIDE_LINE,json!({"construction":{"kind":"cancel"}})));
+    steps.push(ScenarioStep::Check(check_plate_before));
+    steps.push(gesture(device,canvas_geometry::POINT_TOOL,&[p(321.,221.)]));
+    steps.push(ScenarioStep::Check(|editor|{
+        require(editor.document().objects().last().is_some_and(|o|o.intersection.is_some()),"point capture failed to retain intersection relation")
+    }));
     steps.push(ScenarioStep::Check(check_plate_before));
     steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
     steps.push(action(NORMAL,json!({"context":"clear"})));

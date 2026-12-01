@@ -218,7 +218,13 @@ impl Tool for Select {
         }};
         let mut choices=vec![];
         if ids.len()==1{
-            choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":ids.first().unwrap().to_string()})});
+            let id=*ids.first().unwrap();
+            choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":id.to_string()})});
+            if let Ok(handles)=ctx.geometry_binding_handles(id){
+                for handle in handles{
+                    choices.push(canvas_core::MenuChoice{label:format!("Detach {handle}"),input:json!({"context":"detach-handle","object":id.to_string(),"handle":handle})});
+                }
+            }
         }
         if ids.len()==1&&ids.first().and_then(|id|ctx.document.object(*id)).is_some_and(|o|o.intersection.is_some()){
             choices.push(canvas_core::MenuChoice{label:"Detach intersection".into(),input:json!({"context":"detach-intersection","ids":ids})});
@@ -297,6 +303,20 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         let id=input["object"].as_str().ok_or("missing property object")?.parse::<u64>()?;
         ctx.document.editable_object(id).ok_or("object not editable")?;
         ctx.selection.clear();ctx.selection.insert(id);return Ok(());
+    }
+    if op=="detach-handle"{
+        if ids.len()!=1{return Err("select one object to detach a handle".into());}
+        let id=*ids.first().unwrap();
+        let handle=input["handle"].as_str().ok_or("missing handle")?;
+        canvas_core::detach_geometry_handle(ctx,id,handle)?;
+        *ctx.selection=ids;return Ok(());
+    }
+    if op=="adjust"{
+        if ids.len()!=1{return Err("select one object to adjust".into());}
+        let edit:canvas_core::Adjustment=serde_json::from_value(input["edit"].clone())?;
+        if !ids.contains(&edit.id){return Err("adjustment target mismatch".into());}
+        canvas_core::apply_adjustment(ctx,&edit)?;
+        return Ok(());
     }
     if op=="set-property"{
         if ids.len()!=1{return Err("select one object to edit properties".into());}
