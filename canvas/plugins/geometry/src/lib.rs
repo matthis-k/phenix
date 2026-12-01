@@ -158,6 +158,11 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
     }
 }
 
+impl Circle{
+    fn perimeter(&self)->canvas_core::EllipticArc{
+        canvas_core::EllipticArc::circular(self.center,self.radius,0.,std::f64::consts::TAU).expect("validated circle")
+    }
+}
 impl canvas_core::Curve for Circle {
     fn closed(&self)->bool{true}
     fn traversal_property(&self,id:&str,start:f64,end:f64,t:canvas_core::Transform,format:canvas_core::MeasurementFormat)->Option<f64>{
@@ -167,10 +172,7 @@ impl canvas_core::Curve for Circle {
         (id=="angle"&&uniform).then_some((end-start).abs()*360.)
     }
     fn arc_length(&self,start:f64,end:f64,t:canvas_core::Transform)->f64{
-        let [a,b,c,d,_,_]=t.0;let u=a.hypot(b);let v=c.hypot(d);
-        if u>0.&&(u-v).abs()<=1e-10*u.max(v)&&(a*c+b*d).abs()<=1e-10*u*v{
-            self.radius*u*(end-start).abs()*std::f64::consts::TAU
-        }else{canvas_core::curve_length(self,start,end,t)}
+        canvas_core::Curve::arc_length(&self.perimeter(),start,end,t)
     }
     fn traversal_details(&self,start:f64,end:f64,t:canvas_core::Transform,view:canvas_core::Viewport,out:&mut canvas_core::Presentation){
         use canvas_core::{Quantity,Curve};
@@ -190,22 +192,10 @@ impl canvas_core::Curve for Circle {
         }
     }
     fn point_at(&self,t:f64)->Point {
-        let angle=t*std::f64::consts::TAU;
-        Point::new(self.center.x+self.radius*angle.cos(),self.center.y+self.radius*angle.sin())
+        canvas_core::Curve::point_at(&self.perimeter(),t)
     }
     fn project(&self,query:Point,transform:canvas_core::Transform)->Option<canvas_core::Projection> {
-        let [a,b,c,d,_,_]=transform.0;
-        let u=a.hypot(b); let v=c.hypot(d);
-        // Exact for translation/rotation/reflection/uniform scaling.
-        if u>0. && (u-v).abs()<=1e-10*u.max(v) && (a*c+b*d).abs()<=1e-10*u*v {
-            let center=transform.apply(self.center);
-            let dx=query.x-center.x; let dy=query.y-center.y;
-            let length=dx.hypot(dy);
-            let r=self.radius*u;
-            let p=if length>0. { Point::new(center.x+dx/length*r,center.y+dy/length*r) } else { Point::new(center.x+r,center.y) };
-            let local=transform.inverse()?.apply(p);let parameter=((local.y-self.center.y).atan2(local.x-self.center.x)/std::f64::consts::TAU).rem_euclid(1.);
-            Some(canvas_core::Projection::new(p,query,parameter))
-        } else { canvas_core::sampled_projection(self,query,transform) }
+        canvas_core::Curve::project(&self.perimeter(),query,transform)
     }
 }
 impl canvas_core::GeometryProvider for CircleType {
