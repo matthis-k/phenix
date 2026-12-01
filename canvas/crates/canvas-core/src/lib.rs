@@ -32,6 +32,8 @@ pub struct Object {
     #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
     /// Associative geometry links are independent of container ownership.
     #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub geometry_bindings:BTreeMap<String,GeometryAnchor>,
+    /// A separately styled representation of another object's exact paths.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub path_source:Option<u64>,
     /// Intrinsic transform in slot-local coordinates; layout is materialized
     /// into transform without losing the original content dimensions.
     #[serde(default,skip_serializing_if="Option::is_none")] pub layout_base:Option<Transform>,
@@ -114,7 +116,9 @@ impl Document {
         if self.layers.len()<=1{return Err("cannot remove last layer".into());}
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         if self.layers[i].locked{return Err("layer locked".into());}
-        Arc::make_mut(&mut self.objects).retain(|o|o.layer!=id);Arc::make_mut(&mut self.layers).remove(i);self.prune_geometry_bindings();Ok(())
+        let removed=self.objects.iter().filter(|o|o.layer==id).map(|o|o.id).collect();
+        self.remove_many(&removed)?;
+        Arc::make_mut(&mut self.layers).remove(i);Ok(())
     }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
         Arc::make_mut(&mut self.layers).iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
@@ -153,7 +157,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),path_source:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -169,6 +173,7 @@ impl Document {
         let mut children:std::collections::HashMap<u64,Vec<u64>>=Default::default();
         for o in self.objects.iter(){
             if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
+            if let Some(source)=o.path_source{children.entry(source).or_default().push(o.id);}
         }
         if !children.is_empty(){
             let mut pending:Vec<_>=ids.iter().copied().collect();
@@ -199,7 +204,7 @@ impl Document {
             return Ok(vec![id]);
         }
         let original=self.objects[index].clone();
-        if original.attachment.is_some()||!original.geometry_bindings.is_empty()||self.objects.iter().any(|o|o.attachment.as_ref().is_some_and(|a|a.parent==id)){
+        if original.attachment.is_some()||original.path_source.is_some()||!original.geometry_bindings.is_empty()||self.objects.iter().any(|o|o.path_source==Some(id)||o.attachment.as_ref().is_some_and(|a|a.parent==id)){
             return Err("splitting attached or associated content requires an explicit policy".into());
         }
         let extra=u64::try_from(payloads.len()-1)?;
@@ -279,7 +284,7 @@ impl Document {
 }
 
 /// Deliberately closed graphics vocabulary; it describes output, not object types.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PathCommand { Move(Point), Line(Point), Cubic(Point, Point, Point), Close }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color(pub u8, pub u8, pub u8);
@@ -324,6 +329,17 @@ pub trait ObjectType: Send + Sync {
     /// Optional editor-only reference geometry. Never part of document
     /// rendering, export, or ordinary paint hit tests.
     fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
+    /// Exact finite source paths, independent of paint style. Default to
+    /// contributed reference geometry; a provider can override when its
+    /// defining geometry is not the same as its editor presentation.
+    fn source_paths(&self,schema:u32,payload:&Value)->Result<Option<Vec<Vec<PathCommand>>>>{
+        Ok(self.reference_paths(schema,payload)?.map(|paths|paths.into_iter().filter_map(|p|match p{
+            Primitive::Path{commands,..}=>Some(commands),_=>None
+        }).collect()))
+    }
+    /// Optional path-consuming representation. Paths arrive in receiver
+    /// coordinates; only the provider determines how to paint them.
+    fn apply_source_paths(&self,_schema:u32,_payload:&Value,_paths:&[Vec<PathCommand>])->Result<Option<Value>>{Ok(None)}
     fn editing(&self) -> Option<&dyn PayloadEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
@@ -953,7 +969,7 @@ impl Editor {
 }
 impl Object{
     fn same_content(&self,other:&Self)->bool{
-        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.layout_base==other.layout_base)||self==other
+        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.path_source==other.path_source&&self.layout_base==other.layout_base)||self==other
     }
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.
