@@ -362,7 +362,7 @@ public:
         m_cache = {};
         m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
         m_cachedCount = 0;
-        m_order = {};
+        m_order = {};m_sceneBounds.reset();m_sceneSlots.clear();
         m_liveIds = {};
         m_images.clear();
         reload(true);
@@ -722,7 +722,7 @@ public:
             cancel();m_save.stop();m_open=true;m_tool=tool;m_error.clear();
             m_groups.clear();m_preparedGroups.clear();m_preparedOverlay.clear();m_overlay={};
             m_images.clear();m_cache={};m_cachedCount=0;m_viewCache.clear();m_worldTiles.clear();m_tileAnchorValid=false;
-            m_order={};m_liveIds={};m_view={};
+            m_order={};m_liveIds={};m_view={};m_sceneBounds.reset();m_sceneSlots.clear();
             if(!canvas_contact_rendering(true)){ok=false;continue;}
             reload(true);
             if(!m_error.isEmpty()){ok=false;continue;}
@@ -3432,6 +3432,7 @@ private:
             m_cache={}; m_cachedCount=0;
         }
         if (reset) {m_groups.clear();m_preparedGroups.clear();}
+        const auto previousOrder=m_order;
         m_order = nextOrder;
         if(scene.contains("layer_order"))m_layerOrder=scene.value("layer_order").toArray();
         const auto liveIds=scene.contains("live_ids")?scene.value("live_ids").toArray():m_liveIds;
@@ -3457,7 +3458,12 @@ private:
                 m_preparedGroups.insert(id,std::move(incoming[size_t(i)]));
             }
         }
-        if(sceneChanged)m_uniformCoverage=coverageDocument();
+        if(sceneChanged){
+            m_uniformCoverage=coverageDocument();
+            // The GUI thread owns index mutation. Qt's scene sync runs
+            // while that thread is blocked, so the renderer sees one snapshot.
+            updateSceneBounds(previousOrder,groups,reset);
+        }
         if(repair||preserveTiles){
             for(const auto &id:changedIds){
                 if(!newIds.contains(id))continue;
@@ -3952,6 +3958,52 @@ private:
         // immutable for this prepared group, and independent of the view.
         QRectF committedContactBounds;
     };
+    CanvasDamageRect sceneSlotBounds(qsizetype slot)const{
+        const auto unknown=[](){return CanvasDamageRect{std::numeric_limits<double>::quiet_NaN(),0.,0.,0.};};
+        const auto g=m_preparedGroups.constFind(key(m_order.at(slot)));
+        if(g==m_preparedGroups.cend()||!g->hasBounds||!g->transform.isAffine()||g->contact||g->coverageCount)return unknown();
+        // Keep the first ordinary group after a contact run even when
+        // offscreen; it terminates that run and preserves blend semantics.
+        if(slot>0){
+            const auto prior=m_preparedGroups.constFind(key(m_order.at(slot-1)));
+            if(prior!=m_preparedGroups.cend()&&prior->contact)return unknown();
+        }
+        const auto b=g->transform.mapRect(g->bounds);
+        return {b.left(),b.top(),b.right(),b.bottom()};
+    }
+    void rebuildSceneBounds(){
+        m_sceneSlots.clear();
+        std::vector<CanvasDamageRect> bounds;bounds.reserve(size_t(m_order.size()));
+        for(qsizetype i=0;i<m_order.size();++i){
+            m_sceneSlots.insert(key(m_order.at(i)),i);bounds.push_back(sceneSlotBounds(i));
+        }
+        m_sceneBounds.reset(canvas_ordered_bounds_new(bounds.data(),bounds.size()));
+    }
+    void updateSceneBounds(const QJsonArray &old,const QJsonArray &groups,bool reset){
+        if(!m_hybrid)return; // CPU integration follows separately.
+        if(reset||!m_sceneBounds){rebuildSceneBounds();return;}
+        const auto common=std::min(old.size(),m_order.size());
+        if(old!=m_order)for(qsizetype i=0;i<common;++i){
+            if(old.at(i)!=m_order.at(i)){rebuildSceneBounds();return;}
+        }
+        QSet<qsizetype> changed;
+        for(qsizetype i=common;i<old.size();++i){
+            m_sceneSlots.remove(key(old.at(i)));canvas_ordered_bounds_remove(m_sceneBounds.get(),size_t(i));
+        }
+        for(qsizetype i=common;i<m_order.size();++i){
+            m_sceneSlots.insert(key(m_order.at(i)),i);changed.insert(i);
+        }
+        for(const auto &value:groups){
+            const auto id=value.toObject().value("object");
+            if(id.isNull())continue;
+            const auto slot=m_sceneSlots.constFind(key(id));
+            if(slot==m_sceneSlots.cend())continue;
+            changed.insert(slot.value());
+            if(slot.value()+1<m_order.size())changed.insert(slot.value()+1);
+        }
+        for(auto slot:changed)canvas_ordered_bounds_set(m_sceneBounds.get(),size_t(slot),sceneSlotBounds(slot));
+        if(canvas_ordered_bounds_should_rebuild(m_sceneBounds.get()))rebuildSceneBounds();
+    }
     static void prepareStyle(PreparedPrimitive &out,const QJsonObject &d){
         const auto stroke=d.value("stroke").toObject();
         if(!stroke.isEmpty())out.pen=QPen(color(stroke.value("color").toArray(),stroke.value("opacity").toDouble(1)),stroke.value("width").toDouble(),Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin);
@@ -5082,11 +5134,33 @@ private:
             drawGroupInOrder(k,g,transform,k+"/"+QString::number(g.generation)+QString::fromUtf8(json(replacement)),replacement.isEmpty());
         };
         QElapsedTimer traversalClock;if(m_measureFrameStages)traversalClock.start();
-        qsizetype position=0;
+        // Query a conservative world AABB of the full device viewport
+        // plus complete lattice tiles and the optional leading prefetch band.
+        // Direct-paint comparison and active replacement/transform previews
+        // retain exhaustive traversal. Contact and coverage barriers are
+        // already unconditional candidates in the index.
+        using Query=std::unique_ptr<CanvasOrderedQuery,decltype(&canvas_ordered_query_free)>;
+        Query candidates(nullptr,canvas_ordered_query_free);
+        if(m_sceneBounds&&m_cull&&m_hybridTiles&&hidden.isEmpty()&&transforms.isEmpty()){
+            bool invertible=false;
+            const auto inverse=(view*QTransform::fromScale(dpr,dpr)).inverted(&invertible);
+            const double scale=canvas_detail::cameraScale(view)*dpr;
+            const double rasterScale=canvas_render_interactive_scale(scale,m_zoomPreview&&!m_drawing);
+            const double ratio=rasterScale/scale;
+            if(invertible&&view.isAffine()&&std::isfinite(ratio)&&ratio>0.){
+                const double margin=(2.*CANVAS_RASTER_TILE_SIDE+2.*CANVAS_RASTER_TILE_GUTTER+8.)/std::min(1.,ratio);
+                const auto b=inverse.mapRect(QRectF(viewport).adjusted(-margin,-margin,margin,margin));
+                candidates.reset(canvas_ordered_bounds_query(m_sceneBounds.get(),{b.left(),b.top(),b.right(),b.bottom()}));
+            }
+        }
+        const auto query=canvas_ordered_query_view(candidates.get());
+        const auto count=candidates?query.count:size_t(m_order.size());
+        const auto slotAt=[&](size_t i){return qsizetype(candidates?query.slots[i]:i);};
+        size_t position=0;
         for(const auto &layerId:m_layerOrder){
             const auto current=key(layerId);
-            while(position<m_order.size()){
-                const auto k=key(m_order.at(position));
+            while(position<count){
+                const auto k=key(m_order.at(slotAt(position)));
                 const auto it=m_preparedGroups.constFind(k);
                 if(it==m_preparedGroups.cend()){++position;continue;}
                 if(it->layer!=current)break;
@@ -5096,8 +5170,8 @@ private:
         }
         // An older/incomplete packet must not drop document content.
         QString remainingLayer;bool remaining=false;
-        for(;position<m_order.size();++position){
-            const auto k=key(m_order.at(position));const auto it=m_preparedGroups.constFind(k);
+        for(;position<count;++position){
+            const auto k=key(m_order.at(slotAt(position)));const auto it=m_preparedGroups.constFind(k);
             if(it==m_preparedGroups.cend())continue;
             if(remaining&&remainingLayer!=it->layer)finishLayer(remainingLayer);
             remainingLayer=it->layer;remaining=true;drawObject(k,it.value());
@@ -5185,6 +5259,8 @@ private:
     QVariantMap m_interaction;
     QHash<QString,QJsonObject> m_groups;
     QHash<QString,PreparedGroup> m_preparedGroups;
+    std::unique_ptr<CanvasOrderedBounds,decltype(&canvas_ordered_bounds_free)> m_sceneBounds{nullptr,canvas_ordered_bounds_free};
+    QHash<QString,qsizetype> m_sceneSlots;
     std::vector<PreparedGroup> m_preparedPreview,m_preparedOverlay;
     bool m_numericScene=true,m_partialFrames=true;
     quint64 m_partialFrameUpdates=0,m_partialFramePixels=0;

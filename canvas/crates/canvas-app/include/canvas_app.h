@@ -81,6 +81,17 @@ void canvas_input_free(CanvasInputRouter *router);
 // Platform-independent renderer policies and coverage. All arrays are
 // borrowed for the call; the destination must be writable and disjoint.
 typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
+typedef struct CanvasOrderedBounds CanvasOrderedBounds;
+typedef struct CanvasOrderedQuery CanvasOrderedQuery;
+typedef struct CanvasOrderedQueryView { const size_t *slots; size_t count; } CanvasOrderedQueryView;
+CanvasOrderedBounds *canvas_ordered_bounds_new(const CanvasDamageRect *bounds,size_t count);
+void canvas_ordered_bounds_free(CanvasOrderedBounds *index);
+void canvas_ordered_bounds_set(CanvasOrderedBounds *index,size_t slot,CanvasDamageRect bounds);
+void canvas_ordered_bounds_remove(CanvasOrderedBounds *index,size_t slot);
+bool canvas_ordered_bounds_should_rebuild(const CanvasOrderedBounds *index);
+CanvasOrderedQuery *canvas_ordered_bounds_query(const CanvasOrderedBounds *index,CanvasDamageRect bounds);
+CanvasOrderedQueryView canvas_ordered_query_view(const CanvasOrderedQuery *query);
+void canvas_ordered_query_free(CanvasOrderedQuery *query);
 typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;
 CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t count,bool known,double width,double height,double padding);
 // Physical-pixel lattice: 256px interior plus 4px gutter on each edge.

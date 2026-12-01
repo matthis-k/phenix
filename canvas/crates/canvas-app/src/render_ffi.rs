@@ -28,6 +28,51 @@ pub unsafe extern "C" fn canvas_render_raster_tiles(extent:Rect,offset_x:f64,off
     })
 }
 
+use canvas_render::bounds::OrderedBounds;
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_new(bounds:*const Rect,count:usize)->*mut OrderedBounds{
+    super::guard(std::ptr::null_mut(),||{
+        let Some(bounds)=(unsafe{slice(bounds,count)})else{return Ok(std::ptr::null_mut());};
+        Ok(Box::into_raw(Box::new(OrderedBounds::build(bounds))))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_free(index:*mut OrderedBounds){
+    if !index.is_null(){drop(unsafe{Box::from_raw(index)});}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_set(index:*mut OrderedBounds,slot:usize,bounds:Rect){
+    if let Some(index)=unsafe{index.as_mut()}{index.set(slot,bounds);}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_remove(index:*mut OrderedBounds,slot:usize){
+    if let Some(index)=unsafe{index.as_mut()}{index.remove(slot);}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_should_rebuild(index:*const OrderedBounds)->bool{
+    unsafe{index.as_ref()}.is_none_or(OrderedBounds::should_rebuild)
+}
+pub struct OrderedQuery(Vec<usize>);
+#[repr(C)]
+pub struct OrderedQueryView{slots:*const usize,count:usize}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_bounds_query(index:*const OrderedBounds,bounds:Rect)->*mut OrderedQuery{
+    super::guard(std::ptr::null_mut(),||{
+        let Some(index)= (unsafe{index.as_ref()})else{return Ok(std::ptr::null_mut());};
+        let mut slots=vec![];index.query(bounds,&[],&mut slots);
+        Ok(Box::into_raw(Box::new(OrderedQuery(slots))))
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_query_view(query:*const OrderedQuery)->OrderedQueryView{
+    unsafe{query.as_ref()}.map_or(OrderedQueryView{slots:std::ptr::null(),count:0},
+        |q|OrderedQueryView{slots:q.0.as_ptr(),count:q.0.len()})
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_ordered_query_free(query:*mut OrderedQuery){
+    if !query.is_null(){drop(unsafe{Box::from_raw(query)});}
+}
+
 use canvas_render::tiles::{self,CacheKey,RasterTile,RasterPlan,RasterWork,RasterBatches,RasterBatch};
 #[repr(C)]
 pub struct RasterPlanView{work:*const RasterWork,count:usize,members:*const usize,member_count:usize}
