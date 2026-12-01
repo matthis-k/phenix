@@ -634,7 +634,8 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
                     let spec=self.0.construction_parameters();let method=resolve_parameters(&spec,&method)?;
                     if !self.0.representations().into_iter().any(|(_,m)|resolve_parameters(&spec,&m).ok().as_ref()==Some(&method)){return Err("unsupported representation".into());}
-                    ctx.document.set_construction(id,method)
+                    let target=geometry_edit_target(ctx.contributions,ctx.document,id)?;
+                    ctx.document.set_construction(target,method)
                 }
                 Command::RotateDraft{transform}=>{
                     let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
