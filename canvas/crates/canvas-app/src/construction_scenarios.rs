@@ -541,6 +541,10 @@ fn area_segments_case(device:&str)->ToolScenario{
     steps.push(ScenarioStep::Check(|e|{
         let r=selected_relation(e)?;require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==6,"sweep should combine two top cells without internal boundary")
     }));
+    normal_construction(&mut steps);
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(gesture(device,NORMAL,&[p(150.,100.)]));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"Normal must reselect derived area on its shared boundary")));
     steps.push(action(AREA,json!({"settings":{"operation":"add"}})));
     steps.push(gesture(device,AREA,&[p(260.,220.)]));
     steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==8,"add should extend selected region")));
@@ -600,6 +604,27 @@ fn painted_region_case(device:&str,from_outline:bool)->ToolScenario{
     }));
     case.method=if from_outline{"workflow/closed-outline-to-fill".into()}else{"workflow/area-to-fill-and-outline".into()};
     case
+}
+#[test]
+fn indexed_selection_includes_path_only_references()->Result<()>{
+    let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    canvas_core::run_tool_scenario(&mut editor,PEN,&area_segments_case("mouse"))?;
+    let id=*editor.selection().first().ok_or("missing area")?;
+    let mut doc=editor.document().clone();
+    // Build enough unrelated paint objects to activate the adaptive index.
+    let mut seed=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    seed.apply_gesture(PEN,0,&scenario_samples("mouse",&[p(900.,900.),p(920.,920.)]))?;
+    let ink=seed.document().objects().last().ok_or("missing ink fixture")?;
+    for _ in 0..128{doc.insert(0,&ink.type_id,ink.schema,(*ink.payload).clone())?;}
+    let editor=Editor::new(doc,canvas_standard::contributions()?)?;
+    let polygon=[p(90.,90.),p(310.,90.),p(310.,190.),p(90.,190.)];
+    for _ in 0..4{
+        let read=editor.read(NORMAL);
+        require(read.nearest_selectable_reference(p(150.,100.),8.)?==Some(id),"indexed boundary tap lost derived area")?;
+        let hits=read.reference_region_hits(&polygon,true)?;
+        require(hits.contains(&id)&&hits==editor.read(NORMAL).exhaustive().reference_region_hits(&polygon,true)?,"indexed region selection differs from exhaustive selection")?;
+    }
+    Ok(())
 }
 #[test]
 fn region_complete_subtraction_is_undoable()->Result<()>{
