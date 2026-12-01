@@ -1374,10 +1374,10 @@ pub(crate) fn reference_world_paths(provider:&dyn ObjectType,schema:u32,payload:
     if let Some(geometry)=provider.geometry(){
         let curves=geometry.curves(schema,payload)?;
         if curves.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
-            let a=view.to_document(Point::new(0.,0.));let b=view.to_document(Point::new(extent[0],extent[1]));
+            let bounds=view.document_bounds(extent);
             let mut out=vec![];
             for c in curves.iter().filter(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
-                if let Some((a,b))=c.clipped_segment(transform,[a.x,a.y,b.x,b.y]){
+                if let Some((a,b))=c.clipped_segment(transform,bounds){
                     out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(stroke.clone())});
                 }
             }

@@ -2,7 +2,7 @@
 
 The core PointerSample describes a position, normalized pressure, and optional PenTilt. Inclination is radians from the surface normal (0 upright, pi/2 flat). Azimuth is radians clockwise from negative Y in canvas coordinates; it is optional independently of inclination. Unknown tilt is represented by absence, not a zero angle.
 
-The platform adapter owns device capability detection, axis normalization, historical/coalesced event translation and screen coordinates. The viewport maps the position into document space; if rotation is introduced, the same inverse rotation must be applied to azimuth. The current viewport has no rotation.
+The platform adapter owns device capability detection, axis normalization, historical/coalesced event translation and screen coordinates. The viewport maps the position into document space and applies the same inverse rotation to azimuth. The neutral viewport supports rotation, but native rotation gestures remain unavailable until host verification is complete.
 
 Brushes consume normalized samples, never Android events or device names. The ink plugin stores these samples directly. Existing samples without tilt remain readable. The spatial pigment algorithm is separate from the final vector representation: each deposit has a paper position, size and coverage, and is converted to batched paths. Repeated passes saturate coverage within a stroke; separate strokes composite normally. Time is not used for dry pigment.
 

@@ -586,7 +586,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
         assert!(first.paths.len()>1);
         // Preview and committed rendering have identical material detail
         // regardless of zoom. A longer stroke only extends deposition.
-        let zoom=canvas_core::Viewport{offset:Point::new(0.,0.),scale:4.};
+        let zoom=canvas_core::Viewport{offset:Point::new(0.,0.),scale:4.,..Default::default()};
         e.set_view(zoom).unwrap();
         let magnified:Vec<_>=samples.iter().map(|s|canvas_core::PointerSample{position:Point::new(s.position.x*4.,s.position.y*4.),..*s}).collect();
         let full=e.preview(tool,&magnified).unwrap();
@@ -645,7 +645,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(150.,100.))).unwrap());
     let status=e.interaction_status(tool).unwrap().unwrap();
     assert!(status.pending&&status.hint.contains("perpendicular"));
-    e.set_view(canvas_core::Viewport{offset:Point::new(20.,40.),scale:2.}).unwrap();
+    e.set_view(canvas_core::Viewport{offset:Point::new(20.,40.),scale:2.,..Default::default()}).unwrap();
     assert!(e.interaction_status(tool).unwrap().unwrap().pending);
     e.apply(tool,0,status.back.unwrap()).unwrap();
     assert!(!e.interaction_status(tool).unwrap().unwrap().pending);
@@ -745,7 +745,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
     assert_eq!(a,decoded);
     let legacy:canvas_core::PointerSample=serde_json::from_value(json!({"position":{"x":10.,"y":20.},"pressure":0.5})).unwrap();
     assert!(legacy.tilt.is_none());
-    let samples=canvas_core::document_samples(&[a,b],canvas_core::Viewport{offset:Point::new(0.,0.),scale:2.}).unwrap();
+    let samples=canvas_core::document_samples(&[a,b],canvas_core::Viewport{offset:Point::new(0.,0.),scale:2.,..Default::default()}).unwrap();
     assert_eq!(samples[0].position,Point::new(10.,20.));
     assert_eq!(samples[0].tilt,a.tilt);
 }
@@ -1386,7 +1386,7 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     let label=|p:&[Primitive],v:&str|p.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text==v));
     assert!(label(&e.preview(t,&gesture((170.,170.),(210.,170.))).unwrap().paths,"R 2.00 cm"));
     assert!(label(&e.preview(t,&gesture((400.,400.),(440.,400.))).unwrap().paths,"R 8.00 cm"));
-    e.set_view(canvas_core::Viewport{offset:Point::new(0.,0.),scale:2.}).unwrap();
+    e.set_view(canvas_core::Viewport{offset:Point::new(0.,0.),scale:2.,..Default::default()}).unwrap();
     assert!(label(&e.preview(t,&gesture((340.,340.),(420.,340.))).unwrap().paths,"R 2.00 cm"));
     let saved=serde_json::to_vec(e.document()).unwrap();let doc:Document=serde_json::from_slice(&saved).unwrap();
     assert_eq!(doc.measurement(),e.document().measurement());assert_eq!(doc.objects()[0].payload["units_per_mm"],json!(2.));
@@ -2297,7 +2297,7 @@ fn navigation_preserves_selection_draft_history_and_preview_commit_agree()->Resu
     let selection=e.selection().clone();
     let before=e.document().clone();
     let revision=e.document_revision();
-    e.set_view(canvas_core::Viewport{offset:Point::new(0.123,-0.456),scale:1.789})?;
+    e.set_view(canvas_core::Viewport{offset:Point::new(0.123,-0.456),scale:1.789,..Default::default()})?;
     let stationary=gesture((50.,70.),(50.,70.));
     for tool in ["phenix.navigation.pan","phenix.navigation.zoom"]{
         let original_view=e.view();

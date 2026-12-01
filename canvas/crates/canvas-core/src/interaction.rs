@@ -1,37 +1,138 @@
 //! Screen-space input, document-space geometry and transactional editor state.
 use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Viewport { pub offset: Point, pub scale: f64 }
+pub struct Viewport {
+    pub offset: Point,
+    pub scale: f64,
+    /// Clockwise rotation in radians in the Y-down canvas coordinate system.
+    #[serde(default,skip_serializing_if="zero_rotation")]
+    pub rotation:f64,
+}
+fn zero_rotation(value:&f64)->bool{*value==0.}
+fn wrap_rotation(angle:f64)->f64{
+    let pi=std::f64::consts::PI;
+    if (-pi..pi).contains(&angle){angle}else{(angle+pi).rem_euclid(std::f64::consts::TAU)-pi}
+}
 impl Default for Viewport {
-    fn default() -> Self { Self { offset: Point::new(0.,0.), scale: 1. } }
+    fn default() -> Self { Self { offset: Point::new(0.,0.), scale: 1., rotation:0. } }
 }
 impl Viewport {
     pub fn to_document(self, p: Point) -> Point {
-        Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
+        let x=(p.x-self.offset.x)/self.scale;
+        let y=(p.y-self.offset.y)/self.scale;
+        if self.rotation==0.{return Point::new(x,y);}
+        let (sin,cos)=self.rotation.sin_cos();
+        Point::new(cos*x+sin*y,-sin*x+cos*y)
     }
     /// Forward projection paired with to_document; presentation uses
     /// logical screen units, independent of the renderer's device scale.
     pub fn to_screen(self,p:Point)->Point{
-        Point::new(p.x*self.scale+self.offset.x,p.y*self.scale+self.offset.y)
+        if self.rotation==0.{return Point::new(p.x*self.scale+self.offset.x,p.y*self.scale+self.offset.y);}
+        let (sin,cos)=self.rotation.sin_cos();
+        Point::new((cos*p.x-sin*p.y)*self.scale+self.offset.x,
+                   (sin*p.x+cos*p.y)*self.scale+self.offset.y)
+    }
+    /// Conservative document-space AABB of the entire visible rectangle.
+    /// Two opposing corners are insufficient for a rotated viewport.
+    pub fn document_bounds(self,extent:[f64;2])->[f64;4]{
+        let corners=[Point::new(0.,0.),Point::new(extent[0],0.),
+                     Point::new(0.,extent[1]),Point::new(extent[0],extent[1])];
+        let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+        for corner in corners{
+            let p=self.to_document(corner);
+            bounds[0]=bounds[0].min(p.x);bounds[1]=bounds[1].min(p.y);
+            bounds[2]=bounds[2].max(p.x);bounds[3]=bounds[3].max(p.y);
+        }
+        bounds
+    }
+    /// Convert a complete pointer observation, retaining material dynamics.
+    /// Azimuth follows the inverse camera rotation; pressure and inclination
+    /// do not depend on camera orientation.
+    pub fn document_sample(self,mut sample:PointerSample)->PointerSample{
+        sample.position=self.to_document(sample.position);
+        if self.rotation!=0.{
+            if let Some(tilt)=sample.tilt.as_mut(){
+                tilt.azimuth=tilt.azimuth.map(|angle|wrap_rotation(angle-self.rotation));
+            }
+        }
+        sample
     }
     /// Keep the document coordinate at the old screen anchor under the new
     /// screen anchor. Used for pan, pinch, wheel and explicit zoom tools.
     pub fn reanchor(self,from:Point,to:Point,factor:f64)->Result<Self>{
+        self.reanchor_rotated(from,to,factor,0.)
+    }
+    /// One similarity transform for combined pan, zoom and rotation.
+    pub fn reanchor_rotated(self,from:Point,to:Point,factor:f64,delta:f64)->Result<Self>{
         self.validate()?;
-        if !factor.is_finite()||factor<=0.||![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
+        if !factor.is_finite()||factor<=0.||!delta.is_finite()||
+            ![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
         let scale=(self.scale*factor).clamp(0.01,100.);
-        // Pure pan and clamped zoom must not round-trip through document
-        // coordinates: retain the exact offset for an unchanged anchor.
-        if scale==self.scale{
-            let next=Self{scale,offset:Point::new(self.offset.x+(to.x-from.x),self.offset.y+(to.y-from.y))};
+        let rotation=if delta==0.{self.rotation}else{wrap_rotation(self.rotation+wrap_rotation(delta))};
+        // Preserve exact offset arithmetic for pure translation and
+        // clamped zoom, even when the camera is already rotated.
+        if scale==self.scale&&rotation==self.rotation{
+            let next=Self{offset:Point::new(self.offset.x+(to.x-from.x),self.offset.y+(to.y-from.y)),..self};
             next.validate()?;return Ok(next);
         }
         let anchor=self.to_document(from);
-        let next=Self{scale,offset:Point::new(to.x-anchor.x*scale,to.y-anchor.y*scale)};
+        let mut next=Self{scale,rotation,offset:Point::new(0.,0.)};
+        let projected=next.to_screen(anchor);
+        next.offset=Point::new(to.x-projected.x,to.y-projected.y);
         next.validate()?;Ok(next)
     }
     pub fn validate(self) -> Result<()> {
-        if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
+        if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale)
+            && (-std::f64::consts::PI..std::f64::consts::PI).contains(&self.rotation) { Ok(()) } else { Err("invalid viewport".into()) }
+    }
+}
+#[cfg(test)]
+mod viewport_rotation_tests{
+    use super::*;
+    fn near(a:Point,b:Point){assert!((a.x-b.x).hypot(a.y-b.y)<1e-8,"{a:?} != {b:?}");}
+    #[test]
+    fn inverse_and_anchored_rotation(){
+        for rotation in [-2.7,-std::f64::consts::FRAC_PI_2,0.,std::f64::consts::FRAC_PI_2,2.7]{
+            let v=Viewport{offset:Point::new(12.,-37.),scale:2.4,rotation};
+            let world=Point::new(22.,-18.);
+            near(v.to_document(v.to_screen(world)),world);
+            let from=Point::new(123.,87.);let to=Point::new(-8.,27.);
+            let next=v.reanchor_rotated(from,to,1.8,1.7).unwrap();
+            near(next.to_screen(v.to_document(from)),to);
+            let pan=next.reanchor(from,to,1.).unwrap();
+            assert_eq!(pan.rotation,next.rotation);
+            assert_eq!(pan.offset,Point::new(next.offset.x+(to.x-from.x),next.offset.y+(to.y-from.y)));
+            assert_eq!(next.reanchor(from,from,1.).unwrap(),next);
+            let limit=next.reanchor_rotated(from,to,1e9,-2.5).unwrap();
+            assert_eq!(limit.scale,100.);
+            near(limit.to_screen(next.to_document(from)),to);
+            assert_eq!(limit.reanchor(to,to,2.).unwrap(),limit);
+        }
+    }
+    #[test]
+    fn all_screen_corners_are_covered_and_azimuth_is_unrotated(){
+        let v=Viewport{rotation:std::f64::consts::FRAC_PI_2,..Viewport::default()};
+        let bounds=v.document_bounds([100.,60.]);
+        for (i,want) in [0.,-100.,60.,0.].into_iter().enumerate(){assert!((bounds[i]-want).abs()<1e-8);}
+        let sample=PointerSample{position:Point::new(10.,20.),pressure:0.4,
+            tilt:Some(PenTilt{inclination:0.6,azimuth:Some(0.)}),time_ms:Some(12.),input_speed:Some(17.)};
+        let projected=v.document_sample(sample);
+        near(projected.position,Point::new(20.,-10.));
+        assert_eq!(projected.tilt.unwrap().azimuth,Some(-std::f64::consts::FRAC_PI_2));
+        assert_eq!(projected.tilt.unwrap().inclination,0.6);
+        assert_eq!(projected.pressure,sample.pressure);
+        assert_eq!(projected.time_ms,sample.time_ms);
+        assert_eq!(projected.input_speed,sample.input_speed);
+        let unknown=PointerSample{tilt:Some(PenTilt{inclination:0.6,azimuth:None}),..sample};
+        assert_eq!(v.document_sample(unknown).tilt,unknown.tilt);
+        assert!(Viewport{rotation:f64::NAN,..v}.validate().is_err());
+    }
+    #[test]
+    fn unrotated_preference_keeps_its_wire_shape(){
+        let value=serde_json::json!({"offset":{"x":12.,"y":4.},"scale":2.});
+        let v:Viewport=serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(v.rotation,0.);
+        assert_eq!(serde_json::to_value(v).unwrap(),value);
     }
 }
 /// Device-independent inclination in radians from the surface normal.

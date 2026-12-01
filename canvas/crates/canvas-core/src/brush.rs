@@ -7,12 +7,13 @@ pub fn document_samples(samples:&[PointerSample],view:Viewport)->Result<Vec<Poin
     let mut result=Vec::with_capacity(samples.len());
     let origin=samples[0].time_ms;let mut previous:Option<PointerSample>=None;
     for sample in samples{
-        let position=view.to_document(sample.position);
         sample.validate()?;
+        let document_sample=view.document_sample(*sample);
+        let position=document_sample.position;
         if !position.x.is_finite()||!position.y.is_finite(){return Err("invalid document position".into());}
         let time_ms=match (origin,sample.time_ms){(Some(a),Some(b))=>Some((b-a).max(0.)),_=>None};
         let input_speed=previous.and_then(|p|{let dt=time_ms?-p.time_ms?;if dt>0.{Some((position.x-p.position.x).hypot(position.y-p.position.y)*1000./dt)}else{None}}).or(sample.input_speed);
-        let next=PointerSample{position,time_ms,input_speed,..*sample};previous=Some(next);
+        let next=PointerSample{position,time_ms,input_speed,..document_sample};previous=Some(next);
         if result.last().is_some_and(|last:&PointerSample|last.position==position){continue;}
         result.push(next);
     }

@@ -133,7 +133,7 @@ mod tests{
         assert_eq!(f.format(Quantity::Area(100.)).unwrap(),"1.00 cm²");
         assert_eq!(f.format(Quantity::Angle(std::f64::consts::PI)).unwrap(),"180.00°");
         let mut p=Presentation::default();p.measure(Quantity::Length(40.),"",Point::new(10.,10.),Point::new(0.,1.),12.);
-        let mut out=vec![];p.emit(Viewport{offset:Point::new(0.,0.),scale:2.},f,&mut out);
+        let mut out=vec![];p.emit(Viewport{offset:Point::new(0.,0.),scale:2.,..Viewport::default()},f,&mut out);
         assert!(matches!(&out[0],Primitive::OverlayLabel{position,size,text,..} if *position==Point::new(10.,16.)&&*size==6.&&text=="4.00 cm"));
     }
 }

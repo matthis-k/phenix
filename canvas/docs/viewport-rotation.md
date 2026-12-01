@@ -18,4 +18,4 @@ Viewport rotation is navigation, not object rotation or a document edit. Preserv
 - Actual CPU/GPU visual comparison, cache miss/hit and damage equivalence, integer pan reuse at constant rotation, distinct raster orientation keys, viewport-bounded performance, notebook-local restored view.
 - Physical tablet test for combined pinch/rotate and pen interruption.
 
-This preparatory change addresses only step 1. Rotation remains unavailable until the other stages are implemented and verified.
+Steps 1–2 are implemented, including core similarity projection, brush/hover azimuth conversion, conservative four-corner guide clipping and the Qt camera transform. Native rotation gestures remain unavailable until the remaining host, presentation and performance checks are complete.

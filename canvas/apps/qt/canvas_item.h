@@ -160,7 +160,10 @@ inline QTransform decodeTransform(const QJsonArray &a) {
 inline QTransform viewTransform(const QJsonObject &v) {
     const auto offset = v.value("offset").toObject();
     const auto scale = v.value("scale").toDouble(1.0);
-    return {scale, 0, 0, scale, offset.value("x").toDouble(), offset.value("y").toDouble()};
+    const auto angle=v.value("rotation").toDouble();
+    if(angle==0.)return {scale,0,0,scale,offset.value("x").toDouble(),offset.value("y").toDouble()};
+    const double c=std::cos(angle)*scale,s=std::sin(angle)*scale;
+    return {c,s,-s,c,offset.value("x").toDouble(),offset.value("y").toDouble()};
 }
 // A camera's uniform scale is the length of its transformed unit axis,
 // not its horizontal projection. This remains positive at quarter turns.
