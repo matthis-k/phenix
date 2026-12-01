@@ -2810,6 +2810,35 @@ public:
             collectCoverage(blue,QTransform(),incorrectlyReordered);
             collectCoverage(horizontal,QTransform(),incorrectlyReordered);
             if(coverageImage(prepareCoverage(incorrectlyReordered,identity))==coverageImage(full))return false;
+            // Compare against the old sequential union on a dense
+            // overlapping rectilinear fixture with holes and two alphas.
+            CoverageColor dense{yellow.rgb(),{}};
+            for(int j=0;j<192;++j){
+                QPainterPath path;
+                path.addRect(QRectF(8+(j%24)*5,8+(j/24)*9,12,12));
+                if(j%7==0)path.addRect(QRectF(11+(j%24)*5,11+(j/24)*9,3,3));
+                dense.shapes.push_back({j%5==0?150:82,path,{}});
+            }
+            std::vector<size_t> indices;
+            for(size_t j=0;j<dense.shapes.size();++j)indices.push_back(j);
+            QElapsedTimer unionClock;unionClock.start();
+            QMap<int,QPainterPath> sequential;
+            for(const auto &shape:dense.shapes)addCoveragePath(sequential[shape.alpha],shape.path);
+            QPainterPath stronger;
+            CoverageFills reference;
+            for(auto it=sequential.constEnd();it!=sequential.constBegin();){
+                --it;
+                QColor color=QColor::fromRgb(dense.rgb);color.setAlpha(it.key());
+                reference.emplace_back(color,stronger.isEmpty()?it.value():it.value().subtracted(stronger));
+                addCoveragePath(stronger,it.value());
+            }
+            const double sequentialMs=unionClock.nsecsElapsed()/1e6;
+            unionClock.restart();
+            const auto balanced=prepareCoverageComponent(dense,indices);
+            const double balancedMs=unionClock.nsecsElapsed()/1e6;
+            if(coverageImage(reference)!=coverageImage(balanced))return false;
+            std::fprintf(stderr,"dense coverage union sequential_ms=%.4f balanced_ms=%.4f exact raster parity PASS\n",
+                sequentialMs,balancedMs);
             const auto local=fixture(false),remote=fixture(true);
             if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
                local.pixelColor(70,50)==local.pixelColor(40,50))return false;
@@ -4698,22 +4727,39 @@ private:
         }
         return result;
     }
+    // Union is associative within one coverage color/opacity bucket.
+    // Avoid repeatedly clipping an ever-growing path against one stroke.
+    // Pair contiguous subranges so the operation is deterministic and
+    // expensive intermediate outlines have logarithmic tree depth.
+    static QPainterPath balancedCoverageUnion(std::vector<QPainterPath> paths){
+        if(paths.empty())return {};
+        while(paths.size()>1){
+            size_t out=0;
+            for(size_t i=0;i<paths.size();i+=2){
+                if(out!=i)paths[out]=std::move(paths[i]);
+                if(i+1<paths.size())addCoveragePath(paths[out],paths[i+1]);
+                ++out;
+            }
+            paths.resize(out);
+        }
+        return std::move(paths.front());
+    }
     static CoverageFills prepareCoverageComponent(const CoverageColor &entry,const std::vector<size_t> &component){
         CoverageFills fills;
-                QMap<int,QPainterPath> byAlpha;
-                for(auto index:component){
-                    const auto &shape=entry.shapes[index];
-                    addCoveragePath(byAlpha[shape.alpha],shape.path);
-                }
-                QPainterPath stronger;
-                for(auto it=byAlpha.constEnd();it!=byAlpha.constBegin();){
-                    --it;
-                    const auto &shape=it.value();
-                    const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
-                    QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
-                    fills.emplace_back(color,visible);
-                    addCoveragePath(stronger,shape);
-                }
+        QMap<int,std::vector<QPainterPath>> byAlpha;
+        for(auto index:component){
+            const auto &shape=entry.shapes[index];
+            byAlpha[shape.alpha].push_back(shape.path);
+        }
+        QPainterPath stronger;
+        for(auto it=byAlpha.end();it!=byAlpha.begin();){
+            --it;
+            auto shape=balancedCoverageUnion(std::move(it.value()));
+            const auto visible=stronger.isEmpty()?shape:shape.subtracted(stronger);
+            QColor color=QColor::fromRgb(entry.rgb);color.setAlpha(it.key());
+            fills.emplace_back(color,visible);
+            addCoveragePath(stronger,shape);
+        }
         return fills;
     }
     // A component is indivisible: a remote shape may affect its union
