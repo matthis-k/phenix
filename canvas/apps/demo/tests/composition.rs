@@ -2844,3 +2844,24 @@ fn quick_line_materializes_endpoints_and_moves_appearance_with_reference()->Resu
     assert_eq!(e.document(),&before);
     Ok(())
 }
+
+#[test]
+fn linked_shapes_use_one_snap_curve_and_exclude_their_own_definition()->Result<()>{
+    use std::collections::BTreeSet;
+    let mut e=Editor::new(Document::default(),standard())?;
+    let tool="phenix.geometry.line-tool";
+    assert!(e.apply_gesture(tool,0,&gesture((20.,20.),(100.,20.)))?);
+    let visual=e.document().objects().last().unwrap().id;
+    let source=e.document().object(visual).unwrap().path_source.unwrap();
+    let read=e.read(tool);
+    let near=Point::new(60.,21.);
+    assert_eq!(read.nearby_tangents(near,5.,|_|true)?.len(),1);
+    let target=read.snap_match(near,5.)?.unwrap().target.unwrap();
+    assert_eq!(target.object_id,source);
+    for id in [visual,source]{
+        let excluded=BTreeSet::from([id]);
+        assert!(read.snap_hit_excluding(near,5.,&excluded)?.is_none());
+        assert!(read.snap_hit_excluding(Point::new(100.,20.),5.,&excluded)?.is_none());
+    }
+    Ok(())
+}
