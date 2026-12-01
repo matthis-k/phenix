@@ -62,17 +62,46 @@ fn selection_scenarios(lasso:bool)->Vec<ToolScenario>{
     out
 }
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Scope{Artwork,Construction,Both}
+impl Scope{
+    fn read(ctx:&ToolRead<'_>)->Self{
+        match ctx.settings["scope"].as_str(){
+            Some("construction")=>Self::Construction,Some("both")=>Self::Both,_=>Self::Artwork
+        }
+    }
+    fn accepts(self,ctx:&ToolRead<'_>,id:u64)->bool{
+        match self{Self::Artwork=>!ctx.is_reference_only(id),Self::Construction=>ctx.is_reference_only(id),Self::Both=>true}
+    }
+}
+fn scoped_hit(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
+    let scope=Scope::read(ctx);
+    if scope!=Scope::Construction{
+        if let Some(id)=ctx.hit_test(a,8./ctx.view.scale)?{return Ok(Some(id));}
+    }
+    if scope!=Scope::Artwork{
+        return ctx.nearest_editable_reference(a,8./ctx.view.scale);
+    }
+    Ok(None)
+}
+fn scoped_region(ctx:&ToolRead<'_>,polygon:&[Point],contained:bool)->Result<BTreeSet<u64>>{
+    let scope=Scope::read(ctx);
+    let mut ids=BTreeSet::new();
+    if scope!=Scope::Construction{ids.extend(ctx.region_hits_mode(polygon,contained)?);}
+    if scope!=Scope::Artwork{ids.extend(ctx.reference_region_hits(polygon,contained)?);}
+    Ok(ctx.selection_roots(&ids))
+}
 fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // Once selected, the interior of its outline is also a drag handle.
     for &id in ctx.selection {
-        if !ctx.document.editable_object(id).is_some(){continue;}
+        if ctx.document.editable_object(id).is_none()||!Scope::read(ctx).accepts(ctx,id){continue;}
         if let Some(o)=ctx.document.object(id){
             if let Some(frame)=canvas_core::object_frame(ctx,o)?{
                 if frame.contains(a){return Ok(Some(id));}
             }
         }
     }
-    ctx.hit_test(a,8./ctx.view.scale)
+    scoped_hit(ctx,a)
 }
 fn decode(input:&Value)->Result<(Point,Point)> {
     Ok((serde_json::from_value(input["start"].clone())?,serde_json::from_value(input["end"].clone())?))
@@ -196,7 +225,16 @@ impl Tool for Select {
         Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
-        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::update_parameter_overrides(&selection_parameters(false,ctx.profile),ctx.settings,settings)?;return Ok(());}
+        if let Some(settings)=input.get("settings"){
+            *ctx.settings=canvas_core::update_parameter_overrides(&selection_parameters(false,ctx.profile),ctx.settings,settings)?;
+            if settings.get("scope").is_some(){
+                let read=ctx.read();
+                let scope=Scope::read(&read);
+                let selected=ctx.selection.iter().copied().filter(|id|scope.accepts(&read,*id)).collect();
+                *ctx.selection=selected;
+            }
+            return Ok(());
+        }
         if let Some(op)=input["context"].as_str(){return context_action(ctx,op,&input);}
         if let Some(combine)=Combine::from_settings(ctx.settings){
             let hits=membership_hits(&ctx.read(),&input)?;
@@ -205,7 +243,7 @@ impl Tool for Select {
         }
         if let Some(region)=input.get("region"){
             let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
-            *ctx.selection=ctx.read().region_hits_mode(&polygon,ctx.settings["contained"].as_bool().unwrap_or(false))?;return Ok(());
+            *ctx.selection=scoped_region(&ctx.read(),&polygon,ctx.settings["contained"].as_bool().unwrap_or(false))?;return Ok(());
         }
         let (a,b)=decode(&input)?;
         if let Some((_,change))=canvas_core::group_adjustment(&ctx.read(),a,b,false)?{
@@ -239,7 +277,10 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     if op=="clear"{ctx.selection.clear();return Ok(());}
     if op=="all"{
-        *ctx.selection=ctx.document.objects().iter().filter(|o|ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)).map(|o|o.id).collect();
+        let read=ctx.read();
+        let scope=Scope::read(&read);
+        let ids=ctx.document.objects().iter().filter(|o|ctx.document.editable_object(o.id).is_some()&&scope.accepts(&read,o.id)).map(|o|o.id).collect();
+        *ctx.selection=ids;
         return Ok(());
     }
     let ids:BTreeSet<u64>=if input.get("ids").is_some(){serde_json::from_value(input["ids"].clone())?}else{ctx.selection.clone()};
@@ -273,6 +314,10 @@ fn selection_parameters(lasso:bool,profile:canvas_core::InteractionProfile)->Vec
             ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
             ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
     ];
+    parameters.push(Parameter::icon_choices("scope","Selection scope",json!("artwork"),vec![
+        ("Artwork",json!("artwork"),icon("M 4 20 L 20 4",None)),
+        ("Construction",json!("construction"),icon("M 3 12 H 21 M 12 3 V 21",None)),
+        ("Both",json!("both"),icon("M 4 20 L 20 4 M 3 12 H 21 M 12 3 V 21",None))]));
     parameters.push(canvas_core::selection_frame_parameter());
     parameters.push(canvas_core::alignment_parameter(profile));
     parameters.extend(canvas_core::rotation_parameters_for(profile).into_iter().map(|p|p.advanced()));
@@ -307,7 +352,7 @@ impl GestureTool for Select {
         preview.replace_overlay=true;
         if let Some(region)=input.get("region"){
             let points:Vec<Point>=serde_json::from_value(region.clone())?;
-            for id in ctx.region_hits_mode(&points,ctx.settings["contained"].as_bool().unwrap_or(false))?{
+            for id in scoped_region(ctx,&points,ctx.settings["contained"].as_bool().unwrap_or(false))?{
                 selection_outline(ctx,id,Point::new(0.,0.),&mut preview.paths)?;
             }
             if let Some(first)=points.first(){
@@ -353,10 +398,10 @@ impl Combine {
 fn membership_hits(c:&ToolRead<'_>,v:&Value)->Result<BTreeSet<u64>>{
     if let Some(region)=v.get("region"){
         let polygon:Vec<Point>=serde_json::from_value(region.clone())?;
-        return c.region_hits_mode(&polygon,v["contained"].as_bool().or_else(||c.settings["contained"].as_bool()).unwrap_or(false));
+        return scoped_region(c,&polygon,v["contained"].as_bool().or_else(||c.settings["contained"].as_bool()).unwrap_or(false));
     }
     let at:Point=serde_json::from_value(v["at"].clone())?;
-    Ok(c.hit_test(at,8./c.view.scale)?.into_iter().collect())
+    Ok(scoped_hit(c,at)?.into_iter().collect())
 }
 fn membership_input(s:&[PointerSample],c:&ToolRead<'_>,lasso:bool)->Result<Value>{
         let(a,b)=canvas_core::gesture_points(s,c)?;
