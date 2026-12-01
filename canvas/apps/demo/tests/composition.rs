@@ -2657,3 +2657,31 @@ fn unlock_shared_defining_point_splits_incidence_without_losing_position()->Resu
     assert_eq!(e.document(),&before);
     Ok(())
 }
+
+#[test]
+fn exact_path_ink_follows_source_and_can_be_deleted_independently()->Result<()>{
+    let mut doc=Document::default();
+    let source=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":30.},"end":{"x":100.,"y":30.}}))?;
+    let ink=doc.insert(0,canvas_ink::FINELINER_PATH_TYPE,1,serde_json::to_value(canvas_ink::FinelinerPath::default())?)?;
+    doc.bind_path_source(ink,source)?;
+    assert!(doc.bind_path_source(source,ink).is_err());
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.geometry.construct.line";
+    e.apply(tool,0,json!({"construction":{"kind":"select","id":source}}))?;
+    assert!(e.apply_gesture(tool,0,&gesture((100.,30.),(130.,70.)))?);
+    let visual:canvas_ink::FinelinerPath=serde_json::from_value((*e.document().object(ink).unwrap().payload).clone())?;
+    assert_eq!(visual.paths,vec![vec![canvas_core::PathCommand::Move(Point::new(20.,30.)),canvas_core::PathCommand::Line(Point::new(130.,70.))]]);
+    assert_eq!(visual.width,1.5);
+    assert_eq!(e.document().object(ink).unwrap().path_source,Some(source));
+    let before=e.document().clone();
+    let mut removed=before.clone();
+    removed.remove(ink)?;
+    assert!(removed.object(source).is_some());
+    let mut removed_source=before.clone();
+    removed_source.remove(source)?;
+    assert!(removed_source.object(ink).is_none());
+    assert!(e.undo());
+    assert!(e.redo());
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
