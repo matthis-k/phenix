@@ -360,7 +360,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let end=gesture((84.,112.),(84.,112.));
     assert!(!e.preview(ellipse,&end).unwrap().paths.is_empty());
     assert!(e.apply_gesture(ellipse,0,&end).unwrap());
-    let obj=&e.document().objects()[0];
+    let obj=e.document().objects().last().unwrap();
+    assert!(obj.path_source.is_some());
     assert_eq!(obj.payload["axis"],json!({"x":50.,"y":0.}));
     assert_eq!(obj.transform.apply(Point::new(0.,0.)),Point::new(100.,100.));
     assert_eq!(obj.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
@@ -374,7 +375,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(e.apply_gesture(oval,0,&width).unwrap());
     e.apply(canvas_ink::TOOL,0,json!({"settings":{"follow_guides":true}})).unwrap();
     e.apply_gesture(canvas_ink::TOOL,0,&gesture((320.,301.),(380.,302.))).unwrap();
-    let stroke=&e.document().objects()[2].payload;
+    let stroke=&e.document().objects().last().unwrap().payload;
     for sample in stroke["samples"].as_array().unwrap(){
         assert!((sample["position"]["y"].as_f64().unwrap()-300.).abs()<1e-6);
     }
@@ -432,7 +433,8 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     e.apply(tool,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(130.,140.))).unwrap());
     assert!(e.apply_gesture(tool,0,&gesture((84.,112.),(84.,112.))).unwrap());
-    let o=&e.document().objects()[0];
+    let o=e.document().objects().last().unwrap();
+    assert!(o.path_source.is_some());
     assert_eq!(o.transform.apply(Point::new(50.,0.)),Point::new(130.,140.));
     assert!((o.payload["start"]["x"].as_f64().unwrap()+50.).abs()<1e-9);
     assert!((o.payload["end"]["y"].as_f64().unwrap()-20.).abs()<1e-9);
@@ -1197,13 +1199,13 @@ impl phenix_plugin::PluginInstance for CachedTestPlugin{
         let x=100.+200.*i as f64;
         e.apply(tool,0,json!({"settings":{"boundaries":true}})).unwrap();
         assert!(!e.apply_gesture(tool,0,&gesture((x,100.),(x+80.,160.))).unwrap());
-        assert_eq!(e.document().objects().len(),i);
+        assert_eq!(e.document().objects().len(),2*i);
         e.apply(tool,0,json!({"construction":{"kind":"confirm"}})).unwrap();
     }
     let t="phenix.geometry.rectangle-tool";e.apply(t,0,json!({"settings":{"free_orientation":true}})).unwrap();
     assert!(!e.apply_gesture(t,0,&gesture((800.,100.),(830.,140.))).unwrap());
     assert!(e.apply_gesture(t,0,&gesture((784.,112.),(784.,112.))).unwrap());
-    assert_eq!(e.document().objects().len(),6);
+    assert_eq!(e.document().objects().len(),8);
     assert_eq!(e.render().unwrap().groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),4);
 }
 
@@ -1231,7 +1233,7 @@ fn merged_bounds_support_corner_resize_then_rotation_for_all_three_shapes()->Res
         let transform=canvas_core::Transform::rotation_about(Point::new(165.,155.),0.4);
         e.apply(tool,0,json!({"construction":{"kind":"rotate_draft","transform":transform}}))?;
         e.apply(tool,0,json!({"construction":{"kind":"confirm"}}))?;
-        assert_eq!(e.document().objects().len(),if tool=="phenix.geometry.rectangle-tool"{2}else{1});
+        assert_eq!(e.document().objects().len(),if tool.contains(".construct."){1}else{2});
         assert!(e.document().objects().last().unwrap().transform.0[1].abs()>0.1);
         assert!(e.undo());
         assert!(e.document().objects().is_empty());
@@ -2199,7 +2201,7 @@ fn quick_shapes_commit_on_release_and_construction_keeps_adjustable_drafts()->Re
         let quick_mode=e.parameter_panel(tool)?.unwrap().construction_modes.into_iter().find(|m|m.label=="Quick diagonal").unwrap();
         e.apply(tool,0,json!({"settings":quick_mode.settings}))?;
         assert!(e.apply_gesture(tool,0,&gesture((300.,300.),(400.,360.)))?);
-        assert_eq!(e.document().objects().len(),if tool=="phenix.geometry.rectangle-tool"{4}else{2});
+        assert_eq!(e.document().objects().len(),4);
         assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),2);
     }
     Ok(())
@@ -2210,7 +2212,7 @@ fn rounded_shape_axis_alignment_changes_one_dimension_and_reports_projection()->
     for tool in ["phenix.geometry.ellipse-tool","phenix.geometry.oval-tool"]{
         let mut e=Editor::new(Document::default(),standard())?;
         assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(200.,160.)))?);
-        let id=e.document().objects()[0].id;
+        let id=e.document().objects().last().unwrap().id;
         e.apply("phenix.geometry.construct.point",0,json!({"x":229.,"y":150.}))?;
         assert!(e.selection().contains(&id));
         let a=Point::new(200.,130.);let b=Point::new(226.,137.);
@@ -2776,5 +2778,36 @@ fn linked_rectangle_keeps_shape_style_and_tracks_reference_edits()->Result<()>{
     assert_eq!(updated.outline,visual.outline);
     assert!(e.undo());
     assert_eq!(e.document(),&before);
+    Ok(())
+}
+
+#[test]
+fn rounded_quick_shapes_follow_reference_edits_without_losing_style()->Result<()>{
+    for (quick,guide,source_type,handle) in [
+        ("phenix.geometry.ellipse-tool","phenix.geometry.construct.ellipse","phenix.geometry.guide.ellipse","first"),
+        ("phenix.geometry.oval-tool","phenix.geometry.construct.oval","phenix.geometry.guide.oval","length"),
+    ]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        e.apply(quick,0,json!({"settings":{"color":[120,40,20],"width":1.5}}))?;
+        assert!(e.apply_gesture(quick,0,&gesture((100.,100.),(200.,160.)))?);
+        let visual=e.document().objects().last().unwrap().clone();
+        let source=visual.path_source.unwrap();
+        assert_eq!(e.document().object(source).unwrap().type_id,source_type);
+        assert_eq!(e.render()?.groups.iter().filter(|(_,p,_)|!p.is_empty()).count(),1);
+        let before=e.document().clone();
+        e.apply(guide,0,json!({"construction":{"kind":"select","id":source}}))?;
+        let (edit,_)=canvas_core::adjustment_with_feedback(&e.read(guide),Point::new(200.,130.),Point::new(230.,130.),None)?.unwrap();
+        assert_eq!(edit.id,source,"{handle}");
+        let preview=canvas_core::preview_adjustment(&e.read(guide),&edit)?;
+        assert!(preview.hidden_objects.contains(&visual.id));
+        assert_eq!(e.document(),&before);
+        e.apply(guide,0,json!({"construction":{"kind":"adjust","edit":edit}}))?;
+        let updated=e.document().object(visual.id).unwrap();
+        assert_eq!(updated.payload,e.document().object(source).unwrap().payload);
+        assert_ne!(updated.payload,visual.payload);
+        assert_eq!(updated.outline,visual.outline);
+        assert!(e.undo());
+        assert_eq!(e.document(),&before);
+    }
     Ok(())
 }
