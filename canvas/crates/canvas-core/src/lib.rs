@@ -163,9 +163,11 @@ impl Document {
     pub fn remove(&mut self, id: u64) -> Result<()> {
         self.remove_many(&BTreeSet::from([id]))
     }
-    /// Atomic bulk removal, including descendants. One scan/retain per batch.
-    pub fn remove_many(&mut self,ids:&BTreeSet<u64>)->Result<()>{
-        if ids.is_empty(){return Ok(());}
+    /// Determine the exact removal set before mutation. Path consumers and
+    /// owned layout children follow their parent; geometry bindings are
+    /// detached instead. Removing a consumer never removes its definition.
+    pub(crate) fn removal_closure(&self,ids:&BTreeSet<u64>)->Result<BTreeSet<u64>>{
+        if ids.is_empty(){return Ok(BTreeSet::new());}
         if self.objects.iter().filter(|o|ids.contains(&o.id)).count()!=ids.len(){return Err("unknown object".into());}
         let mut removed=ids.clone();
         // Collect descendant edges once; traversal cost does not depend on
@@ -184,6 +186,12 @@ impl Document {
             }
         }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
+        Ok(removed)
+    }
+    /// Atomic bulk removal, including descendants. One scan/retain per batch.
+    pub fn remove_many(&mut self,ids:&BTreeSet<u64>)->Result<()>{
+        if ids.is_empty(){return Ok(());}
+        let removed=self.removal_closure(ids)?;
         Arc::make_mut(&mut self.objects).retain(|o|!removed.contains(&o.id));
         self.prune_geometry_bindings();
         Ok(())
