@@ -54,6 +54,15 @@ for mode in "${modes[@]}"; do
     tab="$(printf '\t')"
     tail -n +2 "$file" | LC_ALL=C sort -t "$tab" -k11,11gr | awk 'NR<=12'
 done
+# Inclusive nested timings are not additive. Print the slowest ordered
+# traversal records to expose offscreen planning cost.
+if [[ -f "$out/large-canvas-gpu-scene-stages.tsv" ]]; then
+    file="$out/large-canvas-gpu-scene-stages.tsv"
+    echo "Slowest GPU ordered scene traversals (inclusive)"
+    head -n 1 "$file"
+    tab="$(printf '\t')"
+    tail -n +2 "$file" | LC_ALL=C sort -t "$tab" -k7,7gr | awk 'NR<=12'
+fi
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
         echo '### Large canvas benchmarks (observational; Mesa software OpenGL)'

@@ -1752,6 +1752,11 @@ public:
         QFile raw(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-raw.tsv");
         QFile summary(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-summary.tsv");
         if(!raw.open(QIODevice::WriteOnly|QIODevice::Text)||!summary.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        m_measureFrameStages=true;
+        QFile stageFile(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-scene-stages.tsv");
+        if(!stageFile.open(QIODevice::WriteOnly|QIODevice::Text))return false;
+        QTextStream stageRows(&stageFile);
+        stageRows<<"backend\tfixture\tstage\titeration\tvisited_groups\traster_entries\tordered_traversal_inclusive_ms\traster_flush_inclusive_ms\tcontact_flush_inclusive_ms\tcoverage_flush_inclusive_ms\traster_plan_ms\n";
         QFile workFile(artifactDir+"/large-canvas-"+QString(expectGpu?"gpu":"cpu")+"-frame-work.tsv");
         if(!workFile.open(QIODevice::WriteOnly|QIODevice::Text))return false;
         QTextStream rows(&raw),stats(&summary),workRows(&workFile);
@@ -1818,8 +1823,21 @@ public:
             auto timed=[&](const QString &stage,int i,auto work){
                 const bool frame=stage.endsWith("_frame_readback")||stage=="prefetch_idle";
                 const auto before=frame?snapshotWork():std::array<quint64,14>{};
+                auto stageSnapshot=[&]{return std::array<quint64,7>{m_sceneVisited.load(),m_sceneRasterEntries.load(),
+                    m_sceneTraversalNs.load(),m_sceneRasterFlushNs.load(),m_sceneContactFlushNs.load(),m_sceneCoverageFlushNs.load(),m_scenePlanNs.load()};};
+                const auto stagesBefore=frame&&expectGpu?stageSnapshot():std::array<quint64,7>{};
                 clock.restart();const bool ok=work();const double elapsed=clock.nsecsElapsed()/1e6;
                 const auto after=frame?snapshotWork():std::array<quint64,14>{};
+                if(frame&&expectGpu){
+                    const auto stagesAfter=stageSnapshot();
+                    stageRows<<mode<<'\t'<<name<<'\t'<<stage<<'\t'<<i;
+                    for(size_t n=0;n<stagesBefore.size();++n){
+                        stageRows<<'\t';
+                        if(n<2)stageRows<<qulonglong(stagesAfter[n]-stagesBefore[n]);
+                        else stageRows<<double(stagesAfter[n]-stagesBefore[n])/1e6;
+                    }
+                    stageRows<<'\n';stageRows.flush();
+                }
                 record(stage,elapsed,i);
                 if(frame){
                     workRows<<prefix<<stage<<'\t'<<i<<'\t'<<elapsed;
@@ -1944,6 +1962,7 @@ public:
             std::fprintf(stderr,"large canvas fixture complete: %s %s\n",qPrintable(mode),qPrintable(name));
         }
         m_prefetchIdle.stop();m_prefetchRequested=false;m_prefetchDelta={};
+        m_measureFrameStages=false;
         const size_t expected=suite=="all"?10:suite=="mixed"?2:4;
         return completed==expected;
     }
@@ -4692,8 +4711,18 @@ private:
         // on the active stroke path or an interactive navigation frame.
         QElapsedTimer prefetchClock;prefetchClock.start();
         size_t prefetchCompleted=0;
+        // Flushes may be nested by contact/coverage composition. Attribute
+        // inclusive elapsed times separately, not as additive stage totals.
+        struct StageTimer {
+            std::atomic<quint64> *counter;
+            QElapsedTimer clock;
+            StageTimer(bool enabled,std::atomic<quint64> &c):counter(enabled?&c:nullptr){if(counter)clock.start();}
+            ~StageTimer(){if(counter)counter->fetch_add(quint64(clock.nsecsElapsed()),std::memory_order_relaxed);}
+        };
         auto flush=[&]{
             if(run.empty())return;
+            StageTimer stage(m_measureFrameStages,m_sceneRasterFlushNs);
+            if(m_measureFrameStages)m_sceneRasterEntries.fetch_add(quint64(run.size()),std::memory_order_relaxed);
             const auto index=QString::number(runIndex++);
             const auto key="raster:"+index+":"+viewKey+":"+runKey;
             const QRect extent=unbounded?viewport:runBounds.intersected(viewport);
@@ -4727,8 +4756,10 @@ private:
                     const double pad=std::max(0.,4.*(1.-ratio));
                     objects.push_back({r.left()*ratio-pad,r.top()*ratio-pad,r.right()*ratio+pad,r.bottom()*ratio+pad});
                 }
+                QElapsedTimer planClock;if(m_measureFrameStages)planClock.start();
                 std::unique_ptr<CanvasRasterPlan,decltype(&canvas_raster_plan_free)> plan(
                     canvas_raster_plan(bounds,gridX,gridY,objects.data(),objects.size()),canvas_raster_plan_free);
+                if(m_measureFrameStages)m_scenePlanNs.fetch_add(quint64(planClock.nsecsElapsed()),std::memory_order_relaxed);
                 const auto work=canvas_raster_plan_view(plan.get());
                 const auto scaleKey=QString::number(rasterScale,'g',17)+"/"+QString::number(dpr,'g',17)+
                     "/"+QString::number(phaseX,'g',17)+"/"+QString::number(phaseY,'g',17)+
@@ -4934,6 +4965,7 @@ private:
         const bool unionPreview=coveragePreview();
         QSet<QString> composedPreviewLayers;
         auto flushCoverage=[&]{
+            StageTimer stage(m_measureFrameStages,m_sceneCoverageFlushNs);
             if(coverage.empty())return;
             runKey+="coverage:"+coverageKey;
             QRectF bounds;
@@ -4980,6 +5012,7 @@ private:
         std::vector<PendingContact> contactRun;
         size_t contactRunIndex=0;
         auto flushContacts=[&]{
+            StageTimer stage(m_measureFrameStages,m_sceneContactFlushNs);
             if(contactRun.empty())return;
             const auto scope="contact-run:"+contactRun.front().group->layer+":"+QString::number(qulonglong(contactRunIndex++));
             // Short runs do not amortize allocating an offscreen tile.
@@ -5033,7 +5066,9 @@ private:
             }
             flushCoverage();composedPreviewLayers.insert(id);
         };
+        quint64 visited=0;
         auto drawObject=[&](const QString &k,const PreparedGroup &g){
+            ++visited;
             if(hidden.contains(k)){
                 size_t fragment=0;
                 for(const auto &replacement:m_preparedPreview)if(replacement.replacement==k){
@@ -5046,6 +5081,7 @@ private:
             const auto transform=replacement.isEmpty()?g.transform:canvas_detail::decodeTransform(replacement);
             drawGroupInOrder(k,g,transform,k+"/"+QString::number(g.generation)+QString::fromUtf8(json(replacement)),replacement.isEmpty());
         };
+        QElapsedTimer traversalClock;if(m_measureFrameStages)traversalClock.start();
         qsizetype position=0;
         for(const auto &layerId:m_layerOrder){
             const auto current=key(layerId);
@@ -5068,6 +5104,10 @@ private:
         }
         if(remaining)finishLayer(remainingLayer);
         flushContacts();
+        if(m_measureFrameStages){
+            m_sceneVisited.fetch_add(visited,std::memory_order_relaxed);
+            m_sceneTraversalNs.fetch_add(quint64(traversalClock.nsecsElapsed()),std::memory_order_relaxed);
+        }
         for(const auto &g:m_preparedPreview)if(g.replacement.isEmpty()&&(g.contact||g.coverageCount)&&!composedPreviewLayers.contains(g.layer))
             finishLayer(g.layer);
         flush();
@@ -5120,6 +5160,11 @@ private:
     std::atomic<quint64> m_hybridTileHits{0},m_hybridTileRasters{0};
     std::atomic<quint64> m_hybridTextureUploads{0},m_hybridTextureReuses{0},m_hybridBudgetFallbacks{0};
     std::atomic<quint64> m_hybridFullRasterBuilds{0},m_hybridFullRasterPaintNs{0};
+    // Benchmark-only stage attribution; counters are collected on the
+    // scene render thread and sampled around the actual frame readback.
+    bool m_measureFrameStages=false;
+    std::atomic<quint64> m_sceneVisited{0},m_sceneTraversalNs{0},m_sceneRasterFlushNs{0},
+        m_sceneContactFlushNs{0},m_sceneCoverageFlushNs{0},m_scenePlanNs{0},m_sceneRasterEntries{0};
     std::atomic<quint64> m_hybridCoverageCompiles{0},m_hybridCoverageReuses{0};
     std::atomic<quint64> m_hybridPrefetchPrepared{0},m_hybridPrefetchHits{0};
     QString m_graphitePath;
