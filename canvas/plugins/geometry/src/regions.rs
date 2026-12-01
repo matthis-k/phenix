@@ -229,13 +229,13 @@ impl GestureTool for RegionTool{
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         if let Some(id)=input["remove"].as_u64(){
-            let mut preview=GesturePreview::new(ctx.view);
-            preview.hidden_objects.insert(id);
-            return Ok(preview);
+            return ctx.preview_region_edit(id,None);
         }
         let relation:RegionRelation=serde_json::from_value(input["relation"].clone())?;
         let paths=ctx.materialize_region(&relation)?;
-        let mut preview=GesturePreview::new(ctx.view);
+        let mut preview=if let Some(id)=input["edit"].as_u64(){
+            ctx.preview_region_edit(id,Some(&relation))?
+        }else{GesturePreview::new(ctx.view)};
         let mut p=self.style(ctx,paths)?;
         if self.0.reference(){p.color=[229,168,75];p.width=3./ctx.view.scale;}
         preview.paths.push(paint(&p,self.0));Ok(preview)

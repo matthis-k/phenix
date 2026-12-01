@@ -591,7 +591,20 @@ fn region_source_appearance_workflow()->Result<()>{
     editor.apply(FILL,0,input)?;
     let fill=editor.document().objects().last().ok_or("missing fill")?;
     require(fill.path_source==Some(source),"fill must depend on closed outline")?;
+    let fill_id=fill.id;
     require(editor.render()?.groups.iter().any(|(_,paths,_)|paths.iter().any(|p|matches!(p,canvas_core::Primitive::Path{fill:Some(_),..}))),"fill must produce visible area")?;
+    // Preview a new boundary for the existing definition. Its painted
+    // consumer must be replaced too, while the actual document is intact.
+    let before=editor.document().object(fill_id).unwrap().payload.clone();
+    let read=editor.read(AREA);
+    let arrangement=read.construction_arrangement([0.,0.,500.,400.],0.15,&std::collections::BTreeSet::new())?;
+    let faces=canvas_core::trace_area_faces(&arrangement.faces,&[p(140.,140.)])?;
+    let relation=read.arrangement_area_relation(&arrangement,&faces,0.15)?;
+    let preview=read.preview_region_edit(source,Some(&relation))?;
+    require(preview.replace_overlay&&preview.hidden_objects.contains(&fill_id)&&preview.groups.iter().any(|(_,paths)|paths.iter().any(|p|matches!(p,canvas_core::Primitive::Path{fill:Some(_),..}))),"linked fill must update in region edit preview")?;
+    require(editor.document().object(fill_id).unwrap().payload==before,"preview mutated committed fill")?;
+    let removal=read.preview_region_edit(source,None)?;
+    require(removal.replace_overlay&&removal.hidden_objects.contains(&source)&&removal.hidden_objects.contains(&fill_id),"removal preview must hide dependent fill")?;
     let input=editor.interaction_status(OUTLINE)?.and_then(|s|s.confirm).ok_or("missing outline action")?;
     editor.apply(OUTLINE,0,input)?;
     let outline=editor.document().objects().last().ok_or("missing outline artwork")?;

@@ -896,6 +896,32 @@ impl ToolRead<'_> {
     pub fn arrangement_segment_relation(&self,arrangement:&Arrangement,edges:&BTreeSet<usize>,error:f64)->Result<RegionRelation>{
         self.arrangement_region_relation(arrangement,&arrangement.selected_edge_paths(edges)?,error)
     }
+    /// Preview a proposed region edit or deletion with the same dependency
+    /// reconciliation as commit. The current snapshot is never modified.
+    /// Rebuild the reference overlay without stale selected boundaries;
+    /// linked painted appearances receive their proposed render groups.
+    pub fn preview_region_edit(&self,id:u64,relation:Option<&RegionRelation>)->Result<GesturePreview>{
+        let mut next=self.document.clone();
+        let mut preview=GesturePreview::new(self.view);
+        preview.replace_overlay=true;
+        if let Some(relation)=relation{
+            next.bind_region_source(id,relation.clone())?;
+            reconcile_geometry_bindings(self.contributions,self.document,&mut next)?;
+            preview_geometry_delta(self.contributions,self.document,&next,&mut preview,false,self.screen_extent)?;
+        }else{
+            let ids=BTreeSet::from([id]);
+            preview.hidden_objects=next.removal_closure(&ids)?;
+            next.remove_many(&ids)?;
+        }
+        let mut excluded=preview.hidden_objects.clone();
+        excluded.extend(preview.reference_overrides.iter().copied());
+        excluded.insert(id);
+        let mut refs=vec![];
+        self.reference_overlay_except(&mut refs,&excluded)?;
+        refs.append(&mut preview.paths);
+        preview.paths=refs;
+        Ok(preview)
+    }
     /// Read-only materialization used by plugin preview and commit alike.
     pub fn materialize_region(&self,relation:&RegionRelation)->Result<Vec<Vec<PathCommand>>>{
         Ok(resolve_region(self.contributions,self.document,relation,Transform::default())?.1)
