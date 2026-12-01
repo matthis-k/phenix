@@ -1042,18 +1042,43 @@ pub fn group_adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_a
     }else{let aligned=ctx.translation_alignment(&ctx.selection_roots(ctx.selection),delta(a,b))?;feedback.guides=aligned.guides;Transform::translation(aligned.delta)};
     Ok(Some((frame,change,feedback)))
 }
-pub fn apply_group_adjustment(ctx:&mut ToolContext<'_>,change:Transform)->Result<()>{
-    for id in ctx.read().selection_roots(ctx.selection){
-        let o=ctx.document.objects().iter().find(|o|o.id==id).ok_or("missing selected object")?;
-        ctx.document.set_transform(id,o.transform.then(change))?;
+/// Plan a transform against the original snapshot. A source-owned
+/// appearance redirects to its geometry; shared free defining points
+/// are included exactly once, even when both guides and points are selected.
+pub fn geometry_transform_plan(ctx:&ToolRead<'_>,ids:&BTreeSet<u64>,change:Transform)->Result<BTreeMap<u64,Transform>>{
+    let mut targets=BTreeSet::new();
+    for mut id in ctx.selection_roots(ids){
+        loop{
+            let o=ctx.document.editable_object(id).ok_or("object not editable")?;
+            let Some(source_id)=o.path_source else{break;};
+            let source=ctx.document.object(source_id).ok_or("missing appearance source")?;
+            let provider=ctx.contributions.objects.get(&o.type_id).ok_or("missing appearance provider")?;
+            if provider.0.edit_source_geometry(o.schema,&o.payload,&source.type_id,source.schema,&source.payload)?.is_none(){break;}
+            id=source_id;
+        }
+        let o=ctx.document.editable_object(id).ok_or("object not editable")?;
+        targets.insert(id);
+        if !o.geometry_bindings.is_empty(){
+            if let Some(provider)=ctx.contributions.objects.get(&o.type_id){
+                if provider.0.reference_paths(o.schema,&o.payload)?.is_some(){
+                    targets.extend(o.geometry_bindings.values().filter_map(|binding|independent_binding_target(ctx.contributions,ctx.document,binding)));
+                }
+            }
+        }
     }
+    targets.into_iter().map(|id|{
+        let o=ctx.document.editable_object(id).ok_or("transform target not editable")?;
+        Ok((id,o.transform.then(change)))
+    }).collect()
+}
+pub fn apply_group_adjustment(ctx:&mut ToolContext<'_>,change:Transform)->Result<()>{
+    let plan=geometry_transform_plan(&ctx.read(),ctx.selection,change)?;
+    for (id,transform) in plan{ctx.document.set_transform(id,transform)?;}
     Ok(())
 }
 pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,change:Transform)->Result<GesturePreview>{
     let mut p=GesturePreview::new(ctx.view);p.replace_overlay=true;
-    for id in ctx.selection_roots(ctx.selection){
-        if let Some(o)=editable(ctx,id){p.object_transforms.insert(id,o.transform.then(change));}
-    }
+    p.object_transforms=geometry_transform_plan(ctx,ctx.selection,change)?;
     let pivot=change.apply(selection_rotation_pivot(ctx,frame));
     if frame_mode(ctx)=="axis"{
         let objects:Vec<_>=ctx.selection_roots(ctx.selection).iter().filter_map(|id|editable(ctx,*id).cloned()).map(|mut o|{o.transform=o.transform.then(change);o}).collect();
