@@ -11,9 +11,19 @@ impl Domain{
         match self{
             Self::Hit=>c.hit_bounds(o),
             Self::Semantic=>{
-                let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+                let Some(provider)=c.objects.get(&o.type_id)else{return Ok(None);};
                 // Unknown or failed bounds must never exclude a provider.
                 let unbounded=[f64::NEG_INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::INFINITY];
+                let Some(g)=provider.0.geometry()else{
+                    // Derived references can have a finite source path but
+                    // no independently editable analytic geometry. They
+                    // still participate in construction selection.
+                    return if provider.0.reference_only(){
+                        Ok(Some(provider.0.reference_paths(o.schema,&o.payload).ok().flatten()
+                            .and_then(|paths|crate::interaction::conservative_bounds(&paths,o.transform))
+                            .unwrap_or(unbounded)))
+                    }else{Ok(None)};
+                };
                 let Some([l,t,r,b])=g.snap_bounds(o.schema,&o.payload).ok().flatten()else{return Ok(Some(unbounded));};
                 if ![l,t,r,b].iter().all(|v|v.is_finite())||l>r||t>b{return Ok(Some(unbounded));}
                 let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
