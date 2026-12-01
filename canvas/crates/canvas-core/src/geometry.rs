@@ -596,21 +596,25 @@ pub struct SnapMatch{pub hit:SnapHit,pub target:Option<GeometryAnchor>,#[serde(d
 /// Refine a nearby crossing in the parameters of two contributed curves.
 /// Bounded local solver: parallel/coincident and ill-conditioned crossings
 /// deliberately do not masquerade as exact snap points.
-fn refine_crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,mut u:f64,mut v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
-    let derivative=|g:&CurveGuide<'_>,t:f64|{let h=1e-5;let p=g.point_at(t-h);let q=g.point_at(t+h);Point::new((q.x-p.x)/(2.*h),(q.y-p.y)/(2.*h))};
+fn refine_crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
+    refine_curve_crossing(a.curve.as_ref(),a.transform,b.curve.as_ref(),b.transform,u,v,error)
+}
+pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transform,mut u:f64,mut v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
+    let at=|c:&dyn Curve,t:Transform,u:f64|t.apply(c.point_at(c.constrain_parameter(u)));
+    let derivative=|c:&dyn Curve,t:Transform,u:f64|{let h=1e-5;let p=at(c,t,u-h);let q=at(c,t,u+h);Point::new((q.x-p.x)/(2.*h),(q.y-p.y)/(2.*h))};
     for _ in 0..16{
-        let p=a.point_at(u);let q=b.point_at(v);let d=Point::new(q.x-p.x,q.y-p.y);
-        let x=derivative(a,u);let y=derivative(b,v);let det=x.y*y.x-x.x*y.y;
+        let p=at(a,ta,u);let q=at(b,tb,v);let d=Point::new(q.x-p.x,q.y-p.y);
+        let x=derivative(a,ta,u);let y=derivative(b,tb,v);let det=x.y*y.x-x.x*y.y;
         let norm=x.x.hypot(x.y)*y.x.hypot(y.y);
         if !det.is_finite()||norm==0.||det.abs()<norm*1e-7{return None;}
         if d.x.hypot(d.y)<=error{
             let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);
-            return Some((point,a.curve.constrain_parameter(u),b.curve.constrain_parameter(v),if det>0.{1}else{-1}));
+            return Some((point,a.constrain_parameter(u),b.constrain_parameter(v),if det>0.{1}else{-1}));
         }
         let du=(-d.x*y.y+d.y*y.x)/det;let dv=(x.x*d.y-x.y*d.x)/det;
         if !du.is_finite()||!dv.is_finite(){return None;}
-        u+=a.curve.domain().limit_step(du);v+=b.curve.domain().limit_step(dv);
-        if !a.closed(){u=a.curve.domain().clamp(u);}if !b.closed(){v=b.curve.domain().clamp(v);}
+        u+=a.domain().limit_step(du);v+=b.domain().limit_step(dv);
+        if !a.closed(){u=a.domain().clamp(u);}if !b.closed(){v=b.domain().clamp(v);}
         if !u.is_finite()||!v.is_finite(){return None;}
     }
     None
@@ -799,6 +803,40 @@ impl ToolRead<'_> {
             }
         }
         Ok(best_point.or(best).map(|(_,id)|id))
+    }
+    /// Local arrangement for construction tools. Use the existing semantic
+    /// broad phase and deduplicate equivalent artwork/guide providers.
+    /// Full finite curves preserve native endpoints; only unbounded
+    /// curves have artificial clip endpoints. The caller supplies a world
+    /// scope large enough for the desired local arrangement.
+    pub fn construction_arrangement(&self,bounds:[f64;4],error:f64,excluded:&BTreeSet<u64>)->Result<Arrangement>{
+        if !bounds.iter().all(|v|v.is_finite())||bounds[0]>=bounds[2]||bounds[1]>=bounds[3]||
+            !error.is_finite()||error<=0.{return Err("invalid construction scope".into());}
+        let mut sources=vec![];
+        let mut sampled=vec![];
+        for object in self.semantic_candidates(bounds){
+            if !self.unique_snap_candidate(object,excluded){continue;}
+            let Some(provider)=self.contributions.objects.get(&object.type_id)else{continue;};
+            if !provider.0.reference_only(){continue;}
+            let Some(geometry)=provider.0.geometry()else{continue;};
+            for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
+                let Some(feature)=geometry.curve_names().get(index)else{continue;};
+                if let Some(sample)=crate::sample_arrangement_curve(object.id,feature,curve.as_ref(),object.transform,bounds,error)?{
+                    sources.push((curve,object.transform));
+                    sampled.push(sample);
+                }
+            }
+        }
+        let eps=(error*1e-5).max(1e-8);
+        crate::build_arrangement(&sampled,eps,|i,u,j,v|{
+            let (a,ta)=&sources[i];let (b,tb)=&sources[j];
+            if let Some((point,x,y,_))=refine_curve_crossing(a.as_ref(),*ta,b.as_ref(),*tb,u,v,eps*0.25){
+                // Preserve the unwrapped branch nearest each chord seed.
+                let x=if a.closed(){x+(u-x).round()}else{x};
+                let y=if b.closed(){y+(v-y).round()}else{y};
+                Ok(Some((x,y,point)))
+            }else{Ok(None)}
+        })
     }
     /// Visible locked layers remain useful as construction references.
     pub fn nearest_curve(&self,query:Point,tolerance:f64)->Result<Option<CurveGuide<'_>>> {

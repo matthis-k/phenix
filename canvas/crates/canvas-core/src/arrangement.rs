@@ -2,7 +2,7 @@
 //! Polygonal samples seed crossing searches; the curve evaluator refines
 //! native parameters. Finite endpoints and clip endpoints are distinct.
 //! Unsupported degeneracies must fail rather than create invented faces.
-use crate::{Point,Result,CurveSpan,ArrangementEdge,ArrangementFace};
+use crate::{Point,Result,Curve,Transform,CurveSpan,ArrangementEdge,ArrangementFace};
 use std::collections::{BTreeMap,BTreeSet};
 
 #[derive(Clone,Debug)]
@@ -12,6 +12,52 @@ pub struct SampledCurve{
     pub samples:Vec<(f64,Point)>,
     pub closed:bool,
     pub clipped:[bool;2],
+}
+/// Generic adaptive interaction sampling. The evaluator remains the
+/// provider's curve; a sampled chord never becomes authoritative geometry.
+/// Quarter probes and coarse initial subdivision avoid the common
+/// midpoint-only failure on an S-curve or a full closed loop.
+pub fn sample_arrangement_curve(object_id:u64,feature:&str,curve:&dyn Curve,transform:Transform,bounds:[f64;4],error:f64)->Result<Option<SampledCurve>>{
+    if !error.is_finite()||error<=0.||!bounds.iter().all(|v|v.is_finite())||bounds[0]>=bounds[2]||bounds[1]>=bounds[3]{
+        return Err("invalid curve sampling scope".into());
+    }
+    let domain=curve.domain();
+    if !domain.valid(){return Err("invalid arrangement curve domain".into());}
+    let (lo,hi,clipped)=if domain.min.is_finite()&&domain.max.is_finite(){
+        (domain.min,domain.max,[false;2])
+    }else{
+        let Some((a,b))=curve.clipped_segment(transform,bounds)else{return Ok(None);};
+        let u=curve.project(a,transform).ok_or("unresolved clipped curve endpoint")?.parameter;
+        let v=curve.project(b,transform).ok_or("unresolved clipped curve endpoint")?.parameter;
+        let lo=u.min(v);let hi=u.max(v);
+        (lo,hi,[lo!=domain.min,hi!=domain.max])
+    };
+    if !lo.is_finite()||!hi.is_finite()||hi<=lo{return Ok(None);}
+    let at=|u|transform.apply(curve.point_at(curve.constrain_parameter(u)));
+    fn distance(p:Point,a:Point,b:Point)->f64{
+        let d=b-a;let n=d.hypot2();
+        let t=if n>0.{((p-a).dot(d)/n).clamp(0.,1.)}else{0.};
+        (p-(a+d*t)).hypot()
+    }
+    fn refine(at:&impl Fn(f64)->Point,a:(f64,Point),b:(f64,Point),error:f64,depth:u32,out:&mut Vec<(f64,Point)>)->Result<()>{
+        if out.len()>=8192{return Err("curve arrangement exceeds sampling budget".into());}
+        let step=b.0-a.0;
+        let probes=[0.25,0.5,0.75].map(|f|{let t=a.0+step*f;(t,at(t))});
+        if !finite(a.1)||!finite(b.1)||probes.iter().any(|(_,p)|!finite(*p)){return Err("non-finite curve sample".into());}
+        if probes.iter().all(|(_,p)|distance(*p,a.1,b.1)<=error){
+            out.push(b);return Ok(());
+        }
+        if depth>=16{return Err("curve arrangement sampling did not converge".into());}
+        refine(at,a,probes[1],error,depth+1,out)?;
+        refine(at,probes[1],b,error,depth+1,out)
+    }
+    let mut samples=vec![(lo,at(lo))];
+    for i in 1..=16{
+        let t=lo+(hi-lo)*i as f64/16.;
+        let a=*samples.last().unwrap();
+        refine(&at,a,(t,at(t)),error,0,&mut samples)?;
+    }
+    Ok(Some(SampledCurve{object_id,feature:feature.into(),samples,closed:curve.closed(),clipped}))
 }
 #[derive(Clone,Debug)]
 pub struct Arrangement{
@@ -102,7 +148,7 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
             for (ch,t) in [(p,u),(c,v)]{
                 let s=&curves[ch.curve].samples;
                 let lo=s[0].0;let hi=s.last().unwrap().0;
-                let t=if curves[ch.curve].closed&&t<lo{t+1.}else{t};
+                let t=if curves[ch.curve].closed&&t<lo-1e-8{t+1.}else if curves[ch.curve].closed&&t>hi+1e-8{t-1.}else{t};
                 if t<lo-1e-8||t>hi+1e-8{return Err("crossing outside sampled domain".into());}
                 cuts[ch.curve].push(Cut{t:t.clamp(lo,hi),p:point,clipped:false});
             }
@@ -240,6 +286,43 @@ mod tests{
         assert_eq!(trace_area_faces(&a.faces,&[p(15.,15.)]).unwrap().len(),1);
         assert_eq!(trace_area_faces(&a.faces,&[p(5.,5.)]).unwrap().len(),1);
         assert_eq!(a.selected_boundary(&BTreeSet::from([0,1])).unwrap().len(),1);
+    }
+    #[test]fn overlapping_analytic_circles_and_axis_produce_six_faces(){
+        use crate::{AffineCurve,CurveDomain,geometry::refine_curve_crossing};
+        struct Circle(Point);
+        impl Curve for Circle{
+            fn closed(&self)->bool{true}
+            fn point_at(&self,t:f64)->Point{
+                let a=t*std::f64::consts::TAU;self.0+kurbo::Vec2::new(30.*a.cos(),30.*a.sin())
+            }
+        }
+        let left=Circle(p(-15.,0.));let right=Circle(p(15.,0.));
+        let axis=AffineCurve{origin:p(0.,0.),direction_point:p(1.,0.),domain:CurveDomain::LINE};
+        let sources:[&dyn Curve;3]=[&left,&right,&axis];let t=Transform::default();
+        let sampled:Vec<_>=sources.iter().enumerate().map(|(i,c)|
+            sample_arrangement_curve(i as u64+1,"curve",*c,t,[-100.,-100.,100.,100.],0.015).unwrap().unwrap()).collect();
+        let a=build_arrangement(&sampled,1e-6,|i,u,j,v|{
+            Ok(refine_curve_crossing(sources[i],t,sources[j],t,u,v,1e-8).map(|(p,x,y,_)|{
+                (if sources[i].closed(){x+(u-x).round()}else{x},if sources[j].closed(){y+(v-y).round()}else{y},p)
+            }))
+        }).unwrap();
+        assert_eq!(a.faces.len(),6);
+        let upper=trace_area_faces(&a.faces,&[p(-35.,-5.),p(35.,-5.)]).unwrap();
+        assert_eq!(upper.len(),3);
+        assert!(trace_area_faces(&a.faces,&[p(70.,-5.)]).unwrap().is_empty());
+        for v in &a.vertices{
+            if (v.x.abs()<1e-5)&&(v.y.abs()>1.){
+                assert!(((v.x+15.).hypot(v.y)-30.).abs()<1e-6);
+                assert!(((v.x-15.).hypot(v.y)-30.).abs()<1e-6);
+            }
+        }
+        let boundary=a.selected_boundary(&upper).unwrap();
+        assert!(!boundary.is_empty());
+    }
+    #[test]fn clipped_open_guides_do_not_create_artificial_faces(){
+        let mut a=line(1,p(-10.,0.),p(10.,0.));a.clipped=[true;2];
+        let mut b=line(2,p(0.,-10.),p(0.,10.));b.clipped=[true;2];
+        let a=build(&[a,b]);assert!(a.faces.is_empty());assert_eq!(a.edges.len(),4);
     }
     #[test]fn coincident_overlap_is_not_an_invented_face(){
         let c=[line(1,p(0.,0.),p(20.,0.)),line(2,p(5.,0.),p(15.,0.))];
