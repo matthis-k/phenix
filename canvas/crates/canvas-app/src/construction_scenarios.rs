@@ -801,3 +801,129 @@ fn construction_car_workflow() -> Result<()> {
     }
     Ok(())
 }
+
+
+// Use real contributed providers, not mathematical substitutes. The
+// crossing point is placed at the same document coordinate for every
+// shape, with a known transverse tangent and non-coincident boundaries.
+#[test]
+fn all_curve_guides_intersections_segments_and_fill()->Result<()>{
+    use canvas_core::{Document,Transform};
+    use std::collections::BTreeSet;
+    struct Fixture{
+        id:&'static str,payload:Value,at:Point,tangent:f64,interior:Option<Point>,
+    }
+    let a=0.7_f64;
+    let (s,c)=a.sin_cos();
+    let t=0.4_f64;let u=1.-t;
+    let bez=[p(-100.,-25.),p(-30.,25.),p(30.,25.),p(100.,-25.)];
+    let b=Point::new(
+        u.powi(3)*bez[0].x+3.*u*u*t*bez[1].x+3.*u*t*t*bez[2].x+t.powi(3)*bez[3].x,
+        u.powi(3)*bez[0].y+3.*u*u*t*bez[1].y+3.*u*t*t*bez[2].y+t.powi(3)*bez[3].y);
+    let tangent=(bez[1]-bez[0])*(3.*u*u)+(bez[2]-bez[1])*(6.*u*t)+(bez[3]-bez[2])*(3.*t*t);
+    let fixtures=[
+        Fixture{id:"phenix.geometry.guide.line",payload:json!({"start":p(-90.,0.),"end":p(100.,0.)}),at:p(0.,0.),tangent:0.,interior:None},
+        Fixture{id:"phenix.geometry.guide.ray",payload:json!({"start":p(-90.,0.),"end":p(100.,0.)}),at:p(0.,0.),tangent:0.,interior:None},
+        Fixture{id:"phenix.geometry.guide.infinite-line",payload:json!({"start":p(-90.,0.),"end":p(100.,0.)}),at:p(0.,0.),tangent:0.,interior:None},
+        Fixture{id:"phenix.geometry.guide.rectangle",payload:json!({"start":p(-90.,0.),"end":p(100.,65.)}),at:p(18.,0.),tangent:0.,interior:Some(p(5.,30.))},
+        Fixture{id:"phenix.geometry.guide.circle",payload:json!({"center":p(0.,0.),"radius":55.}),at:p(55.*c,55.*s),tangent:c.atan2(-s),interior:Some(p(0.,0.))},
+        Fixture{id:"phenix.geometry.guide.ellipse",payload:json!({"center":p(0.,0.),"axis":p(80.,0.),"minor":45.}),at:p(80.*c,45.*s),tangent:(45.*c).atan2(-80.*s),interior:Some(p(0.,0.))},
+        Fixture{id:"phenix.geometry.guide.oval",payload:json!({"start":p(-100.,0.),"end":p(100.,60.)}),at:p(18.,0.),tangent:0.,interior:Some(p(0.,30.))},
+        Fixture{id:"phenix.paths.guide.cubic",payload:json!({"points":bez}),at:b,tangent:tangent.y.atan2(tangent.x),interior:None},
+    ];
+    let center=p(200.,200.);
+    let placement=|f:&Fixture,second:bool|{
+        let scale=if second{0.77}else{1.};
+        let angle=if second{1.07}else{0.};
+        Transform::translation(p(-f.at.x,-f.at.y))
+            .then(Transform::rotation(angle-f.tangent))
+            .then(Transform([scale,0.,0.,scale,0.,0.]))
+            .then(Transform::translation(center))
+    };
+    let insert=|doc:&mut Document,f:&Fixture,second:bool|
+        doc.insert_placed(0,f.id,1,f.payload.clone(),vec![],placement(f,second));
+    let bounds=[0.,0.,500.,500.];
+    let mut failures=Vec::new();
+    let mut pairs=0;let mut segments=0;let mut fills=0;
+    for (i,a) in fixtures.iter().enumerate(){
+        for b in &fixtures[i..]{
+            let result=(||->Result<()>{
+                let mut doc=Document::default();
+                let first=insert(&mut doc,a,false)?;let second=insert(&mut doc,b,true)?;
+                let e=Editor::new(doc,canvas_standard::contributions()?)?;
+                let read=e.read(AREA);
+                let arrangement=read.construction_arrangement(bounds,0.1,&BTreeSet::new())?;
+                let vertex=arrangement.vertices.iter().position(|v|close(*v,center)).ok_or("missing transverse crossing vertex")?;
+                for id in [first,second]{
+                    require(arrangement.edges.iter().filter(|edge|edge.span.object_id==id&&edge.vertices.contains(&vertex)).count()==2,
+                        "crossing must split both native curves")?;
+                }
+                let hit=read.snap_match(p(200.4,199.6),4.)?.ok_or("missing intersection snap")?;
+                require(hit.hit.kind==SnapKind::Intersection&&close(hit.hit.point,center)&&hit.intersection.is_some(),"crossing must offer persistent intersection snap")?;
+                Ok(())
+            })();
+            match result{Ok(())=>pairs+=1,Err(e)=>failures.push(format!("intersection {}/{}: {e}",a.id,b.id))}
+        }
+        let result=(||->Result<()>{
+            let mut doc=Document::default();let id=insert(&mut doc,a,false)?;
+            for x in [176.,224.]{
+                doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":p(x,165.),"end":p(x,235.)}))?;
+            }
+            let mut e=Editor::new(doc,canvas_standard::contributions()?)?;
+            let stroke={
+                let read=e.read(SEGMENT);
+                let arrangement=read.construction_arrangement(bounds,0.1,&BTreeSet::new())?;
+                let (index,edge)=arrangement.edges.iter().enumerate().find(|(_,edge)|{
+                    if edge.span.object_id!=id{return false;}
+                    let [v,w]=edge.vertices.map(|i|arrangement.vertices[i]);
+                    (v.x.min(w.x)-176.).abs()<1e-4&&(v.x.max(w.x)-224.).abs()<1e-4&&
+                    [v.y,w.y].iter().all(|y|(165. ..=235.).contains(y))
+                }).ok_or("missing native segment between cutters")?;
+                require(edge.vertices.iter().all(|&v|!arrangement.clipped_vertices[v]),"segment endpoints must be actual crossings")?;
+                let mut stroke=Vec::new();
+                // Trace only the interior, away from competing crossing edges.
+                for x in [185.,195.,205.,215.]{
+                    let q=edge.samples.windows(2).find_map(|w|{
+                        let (a,b)=(w[0],w[1]);let dx=b.x-a.x;
+                        if dx.abs()<1e-10||x<a.x.min(b.x)||x>a.x.max(b.x){None}
+                        else{Some(p(x,a.y+(b.y-a.y)*(x-a.x)/dx))}
+                    }).ok_or("missing interior segment sample")?;
+                    stroke.push(q);
+                }
+                let chosen=canvas_core::trace_curve_segments(&arrangement.edges,&stroke,8.)?;
+                require(chosen==vec![index],"trace must select only the intended split segment")?;
+                let relation=read.arrangement_segment_relation(&arrangement,&BTreeSet::from([index]),0.1)?;
+                require(!relation.is_fillable()&&relation.paths.len()==1&&relation.paths[0].spans.len()==1,"segment must be one open native span")?;
+                require(relation.paths[0].spans[0].crossings.iter().all(Option::is_some),"segment endpoints must retain both crossing relations")?;
+                require(!read.materialize_region(&relation)?.is_empty(),"native span must materialize")?;
+                stroke
+            };
+            e.apply_gesture(SEGMENT,0,&scenario_samples("mouse",&stroke))?;
+            let relation=selected_relation(&e)?;
+            require(relation.paths.len()==1&&relation.paths[0].spans.len()==1&&relation.paths[0].spans[0].span.object_id==id,"real segment tool must commit intended source span")?;
+            e.apply(OUTLINE,0,json!({"selected_source":true}))?;
+            let outline=e.document().objects().last().ok_or("missing outlined segment")?;
+            require(outline.type_id=="phenix.geometry.outline"&&outline.path_source.is_some(),"open segment outline must retain source link")?;
+            require(e.undo()&&e.redo(),"segment outline must undo and redo")?;
+            Ok(())
+        })();
+        match result{Ok(())=>segments+=1,Err(e)=>failures.push(format!("segment {}: {e}",a.id))}
+        if let Some(interior)=a.interior{
+            let result=(||->Result<()>{
+                let mut doc=Document::default();let id=insert(&mut doc,a,false)?;
+                let mut e=Editor::new(doc,canvas_standard::contributions()?)?;
+                e.apply_gesture(AREA,0,&scenario_samples("mouse",&[placement(a,false).apply(interior)]))?;
+                let relation=selected_relation(&e)?;
+                require(relation.is_fillable()&&relation.paths.len()==1&&relation.paths[0].spans.iter().all(|s|s.span.object_id==id),"closed source must produce a fillable native loop")?;
+                e.apply(FILL,0,json!({"selected_source":true}))?;
+                check_region_fill(&e)?;
+                require(e.undo()&&e.redo(),"area fill must undo and redo")?;
+                Ok(())
+            })();
+            match result{Ok(())=>fills+=1,Err(e)=>failures.push(format!("area/fill {}: {e}",a.id))}
+        }
+    }
+    eprintln!("curve guide matrix: {pairs}/36 intersection pairs, {segments}/8 segment outlines, {fills}/4 area fills");
+    if !failures.is_empty(){return Err(failures.join("\n").into());}
+    require(pairs==36&&segments==8&&fills==4,"incomplete curve guide matrix")
+}
