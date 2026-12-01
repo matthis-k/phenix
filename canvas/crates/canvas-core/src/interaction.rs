@@ -588,12 +588,18 @@ impl ToolRead<'_> {
         self.hits_along_excluding(points,tolerance,&BTreeSet::new())
     }
     pub fn hits_along_excluding(&self,points:&[Point],tolerance:f64,exclude:&BTreeSet<u64>)->Result<Vec<u64>>{
+        self.hits_along_where(points,tolerance,|object|!exclude.contains(&object.id))
+    }
+    /// Apply tool-owned eligibility before expensive narrow-phase path
+    /// preparation and intersection tests. Preserve the shared spatial
+    /// index, visibility rules and front-to-back ordering.
+    pub fn hits_along_where(&self,points:&[Point],tolerance:f64,mut eligible:impl FnMut(&Object)->bool)->Result<Vec<u64>>{
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
         for object in self.spatial_candidates([query[0]-tolerance,query[1]-tolerance,query[2]+tolerance,query[3]+tolerance])?{
-            if exclude.contains(&object.id){continue;}
+            if !eligible(object){continue;}
             let Some(paths) = self.paths(object)? else { continue };
             if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
         }
