@@ -374,6 +374,18 @@ public:
     Q_INVOKABLE void undo() { cancel(); if (canvas_undo()) {changed();emit toolSettingsChanged();} }
     Q_INVOKABLE void redo() { cancel(); if (canvas_redo()) {changed();emit toolSettingsChanged();} }
     Q_SIGNAL void contextRequested(const QVariantList &sections,QPointF position);
+    Q_SIGNAL void radialRequested(const QString &tool,QPointF position);
+    Q_INVOKABLE bool requestRadial(QPointF pos){
+        if(!m_open||m_drawing||m_navigating||!contains(pos)||overInputExclusion(mapToScene(pos)))return false;
+        const auto panel=menu(m_tool).value("panel").toMap();
+        bool available=false;
+        for(const auto &entry:panel.value("parameters").toList()){
+            const auto p=entry.toMap(),kind=p.value("kind").toMap();
+            if(p.value("quick").toBool()&&(kind.value("type")=="number"||kind.value("type")=="color")){available=true;break;}
+        }
+        if(!available)return false;
+        emit radialRequested(m_tool,mapToScene(pos));return true;
+    }
     bool showContext(QPointF pos){
         const auto menu=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),true));
         const auto sections=menu.value("sections").toArray().toVariantList();
@@ -2778,11 +2790,15 @@ protected:
     void hoverMoveEvent(QHoverEvent *e) override {
         if(m_drawing || m_navigating) return;
         inputPrecision(1.);
+        m_penHoverValid=false;
         m_input.mouseHover(e->modifiers());
         hover(e->position(),routeInput().value("tool").toString(m_tool));
     }
     void keyPressEvent(QKeyEvent *e) override {
         if (!m_open) { e->ignore(); return; }
+        if(e->key()==Qt::Key_E&&e->modifiers()==Qt::NoModifier&&m_penHoverValid&&!m_drawing&&!m_navigating){
+            if(e->isAutoRepeat()||requestRadial(m_penHoverPosition)){e->accept();return;}
+        }
         const auto signal=e->isAutoRepeat()?InputAdapter::signalForKey(e->key()):m_input.keyboard(e,true);
         const auto route=routeInput();
         e->setAccepted(route.value("consumed_signals").toArray().contains(QJsonValue(signal)));
@@ -2795,6 +2811,7 @@ protected:
         cancel(); m_input.reset(); QQuickPaintedItem::focusOutEvent(e);
     }
     void hoverLeaveEvent(QHoverEvent *) override {
+        m_penHoverValid=false;
         canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
         m_hover={};presentDamage(damage);
     }
@@ -2899,8 +2916,17 @@ protected:
     }
     bool eventFilter(QObject *watched, QEvent *event) override {
         if (watched != m_window.data()) return false;
+        // A barrel-only hover activation owns its release, including while
+        // the popup temporarily disables the drawing surface.
+        if(event->type()==QEvent::TabletPress||event->type()==QEvent::TabletMove||event->type()==QEvent::TabletRelease){
+            auto *tablet=static_cast<QTabletEvent*>(event);
+            if(m_radialButtonLatched&&!(tablet->buttons()&Qt::LeftButton)){
+                if(!(tablet->buttons()&Qt::RightButton))m_radialButtonLatched=false;
+                tablet->accept();return true;
+            }
+        }
         if (!isEnabled()) { if (m_drawing) cancel(); return false; }
-        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); m_uiTabletDevice.reset(); return false; }
+        if (event->type() == QEvent::WindowDeactivate) { cancel(); m_input.reset(); m_uiTabletDevice.reset(); m_radialButtonLatched=false;m_penHoverValid=false;return false; }
         if(event->type()==QEvent::NativeGesture) {
             auto *e=static_cast<QNativeGestureEvent *>(event);
             const auto pos=mapFromScene(e->position());
@@ -2914,6 +2940,15 @@ protected:
         auto *e = static_cast<QTabletEvent *>(event);
         const QPointF pos = mapFromScene(e->position());
         const auto device=e->pointingDevice()->systemId();
+        const bool tip=bool(e->buttons()&Qt::LeftButton);
+        if(!m_drawing&&!m_navigating&&!m_tablet&&!tip&&e->pressure()<=0.
+           &&e->pointingDevice()->pointerType()==QPointingDevice::PointerType::Pen
+           &&contains(pos)&&!overInputExclusion(e->position())){
+            m_penHoverPosition=pos;m_penHoverValid=true;
+            if((e->buttons()&Qt::RightButton)&&requestRadial(pos)){
+                m_radialButtonLatched=true;e->accept();return true;
+            }
+        }
         // Ownership is latched at contact-down. Let Qt deliver or synthesize
         // the entire UI tablet sequence, even across a newly opened rail or
         // outside the original chrome bounds. Never reinterpret it as ink.
@@ -2933,6 +2968,7 @@ protected:
         auto s=pointerSample(pos,e->pressure(),e->timestamp());
         canvas_detail::tabletTilt(*e,s);
         if (event->type() == QEvent::TabletPress) {
+            m_penHoverValid=false;
             if (m_touchContacts)m_touchBlocked=true;
             if (m_touchDrawing) cancel();
             if (m_drawing) {e->accept();return true;}
@@ -4868,6 +4904,8 @@ private:
     std::atomic<bool> m_prefetchRequested{false};
     bool m_zoomPreview=false,m_rasterInteractive=false;
     QPointF m_holdOrigin;
+    QPointF m_penHoverPosition;
+    bool m_penHoverValid=false,m_radialButtonLatched=false;
     bool m_holdMoved=false;
     int m_navCount=0;
     double m_precision=1.;

@@ -391,7 +391,7 @@ impl Brush for InkBrush{
             },
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly effective stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
-        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
+        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().quick("M 3 16 Q 8 4 12 12 T 21 8").describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
         if self.id==HIGHLIGHT{
             // Highlighters have constant coverage, independently of stylus force.
             values.retain(|p|!matches!(p.key,"pressure_range"|"pressure_opacity"));

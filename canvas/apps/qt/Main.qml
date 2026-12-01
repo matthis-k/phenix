@@ -896,6 +896,7 @@ ApplicationWindow {
         target: canvas
         function onToolsChanged() { root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
         function onToolChanged() {
+            if(radialWheel.visible)radialWheel.close()
             root.followExternalTool()
             root.refreshDockModel()
             root.refreshQuick()
@@ -949,8 +950,9 @@ ApplicationWindow {
         auxiliaryInputExclusion:interactionStrip
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !fileMenu.opened && !advancedColor.opened
+        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !fileMenu.opened && !advancedColor.opened && !radialWheel.visible
         focus: true
+        onRadialRequested:(tool,position)=>radialWheel.openFor(tool,position)
         onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
         anchors.fill: parent
     }
@@ -1752,6 +1754,174 @@ ApplicationWindow {
             }
         }
     }
+    // A single wheel layout consumes the same plugin parameter descriptors
+    // and shared palette as the rest of the UI. Angular sectors are stable
+    // throughout an invocation; radial movement changes only the latched key.
+    Popup {
+        id:radialWheel
+        objectName:"radialQuickSettings"
+        parent:root.contentItem
+        width:Math.max(1,Math.min(360,root.width-16,root.safeHeight-16))
+        height:width
+        padding:0
+        modal:true;dim:false;focus:true;z:45
+        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        background:Item{}
+        property string toolId:""
+        property var panel:({})
+        property var sectors:[]
+        property var swatches:[]
+        property var colorParameter:null
+        property int activeSector:-1
+        property real sliderAngle:30
+        property real outerRadius:162
+        property real innerRadius:48
+        property real center:180
+        function openFor(tool,position){
+            const menu=canvas.menu(tool)
+            if(!menu.panel)return false
+            toolId=tool;panel=menu.panel
+            const parameters=panel.parameters||[]
+            const values=panel.values||({})
+            // Descriptor order is the plugin's ordering, including ranges
+            // and logarithmic scaling. Only continuous controls fit this UI.
+            sectors=parameters.filter(p=>p.quick&&!p.advanced&&p.kind.type==="number"&&p.kind.max>p.kind.min&&
+                (!p.visible_when||JSON.stringify(values[p.visible_when[0]])===JSON.stringify(p.visible_when[1]))).slice(0,5)
+            colorParameter=root.primaryColorParameter(menu)
+            swatches=colorParameter?root.paletteEntries(colorParameter).slice(0,10):[]
+            if(!sectors.length&&!colorParameter)return false
+            activeSector=-1
+            const at=root.contentItem.mapFromItem(null,position.x,position.y)
+            x=Math.max(8,Math.min(root.width-width-8,at.x-width/2))
+            y=Math.max(root.safeMargin,Math.min(root.height-root.safeBottomMargin-height,at.y-height/2))
+            open()
+            wheelPaint.requestPaint()
+            return true
+        }
+        function fraction(parameter){
+            const lo=parameter.kind.min,hi=parameter.kind.max
+            const v=Number(panel.values[parameter.key])
+            const n=parameter.logarithmic&&lo>0?Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)
+            return Math.max(0,Math.min(1,n))
+        }
+        function chooseNumber(index,radius){
+            if(index<0||index>=sectors.length)return
+            const p=sectors[index],lo=p.kind.min,hi=p.kind.max
+            const f=Math.max(0,Math.min(1,(radius-innerRadius)/(outerRadius-innerRadius)))
+            let value=p.logarithmic&&lo>0?lo*Math.pow(hi/lo,f):lo+(hi-lo)*f
+            if(p.integer)value=Math.round(value)
+            if(Math.abs(value-Number(panel.values[p.key]))<1e-8)return
+            if(root.applyParameter(toolId,p.key,value)){
+                panel=canvas.menu(toolId).panel
+                wheelPaint.requestPaint()
+            }
+        }
+        function positionAt(px,py){
+            const x=px*360/width-center,y=py*360/height-center
+            return {r:Math.hypot(x,y),angle:(Math.atan2(y,x)*180/Math.PI+450)%360}
+        }
+        function startAt(px,py){
+            const pos=positionAt(px,py)
+            if(pos.r<innerRadius||pos.r>outerRadius+7){close();return}
+            const sliderEnd=sectors.length*sliderAngle
+            if(pos.angle<sliderEnd){
+                activeSector=Math.floor(pos.angle/sliderAngle)
+                chooseNumber(activeSector,pos.r)
+            }else if(colorParameter){
+                const index=Math.min(swatches.length,Math.floor((pos.angle-sliderEnd)/(360-sliderEnd)*(swatches.length+1)))
+                if(index<swatches.length){
+                    root.applyParameter(toolId,colorParameter.key,swatches[index][1])
+                    close()
+                }else{
+                    const current=panel.values[colorParameter.key]
+                    advancedColor.targetTool=toolId
+                    advancedColor.targetKey=colorParameter.key
+                    advancedColor.anchorBox=root.popupRect(radialWheel)
+                    if(current&&current.length===3)root.loadColor(current)
+                    close()
+                    Qt.callLater(()=>advancedColor.open())
+                }
+            }
+        }
+        function dragAt(px,py){
+            if(activeSector>=0)chooseNumber(activeSector,positionAt(px,py).r)
+        }
+        function finishAt(){activeSector=-1;wheelPaint.requestPaint()}
+        onClosed:{activeSector=-1;canvas.forceActiveFocus()}
+        contentItem:Item{
+            Canvas {
+                id:wheelPaint
+                anchors.fill:parent
+                renderTarget:Canvas.Image
+                antialiasing:true
+                onWidthChanged:requestPaint()
+                onHeightChanged:requestPaint()
+                onPaint:{
+                    const ctx=getContext("2d");ctx.reset()
+                    ctx.scale(width/360,height/360)
+                    const c=180,inner=radialWheel.innerRadius,outer=radialWheel.outerRadius
+                    const radians=a=>(a-90)*Math.PI/180
+                    function wedge(a,b,r1,r2,fill,stroke){
+                        if(r2<=r1||b<=a)return
+                        ctx.beginPath()
+                        ctx.arc(c,c,r2,radians(a),radians(b),false)
+                        ctx.arc(c,c,r1,radians(b),radians(a),true)
+                        ctx.closePath();ctx.fillStyle=fill;ctx.fill()
+                        if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1.5;ctx.stroke()}
+                    }
+                    function label(a,r,text,size,color){
+                        const t=radians(a)
+                        ctx.font=size+"px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle"
+                        ctx.fillStyle=color;ctx.fillText(String(text),c+Math.cos(t)*r,c+Math.sin(t)*r)
+                    }
+                    ctx.beginPath();ctx.arc(c,c,169,0,2*Math.PI);ctx.fillStyle="#222831";ctx.fill()
+                    ctx.strokeStyle="#525c68";ctx.stroke()
+                    const sectors=radialWheel.sectors
+                    const swatches=radialWheel.swatches
+                    const accent=root.uiFocus
+                    for(let i=0;i<sectors.length;i++){
+                        const p=sectors[i],a=i*radialWheel.sliderAngle,b=a+radialWheel.sliderAngle,mid=(a+b)/2
+                        wedge(a+1,b-1,inner,outer,"#37414d")
+                        wedge(a+1,b-1,inner,inner+(outer-inner)*radialWheel.fraction(p),accent)
+                        if(radialWheel.activeSector===i){
+                            ctx.beginPath();ctx.arc(c,c,outer-1,radians(a+1),radians(b-1));ctx.strokeStyle="white";ctx.lineWidth=2;ctx.stroke()
+                        }
+                        label(mid,132,p.key==="smoothing"?"Smooth":p.label,10,"white")
+                        label(mid,105,root.parameterLabel(p,radialWheel.panel.values[p.key]),11,"white")
+                    }
+                    if(radialWheel.colorParameter){
+                        const start=sectors.length*radialWheel.sliderAngle
+                        const step=(360-start)/(swatches.length+1)
+                        const current=root.hex(radialWheel.panel.values[radialWheel.colorParameter.key])
+                        for(let i=0;i<swatches.length;i++){
+                            const color=root.hex(swatches[i][1])
+                            wedge(start+i*step+1,start+(i+1)*step-1,inner,outer,color,current===color?"white":"#222831")
+                        }
+                        const a=start+swatches.length*step
+                        for(let i=0;i<24;i++)wedge(a+1+(step-2)*i/24,a+1+(step-2)*(i+1)/24,inner,outer,Qt.hsva(i/24,.75,.9,1).toString())
+                        label(a+step/2,126,"Custom",10,"white")
+                    }
+                    ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
+                }
+            }
+            PreviewTrack {
+                anchors.centerIn:parent
+                width:parent.width*80/360;height:parent.height*46/360
+                sample:true;sampleHeight:Math.round(height)
+                toolId:radialWheel.toolId;values:radialWheel.panel.values||({})
+                previewEnabled:radialWheel.visible
+            }
+            MouseArea {
+                objectName:"radialSectorInput"
+                anchors.fill:parent
+                preventStealing:true
+                onPressed:mouse=>radialWheel.startAt(mouse.x,mouse.y)
+                onPositionChanged:mouse=>{if(pressed)radialWheel.dragAt(mouse.x,mouse.y)}
+                onReleased:radialWheel.finishAt()
+                onCanceled:radialWheel.finishAt()
+            }
+        }
+    }
     Dialog {
         id: quickPopup
         objectName: "quickSettingsPopup"
@@ -1901,6 +2071,8 @@ ApplicationWindow {
                 text:"Custom color…"
                 onClicked:{
                     advancedColor.anchorBox=root.popupRect(quickPopup)
+                    advancedColor.targetTool=quickPopup.toolId
+                    advancedColor.targetKey=quickPopup.parameter.key
                     if(quickPopup.current && quickPopup.current.length===3){
                         root.loadColor(quickPopup.current)
                         advancedColor.open()
@@ -2162,6 +2334,8 @@ ApplicationWindow {
         objectName:"advancedColorPopup"
         parent:root.contentItem
         property rect anchorBox:Qt.rect(0,0,0,0)
+        property string targetTool:""
+        property string targetKey:""
         property real hue:0
         property real saturation:0.5
         property real brightness:0.5
@@ -2174,9 +2348,9 @@ ApplicationWindow {
         standardButtons:Dialog.Cancel|Dialog.Ok
         closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
         onAccepted:{
-            root.applyParameter(quickPopup.toolId,quickPopup.parameter.key,[Math.round(selected.r*255),Math.round(selected.g*255),Math.round(selected.b*255)])
+            if(targetTool&&targetKey)root.applyParameter(targetTool,targetKey,[Math.round(selected.r*255),Math.round(selected.g*255),Math.round(selected.b*255)])
         }
-        onClosed:if(quickPopup.opened)quickPopup.contentItem.forceActiveFocus()
+        onClosed:if(quickPopup.opened)quickPopup.contentItem.forceActiveFocus();else canvas.forceActiveFocus()
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem:ColumnLayout {
             Rectangle {
