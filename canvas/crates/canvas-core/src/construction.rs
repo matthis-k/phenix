@@ -590,8 +590,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     // detachment uses the receiver's registered capability.
                     let receiver=ctx.document.object(id).ok_or("missing receiver")?;
                     let binding=receiver.geometry_bindings.get(&handle).cloned().ok_or("missing geometry binding")?;
-                    let type_id=ctx.contributions.objects.get(&receiver.type_id)
-                        .and_then(|p|p.0.geometry()).and_then(|g|g.defining_point_type());
+                    let type_id=if let Some(provider)=ctx.contributions.objects.get(&receiver.type_id){
+                        if provider.0.reference_paths(receiver.schema,&receiver.payload)?.is_some(){
+                            provider.0.geometry().and_then(|g|g.defining_point_type())
+                        }else{None}
+                    }else{None};
                     if let Some(type_id)=type_id{
                         let world=ctx.read().resolve_geometry_anchor(&binding)?.ok_or("unavailable defining position")?;
                         let layer=receiver.layer;
