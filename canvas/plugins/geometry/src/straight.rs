@@ -15,6 +15,7 @@ trait Shape:Send+Sync+'static{
     const LABEL:&'static str;
     const ICON:&'static str;
     const HINT:&'static str;
+    const LINKED_REFERENCE:Option<&'static str>=None;
     fn vertices(e:Ends)->Vec<Point>;
     fn closed()->bool;
     fn valid(e:Ends)->bool;
@@ -62,6 +63,7 @@ struct Rectangle;
 impl Shape for Rectangle{
     fn oriented()->bool{true}
     const TYPE:&'static str="phenix.geometry.rectangle";
+    const LINKED_REFERENCE:Option<&'static str>=Some("phenix.geometry.guide.rectangle");
     const TOOL:&'static str=RECT_TOOL;
     const LABEL:&'static str="Rectangle";
     const HINT:&'static str="Drag between opposite corners";
@@ -84,6 +86,16 @@ fn edge<S:Shape>(a:Point,b:Point)->canvas_core::AffineCurve{
 struct Provider<S:Shape>(PhantomData<S>);
 impl<S:Shape> ObjectType for Provider<S>{
     fn id(&self)-> &'static str{S::TYPE}
+    fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
+        if S::LINKED_REFERENCE!=Some(source_type){return Ok(None);}
+        let payload=serde_json::to_value(decode::<S>(source_schema,source)?)?;
+        self.validate(s,&payload)?;
+        Ok(Some(payload))
+    }
+    fn edit_source_geometry(&self,s:u32,edited:&Value,source_type:&str,source_schema:u32,_source:&Value)->Result<Option<Value>>{
+        if S::LINKED_REFERENCE!=Some(source_type)||source_schema!=1{return Ok(None);}
+        Ok(Some(serde_json::to_value(decode::<S>(s,edited)?)?))
+    }
     fn validate(&self,schema:u32,p:&Value)->Result<()>{decode::<S>(schema,p).map(|_|())}
     fn geometry(&self)->Option<&dyn GeometryProvider>{Some(self)}
     fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{
@@ -118,6 +130,7 @@ impl<S:Shape> GeometryProvider for Provider<S>{
     }
 }
 impl<S:Shape> Construction for Provider<S>{
+    fn linked_reference_type(&self)->Option<&'static str>{S::LINKED_REFERENCE}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{if !S::oriented()||(!crate::boundaries::enabled(s)&&s["free_orientation"].as_bool()!=Some(true)){vec![(0,"start"),(1,"end")]}else{vec![]}}
     fn defining_point_type(&self)->Option<&'static str>{GeometryProvider::defining_point_type(self)}
     fn object(&self)->&dyn ObjectType{self}
