@@ -89,9 +89,12 @@ fn ellipse(schema:u32,value:&Value)->Result<Ellipse>{
     if ![e.at(1.,1.),e.at(-1.,-1.),e.at(-1.,1.),e.at(1.,-1.)].into_iter().all(finite){return Err("invalid ellipse".into());}
     Ok(e)
 }
-impl Curve for Ellipse{
-    fn closed(&self)->bool{true}
-    fn point_at(&self,t:f64)->Point{let angle=t*std::f64::consts::TAU;self.at(angle.cos(),angle.sin())}
+impl Ellipse{
+    fn perimeter(self)->Result<canvas_core::EllipticArc>{
+        let x=self.axis;let len=length(x);
+        let y=Point::new(-x.y/len*self.minor,x.x/len*self.minor);
+        canvas_core::EllipticArc::new(self.center,x,y,0.,std::f64::consts::TAU)
+    }
 }
 struct EllipseType;
 impl ObjectType for EllipseType{
@@ -129,7 +132,7 @@ impl GeometryProvider for EllipseType{
         Ok(Some(points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)])))
     }
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let e=ellipse(s,v)?;Ok(vec![e.center,e.at(1.,0.),e.at(-1.,0.),e.at(0.,1.),e.at(0.,-1.)])}
-    fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?)])}
+    fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?.perimeter()?)])}
 }
 impl Construction for EllipseType{
     fn scenario_position_only(&self)->bool{true}
@@ -216,22 +219,33 @@ fn stadium(s:u32,v:&Value)->Result<Stadium>{
     if !finite(o.start)||!finite(o.end)||!w.is_finite()||!h.is_finite()||w<=0.||h<=0.{return Err("invalid oval".into());}
     Ok(Stadium{center:Point::new(o.start.x/2.+o.end.x/2.,o.start.y/2.+o.end.y/2.),half:(w-h).abs(),r:w.min(h),vertical:h>w})
 }
-impl Curve for Stadium{
-    fn closed(&self)->bool{true}
-    fn point_at(&self,t:f64)->Point{
-        // Use perimeter distance, with the seam at the local positive-X
-        // extremum regardless of the stadium's long axis. This eliminates
-        // zero-length quarters on a square and keeps the parameterization
-        // continuous when the long axis changes through a circle.
+impl Stadium{
+    fn perimeter(self)->Result<canvas_core::CompositeCurve>{
+        use canvas_core::{AffineCurve,CurveDomain,EllipticArc};
+        use std::f64::consts::{PI,FRAC_PI_2};
         let h=self.half;let r=self.r;
-        let straight=2.*h;let arc=std::f64::consts::PI*r;
-        let perimeter=2.*(straight+arc);
-        let seam=if self.vertical{h}else{straight+arc*0.5};
-        let d=(seam+t.rem_euclid(1.)*perimeter).rem_euclid(perimeter);
-        if d<straight{self.at(-h+d,-r)}
-        else if d<straight+arc{let a=(d-straight)/r;self.at(h+r*a.sin(),-r*a.cos())}
-        else if d<2.*straight+arc{self.at(h-(d-straight-arc),r)}
-        else{let a=(d-2.*straight-arc)/r;self.at(-h-r*a.sin(),r*a.cos())}
+        let line=|a:Point,b:Point|Box::new(AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}) as Box<dyn Curve>;
+        let arc=|x:f64,start:f64,sweep:f64|->Result<Box<dyn Curve>>{
+            let rotation=if self.vertical{FRAC_PI_2}else{0.};
+            Ok(Box::new(EllipticArc::circular(self.at(x,0.),r,start+rotation,sweep)?))
+        };
+        // One semantic perimeter, with the positive local-X extremum
+        // always at t=0. Split the relevant primitive at that seam.
+        let mut pieces:Vec<Box<dyn Curve>>=Vec::new();
+        if self.vertical{
+            if h>0.{pieces.push(line(self.at(0.,-r),self.at(h,-r)));}
+            pieces.push(arc(h,-FRAC_PI_2,PI)?);
+            if h>0.{pieces.push(line(self.at(h,r),self.at(-h,r)));}
+            pieces.push(arc(-h,FRAC_PI_2,PI)?);
+            if h>0.{pieces.push(line(self.at(-h,-r),self.at(0.,-r)));}
+        }else{
+            pieces.push(arc(h,0.,FRAC_PI_2)?);
+            if h>0.{pieces.push(line(self.at(h,r),self.at(-h,r)));}
+            pieces.push(arc(-h,FRAC_PI_2,PI)?);
+            if h>0.{pieces.push(line(self.at(-h,-r),self.at(h,-r)));}
+            pieces.push(arc(h,-FRAC_PI_2,FRAC_PI_2)?);
+        }
+        canvas_core::CompositeCurve::new(pieces,true)
     }
 }
 struct OvalType;
@@ -277,7 +291,7 @@ impl GeometryProvider for OvalType{
         let c=o.center;
         Ok(vec![c,Point::new(c.x-x,c.y),Point::new(c.x+x,c.y),Point::new(c.x,c.y-y),Point::new(c.x,c.y+y)])
     }
-    fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?)])}
+    fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?.perimeter()?)])}
 }
 impl Construction for OvalType{
     fn scenario_position_only(&self)->bool{true}
@@ -396,12 +410,16 @@ mod oval_arrangement_tests{
             Stadium{center,half:0.,r:20.,vertical:false},
             Stadium{center,half:0.00001,r:20.,vertical:true}];
         assert_eq!(OvalType.curve_names(),&["perimeter"]);
+        let circle=shapes[1].perimeter().unwrap();
         for c in shapes{
-            assert!((c.point_at(0.)-Point::new(if c.vertical{c.r}else{c.r+c.half},0.)).hypot()<1e-8);
+            let curve=c.perimeter().unwrap();
+            assert!((curve.point_at(0.)-Point::new(if c.vertical{c.r}else{c.r+c.half},0.)).hypot()<1e-8);
             for i in 0..64{
                 let t=i as f64/64.;
-                assert!((c.point_at(t)-shapes[1].point_at(t)).hypot()<0.0001);
-                assert!((c.point_at(t)-c.point_at(t+1./64.)).hypot()>0.1);
+                assert!((curve.point_at(t)-circle.point_at(t)).hypot()<0.0001);
+                assert!((curve.point_at(t)-curve.point_at(t+1./64.)).hypot()>0.1);
+                let hit=curve.project(curve.point_at(t),Transform::default()).unwrap();
+                assert!(hit.distance<1e-8);
             }
         }
     }
