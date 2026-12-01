@@ -2836,9 +2836,27 @@ public:
             unionClock.restart();
             const auto balanced=prepareCoverageComponent(dense,indices);
             const double balancedMs=unionClock.nsecsElapsed()/1e6;
-            if(coverageImage(reference)!=coverageImage(balanced))return false;
-            std::fprintf(stderr,"dense coverage union sequential_ms=%.4f balanced_ms=%.4f exact raster parity PASS\n",
-                sequentialMs,balancedMs);
+            const auto referenceImage=coverageImage(reference),balancedImage=coverageImage(balanced);
+            size_t different=0;int maximum=0;
+            for(int y=0;y<referenceImage.height();++y)for(int x=0;x<referenceImage.width();++x){
+                const auto a=referenceImage.pixelColor(x,y),b=balancedImage.pixelColor(x,y);
+                const int error=std::max({std::abs(a.red()-b.red()),std::abs(a.green()-b.green()),std::abs(a.blue()-b.blue()),std::abs(a.alpha()-b.alpha())});
+                if(error){++different;maximum=std::max(maximum,error);}
+            }
+            std::fprintf(stderr,"dense coverage union sequential_ms=%.4f balanced_ms=%.4f differing_pixels=%zu max_channel_error=%d\n",
+                sequentialMs,balancedMs,different,maximum);
+            if(!artifactDir.isEmpty()){
+                if(!referenceImage.save(artifactDir+"/coverage-union-sequential.png")||
+                   !balancedImage.save(artifactDir+"/coverage-union-balanced.png"))return false;
+            }
+            if(different)return false;
+            // Directly verify disjoint odd-even holes are retained, even
+            // if both members arrived from a plugin as ordinary paths.
+            QPainterPath holed;holed.addRect(QRectF(10,10,30,30));holed.addRect(QRectF(20,20,10,10));
+            QPainterPath remoteHole=QTransform::fromTranslate(60,0).map(holed);
+            addCoveragePath(holed,remoteHole);
+            if(holed.contains(QPointF(25,25))||holed.contains(QPointF(85,25))||
+               !holed.contains(QPointF(15,15))||!holed.contains(QPointF(75,15)))return false;
             const auto local=fixture(false),remote=fixture(true);
             if(local.isNull()||remote!=local||local.pixelColor(70,50)!=local.pixelColor(70,35)||
                local.pixelColor(70,50)==local.pixelColor(40,50))return false;
@@ -4632,8 +4650,14 @@ private:
     static void addCoveragePath(QPainterPath &combined,const QPainterPath &shape){
         if(shape.isEmpty())return;
         if(combined.isEmpty())combined=shape;
-        else if(combined.boundingRect().intersects(shape.boundingRect()))combined=combined.united(shape);
-        else{combined.setFillRule(Qt::WindingFill);combined.addPath(shape);}
+        else if(combined.boundingRect().intersects(shape.boundingRect())||combined.fillRule()!=shape.fillRule())
+            combined=combined.united(shape);
+        else{
+            // Disjoint paths with the same fill rule may be appended
+            // without a boolean operation. Do not silently convert
+            // odd-even holes into filled contours on a disjoint append.
+            combined.addPath(shape);
+        }
     }
     bool collectCoverage(const PreparedPrimitive &d,const QTransform &transform,std::vector<CoverageColor> &colors,const QString &identity={}){
         if(d.pen.style()==Qt::NoPen||d.brush.style()!=Qt::NoBrush)return false;
