@@ -934,18 +934,37 @@ fn all_curve_guides_intersections_segments_and_fill()->Result<()>{
 
 #[test]
 fn circle_retains_off_axis_intersection_as_defining_point()->Result<()>{
+    circle_intersection_capture(false)?;
+    circle_intersection_capture(true)
+}
+fn circle_intersection_capture(direct:bool)->Result<()>{
     use canvas_core::{Document,GeometryAnchor,FeatureCoordinate};
     let mut doc=Document::default();
     let horizontal=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":p(100.,230.),"end":p(400.,230.)}))?;
     let vertical=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":p(260.,100.),"end":p(260.,400.)}))?;
     let mut e=Editor::new(doc,canvas_standard::contributions()?)?;
-    e.apply(POINT,0,json!({"settings":{"lock_snaps":true}}))?;
-    e.apply_gesture(POINT,0,&scenario_samples("mouse",&[p(260.,230.)]))?;
-    let crossing=e.document().objects().last().ok_or("missing point")?.id;
-    require(e.document().object(crossing).unwrap().intersection.is_some(),"crossing must have a persistent relation")?;
+    let previous=if direct{None}else{
+        e.apply(POINT,0,json!({"settings":{"lock_snaps":true}}))?;
+        e.apply_gesture(POINT,0,&scenario_samples("mouse",&[p(260.,230.)]))?;
+        let crossing=e.document().objects().last().ok_or("missing point")?.id;
+        require(e.document().object(crossing).unwrap().intersection.is_some(),"crossing must have a persistent relation")?;
+        Some(crossing)
+    };
     e.apply(GUIDE_CIRCLE,0,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}}))?;
-    e.apply_gesture(GUIDE_CIRCLE,0,&scenario_samples("mouse",&[p(180.,180.),p(260.,230.)]))?;
+    // Two taps exercise persistence of capture state across gestures.
+    if direct{
+        e.apply_gesture(GUIDE_CIRCLE,0,&scenario_samples("mouse",&[p(180.,180.)]))?;
+        require(e.document().objects().len()==2,"first tap must not allocate document points")?;
+        let _=e.preview(GUIDE_CIRCLE,&scenario_samples("mouse",&[p(260.,230.)]))?;
+        require(e.document().objects().len()==2,"preview must not allocate intersection point")?;
+        e.apply_gesture(GUIDE_CIRCLE,0,&scenario_samples("mouse",&[p(260.,230.)]))?;
+    }else{
+        e.apply_gesture(GUIDE_CIRCLE,0,&scenario_samples("mouse",&[p(180.,180.),p(260.,230.)]))?;
+    }
     let circle=e.document().objects().last().ok_or("missing circle")?.id;
+    let crossing=e.document().object(circle).and_then(|o|o.geometry_bindings.get("radius")).ok_or("missing radius binding")?.object_id;
+    require(previous.is_none_or(|id|id==crossing),"capture must reuse existing point identity")?;
+    require(e.document().object(crossing).is_some_and(|o|o.intersection.is_some()),"capture must retain intersection relation")?;
     let check=|e:&Editor,expected:Point|->Result<()>{
         let object=e.document().object(circle).ok_or("lost circle")?;
         require(object.geometry_bindings.get("radius").is_some_and(|b|b.object_id==crossing),"circle must retain defining intersection identity")?;
