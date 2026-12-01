@@ -121,39 +121,72 @@ impl<B:Brush> Tool for BrushTool<B>{
         provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
     }
 }
+/// Geometry-driven subdivision of a retained parameter interval. Evaluate
+/// the contributed curve, never interpolate the straight pointer chord.
+/// Pressure, tilt and time interpolate independently of the centerline.
+fn append_curve_interval(guide:&CurveGuide<'_>,a:(f64,PointerSample),b:(f64,PointerSample),spacing:f64,error:f64,depth:usize,out:&mut Vec<PointerSample>)->Result<()>{
+    let distance=|p:Point,q:Point|(p.x-q.x).hypot(p.y-q.y);
+    let at=|f:f64|guide.point_at(a.0+(b.0-a.0)*f);
+    let p=a.1.position;let q=b.1.position;
+    let dx=q.x-p.x;let dy=q.y-p.y;let len=dx.hypot(dy);
+    let chord_error=|r:Point|{
+        if len==0.{return distance(r,p);}
+        let u=(((r.x-p.x)*(dx/len)+(r.y-p.y)*(dy/len))/len).clamp(0.,1.);
+        distance(r,Point::new(p.x+u*dx,p.y+u*dy))
+    };
+    let mid=at(0.5);
+    let deviation=[at(0.25),mid,at(0.75)].into_iter().map(chord_error).fold(0.,f64::max);
+    if !len.is_finite()||!deviation.is_finite(){return Err("invalid guide interval".into());}
+    // Prevent periodic aliasing even when the interval covers whole turns.
+    let split=guide.closed()&&(b.0-a.0).abs()>0.125||len>spacing||deviation>error;
+    if split{
+        if depth>=24{return Err("guide interval exceeds subdivision limit".into());}
+        let mut sample=a.1.interpolate(b.1,0.5);sample.position=mid;
+        let m=(a.0+(b.0-a.0)*0.5,sample);
+        append_curve_interval(guide,a,m,spacing,error,depth+1,out)?;
+        append_curve_interval(guide,m,b,spacing,error,depth+1,out)?;
+    }else{
+        // Never silently omit the remainder or join distant points when
+        // the bounded stroke budget is exceeded.
+        if out.len()>=20000{return Err("guided stroke exceeds sample budget".into());}
+        out.push(b.1);
+    }
+    Ok(())
+}
 /// Parameter-domain tracking, independent of brush payloads or rendering.
 /// The stack contains only the retained path, not the discarded retrace.
 fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible:bool,settings:&Value,properties:&[SnapProperty],format:MeasurementFormat)->Result<(Vec<PointerSample>,f64,f64)>{
     let first=guide.project(samples[0].position).ok_or("curve projection failed")?;
-    let mut last_t=first.parameter;let origin=last_t;let mut direction=0.;
-    let mut stack=vec![(origin,PointerSample{position:first.point,..samples[0]})];
-    let length:f64=samples.windows(2).map(|w|(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y)).sum();
-    // Bound the dense interpolation independently of the raw event rate.
-    let step=(2./view.scale).max(length/(20000usize.saturating_sub(samples.len()).max(1) as f64));
-    for w in samples.windows(2){
-        let len=(w[1].position.x-w[0].position.x).hypot(w[1].position.y-w[0].position.y);
-        let count=(len/step).ceil().max(1.) as usize;
-        for i in 1..=count{
-            let mut s=w[0].interpolate(w[1],i as f64/count as f64);
-            let p=guide.project(s.position).ok_or("curve projection failed")?;
-            let t=if guide.closed(){last_t+(p.parameter-last_t+0.5).rem_euclid(1.)-0.5}else{p.parameter};
-            last_t=t;s.position=p.point;
-            if !reversible{if stack.len()<20000{stack.push((t,s));}continue;}
-            if (t-origin).abs()<1e-9{stack.truncate(1);continue;}
-            let sign=(t-origin).signum();
-            if direction==0.||direction!=sign{stack.truncate(1);direction=sign;}
-            let progress=|u:f64|(u-origin)*direction;
-            let target=progress(t);
-            if target>progress(stack.last().unwrap().0)+1e-9{
-                if stack.len()<20000{stack.push((t,s));}
-            }else{
-                let mut removed=None;
-                while stack.len()>1&&progress(stack.last().unwrap().0)>target+1e-9{removed=stack.pop();}
-                if let Some((u,old))=removed{
-                    let (v,base)=*stack.last().unwrap();
-                    if (t-v).abs()>1e-9&&(u-v).abs()>1e-9{
-                        let mut tip=base.interpolate(old,((t-v)/(u-v)).clamp(0.,1.));tip.position=guide.point_at(t);stack.push((t,tip));
-                    }
+    let mut last_t=first.parameter;let origin=last_t;let mut direction=0.;let mut motion=0_f64;
+    let mut stack=vec![(origin,PointerSample{position:guide.point_at(origin),..samples[0]})];
+    // Project actual observations only. A pointer chord can pass through
+    // the interior of a closed curve and project onto a different branch.
+    for &raw in &samples[1..]{
+        let p=guide.project(raw.position).ok_or("curve projection failed")?;
+        let t=if guide.closed(){
+            let mut delta=(p.parameter-last_t+0.5).rem_euclid(1.)-0.5;
+            if (delta.abs()-0.5).abs()<1e-8&&motion!=0.{delta=0.5*motion.signum();}
+            last_t+delta
+        }else{p.parameter};
+        if !t.is_finite(){return Err("invalid guide parameter".into());}
+        if (t-last_t).abs()>1e-9{motion=t-last_t;}
+        last_t=t;
+        let s=PointerSample{position:guide.point_at(t),..raw};
+        if !reversible{stack.push((t,s));continue;}
+        if (t-origin).abs()<1e-9{stack.truncate(1);continue;}
+        let sign=(t-origin).signum();
+        if direction==0.||direction!=sign{stack.truncate(1);direction=sign;}
+        let progress=|u:f64|(u-origin)*direction;
+        let target=progress(t);
+        if target>progress(stack.last().unwrap().0)+1e-9{
+            stack.push((t,s));
+        }else{
+            let mut removed=None;
+            while stack.len()>1&&progress(stack.last().unwrap().0)>target+1e-9{removed=stack.pop();}
+            if let Some((u,old))=removed{
+                let (v,base)=*stack.last().unwrap();
+                if (t-v).abs()>1e-9&&(u-v).abs()>1e-9{
+                    let mut tip=base.interpolate(old,((t-v)/(u-v)).clamp(0.,1.));tip.position=guide.point_at(t);stack.push((t,tip));
                 }
             }
         }
@@ -179,18 +212,20 @@ fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible
                 }
             }
         }else if progress(t)>progress(end)+1e-9{
-            let extra=guide.length(end,t);
-            let count=(extra*view.scale/2.).ceil().clamp(1.,4096.) as usize;
             let base=stack.last().unwrap().1;
-            let count=count.min(20000usize.saturating_sub(stack.len()));
-            for i in 1..=count{
-                let u=end+(t-end)*i as f64/count as f64;
-                stack.push((u,PointerSample{position:guide.point_at(u),..base}));
-            }
+            stack.push((t,PointerSample{position:guide.point_at(t),..base}));
         }
     }
     let end=stack.last().unwrap().0;
-    Ok((stack.into_iter().map(|(_,s)|s).collect(),origin,end))
+    // Geometry determines density, not time or pointer velocity. Limit
+    // document-space approximation error even when zoomed far out.
+    let spacing=(2./view.scale).min(2.);
+    let error=(0.1/view.scale).min(0.05);
+    let mut out=vec![stack[0].1];
+    for pair in stack.windows(2){
+        append_curve_interval(guide,pair[0],pair[1],spacing,error,0,&mut out)?;
+    }
+    Ok((out,origin,end))
 }
 impl<B:Brush> BrushTool<B>{
     fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<(Vec<PointerSample>,Value)>,Presentation,MeasurementFormat)>{
