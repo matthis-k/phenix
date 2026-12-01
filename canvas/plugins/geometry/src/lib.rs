@@ -250,6 +250,9 @@ impl Circle{
 }
 impl canvas_core::Curve for Circle {
     fn closed(&self)->bool{true}
+    fn implicit_equation(&self,t:canvas_core::Transform)->Option<Box<dyn canvas_core::ImplicitEquation>>{
+        canvas_core::Curve::implicit_equation(&self.perimeter(),t)
+    }
     fn traversal_property(&self,id:&str,start:f64,end:f64,t:canvas_core::Transform,format:canvas_core::MeasurementFormat)->Option<f64>{
         if id=="length"{return Some(self.arc_length(start,end,t)/format.document_units_per_unit);}
         let [a,b,c,d,_,_]=t.0;let u=a.hypot(b);let v=c.hypot(d);
