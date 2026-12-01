@@ -63,6 +63,9 @@ pub trait Construction: Send + Sync {
     /// plugin names a registered point provider and supplies its codec;
     /// the core owns identity allocation, incidence, and transactions.
     fn defining_point_type(&self)->Option<&'static str>{None}
+    /// A provider may opt into materializing a locked crossing without
+    /// requiring every free capture to become a separate point object.
+    fn intersection_point_type(&self)->Option<&'static str>{self.defining_point_type()}
     /// Optional paired reference codec for a quick shape. The visual
     /// provider, not the core or a brush, owns its appearance.
     fn linked_reference_type(&self)->Option<&'static str>{None}
@@ -113,6 +116,7 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
     fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{self.shape.attachment_handles(s)}
     fn defining_point_type(&self)->Option<&'static str>{self.shape.defining_point_type()}
+    fn intersection_point_type(&self)->Option<&'static str>{self.shape.intersection_point_type()}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
@@ -197,7 +201,16 @@ fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primiti
         i=end;
     }
 }
-type CapturedAnchors=Vec<(usize,GeometryAnchor)>;
+/// Capture records are transient until the enclosing construction
+/// commits. An intersection has two native curve locations, not a
+/// single anchor and not merely the position observed during a gesture.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+#[serde(untagged)]
+enum CapturedTarget{
+    Anchor(GeometryAnchor),
+    Crossing{relation:CurveIntersection,point:Point},
+}
+type CapturedAnchors=Vec<(usize,CapturedTarget)>;
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
@@ -213,10 +226,16 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
         let target=if lock||need_target{
             let hit=ctx.snap_match(p,tolerance)?;
             feedback=hit.as_ref().map(|h|h.hit);
-            let target=hit.and_then(|h|h.target);
+            let target=hit.as_ref().and_then(|h|h.target.clone());
             if lock{
                 anchors.retain(|(i,_)|*i!=index);
-                if let Some(target)=&target{anchors.push((index,target.clone()));}
+                if let Some(target)=&target{
+                    anchors.push((index,CapturedTarget::Anchor(target.clone())));
+                }else if let Some(h)=hit{
+                    if let Some(relation)=h.intersection{
+                        anchors.push((index,CapturedTarget::Crossing{relation,point:h.hit.point}));
+                    }
+                }
             }
             target
         }else{feedback=ctx.snap_hit(p,tolerance)?;None};
@@ -360,17 +379,30 @@ impl<S:Construction> ConstructionTool<S>{
                 self.0.object().editing().ok_or("defining points require editable handles")?.handles(1,&shape.payload)?
             }else{vec![]};
             for (index,handle) in handles{
-                if let Some((_,target))=anchors.iter().find(|(i,_)|lock&&*i==index){
-                    let target=if self.0.shows_references()||reference_type.is_some(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
-                    bindings.push((handle,target));
-                }else if let Some(type_id)=factory{
+                let captured=anchors.iter().find(|(i,_)|lock&&*i==index).map(|(_,target)|target);
+                let mut bound=false;
+                match captured{
+                    Some(CapturedTarget::Anchor(target))=>{
+                        let target=if self.0.shows_references()||reference_type.is_some(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
+                        bindings.push((handle,target));bound=true;
+                    }
+                    Some(CapturedTarget::Crossing{relation,point})=>{
+                        if let Some(type_id)=self.0.intersection_point_type(){
+                            let target=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,*point)?;
+                            ctx.document.bind_intersection(target.object_id,relation.clone())?;
+                            bindings.push((handle,target));bound=true;
+                        }
+                    }
+                    None=>{}
+                }
+                if !bound{if let Some(type_id)=factory{
                     let control=controls.iter().find(|c|c.key==handle).ok_or("missing defining point control")?;
                     let world=shape.transform.apply(control.position);
                     // Insert dependencies first, keeping the constructed
                     // shape last in stacking and scenario expectations.
                     let target=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,world)?;
                     bindings.push((handle,target));
-                }
+                }}
             }
         }
         let source=if let Some(type_id)=reference_type{
