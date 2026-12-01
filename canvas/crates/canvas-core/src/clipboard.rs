@@ -23,6 +23,20 @@ impl ClipboardFragment{
             if let Some(descendants)=children.get(&id){
                 for &child in descendants{if included.insert(child){pending.push(child);}}
             }
+            // A linked visual representation needs its source, including
+            // defining dependencies. Do not copy unrelated consumers.
+            if let Some(o)=d.object(id){
+                if let Some(source)=o.path_source{
+                    let mut sources=vec![source];
+                    while let Some(source)=sources.pop(){
+                        if included.insert(source){
+                            let parent=d.object(source).ok_or("missing copied path source")?;
+                            sources.extend(parent.geometry_bindings.values().map(|a|a.object_id));
+                            sources.extend(parent.path_source);
+                        }
+                    }
+                }
+            }
         }
         let mut objects=vec![];let mut assets=BTreeMap::new();let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
         // Group once, then preserve layer order and within-layer paint order.
@@ -74,6 +88,7 @@ impl ClipboardFragment{
             o.transform=o.transform.then(translation);
             if let Some(a)=&mut o.attachment{a.parent=ids[&a.parent];}else{roots.insert(o.id);}
             for a in o.geometry_bindings.values_mut(){a.object_id=*ids.get(&a.object_id).ok_or("missing copied geometry target")?;}
+            if let Some(source)=&mut o.path_source{*source=*ids.get(source).ok_or("missing copied path source")?;}
             Arc::make_mut(&mut ctx.document.objects).push(o);
         }
         Ok(roots)
