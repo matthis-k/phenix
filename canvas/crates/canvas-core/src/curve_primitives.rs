@@ -75,7 +75,7 @@ impl Curve for EllipticArc{
     }
 }
 
-struct Piece{curve:Box<dyn Curve>,start:f64,end:f64}
+struct Piece{name:Option<String>,curve:Box<dyn Curve>,start:f64,end:f64}
 /// An ordered continuous chain of finite unit-domain curves, exposed as one
 /// semantic feature. Child intervals are weighted by their local lengths;
 /// the resulting parameter is exact normalized length for constant-speed
@@ -84,39 +84,57 @@ struct Piece{curve:Box<dyn Curve>,start:f64,end:f64}
 pub struct CompositeCurve{pieces:Vec<Piece>,closed:bool}
 impl CompositeCurve{
     pub fn new(curves:Vec<Box<dyn Curve>>,closed:bool)->Result<Self>{
+        Self::build(curves.into_iter().map(|curve|(None,curve)).collect(),closed)
+    }
+    /// Stable names are supplied by the semantic provider, not generated
+    /// from order or length. A named zero-length piece is retained as a
+    /// collapsed feature but excluded from mathematical decomposition.
+    pub fn named(curves:Vec<(String,Box<dyn Curve>)>,closed:bool)->Result<Self>{
+        let mut seen=std::collections::BTreeSet::new();
+        if curves.iter().any(|(name,_)|name.is_empty()||!seen.insert(name.as_str())){
+            return Err("invalid or duplicate composite component name".into());
+        }
+        Self::build(curves.into_iter().map(|(name,curve)|(Some(name),curve)).collect(),closed)
+    }
+    fn build(curves:Vec<(Option<String>,Box<dyn Curve>)>,closed:bool)->Result<Self>{
         let mut pieces:Vec<Piece>=Vec::new();let mut total=0.;
         let joins=|a:Point,b:Point|{
             let scale=a.x.abs().max(a.y.abs()).max(b.x.abs()).max(b.y.abs()).max(1.);
             (a-b).hypot()<=1e-9+1e-12*scale
         };
-        for curve in curves{
+        for (name,curve) in curves{
             if curve.domain()!=CurveDomain::UNIT{return Err("composite needs finite unit-domain pieces".into());}
             let a=curve.point_at(0.);let b=curve.point_at(1.);
             let len=curve.arc_length(0.,1.,Transform::default());
-            if ![a.x,a.y,b.x,b.y,len].iter().all(|v|v.is_finite())||len<=0.{
+            if ![a.x,a.y,b.x,b.y,len].iter().all(|v|v.is_finite())||len<0.||
+                (len==0.&&(name.is_none()||a!=b||curve.point_at(0.5)!=a)){
                 return Err("invalid composite piece".into());
             }
             if pieces.last().is_some_and(|p|!joins(p.curve.point_at(1.),a)){
                 return Err("disconnected composite pieces".into());
             }
             let end=total+len;
-            if !end.is_finite()||end<=total{return Err("invalid composite length".into());}
-            pieces.push(Piece{curve,start:total,end});total=end;
+            if !end.is_finite()||(len>0.&&end<=total){return Err("invalid composite length".into());}
+            pieces.push(Piece{name,curve,start:total,end});total=end;
         }
         let first=pieces.first().ok_or("empty composite curve")?;
         if closed&&!joins(pieces.last().unwrap().curve.point_at(1.),first.curve.point_at(0.)){
             return Err("open composite seam".into());
         }
+        if total<=0.{return Err("empty composite length".into());}
         for piece in &mut pieces{
+            let positive=piece.end>piece.start;
             piece.start/=total;piece.end/=total;
-            if piece.end<=piece.start{return Err("composite interval collapsed".into());}
+            if positive&&piece.end<=piece.start{return Err("composite interval collapsed".into());}
         }
         Ok(Self{pieces,closed})
     }
     fn locate(&self,t:f64)->(&Piece,f64){
         let t=self.constrain_parameter(t);
-        let i=self.pieces.partition_point(|p|p.end<=t).min(self.pieces.len()-1);
-        let p=&self.pieces[i];(p,((t-p.start)/(p.end-p.start)).clamp(0.,1.))
+        let i=self.pieces.partition_point(|p|p.end<=t);
+        let p=self.pieces.get(i).filter(|p|p.end>p.start)
+            .or_else(||self.pieces.iter().rev().find(|p|p.end>p.start)).expect("validated positive composite length");
+        (p,((t-p.start)/(p.end-p.start)).clamp(0.,1.))
     }
     fn length_inside(&self,lo:f64,hi:f64,t:Transform)->f64{
         self.pieces.iter().filter_map(|p|{
@@ -128,16 +146,33 @@ impl CompositeCurve{
 impl Curve for CompositeCurve{
     fn closed(&self)->bool{self.closed}
     fn components(&self)->Vec<crate::CurveComponent<'_>>{
-        self.pieces.iter().map(|p|crate::CurveComponent{curve:p.curve.as_ref(),parent_start:p.start,parent_end:p.end}).collect()
+        self.pieces.iter().filter(|p|p.end>p.start).map(|p|crate::CurveComponent{curve:p.curve.as_ref(),parent_start:p.start,parent_end:p.end}).collect()
+    }
+    fn capture_coordinate(&self,t:f64)->Option<serde_json::Value>{
+        if !self.domain().contains(t){return None;}
+        let (piece,u)=self.locate(t);
+        match &piece.name{
+            Some(name)=>Some(serde_json::json!({"component":name,"coordinate":piece.curve.capture_coordinate(u)?})),
+            None=>Some(serde_json::Value::from(t)),
+        }
+    }
+    fn resolve_coordinate(&self,coordinate:&serde_json::Value)->Option<f64>{
+        // A scalar explicitly denotes normalized parent traversal.
+        if let Some(t)=coordinate.as_f64(){return self.domain().contains(t).then_some(t);}
+        let name=coordinate.get("component")?.as_str()?;
+        let piece=self.pieces.iter().find(|p|p.name.as_deref()==Some(name))?;
+        let u=piece.curve.resolve_coordinate(coordinate.get("coordinate")?)?;
+        if !CurveDomain::UNIT.contains(u){return None;}
+        Some(piece.start+(piece.end-piece.start)*u)
     }
     fn point_at(&self,t:f64)->Point{let (p,u)=self.locate(t);p.curve.point_at(u)}
     fn breakpoints(&self)->Vec<f64>{
         let mut out=Vec::new();
-        for p in &self.pieces{
+        for p in self.pieces.iter().filter(|p|p.end>p.start){
             if p.start>0.{out.push(p.start);}
             out.extend(p.curve.breakpoints().into_iter().filter(|u|*u>0.&&*u<1.).map(|u|p.start+(p.end-p.start)*u));
         }
-        out
+        out.sort_by(f64::total_cmp);out.dedup();out
     }
     fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
         if !start.is_finite()||!end.is_finite(){return f64::NAN;}
@@ -149,7 +184,7 @@ impl Curve for CompositeCurve{
         full+self.length_inside(a,b.min(1.),t)+if b>1.{self.length_inside(0.,b-1.,t)}else{0.}
     }
     fn project(&self,q:Point,t:Transform)->Option<Projection>{
-        self.pieces.iter().filter_map(|p|{
+        self.pieces.iter().filter(|p|p.end>p.start).filter_map(|p|{
             let mut hit=p.curve.project(q,t)?;
             if !CurveDomain::UNIT.contains(hit.parameter)||!hit.distance.is_finite(){return None;}
             hit.parameter=self.constrain_parameter(p.start+(p.end-p.start)*hit.parameter);
@@ -180,6 +215,32 @@ mod tests{
         let hit=chain.project(reflected.apply(Point::new(16.,5.)),reflected).unwrap();
         assert!((hit.parameter-0.5).abs()<1e-9);
         assert!((hit.distance-2.).abs()<1e-9);
+        Ok(())
+    }
+    #[test]
+    fn named_nested_coordinates_survive_length_changes_and_collapsed_pieces()->Result<()>{
+        let make=|width:f64|->Result<CompositeCurve>{
+            let inner=CompositeCurve::named(vec![
+                ("horizontal".into(),line(Point::new(0.,0.),Point::new(width,0.))),
+                ("vertical".into(),line(Point::new(width,0.),Point::new(width,10.))),
+            ],false)?;
+            CompositeCurve::named(vec![
+                ("inner".into(),Box::new(inner) as Box<dyn Curve>),
+                ("tail".into(),line(Point::new(width,10.),Point::new(width+10.,10.))),
+            ],false)
+        };
+        let original=make(10.)?;
+        let coordinate=original.capture_coordinate(0.25/3.).unwrap();
+        assert_eq!(coordinate["component"],"inner");
+        assert_eq!(coordinate["coordinate"]["component"],"horizontal");
+        for width in [20.,0.,40.]{
+            let chain=make(width)?;
+            let t=chain.resolve_coordinate(&coordinate).ok_or("lost named component")?;
+            assert!((chain.point_at(t)-Point::new(width*0.25,0.)).hypot()<1e-8);
+        }
+        let missing=serde_json::json!({"component":"removed","coordinate":0.5});
+        assert!(original.resolve_coordinate(&missing).is_none());
+        assert!(CompositeCurve::named(vec![("duplicate".into(),line(Point::new(0.,0.),Point::new(1.,0.))),("duplicate".into(),line(Point::new(1.,0.),Point::new(2.,0.)))],false).is_err());
         Ok(())
     }
     #[test]
