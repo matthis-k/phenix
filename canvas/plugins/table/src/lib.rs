@@ -322,7 +322,7 @@ impl ObjectControls for TableType{
     }
 }
 struct TableTool;
-fn params()->Vec<Parameter>{vec![Parameter::number("rows","Rows",2.,1.,8.,&[2.,3.,4.,5.]).integer().quick("M 3 4 L 21 4 M 3 12 L 21 12 M 3 20 L 21 20"),Parameter::number("columns","Columns",2.,1.,8.,&[2.,3.,4.,5.]).integer().quick("M 4 3 L 4 21 M 12 3 L 12 21 M 20 3 L 20 21")]}
+fn params()->Vec<Parameter>{vec![Parameter::number("rows","Rows",2.,1.,8.,&[2.,3.,4.,5.]).integer().describe("Initial number of rows in a new table."),Parameter::number("columns","Columns",2.,1.,8.,&[2.,3.,4.,5.]).integer().describe("Initial number of columns in a new table.")]}
 fn dimensions(settings:&Value)->Result<(usize,usize)>{let v=resolve_parameters(&params(),settings.get("params").unwrap_or(&Value::Null))?;Ok((v["rows"].as_f64().unwrap_or(2.) as usize,v["columns"].as_f64().unwrap_or(2.) as usize))}
 fn target(ctx:&ToolRead<'_>,p:Point)->Option<(u64,u64,u64)>{
     for o in ctx.document.objects().iter().rev().filter(|o|o.type_id==TYPE&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked)){
@@ -396,7 +396,7 @@ impl Tool for TableTool{
     fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None,confirm:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
-            let p=resolve_parameters(&params(),p)?;
+            let p=canvas_core::update_parameters(&params(),ctx.settings.get("params").unwrap_or(&Value::Null),p)?;
             if ctx.settings.is_null(){*ctx.settings=json!({});}
             ctx.settings["params"]=p;return Ok(());
         }

@@ -14,9 +14,11 @@ struct Session {
     published_order:Vec<u64>,
     published_live:Vec<u64>,
     live:Option<LivePreview>,
+    invocation:Option<(String,Value)>,
+    contact_rendering:bool,
 }
 
-struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>}
+struct LivePreview{epoch:i64,tool:String,samples:Vec<PointerSample>,history:Option<canvas_core::PreviewHistory>,wire:Option<Scene>,contacts:BTreeMap<Option<u64>,ContactHistory>}
 impl Session {
     fn open(file: PathBuf) -> Result<Self> {
         let document = if file.exists() { canvas_core::load(&file)? } else { Document::default() };
@@ -24,14 +26,16 @@ impl Session {
         Ok(Self {
             editor: Editor::new(document, contributions)?,
             dirty: !file.exists(),
-            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,
+            published:BTreeMap::new(),published_revision:None,published_order:vec![],published_live:vec![],live:None,invocation:None,contact_rendering:false,
             file,
         })
     }
     fn commit(&mut self, id: &str, samples: &[PointerSample]) -> Result<()> {
         let live=self.live.take();
         let history=live.as_ref().filter(|l|l.tool==id&&samples.starts_with(&l.samples)).and_then(|l|l.history.as_ref());
-        self.dirty |= self.editor.apply_gesture_incremental(id,self.editor.active_layer(),samples,history)?;
+        let invocation=self.invocation.take().filter(|(tool,_)|tool==id).map_or(Value::Null,|(_,v)|v);
+        self.dirty |= self.editor.with_gesture_settings(id,&invocation,|editor|
+            editor.apply_gesture_incremental(id,editor.active_layer(),samples,history))?;
         Ok(())
     }
     fn scene_update(&mut self,id:&str,reset:bool)->Result<Value>{
@@ -50,6 +54,7 @@ impl Session {
         let unchanged=!reset&&self.published_revision==Some(revision);
         if reset{self.published.clear();self.published_revision=None;}
         let mut scene=Scene::default();
+        let mut contacts=Vec::new();
         if !unchanged{
             let visible:Vec<_>=self.editor.visible_objects().collect();
             let order:Vec<_>=visible.iter().map(|o|o.id).collect();
@@ -58,11 +63,19 @@ impl Session {
             let changes=self.editor.last_changes().filter(|c|!reset&&!c.layers_changed&&Some(c.from_revision)==self.published_revision&&c.to_revision==revision);
             let changed:BTreeSet<_>=if let Some(c)=changes{
                 let ids=c.render_ids();
-                visible.iter().filter(|o|ids.contains(&o.id)||!self.published.contains_key(&o.id)).map(|o|o.id).collect()
+                visible.iter().filter(|o|ids.contains(&o.id)||self.published.get(&o.id).is_none_or(|p|p.layer!=o.layer)).map(|o|o.id).collect()
             }else{
-                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o))).map(|o|o.id).collect()
+                visible.iter().filter(|o|self.published.get(&o.id).is_none_or(|p|!p.same_render(o)||p.layer!=o.layer)).map(|o|o.id).collect()
             };
-            scene=self.editor.render_subset(&changed)?;
+            let mut portable=changed.clone();
+            if self.contact_rendering&&buffer.is_some(){
+                for o in visible.iter().filter(|o|changed.contains(&o.id)){
+                    if let Some(mesh)=self.editor.contributions().contact_segments(o)?{
+                        portable.remove(&o.id);contacts.push((o.transform,mesh,Some(o.id)));
+                    }
+                }
+            }
+            scene=self.editor.render_subset(&portable)?;
             let live:BTreeSet<_>=self.editor.document().objects().iter().map(|o|o.id).collect();
             // A hidden object is not synchronized. Drop its published identity
             // so a later visibility change always sends its current geometry.
@@ -82,9 +95,14 @@ impl Session {
         }
         scene.groups.push((Transform::default(),overlay?,None));
         let mut value=scene_wire_with(&scene,None,buffer);
+        if let Some(groups)=value["groups"].as_array_mut(){
+            groups.extend(contacts.into_iter().map(|(t,m,id)|contact_group(t,&m,id,None,buffer).0));
+        }
+        attach_coverage_policy(&self.editor,&mut value);
         if !compact||!unchanged{
             value["order"]=json!(self.published_order);
             value["live_ids"]=json!(self.published_live);
+            value["layer_order"]=json!(self.editor.document().layers().iter().filter(|l|l.visible).map(|l|l.id).collect::<Vec<_>>());
         }
         value["requested_tool"]=json!(requested);
         value["view"]=serde_json::to_value(self.editor.view())?;
@@ -105,7 +123,19 @@ fn session<T>(f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
     let mut guard = SESSION.lock().map_err(|_| "session poisoned")?;
     f(guard.as_mut().ok_or("no open document")?)
 }
+// Errors are local to the synchronous native caller. No shared global
+// error slot across UI, saving and render threads.
+thread_local! {
+    static LAST_NATIVE_ERROR:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};
+}
+fn clear_native_error(){LAST_NATIVE_ERROR.with(|v|*v.borrow_mut()=None);}
+#[no_mangle]
+pub extern "C" fn canvas_take_error()->*mut c_char{
+    LAST_NATIVE_ERROR.with(|v|v.borrow_mut().take().and_then(|s|CString::new(s).ok())
+        .map_or(std::ptr::null_mut(),CString::into_raw))
+}
 fn log_error(message:&str){
+    LAST_NATIVE_ERROR.with(|v|*v.borrow_mut()=Some(message.to_owned()));
     #[cfg(target_os="android")]
     {
         extern "C" {fn __android_log_write(priority:i32,tag:*const c_char,text:*const c_char)->i32;}
@@ -129,7 +159,15 @@ unsafe fn string(ptr: *const c_char) -> Result<String> {
 fn result_string(f: impl FnOnce() -> Result<Value>) -> *mut c_char {
     guard(std::ptr::null_mut(), || Ok(CString::new(serde_json::to_string(&f()?)?)?.into_raw()))
 }
-// Diagnostic replay uses the very same plugin fixtures as scenario-matrix.
+mod construction_scenarios;
+// Composed workflows complement plugin-owned scenarios, without adding
+// a runtime tool or a separate rendering path.
+fn gallery_cases(tool:&dyn canvas_core::Tool)->Result<Vec<canvas_core::ToolScenario>>{
+    let mut cases=tool.scenarios()?;
+    if tool.id()==canvas_ink::TOOL{cases.extend(construction_scenarios::cases());}
+    Ok(cases)
+}
+// Diagnostic replay uses plugin fixtures and composed workflows.
 // No fixture-specific rendering or persistent user notebook is involved.
 #[no_mangle]
 pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
@@ -137,8 +175,11 @@ pub extern "C" fn canvas_scenario_catalog()->*mut c_char{
         let composition=canvas_standard::contributions()?;
         let mut rows=Vec::new();
         for tool in composition.tools(){
-            for (index,case) in tool.scenarios()?.iter().enumerate(){
-                rows.push(json!({"tool":tool.id(),"method":case.method,"device":case.device,"index":index}));
+            let cases=gallery_cases(tool)?;
+            for group in canvas_core::scenario_replay_groups(&cases){
+                let index=group[0];let case=&cases[index];
+                let devices:Vec<_>=group.iter().map(|&i|cases[i].device.as_str()).collect();
+                rows.push(json!({"tool":tool.id(),"method":case.method,"device":devices.join(", "),"devices":devices,"index":index}));
             }
         }
         Ok(json!({"cases":rows}))
@@ -154,7 +195,7 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         let path=PathBuf::from(unsafe{string(path)}?);
         let composition=canvas_standard::contributions()?;
         let provider=composition.tools().find(|t|t.id()==id).ok_or("unknown scenario tool")?;
-        let cases=provider.scenarios()?;
+        let cases=gallery_cases(provider)?;
         let case=cases.get(index).ok_or("unknown scenario index")?;
         let mut s=Session::open(path)?;
         canvas_core::run_tool_scenario(&mut s.editor,&id,case)?;
@@ -163,6 +204,25 @@ pub unsafe extern "C" fn canvas_scenario_replay(tool:*const c_char,index:usize,p
         *SESSION.lock().map_err(|_|"session poisoned")?=Some(s);
         Ok(true)
     })
+}
+mod benchmark_fixture;
+#[no_mangle]
+pub unsafe extern "C" fn canvas_benchmark_fixture(path:*const c_char,visible:usize,remote:usize,detail:usize,seed:u64,randomized:bool,mixed_remote:bool)->bool{
+    guard(false,||benchmark_fixture::write_fixture(PathBuf::from(unsafe{string(path)}?),visible,remote,detail,seed,randomized,mixed_remote).map(|_|true))
+}
+// Keep composition policy out of geometry and object identity. The
+// ordinary and compact scene transports share the same group metadata.
+fn attach_coverage_policy(editor:&canvas_core::Editor,value:&mut Value){
+    if let Some(groups)=value["groups"].as_array_mut(){
+        for group in groups{
+            let Some(id)=group["object"].as_u64()else{continue;};
+            let Some(o)=editor.document().object(id)else{continue;};
+            group["layer"]=json!(o.layer);
+            if editor.contributions().uniform_coverage(o){
+                group["coverage_count"]=json!(group["paths"].as_array().map_or(0,Vec::len));
+            }
+        }
+    }
 }
 fn scene_json(scene:Scene)->Value{scene_wire(&scene,None)}
 /// Compare typed geometry before allocating its JSON representation. The
@@ -214,6 +274,45 @@ fn numeric_sequence(buffer:&mut Option<Vec<f64>>,values:impl Iterator<Item=f64>)
         let offset=buffer.len();buffer.extend(values);
         json!({"offset":offset,"count":buffer.len()-offset})
     }else{json!(values.collect::<Vec<_>>())}
+}
+// A live wire snapshot retains the cumulative local bounds at each complete
+// chunk boundary. Replacing a suffix can then shrink as well as grow bounds
+// without revalidating all retained contacts or using stale extrema.
+type ContactBounds=Option<[f64;4]>;
+struct ContactHistory{
+    contacts:Vec<canvas_render::textured::Contact>,
+    prefix_bounds:Vec<ContactBounds>,
+}
+fn contact_group(t:Transform,contacts:&[canvas_render::textured::Contact],id:Option<u64>,prior:Option<&ContactHistory>,buffer:&mut Option<Vec<f64>>)->(Value,Vec<ContactBounds>){
+    use canvas_render::textured::Contact;
+    // Retain only complete chunks. The last incomplete chunk can change
+    // when smoothing updates the previous endpoint.
+    let keep=prior.map_or(0,|old|old.contacts.iter().zip(contacts).take_while(|(a,b)|a==b).count()/Contact::CHUNK*Contact::CHUNK);
+    let mut prefix_bounds=Vec::with_capacity(contacts.len()/Contact::CHUNK);
+    if let Some(old)=prior{prefix_bounds.extend_from_slice(&old.prefix_bounds[..keep/Contact::CHUNK]);}
+    let mut bounds=prefix_bounds.last().copied().flatten();
+    for chunk in contacts[keep..].chunks(Contact::CHUNK){
+        for b in chunk.iter().filter_map(Contact::bounds).map(|b|b.map(f64::from)){
+            bounds=Some(match bounds{
+                None=>b,
+                Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])],
+            });
+        }
+        if chunk.len()==Contact::CHUNK{prefix_bounds.push(bounds);}
+    }
+    let data=numeric_sequence(buffer,contacts[keep..].iter().copied().flat_map(Contact::wire));
+    let mut group=json!({"transform":t.0,"object":id,"paths":[],"bounds":bounds,"contacts":data});
+    if keep>0{group["contact_patch"]=json!({"keep":keep,"base":prior.unwrap().contacts.len()});}
+    (group,prefix_bounds)
+}
+#[no_mangle]
+pub extern "C" fn canvas_contact_rendering(enabled:bool)->bool{
+    guard(false,||session(|s|{
+        if s.contact_rendering!=enabled{
+            s.contact_rendering=enabled;s.published.clear();s.published_revision=None;s.live=None;
+        }
+        Ok(true)
+    }))
 }
 fn command_sequence(buffer:&mut Option<Vec<f64>>,commands:&[PathCommand])->Value{
     if buffer.is_none(){return Value::Array(commands.iter().map(command_json).collect());}
@@ -277,7 +376,7 @@ pub unsafe extern "C" fn canvas_open(path: *const c_char) -> bool {
 pub extern "C" fn canvas_tools() -> *mut c_char {
     result_string(|| session(|s| {
         let contributions = s.editor.contributions();
-        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu()})).collect();
+        let tools: Vec<_> = contributions.tools().map(|g| json!({"id":g.id(),"label":g.label(),"icon":g.icon(),"group":g.group(),"gesture":g.gesture().is_some(),"requires_finger_ink":g.requires_finger_ink(),"file_input":g.file_input(),"menu":g.has_menu(),"readiness":canvas_standard::tool_readiness(g.id())})).collect();
         let workspaces: Vec<_> = contributions.workspaces().collect();
         let bindings:Vec<_>=canvas_standard::DEFAULT_INPUT_BINDINGS.iter().map(|(source,mode,target)|
             json!({"source":source,"mode":mode,"target":target})).collect();
@@ -294,6 +393,7 @@ pub unsafe extern "C" fn canvas_scene(id: *const c_char) -> *mut c_char {
             let mut scene=s.editor.render()?;
             scene.groups.push((Transform::default(),s.editor.overlay(&id)?,None));
             let mut value=scene_json(scene);
+            attach_coverage_policy(&s.editor,&mut value);
             value["view"]=serde_json::to_value(s.editor.view())?;
             value["print_regions"]=serde_json::to_value(s.editor.print_regions()?)?;
             value["interaction"]=serde_json::to_value(s.editor.interaction_status(&id)?)?;
@@ -321,6 +421,20 @@ pub unsafe extern "C" fn canvas_hover(id:*const c_char,x:f64,y:f64)->*mut c_char
         session(|s|{
             let at=canvas_core::Point::new(x,y);
             let paths=s.editor.hover_overlay(&id,at)?;
+            Ok(scene_json(Scene{groups:vec![(Transform::default(),paths,None)],unavailable:vec![]}))
+        })
+    })
+}
+/// # Safety
+/// id and sample must point to valid input for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_hover_sample(id:*const c_char,sample:*const CanvasPointerSample)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;
+        let raw=unsafe{sample.as_ref()}.ok_or("missing hover sample")?;
+        let sample=PointerSample::try_from(*raw)?;
+        session(|s|{
+            let paths=s.editor.hover_sample(&id,sample)?;
             Ok(scene_json(Scene{groups:vec![(Transform::default(),paths,None)],unavailable:vec![]}))
         })
     })
@@ -372,10 +486,12 @@ impl TryFrom<CanvasPointerSample> for PointerSample{
     }
 }
 unsafe fn typed_samples(ptr:*const CanvasPointerSample,count:usize)->Result<Vec<PointerSample>>{
-    if count>20000{return Err("too many pointer samples".into());}
     if count==0{return Ok(vec![]);}
-    if ptr.is_null()||!ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
-    unsafe{std::slice::from_raw_parts(ptr,count)}.iter().copied().map(PointerSample::try_from).collect()
+    if count>isize::MAX as usize/std::mem::size_of::<CanvasPointerSample>() || ptr.is_null() || !ptr.is_aligned(){return Err("invalid pointer sample buffer".into());}
+    let mut samples=Vec::new();
+    samples.try_reserve_exact(count)?;
+    for &record in unsafe{std::slice::from_raw_parts(ptr,count)}{samples.push(PointerSample::try_from(record)?);}
+    Ok(samples)
 }
 /// # Safety
 /// id is a valid NUL-terminated UTF-8 string; samples contains count initialized
@@ -387,6 +503,26 @@ pub unsafe extern "C" fn canvas_preview_samples(id:*const c_char,samples:*const 
         let samples=unsafe{typed_samples(samples,count)}?;
         preview_samples_packet(&id,samples,epoch,start,true)
     })
+}
+/// Latch the validated invocation at pointer-down, independent of preview
+/// availability. A null tool clears the invocation and retained history.
+/// Safety: non-null strings are valid NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_gesture_invocation(id:*const c_char,input:*const c_char)->bool{
+    guard(false,||session(|s|{
+        s.invocation=None;s.live=None;
+        if id.is_null(){return Ok(true);}
+        let id=unsafe{string(id)}?;
+        let input:Value=serde_json::from_str(&unsafe{string(input)}?)?;
+        let patch=if input.is_null(){Value::Null}else{
+            let fields=input.as_object().ok_or("invalid invocation")?;
+            if fields.len()!=1||!fields.contains_key("settings"){return Err("invalid gesture invocation".into());}
+            input["settings"].clone()
+        };
+        s.editor.validate_gesture_settings(&id,&patch)?;
+        if !patch.is_null(){s.invocation=Some((id,patch));}
+        Ok(true)
+    }))
 }
 /// Owned, immutable geometry packet. The consumer borrows both views
 /// until freeing the packet. No Qt or platform-specific types enter Rust.
@@ -413,6 +549,7 @@ pub unsafe extern "C" fn canvas_scene_geometry(id:*const c_char,reset:bool,compa
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_preview_geometry(id:*const c_char,samples:*const CanvasPointerSample,count:usize,epoch:i64,start:usize)->*mut CanvasGeometryPacket{
+    clear_native_error();
     guard(std::ptr::null_mut(),||{
         let id=unsafe{string(id)}?;
         let samples=unsafe{typed_samples(samples,count)}?;
@@ -449,6 +586,7 @@ pub unsafe extern "C" fn canvas_geometry_free(packet:*mut CanvasGeometryPacket){
 /// Same buffer and string requirements as canvas_preview_samples.
 #[no_mangle]
 pub unsafe extern "C" fn canvas_commit_samples(id:*const c_char,samples:*const CanvasPointerSample,count:usize)->bool{
+    clear_native_error();
     guard(false,||{
         let id=unsafe{string(id)}?;
         let samples=unsafe{typed_samples(samples,count)}?;
@@ -465,25 +603,76 @@ fn preview_packet(id:*const c_char,samples:*const c_char,epoch:i64,start:usize,c
 fn preview_samples_packet(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool)->Result<Value>{
     preview_samples_packet_with(id,samples,epoch,start,compact,&mut None)
 }
+fn replace_sample_tail(current:&mut Vec<PointerSample>,start:usize,tail:Vec<PointerSample>)->Result<()>{
+    if start>current.len(){return Err("invalid preview sample offset".into());}
+    let len=start.checked_add(tail.len()).ok_or("pointer sample count overflow")?;
+    // Reserve before truncating so allocation failure cannot discard the old prefix.
+    current.try_reserve(len.saturating_sub(current.len()))?;
+    current.truncate(start);current.extend(tail);
+    Ok(())
+}
 fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,start:usize,compact:bool,buffer:&mut Option<Vec<f64>>)->Result<Value>{
         session(|s| {
             if start==0{
-                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None});
+                s.live=Some(LivePreview{epoch,tool:id.to_owned(),samples:vec![],history:None,wire:None,contacts:BTreeMap::new()});
             }
             let live=s.live.as_mut().filter(|l|l.epoch==epoch&&l.tool==id&&start<=l.samples.len()).ok_or("invalid preview stream")?;
-            if start.saturating_add(samples.len())>20000{return Err("too many pointer samples".into());}
-            if start!=live.samples.len(){live.history=None;live.wire=None;}
-            live.samples.truncate(start);live.samples.extend(samples);
-            let preview=s.editor.preview_incremental(id,&live.samples,live.history.as_ref())?;
+            let rewrite=start!=live.samples.len();
+            replace_sample_tail(&mut live.samples,start,samples)?;
+            if rewrite{live.history=None;live.wire=None;live.contacts.clear();}
+            let invocation=s.invocation.as_ref().filter(|(tool,_)|tool==id).map_or(&Value::Null,|(_,v)|v);
+            let accelerated=s.contact_rendering&&buffer.is_some();
+            let preview=s.editor.with_gesture_settings(id,invocation,|editor|{
+                let alternate=if accelerated{editor.contact_preview(id,&live.samples,live.history.as_ref())?}else{None};
+                match alternate{
+                    Some(p)=>Ok(p),
+                    None=>editor.preview_incremental(id,&live.samples,live.history.as_ref()),
+                }
+            })?;
             live.history=Some(preview.history(live.samples.len()));
             let mut groups:Vec<_>=preview.groups.into_iter().map(|(t,p)|(t,p,None)).collect();
             groups.push((Transform::default(),preview.paths,None));
             let scene=Scene{groups,unavailable:vec![]};
             let mut value=scene_wire_with(&scene,if compact{live.wire.as_ref()}else{None},buffer);
+            // Portable groups remain at the same indices as their
+            // retained wire scene. Alternate contact groups have source IDs
+            // and their own independent delta history.
+            if let Some(groups)=value["groups"].as_array_mut(){
+                for (index,source) in &preview.replacement_sources{
+                    if let Some(group)=groups.get_mut(*index){
+                        group["replacement"]=json!(source);
+                        if let Some(o)=s.editor.document().object(*source){
+                            group["layer"]=json!(o.layer);
+                            if s.editor.contributions().uniform_coverage(o){
+                                group["coverage_count"]=json!(group["paths"].as_array().map_or(0,Vec::len));
+                            }
+                        }
+                    }
+                }
+            }
             value["view"]=serde_json::to_value(preview.view)?;
             value["hidden_objects"]=serde_json::to_value(preview.hidden_objects)?;
             value["object_transforms"]=serde_json::to_value(preview.object_transforms)?;
             value["replace_overlay"]=json!(preview.replace_overlay);
+            let ctx=s.editor.read(id);
+            let coverage=s.editor.contributions().tools().find(|t|t.id()==id).map_or(0,|t|t.uniform_preview_coverage(&ctx));
+            if coverage>0{
+                if let Some(group)=value["groups"].as_array_mut().and_then(|g|g.last_mut()){
+                    group["coverage_count"]=json!(coverage.min(group["paths"].as_array().map_or(0,Vec::len)));
+                    group["layer"]=json!(ctx.active_layer);
+                }
+            }
+            let mut next_contacts=BTreeMap::new();
+            for group in preview.contact_groups{
+                let (mut packet,prefix_bounds)=contact_group(group.transform,&group.contacts,None,if compact{live.contacts.get(&group.source)}else{None},buffer);
+                if let Some(source)=group.source{
+                    packet["replacement"]=json!(source);
+                    if let Some(o)=s.editor.document().object(source){packet["layer"]=json!(o.layer);}
+                }else{packet["layer"]=json!(ctx.active_layer);}
+                value["groups"].as_array_mut().ok_or("missing preview groups")?.push(packet);
+                if compact{next_contacts.insert(group.source,ContactHistory{contacts:group.contacts,prefix_bounds});}
+            }
+            live.contacts=next_contacts;
             live.wire=compact.then_some(scene);
             Ok(value)
         })
@@ -492,6 +681,37 @@ fn preview_samples_packet_with(id:&str,samples:Vec<PointerSample>,epoch:i64,star
 mod preview_wire_tests{
     use super::*;
     use canvas_core::{Point,Color,RibbonSection,Stroke};
+    #[test]
+    fn native_error_is_consumed_and_cleared_per_gesture_call(){
+        unsafe{
+            assert!(!canvas_commit_samples(std::ptr::null(),std::ptr::null(),0));
+            let error=canvas_take_error();
+            assert!(!error.is_null());
+            assert_eq!(CStr::from_ptr(error).to_str().unwrap(),"null input");
+            drop(CString::from_raw(error));
+            assert!(canvas_take_error().is_null());
+        }
+    }
+    #[test]
+    fn long_pointer_stream_preserves_every_sample_and_rewrites_tail()->Result<()>{
+        let records=(0..20001).map(|i|CanvasPointerSample{x:i as f64,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:i as f64,input_speed:42.,flags:15}).collect::<Vec<_>>();
+        let expected=unsafe{typed_samples(records.as_ptr(),records.len())}?;
+        assert_eq!(expected.len(),20001);
+        assert_eq!(expected.last().unwrap().position,Point::new(20000.,5.));
+        let mut current=vec![];
+        for chunk in records.chunks(1024){
+            let start=current.len();
+            replace_sample_tail(&mut current,start,unsafe{typed_samples(chunk.as_ptr(),chunk.len())}?)?;
+        }
+        assert_eq!(current,expected);
+        let start=19999;
+        replace_sample_tail(&mut current,start,vec![expected[20000]])?;
+        assert_eq!(current.len(),20000);
+        assert_eq!(current[19999],expected[20000]);
+        assert!(replace_sample_tail(&mut current,20001,vec![]).is_err());
+        assert!(unsafe{typed_samples(records.as_ptr(),usize::MAX)}.is_err());
+        Ok(())
+    }
     #[test]
     fn typed_pointer_records_match_json_and_preserve_optional_channels()->Result<()>{
         let base=CanvasPointerSample{x:3.,y:5.,pressure:0.4,inclination:0.5,azimuth:-0.7,time_ms:12.,input_speed:42.,flags:0};
@@ -713,23 +933,49 @@ mod tests {
         let mut s = Session::open(std::env::temp_dir().join(format!("canvas-gesture-test-{}.canvas", std::process::id())))?;
         let samples = [PointerSample::new(Point::new(10., 20.),0.4), PointerSample::new(Point::new(30., 40.),0.8)];
         for id in [canvas_ink::TOOL, canvas_geometry::TOOL] {
-            assert!(!s.editor.preview(id,&samples)?.paths.is_empty());
+            let preview=s.editor.preview(id,&samples)?;
+            assert!(!preview.paths.is_empty()||preview.groups.iter().any(|(_,paths)|!paths.is_empty()));
             s.commit(id, &samples)?;
         }
-        assert_eq!(s.editor.document().objects().len(), 2);
-        assert_eq!(scene_json(s.editor.render()?) ["groups"].as_array().unwrap().len(), 2);
+        let objects=s.editor.document().objects();
+        assert_eq!(objects.len(),3);
+        let appearance=objects.last().ok_or("missing circle appearance")?;
+        let source=appearance.path_source.ok_or("missing circle definition")?;
+        assert_eq!(s.editor.document().object(source).ok_or("missing circle source")?.type_id,"phenix.geometry.guide.circle");
+        let wire=scene_json(s.editor.render()?);
+        let groups=wire["groups"].as_array().unwrap();
+        assert_eq!(groups.len(),3);
+        assert_eq!(groups.iter().filter(|g|g["paths"].as_array().is_some_and(|p|!p.is_empty())).count(),2);
         assert!(s.editor.undo());
         assert!(s.editor.redo());
         Ok(())
     }
 }
 
+fn perform_action(id:&str,input:Value)->Result<()>{
+    session(|s|{s.live=None;s.dirty|=s.editor.apply(id,s.editor.active_layer(),input)?;Ok(())})
+}
 #[no_mangle]
 pub unsafe extern "C" fn canvas_action(id:*const c_char,input:*const c_char)->bool {
     guard(false,||{
-        let id=unsafe{string(id)}?;
-        let input=serde_json::from_str(&unsafe{string(input)}?)?;
-        session(|s|{s.live=None;s.dirty|=s.editor.apply(&id,s.editor.active_layer(),input)?; Ok(true)})
+        perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?)?;
+        Ok(true)
+    })
+}
+/// Structured errors for contextual editing, using the same transaction
+/// as every other action rather than a frontend-specific mutation path.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_action_result(id:*const c_char,input:*const c_char)->*mut c_char{
+    result_string(||{
+        let result=perform_action(&unsafe{string(id)}?,serde_json::from_str(&unsafe{string(input)}?)?);
+        Ok(match result{Ok(())=>json!({"ok":true}),Err(e)=>json!({"ok":false,"error":e.to_string()})})
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_object_properties(tool:*const c_char,id:*const c_char)->*mut c_char{
+    result_string(||{
+        let tool=unsafe{string(tool)}?;let id=unsafe{string(id)}?.parse::<u64>()?;
+        session(|s|s.editor.read(&tool).object_property_panel(id))
     })
 }
 #[no_mangle]
@@ -742,12 +988,23 @@ pub unsafe extern "C" fn canvas_view(input:*const c_char)->bool {
 /// Apply a normalized navigation gesture against an explicit starting view.
 /// The host owns contact tracking, not viewport math or scale limits.
 #[no_mangle]
-pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f64,to_x:f64,to_y:f64,factor:f64)->bool{
+pub unsafe extern "C" fn canvas_navigate(base:*const c_char,from_x:f64,from_y:f64,to_x:f64,to_y:f64,factor:f64,rotation:f64)->bool{
     guard(false,||{
         let view:canvas_core::Viewport=serde_json::from_str(&unsafe{string(base)}?)?;
-        let next=view.reanchor(canvas_core::Point::new(from_x,from_y),canvas_core::Point::new(to_x,to_y),factor)?;
+        let next=view.reanchor_rotated(canvas_core::Point::new(from_x,from_y),canvas_core::Point::new(to_x,to_y),factor,rotation)?;
         session(|s|{s.live=None;s.editor.set_view(next)?;Ok(true)})
     })
+}
+#[no_mangle]
+pub extern "C" fn canvas_screen_extent(width:f64,height:f64)->bool{
+    guard(false,||session(|s|{s.editor.set_screen_extent(width,height)?;Ok(true)}))
+}
+#[no_mangle]
+pub extern "C" fn canvas_interaction_profile(construction:bool)->bool{
+    guard(false,||session(|s|{
+        let profile=if construction{canvas_core::InteractionProfile::Construction}else{canvas_core::InteractionProfile::Normal};
+        s.editor.set_interaction_profile(profile)?;s.live=None;Ok(true)
+    }))
 }
 #[no_mangle]
 pub extern "C" fn canvas_input_precision(factor:f64)->bool{
@@ -787,13 +1044,36 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     result_string(||{let id=unsafe{string(id)}?;session(|s|{
         let mut menu=serde_json::to_value(s.editor.menu(&id)?)?;
         if let Some(rows)=s.editor.row_panel(&id)?{menu["rows_panel"]=serde_json::to_value(rows)?;}
-        if let Some(panel)=s.editor.parameter_panel(&id)?{
-            menu["panel"]=serde_json::to_value(panel)?;
+        let panel=s.editor.parameter_panel(&id)?;
+        // A family selector is also available for grouped tools without
+        // numeric settings. All members come from the resolved registry.
+        if let Some(radial)=s.editor.radial_panel(&id,panel.as_ref())?{
+            menu["radial"]=serde_json::to_value(radial)?;
         }
+        if let Some(panel)=panel{menu["panel"]=serde_json::to_value(panel)?;}
         Ok(menu)
     })})
 }
 
+/// Read-only contextual preview using the ordinary render vocabulary.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_parameter_sweeps(requests:*const c_char)->*mut c_char{
+    result_string(||{
+        let requests:Vec<canvas_core::SweepRequest>=serde_json::from_str(&unsafe{string(requests)}?)?;
+        if requests.len()>64{return Err("too many parameter previews".into());}
+        let sweeps=session(|s|Ok(s.editor.parameter_sweeps(&requests)))?;
+        let items:Vec<_>=sweeps.into_iter().map(|sweep|match sweep{
+            Ok(Some(sweep))=>{
+                let paths:Vec<_>=sweep.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
+                let contacts:Vec<_>=sweep.contacts.into_iter().flat_map(canvas_render::textured::Contact::wire).collect();
+                json!({"scale":sweep.scale,"paths":paths,"contacts":contacts})
+            }
+            Ok(None)=>Value::Null,
+            Err(e)=>{log_error(&e.to_string());Value::Null}
+        }).collect();
+        Ok(json!({"items":items}))
+    })
+}
 mod input_ffi {
     use super::*;
     use canvas_input::{Binding,Frame,Router};
@@ -822,6 +1102,16 @@ mod input_ffi {
         })
     }
     /// # Safety
+    /// Live exclusive router and valid NUL-terminated contact JSON.
+    #[no_mangle]
+    pub unsafe extern "C" fn canvas_input_touch_tap(router:*mut Router,phase:i32,time:u64,contacts:*const c_char)->i32{
+        guard(0,||{
+            let router=unsafe{router.as_mut()}.ok_or("missing input router")?;
+            let contacts:Vec<canvas_input::TapContact>=serde_json::from_str(&unsafe{string(contacts)}?)?;
+            Ok(router.touch_tap(phase,time,&contacts))
+        })
+    }
+    /// # Safety
     /// Live, exclusive handle.
     #[no_mangle]
     pub unsafe extern "C" fn canvas_input_reset(router:*mut Router) {
@@ -839,3 +1129,107 @@ mod input_ffi {
 mod input_scenarios;
 
 mod render_ffi;
+
+#[cfg(test)]
+#[test]
+fn contact_wire_retains_only_complete_unchanged_chunks(){
+    use canvas_render::textured::Contact;
+    let make=|i:usize|Contact{start:[i as f32,0.],end:[i as f32+1.,0.],axes:[2.,1.,1.,0.],transfer:[0.5,0.5,1.,0.5],grain:[0.2,0.5,0.,0.],material:[0.,0.,0.,1.]};
+    let old:Vec<_>=(0..300).map(make).collect();
+    let mut next:Vec<_>=(0..340).map(make).collect();
+    next[295].transfer[2]=0.5;
+    let mut data=Some(vec![]);
+    let (_,prefix_bounds)=contact_group(Transform::default(),&old,None,None,&mut None);
+    let history=ContactHistory{contacts:old,prefix_bounds};
+    let (group,next_bounds)=contact_group(Transform::default(),&next,None,Some(&history),&mut data);
+    let (full,full_bounds)=contact_group(Transform::default(),&next,None,None,&mut None);
+    assert_eq!(group["bounds"],full["bounds"]);
+    assert_eq!(next_bounds,full_bounds);
+    assert_eq!(group["contact_patch"]["base"],300);
+    assert_eq!(group["contact_patch"]["keep"],256);
+    let values=data.unwrap();
+    assert_eq!(values.len(),(340-256)*Contact::WIRE_STRIDE);
+    let reconstructed:Vec<_>=history.contacts[..256].iter().copied().chain(values.chunks_exact(Contact::WIRE_STRIDE).map(|v|Contact::from_wire(v).unwrap())).collect();
+    assert_eq!(reconstructed,next);
+    // Backtracking removes the old rightmost extrema, including a
+    // previously completed chunk. A changed suffix may also extend left.
+    let history=ContactHistory{contacts:next,prefix_bounds:next_bounds};
+    let mut shorter=history.contacts[..270].to_vec();
+    shorter[260].start[0]=-100.;
+    for candidate in [&shorter[..],&shorter[..128],&shorter[..12],&[]]{
+        let (patched,cached)=contact_group(Transform::default(),candidate,None,Some(&history),&mut None);
+        let (full,fresh)=contact_group(Transform::default(),candidate,None,None,&mut None);
+        assert_eq!(patched["bounds"],full["bounds"]);
+        assert_eq!(cached,fresh);
+    }
+}
+
+#[cfg(test)]
+mod reference_preview_regression {
+    use super::*;
+    use canvas_core::{Document,Editor,PathCommand,Point,PointerSample,Primitive,Transform};
+
+    #[test]
+    fn selected_guideline_move_preserves_other_guides_in_normal() -> Result<()> {
+        const GUIDE:&str="phenix.geometry.guide.line";
+        const SELECT:&str="phenix.selection.select";
+        for tool in [SELECT] {
+            let mut document=Document::default();
+            let edited=document.insert_placed(0,GUIDE,1,json!({"start":{"x":40.,"y":40.},"end":{"x":140.,"y":100.}}),vec![],Transform::default())?;
+            let other=document.insert_placed(0,GUIDE,1,json!({"start":{"x":300.,"y":140.},"end":{"x":420.,"y":140.}}),vec![],Transform::default())?;
+            let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+            editor.apply(SELECT,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+            editor.apply(SELECT,0,json!({"context":"properties","object":edited.to_string()}))?;
+            let before=editor.document().objects().to_vec();
+            let other_paths:Vec<_>=editor.overlay(tool)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(Point::new(300.,140.)),PathCommand::Line(Point::new(420.,140.))])).collect();
+            assert_eq!(other_paths.len(),1,"{tool}: settled guide visibility");
+            let samples=[PointerSample::new(Point::new(90.,70.),0.5),PointerSample::new(Point::new(110.,105.),0.5)];
+            let preview=editor.preview(tool,&samples)?;
+            assert!(preview.replace_overlay,"{tool}: expected move preview");
+            assert_eq!(preview.paths.iter().filter(|p|*p==&other_paths[0]).count(),1,"{tool}: unaffected guide must remain visible exactly once");
+            assert!(!preview.hidden_objects.contains(&other)&&!preview.object_transforms.contains_key(&other));
+            assert_eq!(editor.document().objects(),before.as_slice());
+            editor.apply_gesture(tool,0,&samples)?;
+            assert_ne!(editor.document().object(edited).unwrap().transform,before[0].transform,"{tool}: guideline must actually move");
+            assert_eq!(editor.document().object(other),Some(&before[1]));
+            assert!(editor.overlay(tool)?.contains(&other_paths[0]));
+            assert!(editor.undo());
+            assert_eq!(editor.document().objects(),before.as_slice());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn construction_adjustment_keeps_unrelated_bezier_guides() -> Result<()> {
+        const GUIDE:&str="phenix.paths.guide.cubic";
+        const TOOL:&str="phenix.selection.select";
+        let payload=json!({"points":[{"x":30.,"y":80.},{"x":60.,"y":20.},{"x":100.,"y":140.},{"x":130.,"y":80.}]});
+        let mut document=Document::default();
+        let edited=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::default())?;
+        let untouched=document.insert_placed(0,GUIDE,1,payload.clone(),vec![],Transform::translation(Point::new(240.,0.)))?;
+        let ink=document.insert_placed(0,"phenix.paths.cubic",1,payload,vec![],Transform::translation(Point::new(0.,180.)))?;
+        let mut editor=Editor::new(document,canvas_standard::contributions()?)?;
+        editor.apply(TOOL,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+        editor.apply(TOOL,0,json!({"context":"properties","object":edited.to_string()}))?;
+        let before=editor.document().objects().to_vec();
+        let untouched_paths:Vec<_>=editor.overlay(TOOL)?.into_iter().filter(|p|matches!(p,Primitive::Path{commands,..} if matches!(commands.first(),Some(PathCommand::Move(p)) if p.x==270.) && commands.iter().any(|c|matches!(c,PathCommand::Cubic(..))))).collect();
+        assert_eq!(untouched_paths.len(),1,"fixture must expose the unrelated guide");
+        let samples=[PointerSample::new(Point::new(30.,80.),0.5),PointerSample::new(Point::new(40.,100.),0.5)];
+        let preview=editor.preview(TOOL,&samples)?;
+        assert!(preview.replace_overlay);
+        assert!(preview.paths.contains(&untouched_paths[0]),"unrelated guide disappeared during adjustment");
+        assert!(!preview.hidden_objects.contains(&untouched)&&!preview.hidden_objects.contains(&ink));
+        assert!(!preview.object_transforms.contains_key(&untouched)&&!preview.object_transforms.contains_key(&ink));
+        assert_eq!(editor.document().objects(),before.as_slice(),"preview must not mutate the document");
+        editor.apply_gesture(TOOL,0,&samples)?;
+        assert_ne!(editor.document().object(edited),Some(&before[0]),"gesture must actually edit the first guide");
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        assert!(editor.undo());
+        assert_eq!(editor.document().objects(),before.as_slice());
+        assert!(editor.redo());
+        assert_eq!(editor.document().object(untouched),Some(&before[1]));
+        assert_eq!(editor.document().object(ink),Some(&before[2]));
+        Ok(())
+    }
+}

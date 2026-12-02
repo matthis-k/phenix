@@ -1,12 +1,13 @@
 //! Run the scenario matrix of the resolved composition. Missing coverage is
 //! advisory; bad declarations or failing executable scenarios fail CI.
-use canvas_core::{Document,Editor,Result,run_tool_scenario};
+use canvas_core::{Document,Editor,Result,run_tool_scenario,scenario_replay_groups};
 use std::{collections::{BTreeMap,BTreeSet},io::Write};
 fn main()->Result<()>{
     let composition=canvas_standard::contributions()?;
     let mut out=std::io::BufWriter::new(std::io::stdout().lock());
     writeln!(out,"tool\tmethod\tdevice\tstatus\tdetail")?;
     let (mut passed,mut missing,mut failed)=(0,0,0);
+    let (mut executed,mut aliases)=(0,0);
     for tool in composition.tools(){
         let id=tool.id();
         let methods=tool.scenario_methods()?;
@@ -18,22 +19,33 @@ fn main()->Result<()>{
                 if !expected.insert((m.id.clone(),d)){return Err(format!("duplicate matrix cell {id}/{}",m.id).into());}
             }
         }
-        for case in &cases{
+        for (index,case) in cases.iter().enumerate(){
             let key=(case.method.clone(),case.device.clone());
             if !expected.contains(&key){return Err(format!("undeclared scenario {id}/{key:?}").into());}
-            supplied.entry(key).or_insert_with(Vec::new).push(case);
+            supplied.entry(key).or_insert_with(Vec::new).push(index);
+        }
+        let mut outcomes=vec![None;cases.len()];
+        let mut representatives=vec![0;cases.len()];
+        for group in scenario_replay_groups(&cases){
+            let first=group[0];
+            let result=(||->Result<()>{
+                let mut editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
+                run_tool_scenario(&mut editor,id,&cases[first])
+            })().map_err(|e|e.to_string());
+            executed+=1;aliases+=group.len()-1;
+            for index in group{
+                outcomes[index]=Some(result.clone());representatives[index]=first;
+            }
         }
         for (method,device) in expected{
             let key=(method.clone(),device.clone());
             let (status,detail)=match supplied.get(&key){
                 None=>{missing+=1;("missing","no plugin fixture".into())}
-                Some(cases)=>{
-                    let result:Result<()>=cases.iter().try_for_each(|case|{
-                        let mut editor=Editor::new(Document::default(),canvas_standard::contributions()?)?;
-                        run_tool_scenario(&mut editor,id,case)
-                    });
-                    match result{Ok(())=>{passed+=1;("pass",format!("{} scenario(s)",cases.len()))},
-                        Err(e)=>{failed+=1;("fail",e.to_string())}}
+                Some(indices)=>{
+                    let error=indices.iter().find_map(|&i|outcomes[i].as_ref().expect("grouped replay").as_ref().err());
+                    let shared=indices.iter().filter(|&&i|representatives[i]!=i).count();
+                    match error{None=>{passed+=1;("pass",format!("{} scenario(s), {shared} shared normalized replay(s)",indices.len()))},
+                        Some(e)=>{failed+=1;("fail",e.clone())}}
                 }
             };
             writeln!(out,"{}\t{}\t{}\t{}\t{}",id,method,device,status,detail.replace(['\t','\n','\r']," "))?;
@@ -41,6 +53,7 @@ fn main()->Result<()>{
     }
     out.flush()?;
     eprintln!("scenario matrix: {passed} passed, {missing} missing (advisory), {failed} failed");
+    eprintln!("normalized replays: {executed} executed, {aliases} identical aliases");
     if failed>0{return Err(format!("{failed} scenario cells failed").into());}
     Ok(())
 }

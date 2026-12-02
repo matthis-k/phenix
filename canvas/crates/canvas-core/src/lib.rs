@@ -7,9 +7,8 @@ use std::{collections::{BTreeMap, BTreeSet}, fmt::Write, path::Path};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Point { pub x: f64, pub y: f64 }
-impl Point { pub fn new(x: f64, y: f64) -> Self { Self { x, y } } }
+/// Native mathematical geometry, including its Serde representation.
+pub use kurbo::Point;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Transform(pub [f64; 6]);
@@ -31,6 +30,15 @@ pub struct Object {
     #[serde(default,skip_serializing_if="Option::is_none")] pub outline:Option<OutlineStyle>,
     #[serde(default)] pub resources: Vec<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub attachment:Option<Attachment>,
+    /// Associative geometry links are independent of container ownership.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub geometry_bindings:BTreeMap<String,GeometryAnchor>,
+    /// Atomic multi-source point relation.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub intersection:Option<CurveIntersection>,
+    /// A derived construction path or area; native parameters and crossing
+    /// branches are authoritative, materialized paths are a render view.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub region_source:Option<RegionRelation>,
+    /// A separately styled representation of another object's exact paths.
+    #[serde(default,skip_serializing_if="Option::is_none")] pub path_source:Option<u64>,
     /// Intrinsic transform in slot-local coordinates; layout is materialized
     /// into transform without losing the original content dimensions.
     #[serde(default,skip_serializing_if="Option::is_none")] pub layout_base:Option<Transform>,
@@ -113,7 +121,9 @@ impl Document {
         if self.layers.len()<=1{return Err("cannot remove last layer".into());}
         let i=self.layers.iter().position(|l|l.id==id).ok_or("unknown layer")?;
         if self.layers[i].locked{return Err("layer locked".into());}
-        Arc::make_mut(&mut self.objects).retain(|o|o.layer!=id);Arc::make_mut(&mut self.layers).remove(i);Ok(())
+        let removed=self.objects.iter().filter(|o|o.layer==id).map(|o|o.id).collect();
+        self.remove_many(&removed)?;
+        Arc::make_mut(&mut self.layers).remove(i);Ok(())
     }
     pub fn set_layer_visibility(&mut self, layer: u64, visible: bool) -> Result<()> {
         Arc::make_mut(&mut self.layers).iter_mut().find(|l| l.id == layer).ok_or("unknown layer")?.visible = visible;
@@ -127,8 +137,10 @@ impl Document {
         Arc::make_mut(&mut self.layers).iter_mut().find(|l|l.id==layer).ok_or("unknown layer")?.name=name; Ok(())
     }
     pub fn add_layer(&mut self, name: impl Into<String>) -> Result<u64> {
+        let name=name.into();
+        if name.trim().is_empty() || name.len()>128 {return Err("invalid layer name".into());}
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.layers).push(Layer { id, name: name.into(), visible: true, locked: false });
+        Arc::make_mut(&mut self.layers).push(Layer { id, name, visible: true, locked: false });
         Ok(id)
     }
     fn allocate(&mut self) -> Result<u64> {
@@ -150,15 +162,17 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),intersection:None,region_source:None,path_source:None,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
         self.remove_many(&BTreeSet::from([id]))
     }
-    /// Atomic bulk removal, including descendants. One scan/retain per batch.
-    pub fn remove_many(&mut self,ids:&BTreeSet<u64>)->Result<()>{
-        if ids.is_empty(){return Ok(());}
+    /// Determine the exact removal set before mutation. Path consumers and
+    /// owned layout children follow their parent; geometry bindings are
+    /// detached instead. Removing a consumer never removes its definition.
+    pub(crate) fn removal_closure(&self,ids:&BTreeSet<u64>)->Result<BTreeSet<u64>>{
+        if ids.is_empty(){return Ok(BTreeSet::new());}
         if self.objects.iter().filter(|o|ids.contains(&o.id)).count()!=ids.len(){return Err("unknown object".into());}
         let mut removed=ids.clone();
         // Collect descendant edges once; traversal cost does not depend on
@@ -166,6 +180,7 @@ impl Document {
         let mut children:std::collections::HashMap<u64,Vec<u64>>=Default::default();
         for o in self.objects.iter(){
             if let Some(a)=&o.attachment{children.entry(a.parent).or_default().push(o.id);}
+            if let Some(source)=o.path_source{children.entry(source).or_default().push(o.id);}
         }
         if !children.is_empty(){
             let mut pending:Vec<_>=ids.iter().copied().collect();
@@ -175,14 +190,54 @@ impl Document {
                 }
             }
         }
+        if self.objects.iter().any(|o|!removed.contains(&o.id)&&o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|a|removed.contains(&a.object_id)))){
+            return Err("construction has a dependent intersection; detach or remove that point first".into());
+        }
+        if self.objects.iter().any(|o|!removed.contains(&o.id)&&o.region_source.as_ref().is_some_and(|r|r.sources().any(|id|removed.contains(&id)))){
+            return Err("construction has a dependent segment or area; detach or remove it first".into());
+        }
         if self.objects.iter().any(|o|removed.contains(&o.id)&&self.layers.iter().any(|l|l.id==o.layer&&l.locked)){return Err("child layer locked".into());}
+        Ok(removed)
+    }
+    /// Atomic bulk removal, including descendants. One scan/retain per batch.
+    pub fn remove_many(&mut self,ids:&BTreeSet<u64>)->Result<()>{
+        if ids.is_empty(){return Ok(());}
+        let removed=self.removal_closure(ids)?;
         Arc::make_mut(&mut self.objects).retain(|o|!removed.contains(&o.id));
+        self.prune_geometry_bindings();
         Ok(())
     }
     pub fn set_payload(&mut self,id:u64,payload:Value)->Result<()> {
         let i=self.editable_position(id)?;
         let object=&mut Arc::make_mut(&mut self.objects)[i];
         object.payload=std::sync::Arc::new(payload);Ok(())
+    }
+    /// Replace one object's payload with ordered fragments at the original
+    /// stacking position. The first fragment retains the original identity.
+    /// Splitting owned/associated content requires a provider-specific policy.
+    pub fn replace_fragments(&mut self,id:u64,payloads:Vec<Value>)->Result<Vec<u64>>{
+        let index=self.editable_position(id)?;
+        if payloads.is_empty(){self.remove(id)?;return Ok(vec![]);}
+        if payloads.len()==1{
+            self.set_payload(id,payloads.into_iter().next().unwrap())?;
+            return Ok(vec![id]);
+        }
+        let original=self.objects[index].clone();
+        if original.attachment.is_some()||original.path_source.is_some()||original.has_geometry_dependencies()||self.objects.iter().any(|o|o.path_source==Some(id)||o.attachment.as_ref().is_some_and(|a|a.parent==id)||o.intersection.as_ref().is_some_and(|r|r.curves.iter().any(|a|a.object_id==id))||o.region_source.as_ref().is_some_and(|r|r.sources().any(|s|s==id))){
+            return Err("splitting attached or associated content requires an explicit policy".into());
+        }
+        let extra=u64::try_from(payloads.len()-1)?;
+        let next=self.next_id.checked_add(extra).ok_or("id exhausted")?;
+        let mut ids=vec![id];
+        let mut objects=Vec::with_capacity(payloads.len());
+        for (i,payload) in payloads.into_iter().enumerate(){
+            let mut object=original.clone();
+            if i>0{object.id=self.next_id+(i-1) as u64;ids.push(object.id);}
+            object.payload=Arc::new(payload);objects.push(object);
+        }
+        Arc::make_mut(&mut self.objects).splice(index..=index,objects);
+        self.next_id=next;
+        Ok(ids)
     }
     pub fn set_construction(&mut self,id:u64,method:Value)->Result<()>{
         let i=self.editable_position(id)?;
@@ -242,12 +297,13 @@ impl Document {
                 complete.extend(path.iter().copied());
             }
         }
+        validate_geometry_bindings(self)?;
         Ok(())
     }
 }
 
 /// Deliberately closed graphics vocabulary; it describes output, not object types.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum PathCommand { Move(Point), Line(Point), Cubic(Point, Point, Point), Close }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color(pub u8, pub u8, pub u8);
@@ -281,16 +337,49 @@ pub trait ObjectType: Send + Sync {
     fn id(&self) -> &'static str;
     fn validate(&self, schema: u32, payload: &Value) -> Result<()>;
     fn render(&self, schema: u32, payload: &Value, out: &mut Vec<Primitive>) -> Result<()>;
+    /// Optional renderer-neutral swept-contact material. Backends explicitly
+    /// negotiate its use; ordinary rendering remains the portable fallback.
+    fn contact_segments(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{Ok(None)}
+    /// Conservative local broad-phase extent, independent of paint expansion.
+    fn paint_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn geometry(&self) -> Option<&dyn GeometryProvider> { None }
     /// Object-specific semantic details for either a draft or committed payload.
     fn present(&self,_subject:PresentationSubject<'_>,_out:&mut Presentation)->Result<()>{Ok(())}
+    /// Whether this provider represents construction-only content, not artwork.
+    fn reference_only(&self)->bool{false}
     /// Optional editor-only reference geometry. Never part of document
     /// rendering, export, or ordinary paint hit tests.
     fn reference_paths(&self,_schema:u32,_payload:&Value)->Result<Option<Vec<Primitive>>>{Ok(None)}
+    /// Exact finite source paths, independent of paint style. Default to
+    /// contributed reference geometry; a provider can override when its
+    /// defining geometry is not the same as its editor presentation.
+    fn source_paths(&self,schema:u32,payload:&Value)->Result<Option<Vec<Vec<PathCommand>>>>{
+        Ok(self.reference_paths(schema,payload)?.map(|paths|paths.into_iter().filter_map(|p|match p{
+            Primitive::Path{commands,..}=>Some(commands),_=>None
+        }).collect()))
+    }
+    /// Optional path-consuming representation. Paths arrive in receiver
+    /// coordinates; only the provider determines how to paint them.
+    fn apply_source_paths(&self,_schema:u32,_payload:&Value,_paths:&[Vec<PathCommand>])->Result<Option<Value>>{Ok(None)}
+    /// A shape-owned appearance may consume the source's mathematical
+    /// definition instead of paths. Return None to use the path contract.
+    /// The receiver adopts the source placement for this representation.
+    fn apply_source_geometry(&self,_schema:u32,_payload:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
+    /// Opt in only when the source exposes the same semantic anchors, curves
+    /// and feature coordinates as this appearance, at the same placement.
+    /// This lets spatial queries use one mathematical identity, without
+    /// collapsing independently styled or geometrically different consumers.
+    fn equivalent_geometry_source_type(&self)->Option<&'static str>{None}
+    /// Translate an edit of this appearance's geometry into its source
+    /// codec. None means this consumer has no reverse editing semantics.
+    fn edit_source_geometry(&self,_schema:u32,_edited:&Value,_source_type:&str,_source_schema:u32,_source_payload:&Value)->Result<Option<Value>>{Ok(None)}
     fn editing(&self) -> Option<&dyn PayloadEditing> { None }
     fn container(&self)->Option<&dyn ContainerLayout>{None}
     fn controls(&self)->Option<&dyn ObjectControls>{None}
     fn erasable(&self)->bool{false}
+    /// Request maximum-coverage compositing for compatible translucent paths.
+    /// The renderer owns the composition; document objects remain independent.
+    fn uniform_coverage(&self,_schema:u32,_payload:&Value)->bool{false}
     /// Remap references inside opaque payloads when moving a fragment to a
     /// different document. Resource-free objects need no special behavior.
     fn remap_assets(&self,_schema:u32,payload:&Value,ids:&BTreeMap<u64,u64>)->Result<Value>{
@@ -310,8 +399,22 @@ mod scenario;
 pub use scenario::*;
 mod geometry;
 pub use geometry::*;
+mod curve_primitives;
+pub use curve_primitives::*;
+mod implicit;
+pub use implicit::*;
+mod mathematical_views;
+pub use mathematical_views::*;
+mod region_selection;
+pub use region_selection::*;
+mod arrangement;
+pub use arrangement::*;
+/// Shared native geometry vocabulary for plugins; document DTOs remain stable.
+pub use kurbo;
 mod construction;
 pub use construction::*;
+mod selection_frame;
+pub use selection_frame::{convex_hull,paint_hull,enclosing_frame};
 mod presentation;
 pub use presentation::*;
 mod parameters;
@@ -372,40 +475,40 @@ impl Workspace {
 /// and lifecycle are exclusively handled by phenix-plugin.
 #[derive(Default)]
 pub struct Contributions {
+    // Drop cached plugin-owned mathematical views before provider leases.
+    mathematical_cache:std::sync::Mutex<mathematical_views::RepresentationCache>,
+    intersection_solvers:Vec<ContributionHandle<IntersectionContribution>>,
+    mathematical_conversions:Vec<ContributionHandle<ConversionContribution>>,
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
     hit_bounds:std::sync::Mutex<BTreeMap<u64,(Object,Option<[f64;4]>)>>,
     geometry_cache:std::sync::Mutex<GeometryCache>,
+    selection_hulls:std::sync::Mutex<selection_frame::HullCache>,
 }
 // Derived local render geometry is disposable. The object payload remains
 // authoritative, and transformed placements can share the same local paths.
 const GEOMETRY_CACHE_BUDGET:usize=32*1024*1024;
 const GEOMETRY_CACHE_ENTRIES:usize=1024;
-struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>,bytes:usize,used:u64}
-#[derive(Default)]
-struct GeometryCache{entries:BTreeMap<u64,CachedGeometry>,bytes:usize,clock:u64}
+struct CachedGeometry{object:Object,paths:std::sync::Arc<Vec<Primitive>>}
+struct GeometryCache{storage:canvas_render::cache::Cache<u64,CachedGeometry>}
+impl Default for GeometryCache{
+    fn default()->Self{Self{storage:canvas_render::cache::Cache::with_limits(GEOMETRY_CACHE_BUDGET,GEOMETRY_CACHE_ENTRIES)}}
+}
 impl GeometryCache{
     fn get(&mut self,o:&Object)->Option<std::sync::Arc<Vec<Primitive>>>{
-        let entry=self.entries.get_mut(&o.id)?;
-        if !entry.object.same_geometry(o){return None;}
-        self.clock=self.clock.saturating_add(1);entry.used=self.clock;
-        Some(entry.paths.clone())
+        let entry=self.storage.get(&o.id)?;
+        entry.object.same_geometry(o).then(||entry.paths.clone())
     }
-    fn remove(&mut self,id:u64){if let Some(e)=self.entries.remove(&id){self.bytes-=e.bytes;}}
+    fn remove(&mut self,id:u64){self.storage.remove(&id);}
     fn insert(&mut self,o:&Object,paths:std::sync::Arc<Vec<Primitive>>){
         self.remove(o.id);
         let bytes=paths.capacity().saturating_mul(std::mem::size_of::<Primitive>()).saturating_add(
             paths.iter().map(|p|match p{Primitive::Path{commands,..}=>commands.capacity().saturating_mul(std::mem::size_of::<PathCommand>()),Primitive::Ribbon{sections,..}=>sections.capacity().saturating_mul(std::mem::size_of::<RibbonSection>()),_=>0}).fold(0usize,usize::saturating_add));
-        if bytes>GEOMETRY_CACHE_BUDGET{return;}
-        while self.bytes.saturating_add(bytes)>GEOMETRY_CACHE_BUDGET||self.entries.len()>=GEOMETRY_CACHE_ENTRIES{
-            let Some(id)=self.entries.iter().min_by_key(|(_,v)|v.used).map(|(id,_)|*id)else{break;};
-            self.remove(id);
-        }
-        self.clock=self.clock.saturating_add(1);self.bytes+=bytes;
-        self.entries.insert(o.id,CachedGeometry{object:o.clone(),paths,bytes,used:self.clock});
+        self.storage.put(o.id,CachedGeometry{object:o.clone(),paths},bytes.saturating_add(std::mem::size_of::<CachedGeometry>()));
     }
 }
+
 impl Contributions {
     pub fn resolve(set: &PluginSet) -> Result<Self> {
         let mut result = Self::default();
@@ -420,6 +523,16 @@ impl Contributions {
                         let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
                         if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
                     }
+                    ConversionContribution::KIND => {
+                        let handle=snapshot.get::<ConversionContribution>(id).ok_or("invalid mathematical conversion")?;
+                        if result.mathematical_conversions.iter().any(|s|s.id()==id){return Err(format!("ambiguous mathematical conversion {id}").into());}
+                        result.mathematical_conversions.push(handle);
+                    }
+                    IntersectionContribution::KIND => {
+                        let handle=snapshot.get::<IntersectionContribution>(id).ok_or("invalid intersection strategy")?;
+                        if result.intersection_solvers.iter().any(|s|s.id()==id){return Err(format!("ambiguous intersection strategy {id}").into());}
+                        result.intersection_solvers.push(handle);
+                    }
                     Workspace::KIND => {
                         let handle = snapshot.get::<Workspace>(id).ok_or("invalid workspace contribution")?;
                         if result.workspaces.insert(id.into(), handle).is_some() { return Err(format!("ambiguous workspace {id}").into()); }
@@ -428,7 +541,24 @@ impl Contributions {
                 }
             }
         }
+        result.mathematical_conversions.sort_by(|a,b|b.priority().cmp(&a.priority()).then_with(||a.id().cmp(b.id())));
+        result.intersection_solvers.sort_by(|a,b|b.priority().cmp(&a.priority()).then_with(||a.id().cmp(b.id())));
         Ok(result)
+    }
+    fn mathematical_views(&self,object:&Object,index:usize,curve:&dyn Curve)->Arc<RepresentationSet>{
+        if let Ok(mut cache)=self.mathematical_cache.lock(){if let Some(v)=cache.get(object,index){return v;}}
+        // Do not execute contributed code while holding the cache lock.
+        let views=Arc::new(RepresentationSet::build(curve,object.transform,&self.mathematical_conversions));
+        if let Ok(mut cache)=self.mathematical_cache.lock(){cache.put(object,index,views.clone());}
+        views
+    }
+    /// Restrict the resolved application tool surface without removing object
+    /// providers required to open existing documents. The composition owner,
+    /// not core or the renderer, decides which contributions to enable.
+    pub fn restrict_tools(mut self, enabled:impl Fn(&str)->bool)->Self{
+        self.tools.retain(|id,_|enabled(id));
+        self.workspaces.retain(|_,w|w.tools.iter().any(|id|self.tools.contains_key(id)));
+        self
     }
     pub fn tool_ids(&self) -> impl Iterator<Item = &str> { self.tools.keys().map(String::as_str) }
     pub fn object_ids(&self) -> impl Iterator<Item = &str> { self.objects.keys().map(String::as_str) }
@@ -438,6 +568,13 @@ impl Contributions {
     }
     pub fn tools(&self) -> impl Iterator<Item = &dyn Tool> { self.tools.values().map(|t| t.0.as_ref()) }
     pub fn gesture(&self, id: &str) -> Option<&dyn GestureTool> { self.tools.get(id)?.0.gesture() }
+    pub fn uniform_coverage(&self,o:&Object)->bool{
+        self.objects.get(&o.type_id).is_some_and(|p|p.0.uniform_coverage(o.schema,&o.payload))
+    }
+    pub fn contact_segments(&self,o:&Object)->Result<Option<Vec<canvas_render::textured::Contact>>>{
+        if o.outline.is_some(){return Ok(None);}
+        match self.objects.get(&o.type_id){Some(p)=>p.0.contact_segments(o.schema,&o.payload),None=>Ok(None)}
+    }
     fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
         if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
         let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
@@ -445,6 +582,16 @@ impl Contributions {
         let paths=std::sync::Arc::new(paths);
         self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.insert(o,paths.clone());
         Ok(Some(paths))
+    }
+    fn selection_hull(&self,o:&Object)->Result<std::sync::Arc<Vec<Point>>>{
+        if let Some(hull)=self.selection_hulls.lock().map_err(|_|"selection hull cache poisoned")?.get(o){return Ok(hull);}
+        let mut hull=self.object_paths(o)?.map_or_else(Vec::new,|p|paint_hull(&p));
+        if hull.is_empty(){
+            if let Some(paths)=self.objects.get(&o.type_id).map(|p|p.0.reference_paths(o.schema,&o.payload)).transpose()?.flatten(){hull=paint_hull(&paths);}
+        }
+        let hull=std::sync::Arc::new(hull);
+        self.selection_hulls.lock().map_err(|_|"selection hull cache poisoned")?.put(o,hull.clone());
+        Ok(hull)
     }
     fn remember_hit_bounds(&self,o:&Object,paths:&[Primitive])->Result<()>{
         let bounds=interaction::conservative_bounds(paths,o.transform);
@@ -455,16 +602,32 @@ impl Contributions {
         if let Some((_,bounds))=self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).filter(|(p,_)|p.same_render(o)){
             return Ok(*bounds);
         }
-        let Some(paths)=self.object_paths(o)?else{return Ok(None);};
-        let bounds=interaction::conservative_bounds(&paths,o.transform);
+        let local=if o.outline.is_none(){match self.objects.get(&o.type_id){Some(p)=>p.0.paint_bounds(o.schema,&o.payload)?,None=>None}}else{None};
+        let bounds=if let Some([l,t,r,b])=local{
+            let corners=[Point::new(l,t),Point::new(r,t),Point::new(l,b),Point::new(r,b)].map(|p|o.transform.apply(p));
+            Some(corners.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]))
+        }else{
+            let Some(paths)=self.object_paths(o)?else{return Ok(None);};
+            interaction::conservative_bounds(&paths,o.transform)
+        };
         self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.insert(o.id,(o.clone(),bounds));
         Ok(bounds)
     }
     fn invalidate_changes(&self,changes:&DocumentChanges){
+        if let Ok(mut cache)=self.mathematical_cache.lock(){
+            for (id,change) in &changes.objects{
+                if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b)||a.transform!=b.transform,_=>true}{cache.remove_object(*id);}
+            }
+        }
         if let Ok(mut cache)=self.hit_bounds.lock(){
             for (id,change) in &changes.objects{if change.render_changed(){cache.remove(id);}}
         }
         if let Ok(mut cache)=self.geometry_cache.lock(){
+            for (id,change) in &changes.objects{
+                if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b),_=>true}{cache.remove(*id);}
+            }
+        }
+        if let Ok(mut cache)=self.selection_hulls.lock(){
             for (id,change) in &changes.objects{
                 if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b),_=>true}{cache.remove(*id);}
             }
@@ -497,12 +660,12 @@ impl Contributions {
 
 /// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
-pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, input_precision:f64, document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, profile:InteractionProfile, input_precision:f64, screen_extent:[f64;2], document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, selection_pivot:Option<SelectionPivot>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
 impl Editor {
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
-        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, input_precision:1., document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),requested_tool:None,clipboard:None })
+        Ok(Self { last_changes:None,spatial:spatial::SpatialCaches::default(),document_revision:0, profile:InteractionProfile::default(), input_precision:1., screen_extent:[1280.,800.], document, contributions, undo: vec![], redo: vec![], view: Viewport::default(), selection: BTreeSet::new(), active_layer,settings:BTreeMap::new(),focus:None,control_state:BTreeMap::new(),selection_pivot:None,requested_tool:None,clipboard:None })
     }
     pub fn document(&self) -> &Document { &self.document }
     /// Runtime-only revision; changes on every successful document mutation,
@@ -517,18 +680,82 @@ impl Editor {
     }
     pub fn contributions(&self) -> &Contributions { &self.contributions }
     pub fn view(&self) -> Viewport { self.view }
+    pub fn interaction_profile(&self)->InteractionProfile{self.profile}
+    /// Do not change capture policy in the middle of a multi-stage draft.
+    /// No document revision, undo entry or tool setting is changed.
+    pub fn set_interaction_profile(&mut self,profile:InteractionProfile)->Result<()>{
+        if self.profile==profile{return Ok(());}
+        for id in self.settings.keys(){
+            if let Some(tool)=self.contributions.tools.get(id){
+                if tool.0.interaction_status(&self.read(id))?.is_some_and(|status|status.pending){
+                    return Err("finish or cancel the pending tool gesture before changing profile".into());
+                }
+            }
+        }
+        self.profile=profile;Ok(())
+    }
     /// Screen-space control hit precision, not a change to geometry or ink.
     pub fn set_input_precision(&mut self,factor:f64)->Result<()>{
         if !factor.is_finite()||!(1. ..=2.).contains(&factor){return Err("invalid input precision factor".into());}
         self.input_precision=factor;Ok(())
     }
+    /// Host-provided logical canvas size; presentation-only, not document state.
+    pub fn set_screen_extent(&mut self,width:f64,height:f64)->Result<()>{
+        if !width.is_finite()||!height.is_finite()||width<=0.||height<=0.{return Err("invalid screen extent".into());}
+        self.screen_extent=[width,height];Ok(())
+    }
     pub fn selection(&self) -> &BTreeSet<u64> { &self.selection }
     pub fn set_view(&mut self, view: Viewport) -> Result<()> { view.validate()?; self.view=view; Ok(()) }
     pub fn active_layer(&self)->u64 {self.active_layer}
     /// Read-only tool context, also available for host queries and diagnostics.
-    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { spatial:Some(&self.spatial),input_precision:self.input_precision, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,clipboard:self.clipboard.as_ref() } }
+    pub fn read(&self,id:&str) -> ToolRead<'_> { ToolRead { profile:self.profile,spatial:Some(&self.spatial),input_precision:self.input_precision,screen_extent:self.screen_extent, document: &self.document, contributions: &self.contributions, view: self.view, selection: &self.selection, active_layer:self.active_layer,settings:self.settings.get(id).unwrap_or(&Value::Null),focus:self.focus.as_ref(),control_state:&self.control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:self.clipboard.as_ref() } }
+    pub fn parameter_sweep(&self,id:&str,key:&str,values:&Value,viewport:SweepViewport)->Result<Option<ParameterSweep>>{
+        viewport.validate()?;
+        // Settings illustrations have their own reference camera, not the
+        // document camera. Plugins still receive the requested widget extent.
+        let mut context=self.read(id);
+        context.view=Viewport::default();
+        context.screen_extent=[viewport.width,viewport.height];
+        self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_sweep(&context,key,values,viewport)
+    }
+    /// Independent read-only requests share the editor revision. Bound
+    /// worker count and preserve ordering; one unsupported property or
+    /// failed plugin must not invalidate the other previews.
+    pub fn parameter_sweeps(&self,requests:&[SweepRequest])->Vec<Result<Option<ParameterSweep>>>{
+        let workers=std::thread::available_parallelism().map_or(1,|n|n.get()).min(4).min(requests.len());
+        let run=|request:&SweepRequest|self.parameter_sweep(&request.tool,&request.key,&request.values,request.viewport);
+        if workers<=1{return requests.iter().map(run).collect();}
+        std::thread::scope(|scope|{
+            let jobs:Vec<_>=requests.chunks(requests.len().div_ceil(workers)).map(|chunk|{
+                (chunk.len(),scope.spawn(move ||chunk.iter().map(run).collect::<Vec<_>>()))
+            }).collect();
+            jobs.into_iter().flat_map(|(len,job)|job.join().unwrap_or_else(|_|(0..len).map(|_|Err("preview worker panicked".into())).collect())).collect()
+        })
+    }
     pub fn parameter_panel(&self,id:&str)->Result<Option<ParameterPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.parameter_panel(&self.read(id))
+    }
+    pub fn radial_panel(&self,id:&str,panel:Option<&ParameterPanel>)->Result<Option<RadialPanel>>{
+        let tool=&self.contributions.tools.get(id).ok_or("unknown tool")?.0;
+        let layout=tool.radial_layout(&self.read(id));
+        if matches!(&layout,RadialLayout::Disabled){return Ok(None);}
+        let mut radial=match panel{Some(panel)=>layout.resolve(panel)?,None=>None};
+        // Every registered gesture tool is reachable through the same tree
+        // as the dock. Ungrouped tools are singleton groups; command/file
+        // actions are not mistaken for selectable gesture tools.
+        let mut groups:BTreeMap<String,RadialGroup>=BTreeMap::new();
+        for t in self.contributions.tools().filter(|t|t.gesture().is_some()&&t.file_input().is_none()){
+            let (key,label)=match t.group(){
+                Some(g)=>(format!("group:{}",g.id),g.label),
+                None=>(format!("tool:{}",t.id()),t.label()),
+            };
+            let entry=groups.entry(key.clone()).or_insert_with(||RadialGroup{id:key,label,icon:t.icon(),members:vec![]});
+            entry.members.push(RadialVariant{id:t.id(),label:t.label(),icon:t.icon()});
+        }
+        if tool.gesture().is_some()&&!groups.is_empty(){
+            radial.get_or_insert_with(RadialPanel::empty).groups=groups.into_values().collect();
+        }
+        Ok(radial)
     }
     pub fn row_panel(&self,id:&str)->Result<Option<RowPanel>>{
         self.contributions.tools.get(id).ok_or("unknown tool")?.0.row_panel(&self.read(id))
@@ -606,13 +833,14 @@ impl Editor {
         let mut focus=self.focus.clone();
         let mut control_state=self.control_state.clone();
         let mut clipboard=self.clipboard.clone();
-        edit(tool.0.as_ref(),&mut ToolContext { input_precision:self.input_precision, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard })?;
+        edit(tool.0.as_ref(),&mut ToolContext { profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent, document: &mut next, contributions: &self.contributions, layer, view: &mut view, selection: &mut selection, active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard })?;
         // Pure viewport/selection/settings operations do not change the
         // already-validated document. Avoid attachment scans, envelope
         // validation and provider lookups in these frequent transactions.
         let document_changed=!next.same_snapshot(&self.document);
         if document_changed{
             reconcile_layout(&self.contributions,&self.document,&mut next,origin,layer)?;
+            reconcile_geometry_bindings(&self.contributions,&self.document,&mut next)?;
             self.contributions.validate_changes(&next,Some(&self.document))?;
         }
         view.validate()?;
@@ -627,6 +855,7 @@ impl Editor {
             self.redo.clear();
         }
         self.view = view;
+        if self.selection!=selection{self.selection_pivot=None;}
         self.selection = selection;
         self.focus=focus.filter(|f|self.selection.contains(&f.parent)&&self.document.object(f.parent).is_some());
         control_state.retain(|id,_|self.selection.contains(id));
@@ -637,11 +866,43 @@ impl Editor {
         self.reconcile_layer();
         Ok(changed)
     }
+    pub fn validate_gesture_settings(&self,id:&str,patch:&Value)->Result<()>{
+        if patch.is_null(){return Ok(());}
+        if !patch.is_object(){return Err("invalid temporary gesture settings".into());}
+        let tool=self.contributions.tools.get(id).ok_or("unknown tool")?;
+        tool.0.validate_gesture_settings(&self.read(id),patch)
+    }
+    /// Scope invocation parameters across preview or commit, restoring the
+    /// original values even on error or unwind. Unrelated tool state changes
+    /// survive; a gesture cannot persist edits to the overridden keys.
+    pub fn with_gesture_settings<T>(&mut self,id:&str,patch:&Value,run:impl FnOnce(&mut Self)->Result<T>)->Result<T>{
+        if patch.is_null(){return run(self);}
+        self.validate_gesture_settings(id,patch)?;
+        let patch=patch.as_object().ok_or("invalid temporary gesture settings")?;
+        if patch.is_empty(){return run(self);}
+        let original=self.settings.get(id).cloned();
+        if original.as_ref().is_some_and(|v|!v.is_object()){return Err("temporary settings require a flat object".into());}
+        let mut effective=original.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        effective.extend(patch.clone());
+        self.settings.insert(id.into(),Value::Object(effective));
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||run(self)));
+        let mut after=self.settings.remove(id).and_then(|v|v.as_object().cloned()).unwrap_or_default();
+        for key in patch.keys(){
+            if let Some(value)=original.as_ref().and_then(|v|v.get(key)){after.insert(key.clone(),value.clone());}
+            else{after.remove(key);}
+        }
+        if !after.is_empty()||original.is_some(){self.settings.insert(id.into(),Value::Object(after));}
+        match result{Ok(r)=>r,Err(p)=>std::panic::resume_unwind(p)}
+    }
     pub fn apply_gesture(&mut self,id:&str,layer:u64,samples:&[PointerSample])->Result<bool>{self.apply_gesture_incremental(id,layer,samples,None)}
     /// Previous preview state is valid only for the exact prefix of the
     /// current gesture and an unchanged document/viewport.
     pub fn apply_gesture_incremental(&mut self,id:&str,layer:u64,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<bool>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(pivot)=self.pivot_drag(id,a,b)?{
+            self.selection_pivot=Some(pivot);
+            return Ok(false);
+        }
         if let Some(hit)=self.control_at(id,a)?{
             let command=hit.command(a,b,self.view);
             if let Some(command)=command{
@@ -652,17 +913,31 @@ impl Editor {
         let Some(input) = self.contributions.gesture(id).ok_or("unknown gesture tool")?.commit_input(samples,&self.read(id),previous)? else{return Ok(false);};
         self.apply_transaction(id,layer,Some(a),|tool,ctx|tool.apply(ctx,input))
     }
+    pub fn contact_preview(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
+        let (a,_)=gesture_points(samples,&self.read(id))?;
+        if self.pivot_drag(id,a,a)?.is_some()||self.control_at(id,a)?.is_some(){return Ok(None);}
+        self.contributions.gesture(id).ok_or("unknown gesture tool")?.contact_preview(&self.read(id),samples,previous)
+    }
     pub fn preview(&self,id:&str,samples:&[PointerSample])->Result<GesturePreview>{self.preview_incremental(id,samples,None)}
     pub fn preview_incremental(&self,id:&str,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         let (a,b)=gesture_points(samples,&self.read(id))?;
+        if let Some(pivot)=self.pivot_drag(id,a,b)?{
+            let mut read=self.read(id);read.selection_pivot=Some(&pivot);
+            let mut p=GesturePreview::new(self.view);p.replace_overlay=true;
+            p.paths=self.overlay_for(id,&read)?;
+            return Ok(p);
+        }
+        let selection_references=self.contributions.tools.get(id).is_some_and(|t|t.0.selection_reference_overlay())
+            &&self.read(id).selection_references_visible()?;
         if let Some(hit)=self.control_at(id,a)?{
             let mut result=GesturePreview::new(self.view);
             if hit.previews() {
               if let Some(command)=hit.command(a,b,self.view){
                 let mut next=self.document.clone();let mut view=self.view;let mut selection=self.selection.clone();
                 let mut active_layer=self.active_layer;let mut settings=self.settings.get(id).cloned().unwrap_or(Value::Null);let mut focus=self.focus.clone();let mut control_state=self.control_state.clone();let mut clipboard=self.clipboard.clone();
-                if apply_control(&mut ToolContext{input_precision:self.input_precision,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,clipboard:&mut clipboard},&hit,command).is_ok()
-                    && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok(){
+                if apply_control(&mut ToolContext{profile:self.profile,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&mut next,contributions:&self.contributions,layer:self.active_layer,view:&mut view,selection:&mut selection,active_layer:&mut active_layer,settings:&mut settings,focus:&mut focus,control_state:&mut control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:&mut clipboard},&hit,command).is_ok()
+                    && reconcile_layout(&self.contributions,&self.document,&mut next,None,self.active_layer).is_ok()
+                    && reconcile_geometry_bindings(&self.contributions,&self.document,&mut next).is_ok(){
                     // Render only changed groups. Unchanged objects stay in
                     // the host's retained scene throughout the control drag.
                     let changes=DocumentChanges::between(&self.document,&next,0,0);
@@ -671,7 +946,8 @@ impl Editor {
                     let scene=render_filtered(&next,&self.contributions,Some(&changed))?;
                     result.groups=scene.groups.into_iter().map(|(t,p,_)|(t,p)).collect();
                     result.replace_overlay=true;
-                    let read=ToolRead{spatial:None,input_precision:self.input_precision,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,clipboard:clipboard.as_ref()};
+                    let read=ToolRead{profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent,document:&next,contributions:&self.contributions,view,selection:&selection,active_layer,settings:&settings,focus:focus.as_ref(),control_state:&control_state,selection_pivot:self.selection_pivot.as_ref(),clipboard:clipboard.as_ref()};
+                    if selection_references{read.reference_overlay(&mut result.paths)?;}
                     draw_controls(&read,&mut result.paths)?;
                     draw_hover(&read,b,&mut result.paths)?;
                 }
@@ -692,6 +968,16 @@ impl Editor {
             }
         }
         }
+        preview_geometry_transforms(&self.contributions,&self.document,&mut result,self.screen_extent)?;
+        if selection_references&&result.replace_overlay{
+            // Rebuild the reference layer from the proposed transforms.
+            // Explicit payload/dependency replacements own their new paths.
+            let mut excluded=result.hidden_objects.clone();
+            excluded.extend(result.reference_overrides.iter().copied());
+            let mut refs=vec![];
+            self.read(id).reference_overlay_transformed(&mut refs,&excluded,&result.object_transforms)?;
+            refs.append(&mut result.paths);result.paths=refs;
+        }
         result.view.validate()?;
         Ok(result)
     }
@@ -699,12 +985,24 @@ impl Editor {
         match self.contributions.tools.get(id){Some(t)=>t.0.interaction_status(&self.read(id)),None=>Ok(None)}
     }
     pub fn overlay(&self, id: &str) -> Result<Vec<Primitive>> {
+        self.overlay_for(id,&self.read(id))
+    }
+    fn overlay_for(&self,id:&str,read:&ToolRead<'_>)->Result<Vec<Primitive>>{
         let mut out = vec![];
         if let Some(tool) = self.contributions.tools.get(id) {
-            tool.0.overlay(&self.read(id), &mut out)?;
+            if tool.0.selection_reference_overlay()&&read.selection_references_visible()?{
+                read.reference_overlay(&mut out)?;
+            }
+            tool.0.overlay(read, &mut out)?;
         }
-        if self.controls_enabled(id){draw_controls(&self.read(id),&mut out)?;}
+        if self.controls_enabled(id){draw_controls(read,&mut out)?;}
         Ok(out)
+    }
+    fn pivot_drag(&self,id:&str,a:Point,b:Point)->Result<Option<SelectionPivot>>{
+        let Some(tool)=self.contributions.tools.get(id)else{return Ok(None);};
+        let read=self.read(id);
+        let Some(frame)=tool.0.selection_pivot_frame(&read)?else{return Ok(None);};
+        selection_pivot_drag(&read,frame,a,b)
     }
     fn controls_enabled(&self,id:&str)->bool{
         self.contributions.tools.get(id).is_some_and(|t|t.0.object_controls())
@@ -715,7 +1013,8 @@ impl Editor {
     }
     /// Pointer coordinates are screen-space, just like gesture samples.
     pub fn control_hit(&self,id:&str,screen:Point)->Result<bool>{
-        Ok(self.control_at(id,self.view.to_document(screen))?.is_some())
+        let at=self.view.to_document(screen);
+        Ok(self.pivot_drag(id,at,at)?.is_some()||self.control_at(id,at)?.is_some())
     }
     /// A host may route finger contact to an explicit editing affordance or
     /// tool-defined interaction region instead of the navigation gesture.
@@ -728,8 +1027,14 @@ impl Editor {
     }
     /// Hover is presentation-only. No document snapshot, undo or tool state.
     pub fn hover_overlay(&self,id:&str,screen:Point)->Result<Vec<Primitive>>{
+        self.hover_sample(id,PointerSample::new(screen,0.))
+    }
+    pub fn hover_sample(&self,id:&str,sample:PointerSample)->Result<Vec<Primitive>>{
+        sample.validate()?;
+        let sample=self.view.document_sample(sample);
         let mut out=vec![];
-        if self.controls_enabled(id){draw_hover(&self.read(id),self.view.to_document(screen),&mut out)?;}
+        if self.controls_enabled(id){draw_hover(&self.read(id),sample.position,&mut out)?;}
+        if let Some(tool)=self.contributions.tools.get(id){tool.0.pointer_hover(&self.read(id),sample,&mut out)?;}
         Ok(out)
     }
     pub fn undo(&mut self)->bool{
@@ -737,14 +1042,14 @@ impl Editor {
         let reverse=std::sync::Arc::new(change.rebased(self.document_revision,true));
         reverse.apply(&mut self.document);
         self.record_changes(reverse);self.redo.push(change);
-        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
+        self.selection.clear();self.selection_pivot=None;self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn redo(&mut self)->bool{
         let Some(change)=self.redo.pop()else{return false;};
         let forward=std::sync::Arc::new(change.rebased(self.document_revision,false));
         forward.apply(&mut self.document);
         self.record_changes(forward);self.undo.push(change);
-        self.selection.clear();self.focus=None;self.control_state.clear();self.reconcile_layer();true
+        self.selection.clear();self.selection_pivot=None;self.focus=None;self.control_state.clear();self.reconcile_layer();true
     }
     pub fn render(&self) -> Result<Scene> {render_document(&self.document,&self.contributions)}
     pub fn render_subset(&self,ids:&BTreeSet<u64>)->Result<Scene>{
@@ -757,7 +1062,7 @@ impl Editor {
 }
 impl Object{
     fn same_content(&self,other:&Self)->bool{
-        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.layout_base==other.layout_base)||self==other
+        (self.same_render(other)&&self.layer==other.layer&&self.construction==other.construction&&self.attachment==other.attachment&&self.geometry_bindings==other.geometry_bindings&&self.intersection==other.intersection&&self.region_source==other.region_source&&self.path_source==other.path_source&&self.layout_base==other.layout_base)||self==other
     }
     /// Immutable payload identity makes unchanged object comparisons cheap,
     /// even when the payload contains thousands of pointer samples.

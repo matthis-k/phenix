@@ -17,7 +17,7 @@ impl Harness {
         let _=std::fs::remove_file(&path);
         Ok(Self{session:Session::open(path)?,router:Router::new(canvas_standard::desktop_input_profile())?,tool:INK.into(),gesture:None})
     }
-    fn route(&mut self,device:&str,signals:&[&str])->Result<String>{
+    fn resolve(&mut self,device:&str,signals:&[&str])->Result<(String,Value)>{
         let result=self.router.update(&Frame{device:device.into(),signals:signals.iter().map(|s|s.to_string()).collect(),active_tool:self.tool.clone(),busy:self.gesture.is_some()});
         for effect in result.effects{
             match effect{
@@ -26,6 +26,7 @@ impl Harness {
                     "app.undo"=>{self.session.editor.undo();},
                     "app.redo"=>{self.session.editor.redo();},
                     "app.cancel"=>{
+                        self.session.invocation=None;self.session.live=None;
                         if self.gesture.take().is_none() && input.get("target").is_some(){
                             self.action(input["target"].as_str().unwrap(),input["input"].clone())?;
                         }
@@ -35,8 +36,9 @@ impl Harness {
                 }
             }
         }
-        Ok(result.tool)
+        Ok((result.tool,result.hold_input))
     }
+    fn route(&mut self,device:&str,signals:&[&str])->Result<String>{Ok(self.resolve(device,signals)?.0)}
     fn action(&mut self,target:&str,input:Value)->Result<()>{
         self.session.dirty |= self.session.editor.apply(target,self.session.editor.active_layer(),input)?;
         if let Some(tool)=self.session.editor.take_requested_tool(){self.tool=tool;}
@@ -44,7 +46,10 @@ impl Harness {
     }
     fn start(&mut self,device:&str,signals:&[&str],point:PointerSample)->Result<String>{
         assert!(self.gesture.is_none());
-        let target=self.route(device,signals)?;
+        let (target,input)=self.resolve(device,signals)?;
+        let patch=input.get("settings").cloned().unwrap_or(Value::Null);
+        self.session.editor.validate_gesture_settings(&target,&patch)?;
+        self.session.invocation=(!patch.is_null()).then(||(target.clone(),patch));
         self.gesture=Some((target.clone(),vec![point]));
         Ok(target)
     }
@@ -53,9 +58,10 @@ impl Harness {
         if let Some((_,samples))=&mut self.gesture{samples.push(point);}
         Ok(())
     }
-    fn preview(&self)->Result<canvas_core::GesturePreview>{
+    fn preview(&mut self)->Result<canvas_core::GesturePreview>{
         let (target,samples)=self.gesture.as_ref().ok_or("no gesture")?;
-        self.session.editor.preview(target,samples)
+        let patch=self.session.invocation.as_ref().filter(|(id,_)|id==target).map_or(&Value::Null,|(_,v)|v);
+        self.session.editor.with_gesture_settings(target,patch,|e|e.preview(target,samples))
     }
     fn end(&mut self,device:&str,signals:&[&str])->Result<()>{
         self.route(device,signals)?;
@@ -66,7 +72,7 @@ impl Harness {
         self.start(device,signals,a)?;self.move_to(device,signals,b)?;self.end(device,&[])
     }
     fn count(&self)->usize{self.session.editor.document().objects().len()}
-    fn focus_lost(&mut self){self.gesture=None;self.router.reset();}
+    fn focus_lost(&mut self){self.gesture=None;self.session.invocation=None;self.session.live=None;self.router.reset();}
 }
 fn point(x:f64,y:f64)->PointerSample{PointerSample::new(Point::new(x,y),1.)}
 fn pen(x:f64,y:f64,pressure:f64)->PointerSample{
@@ -113,7 +119,10 @@ fn pen(x:f64,y:f64,pressure:f64)->PointerSample{
     h.route("mouse",&["key.v"])?;h.route("mouse",&[])?;assert_eq!(h.tool,SELECT);
     h.stroke("mouse",&["mouse.left"],point(45.,30.),point(45.,30.))?;
     assert_eq!(h.session.editor.selection().len(),1);
-    h.stroke("mouse",&["mod.shift","mouse.left"],point(45.,90.),point(45.,90.))?;
+    assert_eq!(h.start("mouse",&["mod.shift","mouse.left"],point(45.,90.))?,SELECT);
+    h.move_to("mouse",&["mouse.left"],point(45.,90.))?;
+    assert!(h.preview()?.replace_overlay);
+    h.end("mouse",&[])?;
     assert_eq!(h.session.editor.selection().len(),2);
     h.stroke("pen",&["mod.ctrl","stylus.tip"],pen(45.,30.,0.8),pen(45.,30.,0.8))?;
     assert_eq!(h.session.editor.selection().len(),1);
@@ -148,5 +157,32 @@ fn pen(x:f64,y:f64,pressure:f64)->PointerSample{
     h.end("mouse",&["mod.ctrl","key.z"])?;assert_eq!(h.count(),2);
     h.route("mouse",&["mod.ctrl","key.z"])?;assert_eq!(h.count(),2);
     h.route("mouse",&[])?;h.route("mouse",&["mod.ctrl","key.z"])?;assert_eq!(h.count(),1);
+    Ok(())
+}
+
+#[test]
+fn temporary_selection_preserves_active_tool_and_latches_gesture()->Result<()>{
+    for device in ["mouse","pen","touch","trackpad"]{
+        let mut h=Harness::new(&format!("temporary-select-{device}"))?;
+        h.stroke("mouse",&["mouse.left"],point(20.,30.),point(70.,30.))?;
+        h.stroke("mouse",&["mouse.left"],point(20.,90.),point(70.,90.))?;
+        assert_eq!(h.start(device,&["key.q"],point(45.,30.))?,SELECT);
+        h.move_to(device,&[],point(45.,30.))?;
+        h.end(device,&[])?;
+        assert_eq!(h.tool,INK);
+        assert_eq!(h.session.editor.selection().len(),1);
+        assert_eq!(h.start(device,&["key.q","mod.shift"],point(45.,90.))?,SELECT);
+        h.end(device,&[])?;
+        assert_eq!(h.session.editor.selection().len(),2);
+        assert_eq!(h.start(device,&["key.q","mod.ctrl"],point(45.,90.))?,SELECT);
+        h.end(device,&[])?;
+        assert_eq!(h.session.editor.selection().len(),1);
+        assert_eq!(h.count(),2);
+        assert_eq!(h.start(device,&[],point(20.,150.))?,INK);
+        h.move_to(device,&[],point(70.,150.))?;
+        h.end(device,&[])?;
+        assert_eq!(h.count(),3);
+        assert_eq!(h.tool,INK);
+    }
     Ok(())
 }

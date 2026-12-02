@@ -1,6 +1,7 @@
 #pragma once
 #include "ordered_workers.h"
 #include "canvas_app.h"
+#include "tile_cache.h"
 #include <QPainter>
 #include <QPainterPath>
 #include <QImage>
@@ -30,11 +31,12 @@ struct RasterCache{
     QTransform transform;
     QRect extent;
     QColor color;
-    std::map<std::pair<int,int>,Tile> tiles;
-    size_t bytes=0,hits=0;
-    bool valid=false;
     static constexpr size_t budget=4u*1024u*1024u;
-    void clear(){tiles.clear();bytes=0;valid=false;}
+    canvas_tiles::Cache<Tile> tiles{budget};
+    size_t hits=0;
+    bool valid=false;
+    size_t bytes()const{return tiles.bytes();}
+    void clear(){tiles.clear();valid=false;}
     void begin(const QTransform &t,const QRect &e,const QColor &c){
         if(!valid||transform!=t||extent!=e||color!=c){
             clear();transform=t;extent=e;color=c;valid=true;
@@ -42,23 +44,11 @@ struct RasterCache{
     }
     void invalidate(const QRectF &damage){
         if(!valid)return;
-        for(auto it=tiles.begin();it!=tiles.end();){
-            const auto &key=it->first;
-            // Invalidate against the entire tile, not its old tight image:
-            // new geometry may extend into previously transparent pixels.
-            const QRectF tile(key.first*128,key.second*128,128,128);
-            if(tile.intersects(damage)){
-                bytes-=size_t(it->second.image.sizeInBytes());it=tiles.erase(it);
-            }else ++it;
-        }
+        // Invalidate full lattice tiles, including formerly transparent pixels.
+        tiles.invalidate({{damage.left(),damage.top(),damage.right(),damage.bottom()}});
     }
-    void put(std::pair<int,int> key,QPoint origin,const QImage &image){
-        const auto cost=size_t(image.sizeInBytes());
-        if(!cost||cost>budget||tiles.count(key))return;
-        while(bytes>budget-cost&&!tiles.empty()){
-            bytes-=size_t(tiles.begin()->second.image.sizeInBytes());tiles.erase(tiles.begin());
-        }
-        tiles.emplace(key,Tile{origin,image});bytes+=cost;
+    void put(canvas_tiles::Key key,QPoint origin,const QImage &image){
+        if(!image.isNull())tiles.put(key,Tile{origin,image},size_t(image.sizeInBytes()));
     }
 };
 struct Geometry{
@@ -138,7 +128,8 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     std::vector<CanvasCoverageTile> dirtyRects;
     if(dirty)for(const auto &r:*dirty)dirtyRects.push_back({r.x(),r.y(),r.width(),r.height()});
     std::vector<CanvasTileKey> cachedKeys;
-    if(cache)for(const auto &entry:cache->tiles)cachedKeys.push_back({entry.first.first,entry.first.second});
+    const auto retainedKeys=cache?cache->tiles.keys():std::vector<canvas_tiles::Key>{};
+    for(const auto &key:retainedKeys)cachedKeys.push_back({int32_t(key.first),int32_t(key.second)});
     std::unique_ptr<CanvasCoveragePlan,decltype(&canvas_coverage_plan_free)> plan(nullptr,canvas_coverage_plan_free);
     if(device.isAffine()){
         plan.reset(canvas_ribbon_plan(geometry.retained.get(),{device.m11(),device.m12(),device.m21(),device.m22(),device.dx(),device.dy()},
@@ -166,8 +157,10 @@ inline void paint(QPainter &p,const Geometry &geometry,const QColor &rgb,bool ti
     // The shared plan describes disjoint tiles. Presentation and native
     // image ownership are the only concerns of this adapter.
     if(cache){
-        for(const auto &entry:cache->tiles){
-            p.drawImage(entry.second.origin,entry.second.image);++cache->hits;
+        for(const auto &key:retainedKeys){
+            if(const auto *tile=cache->tiles.get(key)){
+                p.drawImage(tile->origin,tile->image);++cache->hits;
+            }
         }
     }
     // Quantized coverage has only 256 possible output values. Build the

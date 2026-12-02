@@ -61,6 +61,12 @@ public:
         if(e->buttons()&Qt::LeftButton) pointer.insert("stylus.tip");
     }
     void touch(Qt::KeyboardModifiers mods){ device="touch"; modifiers=mods; pointer.clear(); }
+    int touchTap(int phase,quint64 time,const QJsonArray &contacts){
+        return router?canvas_input_touch_tap(router,phase,time,QJsonDocument(contacts).toJson(QJsonDocument::Compact).constData()):0;
+    }
+    void touchCommand(int count,Qt::KeyboardModifiers mods){
+        touch(mods);pointer.insert(QString("touch.tap%1").arg(count));
+    }
     void mouseHover(Qt::KeyboardModifiers mods){ device="mouse"; modifiers=mods; pointer.clear(); }
     QJsonObject route(const QString &tool,bool busy,bool reuse=true) const {
         if(!router) return {};

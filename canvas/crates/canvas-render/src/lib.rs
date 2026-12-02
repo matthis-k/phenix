@@ -6,3 +6,17 @@ pub mod sampling;
 pub mod ribbon;
 pub mod plan;
 pub mod geometry;
+
+pub mod textured;
+
+pub mod tiles;
+
+pub mod cache;
+
+pub mod lod;
+
+pub mod schedule;
+
+pub mod composition;
+
+pub mod bounds;

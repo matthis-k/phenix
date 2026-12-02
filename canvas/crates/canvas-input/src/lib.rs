@@ -43,15 +43,63 @@ pub enum Effect { Select { target:String }, Action { target:String,input:Value }
 pub struct Resolution {
     pub tool:String,
     pub hold:Vec<String>,
+    /// Optional invocation payload from the winning hold binding. The
+    /// host latches it at gesture start; it is not a persistent setting
+    /// mutation and release must not change an in-flight invocation.
+    #[serde(default)]
+    pub hold_input:Value,
     pub effects:Vec<Effect>,
     pub consumed:bool,
     pub consumed_signals:Vec<String>,
+}
+/// Stable contact identity and logical-screen position, including releases.
+#[derive(Debug,Clone,Copy,Deserialize)]
+pub struct TapContact { pub id:i64,pub x:f64,pub y:f64,pub released:bool }
+
+/// A short stationary multi-contact chord. Recognize on final release only.
+/// A canceled, moved, long or interrupted sequence cannot rearm until begin.
+#[derive(Default)]
+struct TouchTap { sequence:Option<TapSequence> }
+struct TapSequence {
+    started:u64,
+    origins:BTreeMap<i64,(f64,f64)>,
+    released:BTreeSet<i64>,
+}
+impl TouchTap {
+    fn update(&mut self,phase:i32,time:u64,contacts:&[TapContact])->i32{
+        if phase==0{
+            self.sequence=Some(TapSequence{started:time,origins:BTreeMap::new(),released:BTreeSet::new()});
+        }
+        let Some(mut seq)=self.sequence.take()else{return 0;};
+        if !matches!(phase,0..=2)||time<seq.started||time-seq.started>300||contacts.is_empty(){return 0;}
+        let mut frame=BTreeSet::new();
+        // Validate old contacts and every newly arriving point before
+        // applying releases, so list ordering within a frame is irrelevant.
+        for c in contacts{
+            if !c.x.is_finite()||!c.y.is_finite()||!frame.insert(c.id)||seq.released.contains(&c.id){return 0;}
+            if let Some(&(x,y))=seq.origins.get(&c.id){
+                if (c.x-x).hypot(c.y-y)>8.{return 0;}
+            }else{
+                if c.released||!seq.released.is_empty(){return 0;}
+                seq.origins.insert(c.id,(c.x,c.y));
+            }
+        }
+        if seq.origins.len()>3||seq.origins.keys().any(|id|!seq.released.contains(id)&&!frame.contains(id)){return 0;}
+        for c in contacts{if c.released{seq.released.insert(c.id);}}
+        if phase==2{
+            let count=seq.origins.len();
+            return if seq.released.len()==count&&(2..=3).contains(&count){count as i32}else{0};
+        }
+        self.sequence=Some(seq);
+        1 // candidate: frontend may defer navigation until movement/timeout
+    }
 }
 pub struct Router {
     bindings:Vec<Binding>,
     pressed:BTreeSet<usize>,
     signals:BTreeSet<String>,
     toggle_return:BTreeMap<usize,String>,
+    touch_tap:TouchTap,
 }
 impl Router {
     pub fn new(mut bindings:Vec<Binding>)->Result<Self,&'static str> {
@@ -75,9 +123,14 @@ impl Router {
             .then_with(||b.chord.len().cmp(&a.chord.len()))
             .then_with(||a.tools.is_empty().cmp(&b.tools.is_empty()))
             .then_with(||a.devices.is_empty().cmp(&b.devices.is_empty())));
-        Ok(Self{bindings,pressed:BTreeSet::new(),signals:BTreeSet::new(),toggle_return:BTreeMap::new()})
+        Ok(Self{bindings,pressed:BTreeSet::new(),signals:BTreeSet::new(),toggle_return:BTreeMap::new(),touch_tap:TouchTap::default()})
     }
-    pub fn reset(&mut self) { self.pressed.clear(); self.signals.clear(); }
+    pub fn reset(&mut self) { self.pressed.clear(); self.signals.clear(); self.touch_tap=TouchTap::default(); }
+    /// Phases 0 begin, 1 update, 2 end, 3 cancel. Returns 1 while
+    /// eligible, 2/3 for completed taps, 0 otherwise.
+    pub fn touch_tap(&mut self,phase:i32,time:u64,contacts:&[TapContact])->i32{
+        self.touch_tap.update(phase,time,contacts)
+    }
     pub fn update(&mut self,frame:&Frame)->Resolution {
         let matched:BTreeSet<usize>=self.bindings.iter().enumerate().filter_map(|(i,b)| {
             let device=b.devices.is_empty()||b.devices.contains(&frame.device);
@@ -87,7 +140,7 @@ impl Router {
             (device&&tool&&chord&&modifiers).then_some(i)
         }).collect();
         let consumed_signals:BTreeSet<_>=matched.iter().flat_map(|i|self.bindings[*i].chord.iter().cloned()).collect();
-        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],effects:vec![],
+        let mut out=Resolution{tool:frame.active_tool.clone(),hold:vec![],hold_input:Value::Null,effects:vec![],
             consumed:!matched.is_empty(),consumed_signals:consumed_signals.into_iter().collect()};
         // Holds and command edges are separate channels: holding a pen barrel
         // or mouse button must not suppress an independent cancel shortcut.
@@ -106,7 +159,10 @@ impl Router {
             if !frame.busy||b.allow_during_gesture {
                 match b.mode {
                     Mode::Hold=>{},
-                    Mode::Select=>out.effects.push(Effect::Select{target:b.target.clone()}),
+                    Mode::Select=>{
+                        out.effects.push(Effect::Select{target:b.target.clone()});
+                        if !b.input.is_null(){out.effects.push(Effect::Action{target:b.target.clone(),input:b.input.clone()});}
+                    },
                     Mode::Toggle=>{
                         if out.tool==b.target {
                             if let Some(target)=self.toggle_return.remove(&i) { out.effects.push(Effect::Select{target}); }
@@ -127,7 +183,7 @@ impl Router {
                 *higher<**i && b.mode!=Mode::Hold && b.chord.iter().any(|s|h.chord.contains(s))
             })
         }) {
-            let b=&self.bindings[*i]; out.tool=b.target.clone(); out.hold=b.chord.clone();
+            let b=&self.bindings[*i]; out.tool=b.target.clone(); out.hold=b.chord.clone(); out.hold_input=b.input.clone();
         }
         self.pressed=matched;
         self.signals=frame.signals.clone();
@@ -206,9 +262,78 @@ mod tests {
         assert_eq!(r.update(&frame("touch",&["mod.shift"],"select",false)).tool,"select");
         assert_eq!(r.update(&frame("mouse",&["mod.shift","mod.ctrl"],"select",false)).tool,"select");
     }
+    #[test] fn contextual_holds_carry_invocation_data_without_changing_tool_identity() {
+        let mut add=binding(&["mod.shift"],&["mouse","pen"],Mode::Hold,"select",10);
+        add.tools=vec!["select".into()]; add.exact_modifiers=true;
+        add.input=serde_json::json!({"settings":{"operation":"add"}});
+        let mut subtract=binding(&["mod.ctrl"],&["mouse","pen"],Mode::Hold,"select",10);
+        subtract.tools=vec!["select".into()]; subtract.exact_modifiers=true;
+        subtract.input=serde_json::json!({"settings":{"operation":"subtract"}});
+        let mut undo=binding(&["mod.ctrl","key.z"],&[],Mode::Action,"undo",40);
+        undo.exact_modifiers=true;
+        let mut r=Router::new(vec![add,subtract,undo]).unwrap();
+        for device in ["mouse","pen"]{
+            r.reset();
+            let held=r.update(&frame(device,&["mod.shift"],"select",false));
+            assert_eq!(held.tool,"select");
+            assert_eq!(held.hold_input["settings"]["operation"],"add");
+            assert!(held.effects.is_empty());
+            let next=r.update(&frame(device,&["mod.ctrl"],"select",false));
+            assert_eq!(next.hold_input["settings"]["operation"],"subtract");
+            assert!(r.update(&frame(device,&[],"select",false)).hold_input.is_null());
+            assert!(r.update(&frame(device,&["mod.shift"],"ink",false)).hold_input.is_null());
+            let cmd=r.update(&frame(device,&["mod.ctrl","key.z"],"select",false));
+            assert!(cmd.hold_input.is_null());
+            assert!(matches!(cmd.effects.as_slice(),[Effect::Action{target,..}] if target=="undo"));
+        }
+    }
+    #[test] fn select_binding_may_apply_settings_on_the_same_command_edge(){
+        let mut l=binding(&["key.l"],&[],Mode::Select,"select",10);
+        l.input=serde_json::json!({"settings":{"strategy":"lasso"}});
+        let mut r=Router::new(vec![l]).unwrap();
+        let out=r.update(&frame("mouse",&["key.l"],"ink",false));
+        assert_eq!(out.tool,"select");
+        assert!(matches!(out.effects.as_slice(),[Effect::Select{target},Effect::Action{target:action,input}] if target=="select"&&action=="select"&&input["settings"]["strategy"]=="lasso"));
+        assert!(r.update(&frame("mouse",&["key.l"],"select",false)).effects.is_empty());
+    }
     #[test] fn invalid_duplicates_rejected() {
         let a=binding(&["a","b"],&[],Mode::Hold,"x",0);
         let b=binding(&["b","a"],&[],Mode::Hold,"y",0);
         assert!(Router::new(vec![a,b]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod touch_tap_tests {
+    use super::*;
+    fn c(id:i64,x:f64,released:bool)->TapContact{TapContact{id,x,y:10.,released}}
+    #[test]
+    fn tap_requires_final_release_and_handles_staggered_contacts(){
+        let mut r=Router::new(vec![]).unwrap();
+        assert_eq!(r.touch_tap(0,10,&[c(7,10.,false)]),1);
+        assert_eq!(r.touch_tap(1,30,&[c(8,50.,false),c(7,11.,false)]),1);
+        assert_eq!(r.touch_tap(1,70,&[c(8,50.,true),c(7,11.,false)]),1);
+        assert_eq!(r.touch_tap(2,90,&[c(7,10.,true)]),2);
+        assert_eq!(r.touch_tap(2,91,&[c(7,10.,true)]),0);
+        assert_eq!(r.touch_tap(0,100,&[c(1,10.,false),c(2,50.,false),c(3,90.,false)]),1);
+        assert_eq!(r.touch_tap(2,170,&[c(3,90.,true),c(1,10.,true),c(2,50.,true)]),3);
+    }
+    #[test]
+    fn movement_timeout_replacement_and_cancel_cannot_fire(){
+        let mut r=Router::new(vec![]).unwrap();
+        let start=[c(1,10.,false),c(2,50.,false)];
+        let end=[c(1,10.,true),c(2,50.,true)];
+        for (phase,time,frame) in [(1,20,vec![c(1,0.,false),c(2,60.,false)]),(1,301,start.to_vec()),(3,20,vec![]),(1,20,vec![c(1,10.,false),c(3,50.,false)]),(1,20,vec![c(1,10.,false),c(2,50.,false),c(3,90.,false),c(4,130.,false)])]{
+            assert_eq!(r.touch_tap(0,0,&start),1);
+            assert_eq!(r.touch_tap(phase,time,&frame),0);
+            assert_eq!(r.touch_tap(2,350,&end),0);
+        }
+        assert_eq!(r.touch_tap(0,0,&start),1);
+        r.reset();
+        assert_eq!(r.touch_tap(2,30,&end),0);
+        assert_eq!(r.touch_tap(0,0,&[c(1,10.,false)]),1);
+        assert_eq!(r.touch_tap(2,30,&[c(1,10.,true)]),0);
+        assert_eq!(r.touch_tap(0,0,&start),1);
+        assert_eq!(r.touch_tap(2,30,&[c(1,20.,true),c(2,50.,true)]),0);
     }
 }

@@ -57,8 +57,7 @@ impl Tool for Layers {
         let op=input["op"].as_str().ok_or("missing layer operation")?;
         if op=="add"{
             let name=input["name"].as_str().map(str::to_owned).unwrap_or_else(||format!("Layer {}",ctx.document.layers().len()+1));
-            let id=ctx.document.add_layer(name.clone())?;
-            ctx.document.rename_layer(id,name)?;
+            let id=ctx.document.add_layer(name)?;
             *ctx.active_layer=id;return Ok(());
         }
         let id=input["id"].as_u64().ok_or("missing layer id")?;
@@ -68,7 +67,7 @@ impl Tool for Layers {
             "visible"=>ctx.document.set_layer_visibility(id,input["value"].as_bool().ok_or("missing visibility")?)?,
             "locked"=>ctx.document.set_layer_locked(id,input["value"].as_bool().ok_or("missing lock state")?)?,
             "rename"=>ctx.document.rename_layer(id,input["name"].as_str().ok_or("missing name")?.into())?,
-            "move"=>{let direction=input["direction"].as_i64().ok_or("missing direction")?;if direction.abs()!=1{return Err("invalid direction".into());}ctx.document.move_layer(id,direction as i32)?;},
+            "move"=>{let direction=input["direction"].as_i64().ok_or("missing direction")?;if !matches!(direction,-1|1){return Err("invalid direction".into());}ctx.document.move_layer(id,direction as i32)?;},
             "reorder"=>ctx.document.reorder_layer(id,input["target"].as_u64().ok_or("missing target layer")?)?,
             "delete"=>ctx.document.remove_layer(id)?,
             _=>return Err("unknown layer operation".into())

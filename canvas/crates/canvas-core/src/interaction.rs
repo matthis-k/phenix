@@ -1,26 +1,138 @@
 //! Screen-space input, document-space geometry and transactional editor state.
 use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Viewport { pub offset: Point, pub scale: f64 }
+pub struct Viewport {
+    pub offset: Point,
+    pub scale: f64,
+    /// Clockwise rotation in radians in the Y-down canvas coordinate system.
+    #[serde(default,skip_serializing_if="zero_rotation")]
+    pub rotation:f64,
+}
+fn zero_rotation(value:&f64)->bool{*value==0.}
+fn wrap_rotation(angle:f64)->f64{
+    let pi=std::f64::consts::PI;
+    if (-pi..pi).contains(&angle){angle}else{(angle+pi).rem_euclid(std::f64::consts::TAU)-pi}
+}
 impl Default for Viewport {
-    fn default() -> Self { Self { offset: Point::new(0.,0.), scale: 1. } }
+    fn default() -> Self { Self { offset: Point::new(0.,0.), scale: 1., rotation:0. } }
 }
 impl Viewport {
     pub fn to_document(self, p: Point) -> Point {
-        Point::new((p.x-self.offset.x)/self.scale, (p.y-self.offset.y)/self.scale)
+        let x=(p.x-self.offset.x)/self.scale;
+        let y=(p.y-self.offset.y)/self.scale;
+        if self.rotation==0.{return Point::new(x,y);}
+        let (sin,cos)=self.rotation.sin_cos();
+        Point::new(cos*x+sin*y,-sin*x+cos*y)
+    }
+    /// Forward projection paired with to_document; presentation uses
+    /// logical screen units, independent of the renderer's device scale.
+    pub fn to_screen(self,p:Point)->Point{
+        if self.rotation==0.{return Point::new(p.x*self.scale+self.offset.x,p.y*self.scale+self.offset.y);}
+        let (sin,cos)=self.rotation.sin_cos();
+        Point::new((cos*p.x-sin*p.y)*self.scale+self.offset.x,
+                   (sin*p.x+cos*p.y)*self.scale+self.offset.y)
+    }
+    /// Conservative document-space AABB of the entire visible rectangle.
+    /// Two opposing corners are insufficient for a rotated viewport.
+    pub fn document_bounds(self,extent:[f64;2])->[f64;4]{
+        let corners=[Point::new(0.,0.),Point::new(extent[0],0.),
+                     Point::new(0.,extent[1]),Point::new(extent[0],extent[1])];
+        let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+        for corner in corners{
+            let p=self.to_document(corner);
+            bounds[0]=bounds[0].min(p.x);bounds[1]=bounds[1].min(p.y);
+            bounds[2]=bounds[2].max(p.x);bounds[3]=bounds[3].max(p.y);
+        }
+        bounds
+    }
+    /// Convert a complete pointer observation, retaining material dynamics.
+    /// Azimuth follows the inverse camera rotation; pressure and inclination
+    /// do not depend on camera orientation.
+    pub fn document_sample(self,mut sample:PointerSample)->PointerSample{
+        sample.position=self.to_document(sample.position);
+        if self.rotation!=0.{
+            if let Some(tilt)=sample.tilt.as_mut(){
+                tilt.azimuth=tilt.azimuth.map(|angle|wrap_rotation(angle-self.rotation));
+            }
+        }
+        sample
     }
     /// Keep the document coordinate at the old screen anchor under the new
     /// screen anchor. Used for pan, pinch, wheel and explicit zoom tools.
     pub fn reanchor(self,from:Point,to:Point,factor:f64)->Result<Self>{
+        self.reanchor_rotated(from,to,factor,0.)
+    }
+    /// One similarity transform for combined pan, zoom and rotation.
+    pub fn reanchor_rotated(self,from:Point,to:Point,factor:f64,delta:f64)->Result<Self>{
         self.validate()?;
-        if !factor.is_finite()||factor<=0.||![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
+        if !factor.is_finite()||factor<=0.||!delta.is_finite()||
+            ![from.x,from.y,to.x,to.y].iter().all(|v|v.is_finite()){return Err("invalid navigation gesture".into());}
         let scale=(self.scale*factor).clamp(0.01,100.);
+        let rotation=if delta==0.{self.rotation}else{wrap_rotation(self.rotation+wrap_rotation(delta))};
+        // Preserve exact offset arithmetic for pure translation and
+        // clamped zoom, even when the camera is already rotated.
+        if scale==self.scale&&rotation==self.rotation{
+            let next=Self{offset:Point::new(self.offset.x+(to.x-from.x),self.offset.y+(to.y-from.y)),..self};
+            next.validate()?;return Ok(next);
+        }
         let anchor=self.to_document(from);
-        let next=Self{scale,offset:Point::new(to.x-anchor.x*scale,to.y-anchor.y*scale)};
+        let mut next=Self{scale,rotation,offset:Point::new(0.,0.)};
+        let projected=next.to_screen(anchor);
+        next.offset=Point::new(to.x-projected.x,to.y-projected.y);
         next.validate()?;Ok(next)
     }
     pub fn validate(self) -> Result<()> {
-        if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale) { Ok(()) } else { Err("invalid viewport".into()) }
+        if self.offset.x.is_finite() && self.offset.y.is_finite() && (0.01..=100.).contains(&self.scale)
+            && (-std::f64::consts::PI..std::f64::consts::PI).contains(&self.rotation) { Ok(()) } else { Err("invalid viewport".into()) }
+    }
+}
+#[cfg(test)]
+mod viewport_rotation_tests{
+    use super::*;
+    fn near(a:Point,b:Point){assert!((a.x-b.x).hypot(a.y-b.y)<1e-8,"{a:?} != {b:?}");}
+    #[test]
+    fn inverse_and_anchored_rotation(){
+        for rotation in [-2.7,-std::f64::consts::FRAC_PI_2,0.,std::f64::consts::FRAC_PI_2,2.7]{
+            let v=Viewport{offset:Point::new(12.,-37.),scale:2.4,rotation};
+            let world=Point::new(22.,-18.);
+            near(v.to_document(v.to_screen(world)),world);
+            let from=Point::new(123.,87.);let to=Point::new(-8.,27.);
+            let next=v.reanchor_rotated(from,to,1.8,1.7).unwrap();
+            near(next.to_screen(v.to_document(from)),to);
+            let pan=next.reanchor(from,to,1.).unwrap();
+            assert_eq!(pan.rotation,next.rotation);
+            assert_eq!(pan.offset,Point::new(next.offset.x+(to.x-from.x),next.offset.y+(to.y-from.y)));
+            assert_eq!(next.reanchor(from,from,1.).unwrap(),next);
+            let limit=next.reanchor_rotated(from,to,1e9,-2.5).unwrap();
+            assert_eq!(limit.scale,100.);
+            near(limit.to_screen(next.to_document(from)),to);
+            assert_eq!(limit.reanchor(to,to,2.).unwrap(),limit);
+        }
+    }
+    #[test]
+    fn all_screen_corners_are_covered_and_azimuth_is_unrotated(){
+        let v=Viewport{rotation:std::f64::consts::FRAC_PI_2,..Viewport::default()};
+        let bounds=v.document_bounds([100.,60.]);
+        for (i,want) in [0.,-100.,60.,0.].into_iter().enumerate(){assert!((bounds[i]-want).abs()<1e-8);}
+        let sample=PointerSample{position:Point::new(10.,20.),pressure:0.4,
+            tilt:Some(PenTilt{inclination:0.6,azimuth:Some(0.)}),time_ms:Some(12.),input_speed:Some(17.)};
+        let projected=v.document_sample(sample);
+        near(projected.position,Point::new(20.,-10.));
+        assert_eq!(projected.tilt.unwrap().azimuth,Some(-std::f64::consts::FRAC_PI_2));
+        assert_eq!(projected.tilt.unwrap().inclination,0.6);
+        assert_eq!(projected.pressure,sample.pressure);
+        assert_eq!(projected.time_ms,sample.time_ms);
+        assert_eq!(projected.input_speed,sample.input_speed);
+        let unknown=PointerSample{tilt:Some(PenTilt{inclination:0.6,azimuth:None}),..sample};
+        assert_eq!(v.document_sample(unknown).tilt,unknown.tilt);
+        assert!(Viewport{rotation:f64::NAN,..v}.validate().is_err());
+    }
+    #[test]
+    fn unrotated_preference_keeps_its_wire_shape(){
+        let value=serde_json::json!({"offset":{"x":12.,"y":4.},"scale":2.});
+        let v:Viewport=serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(v.rotation,0.);
+        assert_eq!(serde_json::to_value(v).unwrap(),value);
     }
 }
 /// Device-independent inclination in radians from the surface normal.
@@ -88,9 +200,15 @@ impl PointerSample{
         }
     }
 }
-pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)> }
+pub struct ContactPreviewGroup{
+    /// Replacements retain the original object's place in the scene.
+    pub source:Option<u64>,
+    pub transform:Transform,
+    pub contacts:Vec<canvas_render::textured::Contact>,
+}
+pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64>, pub reference_overrides:BTreeSet<u64> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![] } }
+    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new(),reference_overrides:BTreeSet::new() } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -122,7 +240,21 @@ pub trait Tool: Send + Sync {
     /// Freehand ink is opt-in for fingers. Other gesture tools are intentional
     /// interactions and remain usable on touch-only devices.
     fn requires_finger_ink(&self)->bool{false}
+    /// The number of leading preview primitives opting into uniform coverage.
+    fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
+    /// Optional flat parameter overrides for one gesture invocation.
+    /// These keys are read-only invocation inputs, not persistent edits.
+    /// Plugins opt in and validate the merged values.
+    fn validate_gesture_settings(&self,_ctx:&ToolRead<'_>,_patch:&Value)->Result<()>{
+        Err("tool does not support temporary gesture settings".into())
+    }
+    /// Opt in only when the corresponding selected frame is visible.
+    fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
+        if self.selection_editor(){group_frame(ctx)}else{Ok(None)}
+    }
+    /// Editing tools may keep construction references visible without making them document paint.
+    fn selection_reference_overlay(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
     fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
@@ -131,8 +263,14 @@ pub trait Tool: Send + Sync {
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
+    /// Optional per-tool override of the core-generated radial quick menu.
+    fn radial_layout(&self,_:&ToolRead<'_>)->RadialLayout{RadialLayout::Automatic}
+    /// Optional read-only preview; neither document nor tool settings are mutated.
+    fn parameter_sweep(&self,_:&ToolRead<'_>,_key:&str,_values:&Value,_viewport:SweepViewport)->Result<Option<ParameterSweep>>{Ok(None)}
     fn has_menu(&self)->bool {false}
     fn overlay(&self, _ctx: &ToolRead<'_>, _out: &mut Vec<Primitive>) -> Result<()> { Ok(()) }
+    /// Read-only pointer feedback in document coordinates, including hover tilt.
+    fn pointer_hover(&self,_ctx:&ToolRead<'_>,_sample:PointerSample,_out:&mut Vec<Primitive>)->Result<()>{Ok(())}
     fn interaction_status(&self,_ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(None)}
 }
 /// Optional transient guidance; actions are opaque tool commands.
@@ -152,6 +290,7 @@ impl GesturePreview{
     pub fn history(&self,sample_count:usize)->PreviewHistory{PreviewHistory{sample_count,hidden_objects:self.hidden_objects.clone(),state:self.state.clone()}}
 }
 pub trait GestureTool: Send + Sync {
+    fn contact_preview(&self,_ctx:&ToolRead<'_>,_samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{Ok(None)}
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],_previous:Option<&PreviewHistory>)->Result<GesturePreview>{
         match self.input(samples,ctx)?{Some(input)=>self.preview(ctx,&input),None=>Ok(GesturePreview::new(ctx.view))}
     }
@@ -190,8 +329,25 @@ pub struct RowAction{
 #[derive(Serialize)]
 pub struct TextPrompt{pub key:String,pub initial:String}
 
+/// Interaction intent is runtime presentation state, not document geometry.
+/// New profiles can reuse the same tools and capture mechanisms.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum InteractionProfile {
+    #[default]
+    Normal,
+    Construction,
+}
+impl InteractionProfile {
+    pub fn is_construction(self)->bool{self==Self::Construction}
+    pub fn snap_distance(self)->f64{if self.is_construction(){8.}else{5.}}
+    pub fn angle_step(self)->f64{if self.is_construction(){5.}else{0.}}
+    pub fn alignment_angle(self)->f64{if self.is_construction(){5.}else{2.}}
+}
+
 pub struct ToolContext<'a> {
+    pub profile:InteractionProfile,
     pub input_precision:f64,
+    pub screen_extent:[f64;2],
     pub document: &'a mut Document,
     pub layer: u64,
     pub view: &'a mut Viewport,
@@ -200,17 +356,20 @@ pub struct ToolContext<'a> {
     pub settings:&'a mut Value,
     pub focus:&'a mut Option<Attachment>,
     pub control_state:&'a mut BTreeMap<u64,Value>,
+    pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:&'a mut Option<ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { spatial:None,input_precision:self.input_precision, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,clipboard:self.clipboard.as_ref() }
+        ToolRead { profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,selection_pivot:self.selection_pivot,clipboard:self.clipboard.as_ref() }
     }
 }
 pub struct ToolRead<'a> {
+    pub profile:InteractionProfile,
     pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
     pub input_precision:f64,
+    pub screen_extent:[f64;2],
     pub document: &'a Document,
     pub view: Viewport,
     pub selection: &'a BTreeSet<u64>,
@@ -218,11 +377,104 @@ pub struct ToolRead<'a> {
     pub settings:&'a Value,
     pub focus:Option<&'a Attachment>,
     pub control_state:&'a BTreeMap<u64,Value>,
+    pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:Option<&'a ClipboardFragment>,
     pub(crate) contributions: &'a Contributions,
 }
+/// The resolved displacement and the actual visual alignments responsible for it.
+/// Guide segments are transient and are never written to the document.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct TranslationAlignment{pub delta:Point,pub guides:Vec<(Point,Point)>}
+impl TranslationAlignment{
+    fn free(delta:Point)->Self{Self{delta,guides:vec![]}}
+}
+pub fn draw_alignment_guides(guides:&[(Point,Point)],view:Viewport,out:&mut Vec<Primitive>){
+    for &(a,b) in guides{
+        out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(Stroke{color:Color(25,140,90),width:1./view.scale,opacity:0.75})});
+    }
+}
 impl ToolRead<'_> {
     pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
+    /// Nearby visual edge/center alignment. Resolve each axis independently
+    /// without altering dimensions or creating a persistent relationship.
+    /// Only semantic visible artwork participates; ink and invisible guides
+    /// do not drag otherwise freehand translations onto arbitrary bounds.
+    pub fn aligned_translation(&self,ids:&BTreeSet<u64>,raw:Point)->Result<Point>{Ok(self.translation_alignment(ids,raw)?.delta)}
+    /// Use the same finite reference extent for a linked definition and its
+    /// equivalent appearance. Ordinary artwork retains its paint bounds.
+    fn alignment_bounds(&self,o:&Object)->Result<Option<[f64;4]>>{
+        let source=crate::geometry::equivalent_source(self.contributions,self.document,o).unwrap_or(o);
+        if let Some(provider)=self.contributions.objects.get(&source.type_id){
+            if provider.0.reference_only(){
+                if let Some(g)=provider.0.geometry(){
+                    if g.curves(source.schema,&source.payload)?.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
+                        return Ok(None);
+                    }
+                }
+                if let Some(mut paths)=provider.0.reference_paths(source.schema,&source.payload)?{
+                    // Reference stroke width is display decoration, not part
+                    // of the mathematical alignment extent.
+                    for path in &mut paths{
+                        if let Primitive::Path{stroke,..}=path{*stroke=None;}
+                    }
+                    return Ok(conservative_bounds(&paths,source.transform));
+                }
+            }
+        }
+        self.object_bounds(o)
+    }
+    pub fn translation_alignment(&self,ids:&BTreeSet<u64>,raw:Point)->Result<TranslationAlignment>{
+        if ids.is_empty()||!raw.x.is_finite()||!raw.y.is_finite(){return Ok(TranslationAlignment::free(raw));}
+        let distance=self.settings["alignment_distance"].as_f64().or_else(||self.settings["style"]["alignment_distance"].as_f64()).unwrap_or(self.profile.snap_distance());
+        if distance<=0.{return Ok(TranslationAlignment::free(raw));}
+        let tolerance=distance/self.view.scale;
+        let mut bounds:Option<[f64;4]>=None;
+        for &id in ids{
+            let Some(o)=self.document.object(id)else{return Ok(TranslationAlignment::free(raw));};
+            if self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry()).is_none(){return Ok(TranslationAlignment::free(raw));}
+            let Some(b)=self.alignment_bounds(o)?else{return Ok(TranslationAlignment::free(raw));};
+            bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
+        }
+        let Some([l,t,r,b])=bounds else{return Ok(TranslationAlignment::free(raw));};
+        let moved=[l+raw.x,t+raw.y,r+raw.x,b+raw.y];
+        let pad=64./self.view.scale+tolerance;
+        let query=[moved[0]-pad,moved[1]-pad,moved[2]+pad,moved[3]+pad];
+        let mut best:[Option<(f64,f64,[f64;4],u64)>;2]=[None,None];
+        let features=|a:[f64;4],axis:usize|[a[axis],(a[axis]+a[axis+2])*0.5,a[axis+2]];
+        let excluded_ids=self.geometry_snap_exclusions(ids);
+        for candidate in self.semantic_candidates(query){
+            if !self.unique_snap_candidate(candidate,&excluded_ids){continue;}
+            let mut parent=Some(candidate.id);
+            let mut excluded=false;
+            while let Some(id)=parent{
+                if excluded_ids.contains(&id){excluded=true;break;}
+                parent=self.document.object(id).and_then(|o|o.attachment.as_ref().map(|a|a.parent));
+            }
+            if excluded{continue;}
+            if self.contributions.objects.get(&candidate.type_id).and_then(|p|p.0.geometry()).is_none(){continue;}
+            let Some(target)=self.alignment_bounds(candidate)?else{continue;};
+            if target[0]>query[2]||target[2]<query[0]||target[1]>query[3]||target[3]<query[1]{continue;}
+            for axis in 0..2{
+                for a in features(moved,axis){for b in features(target,axis){
+                    let correction=b-a;
+                    if correction.abs()<=tolerance&&best[axis].is_none_or(|(v,_,_,id)|correction.abs()<v.abs()||(correction.abs()==v.abs()&&(correction<v||(correction==v&&candidate.id<id)))){best[axis]=Some((correction,b,target,candidate.id));}
+                }}
+            }
+        }
+        let dx=best[0].map_or(0.,|x|x.0);let dy=best[1].map_or(0.,|x|x.0);
+        let moved=[moved[0]+dx,moved[1]+dy,moved[2]+dx,moved[3]+dy];
+        let margin=6./self.view.scale;
+        let mut guides=Vec::new();
+        for (axis,hit) in best.into_iter().enumerate(){
+            if let Some((_,coordinate,target,_))=hit{
+                let other=1-axis;
+                let low=moved[other].min(target[other])-margin;
+                let high=moved[other+2].max(target[other+2])+margin;
+                guides.push(if axis==0{(Point::new(coordinate,low),Point::new(coordinate,high))}else{(Point::new(low,coordinate),Point::new(high,coordinate))});
+            }
+        }
+        Ok(TranslationAlignment{delta:Point::new(raw.x+dx,raw.y+dy),guides})
+    }
     /// Reference broad phase for differential tests and performance analysis.
     /// Ordinary callers inherit the index automatically.
     pub fn exhaustive(mut self)->Self{self.spatial=None;self}
@@ -269,6 +521,43 @@ impl ToolRead<'_> {
         }
         out
     }
+    /// Classification is supplied by the object provider, independent of
+    /// whether its reference paths currently happen to be displayed.
+    pub fn is_reference_only(&self,id:u64)->bool{
+        self.document.object(id).and_then(|o|self.contributions.objects.get(&o.type_id)).is_some_and(|p|p.0.reference_only())
+    }
+    /// Region membership of reference-only objects. Unbounded guides use
+    /// their visible extent, but cannot count as wholly contained.
+    pub fn reference_region_hits(&self,polygon:&[Point],contained:bool)->Result<BTreeSet<u64>>{
+        if polygon.len()<3||polygon.len()>20000||polygon.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return Err("invalid selection region".into());}
+        let query=polygon.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
+        let mut edge=polygon.to_vec();edge.push(polygon[0]);
+        let mut ids=BTreeSet::new();
+        for o in self.semantic_candidates(query){
+            if self.document.editable_object(o.id).is_none(){continue;}
+            let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+            if !provider.0.reference_only(){continue;}
+            let hit=if contained{
+                if let Some(g)=provider.0.geometry(){
+                    if g.curves(o.schema,&o.payload)?.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){continue;}
+                }
+                let Some(paths)=provider.0.reference_paths(o.schema,&o.payload)?else{continue;};
+                let Some([x,y,r,b])=conservative_bounds(&paths,o.transform)else{continue;};
+                let corners=[Point::new(x,y),Point::new(r,y),Point::new(r,b),Point::new(x,b)];
+                corners.iter().all(|p|point_in_polygon(*p,&edge)||edge.windows(2).any(|w|distance(*p,w[0],w[1])<1e-8))
+                    &&!edge.iter().any(|p|p.x>x&&p.x<r&&p.y>y&&p.y<b)
+                    &&!edge.windows(2).any(|w|corners.iter().zip(corners.iter().cycle().skip(1)).any(|(a,b)|{
+                        let cross=|p:Point,q:Point,s:Point|(q.x-p.x)*(s.y-p.y)-(q.y-p.y)*(s.x-p.x);
+                        cross(*a,*b,w[0])*cross(*a,*b,w[1])<0.&&cross(w[0],w[1],*a)*cross(w[0],w[1],*b)<0.
+                    }))
+            }else{
+                let Some(paths)=crate::geometry::reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,self.view,self.screen_extent,1.)?else{continue;};
+                paths.iter().any(|p|region_intersects(p,Transform::default(),&edge))
+            };
+            if hit{ids.insert(o.id);}
+        }
+        Ok(self.selection_roots(&ids))
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
         // A bounded raw probe only on the top editable layer avoids the
@@ -299,12 +588,18 @@ impl ToolRead<'_> {
         self.hits_along_excluding(points,tolerance,&BTreeSet::new())
     }
     pub fn hits_along_excluding(&self,points:&[Point],tolerance:f64,exclude:&BTreeSet<u64>)->Result<Vec<u64>>{
+        self.hits_along_where(points,tolerance,|object|!exclude.contains(&object.id))
+    }
+    /// Apply tool-owned eligibility before expensive narrow-phase path
+    /// preparation and intersection tests. Preserve the shared spatial
+    /// index, visibility rules and front-to-back ordering.
+    pub fn hits_along_where(&self,points:&[Point],tolerance:f64,mut eligible:impl FnMut(&Object)->bool)->Result<Vec<u64>>{
         if points.is_empty() {return Ok(vec![]);}
         if !tolerance.is_finite()||tolerance<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()) {return Err("invalid hit query".into());}
         let query=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|a,p|[a[0].min(p.x),a[1].min(p.y),a[2].max(p.x),a[3].max(p.y)]);
         let mut hits=vec![];
         for object in self.spatial_candidates([query[0]-tolerance,query[1]-tolerance,query[2]+tolerance,query[3]+tolerance])?{
-            if exclude.contains(&object.id){continue;}
+            if !eligible(object){continue;}
             let Some(paths) = self.paths(object)? else { continue };
             if paths.iter().any(|p| primitive_hit(p, object.transform, points, tolerance)) { hits.push(object.id); }
         }
@@ -436,6 +731,16 @@ fn distance(p: Point, a: Point, b: Point) -> f64 {
     let dx=b.x-a.x; let dy=b.y-a.y; let length=dx*dx+dy*dy;
     let t=if length>0. { ((p.x-a.x)*dx+(p.y-a.y)*dy)/length } else { 0. }.clamp(0.,1.);
     (p.x-a.x-t*dx).hypot(p.y-a.y-t*dy)
+}
+/// Centerline distance to a contributed finite reference path. Keep
+/// selection independent of the provider's paint width.
+pub(crate) fn reference_path_distance(paths:&[Primitive],t:Transform,query:Point)->Option<f64>{
+    paths.iter().filter_map(|p|match p{
+        Primitive::Path{commands,..}=>Some(commands),_=>None,
+    }).flat_map(|commands|flatten(commands,t)).filter_map(|path|{
+        if path.len()==1{Some(distance(query,path[0],path[0]))}
+        else{path.windows(2).map(|w|distance(query,w[0],w[1])).min_by(f64::total_cmp)}
+    }).min_by(f64::total_cmp)
 }
 fn swept_segment(points:&[Point],a:Point,b:Point,r:f64)->bool {
     let close=|p:Point|distance(p,a,b)<=r;

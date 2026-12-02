@@ -69,6 +69,13 @@ jobs:
           mkdir -p perf-results
           set -o pipefail
           cargo test --release --locked -p canvas-demo --test revision_reference -- --ignored --nocapture | tee perf-results/revision-reference.log
+      - name: Mathematical intersection dispatch benchmark
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
+          set -o pipefail
+          cargo test --release --locked -p canvas-core intersection_dispatch_benchmark -- --ignored --nocapture | tee perf-results/intersection-dispatch.log
+          grep '^intersection_bench' perf-results/intersection-dispatch.log > perf-results/intersection-dispatch.tsv
       - name: Compare prior performance reference
         if: always()
         continue-on-error: true
@@ -106,44 +113,106 @@ jobs:
           path: qt-results/
           retention-days: 90
           if-no-files-found: warn
+  contact-render:
+    # This job runs the actual Qt shader scene graph using Mesa llvmpipe
+    # on a hosted runner. The timing is a CPU-backed RHI reference, not
+    # a physical tablet GPU benchmark.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless OpenGL and Qt host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl-dev libegl-dev libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 mesa-utils
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools
+          cache: true
+      - name: Build Qt contact scene
+        run: |
+          cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/contact-render --parallel 2
+      - name: Test shader and measure both actual scene paths
+        run: |
+          bash nix/test-contact-render.sh build/contact-render/phenix-canvas contact-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: contact-render-performance
+          path: contact-results/
+          retention-days: 90
+          if-no-files-found: warn
+  large-canvas:
+    # Independent correctness/completeness gates; no latency thresholds.
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [cpu, gpu]
+        suite: [scale, workload, mixed]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless OpenGL and Qt host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libgl-dev libegl-dev libxcb-cursor0 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 mesa-utils
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: qtpdf qtshadertools
+          cache: true
+      - name: Build Qt contact scene
+        run: |
+          cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/contact-render --parallel 2
+      - name: Benchmark fixture shard
+        run: |
+          bash nix/benchmark-large-canvases.sh build/contact-render/phenix-canvas large-results "${{ matrix.backend }}" "${{ matrix.suite }}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: large-canvas-${{ matrix.backend }}-${{ matrix.suite }}
+          path: large-results/
+          retention-days: 90
+          if-no-files-found: error
   qt-android:
     strategy:
       fail-fast: false
       matrix:
         include:
           - abi: arm64-v8a
-            rust: aarch64-linux-android
             qt: android_arm64_v8a
             artifact: phenix-canvas-qt-preview-apk
           - abi: x86_64
-            rust: x86_64-linux-android
             qt: android_x86_64
             artifact: phenix-canvas-qt-emulator-apk
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust }}
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - name: Cache Android Gradle dependencies
+      - uses: cachix/install-nix-action@v31
+      - name: Restore isolated Android packaging dependencies
+        id: gradle-cache
         uses: actions/cache@v4
         with:
           path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-qt-6.8.3-java17-${{ runner.os }}-${{ hashFiles('apps/qt/CMakeLists.txt', 'apps/qt/android/**') }}
+            ${{ runner.temp }}/phenix-gradle/caches
+            ${{ runner.temp }}/phenix-gradle/wrapper/dists
+          key: gradle-qt-6.8.3-nix-v1-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('flake.lock', 'apps/qt/CMakeLists.txt', 'apps/qt/android/**', 'nix/build-qt-android.sh') }}
           restore-keys: |
-            gradle-qt-6.8.3-java17-${{ runner.os }}-
-      - name: Install supported Qt Android NDK and SDK
-        run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          test -x "$sdkmanager"
-          "$sdkmanager" "ndk;27.2.12479018" "platforms;android-35" "build-tools;35.0.0"
+            gradle-qt-6.8.3-nix-v1-${{ runner.os }}-${{ matrix.abi }}-
+            gradle-qt-6.8.3-nix-v1-${{ runner.os }}-
       - uses: jurplel/install-qt-action@v4
         id: qt-host
         with:
@@ -151,7 +220,7 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: qtpdf
+          modules: qtpdf qtshadertools
           cache: true
           set-env: false
       - uses: jurplel/install-qt-action@v4
@@ -160,34 +229,22 @@ jobs:
           version: '6.8.3'
           target: android
           arch: ${{ matrix.qt }}
+          modules: qtshadertools
           cache: true
           set-env: false
-      - name: Build Qt Android preview APK
+      - name: Build Qt Android preview APK with pinned Nix toolchain
         env:
           QT_HOST_PATH: ${{ steps.qt-host.outputs.qt-root-dir }}
           QT_ANDROID_PATH: ${{ steps.qt-target.outputs.qt-root-dir }}
-        run: |
-          "$QT_ANDROID_PATH/bin/qt-cmake" -S apps/qt -B build/qt-android -GNinja \
-            -DQT_HOST_PATH="$QT_HOST_PATH" \
-            -DANDROID_SDK_ROOT="$ANDROID_HOME" \
-            -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/27.2.12479018" \
-            -DANDROID_ABI=${{ matrix.abi }} -DANDROID_PLATFORM=android-26 \
-            -DCMAKE_BUILD_TYPE=Debug
-          # A transient Maven 429 must not discard the entire compiled APK job.
-          for attempt in 1 2 3; do
-            if cmake --build build/qt-android --target apk --parallel 2; then break; fi
-            if [[ "$attempt" == 3 ]]; then exit 1; fi
-            sleep "$((attempt * 20))"
-          done
-          mapfile -t apks < <(find build/qt-android -path '*/outputs/apk/*/*.apk' -type f)
-          test "${#apks[@]}" = 1
-          mkdir -p dist
-          cp "${apks[0]}" dist/phenix-canvas-qt-preview.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/phenix-canvas-qt-preview.apk
+          PHENIX_GRADLE_HOME: ${{ runner.temp }}/phenix-gradle
+          PHENIX_GRADLE_OFFLINE: ${{ steps.gradle-cache.outputs.cache-hit == 'true' && '1' || '0' }}
+        run: nix develop .#qt-android --command bash nix/build-qt-android.sh "${{ matrix.abi }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/phenix-canvas-qt-preview.apk
+          path: |
+            dist/phenix-canvas-qt-preview.apk
+            dist/build-reference.txt
           if-no-files-found: error
   qt-android-smoke:
     needs: qt-android

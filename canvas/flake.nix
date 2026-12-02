@@ -42,6 +42,24 @@
         ANDROID_MIN_SDK = "26";
         JAVA_HOME = "${pkgs.jdk17}";
       };
+      # Qt 6.8's official Android kit uses NDK r27c. Keep this explicit
+      # until the older non-Qt APK is removed; do not silently substitute
+      # a different NDK for prebuilt Qt libraries.
+      qtNdkVersion = "27.2.12479018";
+      qtAndroid = pkgs.androidenv.composeAndroidPackages {
+        platformVersions = [ compileSdk ];
+        buildToolsVersions = [ buildTools ];
+        includeNDK = true;
+        ndkVersions = [ qtNdkVersion ];
+        includeEmulator = false;
+        includeSystemImages = false;
+      };
+      qtSdk = "${qtAndroid.androidsdk}/libexec/android-sdk";
+      qtAndroidEnv = env // {
+        ANDROID_HOME = qtSdk;
+        ANDROID_SDK_ROOT = qtSdk;
+        ANDROID_NDK_HOME = "${qtSdk}/ndk/${qtNdkVersion}";
+      };
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
@@ -66,9 +84,10 @@
         version = "0.1.0";
         inherit src cargoDeps;
         nativeBuildInputs = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config
-          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook ];
-        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtwebengine ];
+          pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook pkgs.qt6.qtshadertools ];
+        buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine pkgs.qt6.qtshadertools ];
         cmakeDir = "../apps/qt";
+        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" ];
         CARGO_NET_OFFLINE = "true";
         # Exercise the installed wrapper in a separate flake check. Do not
         # prevent installation of a diagnostic build when a scenario fails.
@@ -128,8 +147,8 @@
           cargo test --workspace --locked --offline
           c++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Iapps/qt apps/qt/tests/ordered_workers_test.cpp -o "$TMPDIR/ordered-workers-test"
           timeout 30 "$TMPDIR/ordered-workers-test"
-          c++ -std=c++17 -O2 -Wall -Wextra -Werror -Iapps/qt apps/qt/tests/tile_cache_test.cpp -o "$TMPDIR/tile-cache-test"
-          timeout 30 "$TMPDIR/tile-cache-test"
+          # Tile lattice, LRU, damage and native resource lifetime now
+          # run in the renderer and canvas-app Rust workspace tests.
           mkdir -p "$TMPDIR/input-tests"
           javac -d "$TMPDIR/input-tests" apps/android/java/dev/phenix/canvas/InputBindings.java apps/android/tests/InputBindingsTest.java
           java -cp "$TMPDIR/input-tests" dev.phenix.canvas.InputBindingsTest
@@ -165,6 +184,13 @@
       devShells.${system} = {
         default = pkgs.mkShell (env // {
           packages = tools;
+        });
+        # No host compiler is injected: qt-cmake selects the NDK compiler.
+        # The official Qt host/target kits are provided as explicit inputs.
+        qt-android = pkgs.mkShellNoCC (qtAndroidEnv // {
+          packages = tools ++ [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.git ];
+          PHENIX_CARGO_VENDOR = cargoDeps;
+          CARGO_NET_OFFLINE = "true";
         });
         qt = pkgs.mkShell {
           inputsFrom = [ qtApp ];

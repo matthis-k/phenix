@@ -7,11 +7,16 @@
 extern "C" {
 #endif
 // Returned strings belong to Rust; release them with canvas_free_string.
+// Consume the last synchronous native error on this thread, or null.
+char *canvas_take_error(void);
 bool canvas_open(const char *path);
+// Negotiate an alternate contact mesh in typed scene and preview packets.
+bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);
 // Test-only replay, using the ordinary session and renderer.
 char *canvas_scenario_catalog(void);
 bool canvas_scenario_replay(const char *tool,size_t index,const char *temporary_path);
+bool canvas_benchmark_fixture(const char *path,size_t visible,size_t remote,size_t detail,uint64_t seed,bool randomized,bool mixed_remote);
 char *canvas_scene(const char *tool);
 char *canvas_scene_update(const char *tool, bool reset);
 // On an unchanged revision, order and live_ids are omitted.
@@ -27,8 +32,11 @@ typedef struct CanvasPointerSample {
     double x,y,pressure,inclination,azimuth,time_ms,input_speed;
     uint32_t flags;
 } CanvasPointerSample;
+char *canvas_hover_sample(const char *tool,const CanvasPointerSample *sample);
 enum { CANVAS_SAMPLE_TILT=1, CANVAS_SAMPLE_AZIMUTH=2,
        CANVAS_SAMPLE_TIME=4, CANVAS_SAMPLE_SPEED=8 };
+// Latch temporary settings before a pointer gesture. Null id cancels.
+bool canvas_gesture_invocation(const char *id,const char *input);
 char *canvas_preview_samples(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
 bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,size_t count);
 // Immutable packet; borrowed metadata and numeric data live until free.
@@ -45,9 +53,13 @@ void canvas_geometry_free(CanvasGeometryPacket *packet);
 
 
 bool canvas_action(const char *tool, const char *input);
+char *canvas_action_result(const char *tool, const char *input);
+char *canvas_object_properties(const char *tool, const char *object_id);
 bool canvas_view(const char *input);
 bool canvas_input_precision(double factor);
-bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor);
+bool canvas_interaction_profile(bool construction);
+bool canvas_screen_extent(double width,double height);
+bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor, double rotation);
 bool canvas_undo(void);
 bool canvas_redo(void);
 bool canvas_save(void);
@@ -55,6 +67,7 @@ bool canvas_export(const char *path);
 size_t canvas_asset_len(uint64_t id);
 bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
 char *canvas_menu(const char *tool);
+char *canvas_parameter_sweeps(const char *requests);
 char *canvas_context_menu(const char *tool, double x, double y, bool global);
 void canvas_free_string(char *value);
 // Per-frontend input router, independent of the open notebook.
@@ -62,13 +75,76 @@ typedef struct CanvasInputRouter CanvasInputRouter;
 char *canvas_input_defaults(void);
 CanvasInputRouter *canvas_input_new(const char *profile);
 char *canvas_input_update(CanvasInputRouter *router, const char *frame);
+int32_t canvas_input_touch_tap(CanvasInputRouter *router, int32_t phase, uint64_t time, const char *contacts);
 void canvas_input_reset(CanvasInputRouter *router);
 void canvas_input_free(CanvasInputRouter *router);
 // Platform-independent renderer policies and coverage. All arrays are
 // borrowed for the call; the destination must be writable and disjoint.
 typedef struct CanvasDamageRect { double left,top,right,bottom; } CanvasDamageRect;
+typedef struct CanvasOrderedBounds CanvasOrderedBounds;
+typedef struct CanvasOrderedQuery CanvasOrderedQuery;
+typedef struct CanvasOrderedQueryView { const size_t *indices; size_t count; } CanvasOrderedQueryView;
+CanvasOrderedBounds *canvas_ordered_bounds_new(const CanvasDamageRect *bounds,size_t count);
+void canvas_ordered_bounds_free(CanvasOrderedBounds *index);
+void canvas_ordered_bounds_set(CanvasOrderedBounds *index,size_t slot,CanvasDamageRect bounds);
+void canvas_ordered_bounds_remove(CanvasOrderedBounds *index,size_t slot);
+bool canvas_ordered_bounds_should_rebuild(const CanvasOrderedBounds *index);
+CanvasOrderedQuery *canvas_ordered_bounds_query(const CanvasOrderedBounds *index,CanvasDamageRect bounds,const size_t *required,size_t count);
+CanvasOrderedQueryView canvas_ordered_query_view(const CanvasOrderedQuery *query);
+void canvas_ordered_query_free(CanvasOrderedQuery *query);
 typedef struct CanvasDamagePixels { int32_t x,y,width,height; bool full; } CanvasDamagePixels;
 CanvasDamagePixels canvas_render_damage(const CanvasDamageRect *rects,size_t count,bool known,double width,double height,double padding);
+// Physical-pixel lattice: 256px interior plus 4px gutter on each edge.
+enum { CANVAS_RASTER_TILE_SIDE=256, CANVAS_RASTER_TILE_GUTTER=4, CANVAS_RASTER_MAX_TILES=256 };
+typedef struct CanvasRasterTile { int64_t key_x,key_y; double screen_x,screen_y; } CanvasRasterTile;
+size_t canvas_render_raster_tiles(CanvasDamageRect extent,double offset_x,double offset_y,CanvasRasterTile *out,size_t capacity);
+typedef struct CanvasRasterPlan CanvasRasterPlan;
+typedef struct CanvasRasterBatches CanvasRasterBatches;
+typedef struct CanvasRasterWork { CanvasRasterTile tile; size_t member_start,member_count; } CanvasRasterWork;
+typedef struct CanvasRasterBatch { size_t first,count,member_start,member_count; } CanvasRasterBatch;
+typedef struct CanvasRasterPlanView { const CanvasRasterWork *work; size_t count; const size_t *members; size_t member_count; } CanvasRasterPlanView;
+typedef struct CanvasRasterBatchView { const CanvasRasterBatch *work; size_t count; const size_t *members; size_t member_count; } CanvasRasterBatchView;
+CanvasRasterPlan *canvas_raster_plan(CanvasDamageRect extent,double x,double y,const CanvasDamageRect *objects,size_t count);
+CanvasRasterPlan *canvas_raster_prefetch_plan(CanvasDamageRect extent,double x,double y,double dx,double dy,const CanvasDamageRect *objects,size_t count);
+CanvasRasterPlanView canvas_raster_plan_view(const CanvasRasterPlan *plan);
+void canvas_raster_plan_free(CanvasRasterPlan *plan);
+CanvasRasterBatches *canvas_raster_batches(const CanvasRasterPlan *plan,const uint8_t *cold,size_t count);
+CanvasRasterBatchView canvas_raster_batches_view(const CanvasRasterBatches *batches);
+void canvas_raster_batches_free(CanvasRasterBatches *batches);
+enum { CANVAS_RETAINED_TILE_SIDE=128 };
+size_t canvas_render_complete_tiles(int64_t x,int64_t y,int32_t w,int32_t h,CanvasRasterTile *out,size_t capacity);
+bool canvas_render_tile_contained(int64_t x,int64_t y,int64_t tx,int64_t ty,int32_t w,int32_t h);
+// Thread-confined native resource cache. The core releases each resource
+// via its backend destructor, including rejected insertions.
+typedef struct CanvasTileCache CanvasTileCache;
+typedef struct CanvasNativeTileKey { int64_t x,y; const uint8_t *scope; size_t scope_len; } CanvasNativeTileKey;
+typedef void (*CanvasTileRelease)(void *);
+CanvasTileCache *canvas_tile_cache_new(size_t budget,int32_t side,size_t max_entries);
+CanvasTileCache *canvas_tile_cache_clone(const CanvasTileCache *cache);
+typedef struct CanvasNativeTileCoord { int64_t x,y; } CanvasNativeTileCoord;
+size_t canvas_tile_cache_keys(const CanvasTileCache *cache,const uint8_t *scope,size_t scope_len,CanvasNativeTileCoord *out,size_t capacity);
+void canvas_tile_cache_free(CanvasTileCache *cache);
+void canvas_tile_cache_clear(CanvasTileCache *cache);
+size_t canvas_tile_cache_bytes(const CanvasTileCache *cache);
+bool canvas_tile_cache_contains(const CanvasTileCache *cache,CanvasNativeTileKey key);
+const void *canvas_tile_cache_get(CanvasTileCache *cache,CanvasNativeTileKey key);
+void canvas_tile_cache_put(CanvasTileCache *cache,CanvasNativeTileKey key,void *value,size_t bytes,CanvasTileRelease release);
+typedef struct CanvasTileLease CanvasTileLease;
+typedef struct CanvasTileCreated { void *value; size_t bytes; } CanvasTileCreated;
+typedef CanvasTileCreated (*CanvasTileCreate)(void *context);
+CanvasTileLease *canvas_tile_cache_acquire(CanvasTileCache *cache,CanvasNativeTileKey key,void *context,CanvasTileCreate create,CanvasTileRelease release,bool *hit);
+// Stable composition key + authoritative ordered member revisions.
+// The callback loads the immutable prior resource (if non-null) and
+// executes the indicated suffix, returning a distinct complete resource.
+typedef struct CanvasCompositionMember { uint64_t id,revision; } CanvasCompositionMember;
+typedef CanvasTileCreated (*CanvasTileCompose)(void *context,const void *base,size_t first,size_t count);
+CanvasTileLease *canvas_tile_cache_compose(CanvasTileCache *cache,CanvasNativeTileKey key,const CanvasCompositionMember *members,size_t count,bool append,void *context,CanvasTileCompose compose,CanvasTileRelease release,uint8_t *kind);
+const void *canvas_tile_lease_value(const CanvasTileLease *lease);
+void canvas_tile_lease_free(CanvasTileLease *lease);
+void canvas_tile_cache_remove(CanvasTileCache *cache,CanvasNativeTileKey key);
+size_t canvas_tile_cache_invalidate(CanvasTileCache *cache,const uint8_t *scope,size_t scope_len,const CanvasDamageRect *damage,size_t count);
+bool canvas_render_optional_work_allowed(uint64_t elapsed_ns,size_t completed,size_t requested);
+double canvas_render_interactive_scale(double scale,bool interactive);
 int32_t canvas_render_image_level(int32_t width,int32_t height,double projected_x,double projected_y);
 typedef struct CanvasCoverageVertex { double x,y,alpha; } CanvasCoverageVertex;
 typedef struct CanvasCoverageTriangle {
@@ -78,6 +154,22 @@ typedef struct CanvasCoverageTriangle {
 } CanvasCoverageTriangle;
 typedef struct CanvasCoverageTile { int32_t x,y,width,height; } CanvasCoverageTile;
 bool canvas_render_coverage(CanvasCoverageTile tile,const CanvasCoverageTriangle *triangles,size_t count,const size_t *indices,size_t index_count,uint8_t *out,size_t out_len);
+// Experimental renderer-neutral swept contact mesh. Vertices are packed
+// float attributes matching the generic shader pipeline.
+typedef struct CanvasTexturedMesh CanvasTexturedMesh;
+typedef struct CanvasTexturedVertex { float position[2],sweep[3],transfer[4],grain[4],material[4]; } CanvasTexturedVertex;
+CanvasTexturedMesh *canvas_textured_mesh(const char *payload);
+// 20 doubles per contact; at most 128 contacts per indexed chunk.
+typedef struct CanvasContactChunk CanvasContactChunk;
+typedef struct CanvasContactChunkView { const CanvasTexturedVertex *vertices; size_t vertex_count; const uint16_t *indices; size_t index_count; } CanvasContactChunkView;
+CanvasContactChunk *canvas_contact_chunk(const double *values,size_t count);
+CanvasContactChunkView canvas_contact_chunk_view(const CanvasContactChunk *mesh);
+void canvas_contact_chunk_free(CanvasContactChunk *mesh);
+typedef struct CanvasContactAccumulationPlan { bool clear; size_t first,end,live_first,live_end,checkpoint; } CanvasContactAccumulationPlan;
+CanvasContactAccumulationPlan canvas_contact_accumulation_plan(bool has_cache,size_t cached,bool same_target,size_t common,size_t stable,size_t count);
+size_t canvas_contact_accumulation_bytes(uint32_t width,uint32_t height,size_t bytes_per_pixel,size_t budget);
+const CanvasTexturedVertex *canvas_textured_vertices(const CanvasTexturedMesh *mesh,size_t *count);
+void canvas_textured_free(CanvasTexturedMesh *mesh);
 // Local-space geometry is retained independently of the chosen renderer.
 // Values are a suffix of five doubles per section; keep counts sections.
 typedef struct CanvasRibbonGeometry CanvasRibbonGeometry;
@@ -91,6 +183,10 @@ bool canvas_ribbon_changed_bounds(const CanvasRibbonGeometry *ribbon,const Canva
 // A CPU coverage plan is created at paint time, not during scene preparation.
 typedef struct CanvasCoveragePlan CanvasCoveragePlan;
 typedef struct CanvasRenderAffine { double xx,xy,yx,yy,tx,ty; } CanvasRenderAffine;
+// Ordered CPU contact paint; initialized premultiplied RGBA float pixels.
+// Pixel coordinates map to local paper via paper_from_pixel.
+bool canvas_contact_paint_tile(const double *values,size_t count,CanvasRenderAffine paper_from_pixel,size_t width,size_t height,float (*rgba)[4],size_t pixel_count);
+bool canvas_contact_chunk_paint_tile(const CanvasContactChunk *chunk,CanvasRenderAffine paper_from_pixel,size_t width,size_t height,float (*rgba)[4],size_t pixel_count);
 typedef struct CanvasTileKey { int32_t x,y; } CanvasTileKey;
 typedef struct CanvasTileWork {
     CanvasTileKey key;

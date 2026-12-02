@@ -2,7 +2,12 @@ cmake_minimum_required(VERSION 3.21)
 project(PhenixCanvas LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Svg ShaderTools)
+# Qt 6.10 separates private imported targets into their own packages.
+# Qt 6.8 exposes GuiPrivate alongside Gui. Both require the same QRhi API.
+if(NOT TARGET Qt6::GuiPrivate)
+    find_package(Qt6 REQUIRED COMPONENTS GuiPrivate)
+endif()
 if(NOT ANDROID)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
 endif()
@@ -46,22 +51,39 @@ add_custom_target(canvas_rust
 add_library(canvas_app STATIC IMPORTED GLOBAL)
 set_target_properties(canvas_app PROPERTIES IMPORTED_LOCATION "${RUST_ARCHIVE}")
 add_dependencies(canvas_app canvas_rust)
-qt_add_executable(phenix-canvas main.cpp canvas_item.h)
+qt_add_executable(phenix-canvas main.cpp canvas_item.h construction_icon_provider.h textured_mesh_item.h)
+# Flat contact attributes need modern GLSL, and the Qt Quick renderer
+# expects a batchable vertex shader variant even for custom materials.
+qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
+    GLSL "300 es,330,440" PREFIX "/canvas"
+    FILES shaders/contact.vert shaders/contact.frag)
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
-target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2)
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+# Native accumulation is part of the renderer, not a build option.
+target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
+set(CANVAS_BUILD_REVISION "" CACHE STRING "Source revision for build identification")
+if(NOT CANVAS_BUILD_REVISION)
+    execute_process(COMMAND git rev-parse --short=12 HEAD WORKING_DIRECTORY "${REPO}" OUTPUT_VARIABLE CANVAS_BUILD_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+endif()
+if(NOT CANVAS_BUILD_REVISION)
+    set(CANVAS_BUILD_REVISION "local")
+endif()
+string(SUBSTRING "${CANVAS_BUILD_REVISION}" 0 12 CANVAS_BUILD_SHORT)
+target_compile_definitions(phenix-canvas PRIVATE CANVAS_BUILD_REVISION="${CANVAS_BUILD_SHORT}")
 if(NOT ANDROID)
     target_link_libraries(phenix-canvas PRIVATE Qt6::Pdf)
 endif()
 if(ANDROID)
+    set(CANVAS_ANDROID_VERSION_CODE 1 CACHE STRING "Monotonic Android build number")
     target_link_libraries(phenix-canvas PRIVATE log android dl m atomic unwind)
     set_target_properties(phenix-canvas PROPERTIES
         QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
         QT_ANDROID_PACKAGE_NAME "dev.phenix.canvas.qtpreview"
         QT_ANDROID_MIN_SDK_VERSION ${CANVAS_ANDROID_MIN_SDK}
         QT_ANDROID_TARGET_SDK_VERSION 35
-        QT_ANDROID_VERSION_NAME "0.1.0"
-        QT_ANDROID_VERSION_CODE 1
+        QT_ANDROID_VERSION_NAME "0.1.0-${CANVAS_BUILD_SHORT}"
+        QT_ANDROID_VERSION_CODE "${CANVAS_ANDROID_VERSION_CODE}"
     )
     target_link_options(phenix-canvas PRIVATE "-Wl,-z,max-page-size=16384")
 elseif(UNIX AND NOT APPLE)

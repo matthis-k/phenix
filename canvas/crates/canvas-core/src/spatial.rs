@@ -11,9 +11,19 @@ impl Domain{
         match self{
             Self::Hit=>c.hit_bounds(o),
             Self::Semantic=>{
-                let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+                let Some(provider)=c.objects.get(&o.type_id)else{return Ok(None);};
                 // Unknown or failed bounds must never exclude a provider.
                 let unbounded=[f64::NEG_INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::INFINITY];
+                let Some(g)=provider.0.geometry()else{
+                    // Derived references can have a finite source path but
+                    // no independently editable analytic geometry. They
+                    // still participate in construction selection.
+                    return if provider.0.reference_only(){
+                        Ok(Some(provider.0.reference_paths(o.schema,&o.payload).ok().flatten()
+                            .and_then(|paths|crate::interaction::conservative_bounds(&paths,o.transform))
+                            .unwrap_or(unbounded)))
+                    }else{Ok(None)};
+                };
                 let Some([l,t,r,b])=g.snap_bounds(o.schema,&o.payload).ok().flatten()else{return Ok(Some(unbounded));};
                 if ![l,t,r,b].iter().all(|v|v.is_finite())||l>r||t>b{return Ok(Some(unbounded));}
                 let mut bounds=[f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
@@ -67,26 +77,16 @@ fn union(a:Bounds,b:Bounds)->Bounds{[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]
 fn intersects(a:Bounds,b:Bounds)->bool{a[0]<=b[2]&&a[2]>=b[0]&&a[1]<=b[3]&&a[3]>=b[1]}
 #[derive(Clone,Copy)]
 struct Entry{bounds:Bounds,index:usize,rank:usize}
-enum Node{Leaf{bounds:Bounds,entries:Vec<Entry>},Branch{bounds:Bounds,left:Box<Node>,right:Box<Node>}}
-impl Node{
-    fn build(mut entries:Vec<Entry>)->Option<Self>{
-        let bounds=entries.iter().map(|e|e.bounds).reduce(union)?;
-        if entries.len()<=8{return Some(Self::Leaf{bounds,entries});}
-        let axis=usize::from(bounds[3]-bounds[1]>bounds[2]-bounds[0]);
-        let mid=entries.len()/2;
-        entries.select_nth_unstable_by(mid,|a,b|(a.bounds[axis]*0.5+a.bounds[axis+2]*0.5).total_cmp(&(b.bounds[axis]*0.5+b.bounds[axis+2]*0.5)));
-        let right=entries.split_off(mid);
-        Some(Self::Branch{bounds,left:Box::new(Self::build(entries)?),right:Box::new(Self::build(right)?)})
-    }
-    fn query(&self,b:Bounds,out:&mut Vec<Entry>){
-        match self{
-            Self::Leaf{bounds,entries}=>if intersects(*bounds,b){out.extend(entries.iter().copied().filter(|e|intersects(e.bounds,b)));},
-            Self::Branch{bounds,left,right}=>if intersects(*bounds,b){left.query(b,out);right.query(b,out);}
-        }
-    }
+// The renderer and interaction broad phases share the same packed tree.
+// Domain-specific ranking, mutation and unbounded policies remain here.
+use canvas_render::bounds::BoundsTree;
+use canvas_render::damage::Rect;
+fn rect(b:Bounds)->Rect{Rect{left:b[0],top:b[1],right:b[2],bottom:b[3]}}
+fn build_tree(entries:Vec<Entry>)->BoundsTree<Entry>{
+    BoundsTree::build(entries.into_iter().map(|e|(rect(e.bounds),e)))
 }
 #[derive(Default)]
-pub(crate) struct SpatialIndex{domain:Domain,root:Option<Node>,unbounded:Vec<Entry>,delta:BTreeMap<usize,Option<Entry>>,base_len:usize}
+pub(crate) struct SpatialIndex{domain:Domain,root:BoundsTree<Entry>,unbounded:Vec<Entry>,delta:BTreeMap<usize,Option<Entry>>,base_len:usize}
 impl SpatialIndex{
     pub(crate) fn build(doc:&Document,c:&Contributions,domain:Domain)->Result<Self>{
         let layers:BTreeMap<_,_>=doc.layers().iter().enumerate().filter(|(_,l)|domain.editable(l)).map(|(rank,l)|(l.id,rank)).collect();
@@ -100,7 +100,7 @@ impl SpatialIndex{
                 else if matches!(domain,Domain::Semantic){unbounded.push(entry);}
             }
         }
-        Ok(Self{domain,root:Node::build(entries),unbounded,delta:BTreeMap::new(),base_len:doc.objects().len()})
+        Ok(Self{domain,root:build_tree(entries),unbounded,delta:BTreeMap::new(),base_len:doc.objects().len()})
     }
     /// Local changes shadow the immutable hierarchy. Structural changes
     /// that shift existing indices and large deltas trigger a lazy rebuild.
@@ -125,7 +125,7 @@ impl SpatialIndex{
     }
     pub(crate) fn query(&self,b:Bounds)->Vec<usize>{
         let mut entries=vec![];
-        if let Some(root)=&self.root{root.query(b,&mut entries);}
+        self.root.query(rect(b),&mut entries);
         entries.extend(self.unbounded.iter().copied());
         entries.retain(|e|!self.delta.contains_key(&e.index));
         entries.extend(self.delta.values().filter_map(|v|*v).filter(|e|intersects(e.bounds,b)));
@@ -148,7 +148,7 @@ mod tests{
         let near=Entry{bounds:[0.,0.,10.,10.],index:0,rank:0};
         let far=Entry{bounds:[100.,100.,110.,110.],index:1,rank:1};
         let unknown=Entry{bounds:[f64::NEG_INFINITY,f64::NEG_INFINITY,f64::INFINITY,f64::INFINITY],index:2,rank:1};
-        let mut index=SpatialIndex{domain:Domain::Semantic,root:Node::build(vec![near,far]),unbounded:vec![unknown],base_len:3,..Default::default()};
+        let mut index=SpatialIndex{domain:Domain::Semantic,root:build_tree(vec![near,far]),unbounded:vec![unknown],base_len:3,..Default::default()};
         assert_eq!(index.query([1.,1.,2.,2.]),vec![2,0]);
         index.delta.insert(2,None);
         assert_eq!(index.query([1.,1.,2.,2.]),vec![0]);
@@ -161,7 +161,7 @@ mod tests{
     #[test]
     fn hierarchy_matches_exhaustive_queries_and_stacking_order(){
         let entries:Vec<_>=(0..10000).map(|i|{let x=(i%100) as f64*10.;let y=(i/100) as f64*10.;Entry{bounds:[x,y,x+8.,y+8.],index:i,rank:i%3}}).collect();
-        let tree=SpatialIndex{root:Node::build(entries.clone()),..Default::default()};
+        let tree=SpatialIndex{root:build_tree(entries.clone()),..Default::default()};
         for b in [[0.,0.,0.,0.],[51.,29.,72.,65.],[500.,500.,800.,900.],[-30.,-50.,2000.,2000.],[1100.,1100.,1200.,1200.]]{
             let mut expected:Vec<_>=entries.iter().copied().filter(|e|intersects(e.bounds,b)).collect();
             expected.sort_unstable_by(|a,b|(b.rank,b.index).cmp(&(a.rank,a.index)));

@@ -1,9 +1,9 @@
 #pragma once
 #include "canvas_app.h"
+#include "tile_cache.h"
 #include <QImage>
 #include <QImageReader>
 #include <QBuffer>
-#include <QHash>
 #include <QTransform>
 #include <QRectF>
 #include <algorithm>
@@ -24,38 +24,29 @@ inline int levelFor(const QSize &source,const QRectF &rect,const QTransform &dev
     return canvas_render_image_level(source.width(),source.height(),x,y);
 }
 class Cache{
-    struct Entry{qint64 id;int level;QImage image;quint64 access;};
-    std::vector<Entry> entries;
-    QHash<qint64,QSize> dimensions;
-    qint64 budget,used=0;
-    quint64 clock=0;
+    canvas_tiles::Cache<QImage> images;
+    // Retain the previous 2048-entry limit without clearing all metadata
+    // when one more image is encountered.
+    canvas_tiles::Cache<QSize> dimensions{2048u*sizeof(QSize),int(canvas_tiles::side),2048};
     QImage find(qint64 id,int level){
-        for(auto &e:entries)if(e.id==id&&e.level==level){e.access=++clock;return e.image;}
-        return {};
+        const auto *image=images.get({id,level});
+        return image?*image:QImage{};
     }
     void insert(qint64 id,int level,const QImage &image){
-        const auto bytes=image.sizeInBytes();
-        if(bytes<=0||bytes>budget)return;
-        for(auto it=entries.begin();it!=entries.end();++it)if(it->id==id&&it->level==level){
-            used-=it->image.sizeInBytes();entries.erase(it);break;
-        }
-        while(!entries.empty()&&used>budget-bytes){
-            auto victim=std::min_element(entries.begin(),entries.end(),[](const auto &a,const auto &b){return a.access<b.access;});
-            used-=victim->image.sizeInBytes();entries.erase(victim);
-        }
-        entries.push_back({id,level,image,++clock});used+=bytes;
+        if(!image.isNull())images.put({id,level},image,size_t(image.sizeInBytes()));
     }
 public:
-    explicit Cache(qint64 bytes=48ll*1024*1024):budget(std::max<qint64>(0,bytes)){}
-    void clear(){entries.clear();dimensions.clear();used=0;clock=0;}
-    qint64 retainedBytes()const{return used;}
+    explicit Cache(qint64 bytes=48ll*1024*1024):images(size_t(std::max<qint64>(0,bytes))){}
+    void clear(){images.clear();dimensions.clear();}
+    qint64 retainedBytes()const{return qint64(images.bytes());}
     // Determine the bounded source dimensions before allocating pixels.
     // The format plugin may decode directly at the requested resolution;
     // formats without native scaling use QImageReader's scaling fallback.
     // Cache policy uses the same projected footprint as decoded images.
     template<class LoadBytes>
     QImage getEncoded(qint64 id,const QRectF &rect,const QTransform &device,LoadBytes load,bool adaptive=true){
-        QSize baseSize=dimensions.value(id);
+        const auto *known=dimensions.get({id,0});
+        QSize baseSize=known?*known:QSize{};
         if(!baseSize.isEmpty()){
             const int level=adaptive?levelFor(baseSize,rect,device):0;
             auto hit=find(id,level);
@@ -73,16 +64,14 @@ public:
             if(base.isNull())return {};
             if(base.width()>2048||base.height()>2048)base=base.scaled(2048,2048,Qt::KeepAspectRatio,Qt::SmoothTransformation);
             baseSize=base.size();
-            if(dimensions.size()>=2048&&!dimensions.contains(id))dimensions.clear();
-            dimensions.insert(id,baseSize);
+            dimensions.put({id,0},baseSize,sizeof(QSize));
             const int level=adaptive?levelFor(baseSize,rect,device):0;
             auto image=level?base.scaled(std::max(1,base.width()>>level),std::max(1,base.height()>>level),Qt::IgnoreAspectRatio,Qt::SmoothTransformation):base;
             insert(id,level,image);return image;
         }
         baseSize=source;
         if(source.width()>2048||source.height()>2048)baseSize.scale(2048,2048,Qt::KeepAspectRatio);
-        if(dimensions.size()>=2048&&!dimensions.contains(id))dimensions.clear();
-        dimensions.insert(id,baseSize);
+        dimensions.put({id,0},baseSize,sizeof(QSize));
         const int level=adaptive?levelFor(baseSize,rect,device):0;
         auto hit=find(id,level);
         if(!hit.isNull())return hit;
