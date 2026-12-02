@@ -510,6 +510,17 @@ impl GeometryCache{
 }
 
 impl Contributions {
+    // Capture the exact leased provider set, without sharing mutable derived
+    // caches between a detached preview and the live document.
+    fn detached(&self)->Self{
+        Self{
+            intersection_solvers:self.intersection_solvers.clone(),
+            mathematical_conversions:self.mathematical_conversions.clone(),
+            objects:self.objects.clone(),tools:self.tools.clone(),
+            workspaces:self.workspaces.clone(),
+            ..Self::default()
+        }
+    }
     pub fn resolve(set: &PluginSet) -> Result<Self> {
         let mut result = Self::default();
         for snapshot in set.snapshots() {
@@ -661,7 +672,31 @@ impl Contributions {
 /// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
 pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, profile:InteractionProfile, input_precision:f64, screen_extent:[f64;2], document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, selection_pivot:Option<SelectionPivot>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+/// Immutable read context for asynchronous parameter illustration work.
+/// Document clones retain persistent data, provider leases pin the exact
+/// plugin revision, and all derived caches are private to the snapshot.
+pub struct ParameterPreviewSnapshot{editor:Editor}
+impl ParameterPreviewSnapshot{
+    pub fn parameter_sweeps(&self,requests:&[SweepRequest])->Vec<Result<Option<ParameterSweep>>>{
+        self.editor.parameter_sweeps(requests)
+    }
+    pub fn asset_bytes(&self,id:u64)->Option<&[u8]>{
+        self.editor.document.asset(id).map(|a|a.bytes.as_ref())
+    }
+}
 impl Editor {
+    pub fn parameter_preview_snapshot(&self)->ParameterPreviewSnapshot{
+        ParameterPreviewSnapshot{editor:Self{
+            last_changes:None,spatial:spatial::SpatialCaches::default(),
+            document_revision:self.document_revision,profile:self.profile,
+            input_precision:self.input_precision,screen_extent:self.screen_extent,
+            document:self.document.clone(),contributions:self.contributions.detached(),
+            undo:vec![],redo:vec![],view:self.view,selection:self.selection.clone(),
+            active_layer:self.active_layer,settings:self.settings.clone(),focus:self.focus.clone(),
+            control_state:self.control_state.clone(),selection_pivot:self.selection_pivot.clone(),
+            requested_tool:None,clipboard:self.clipboard.clone(),
+        }}
+    }
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
