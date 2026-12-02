@@ -1055,13 +1055,40 @@ pub unsafe extern "C" fn canvas_menu(id:*const c_char)->*mut c_char{
     })})
 }
 
-/// Read-only contextual preview using the ordinary render vocabulary.
+/// Independent lifetime for parameter preview workers. Capturing the
+/// snapshot is the only operation that acquires the live session lock.
+pub struct CanvasParameterPreviewSnapshot(canvas_core::ParameterPreviewSnapshot);
 #[no_mangle]
-pub unsafe extern "C" fn canvas_parameter_sweeps(requests:*const c_char)->*mut c_char{
+pub extern "C" fn canvas_parameter_preview_snapshot()->*mut CanvasParameterPreviewSnapshot{
+    guard(std::ptr::null_mut(),||session(|s|Ok(Box::into_raw(Box::new(
+        CanvasParameterPreviewSnapshot(s.editor.parameter_preview_snapshot()))))))
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_parameter_preview_snapshot_free(snapshot:*mut CanvasParameterPreviewSnapshot){
+    if !snapshot.is_null(){drop(unsafe{Box::from_raw(snapshot)});}
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_parameter_preview_asset_len(snapshot:*const CanvasParameterPreviewSnapshot,id:u64)->usize{
+    guard(0,||Ok(unsafe{snapshot.as_ref()}.and_then(|s|s.0.asset_bytes(id)).map_or(0,|b|b.len())))
+}
+#[no_mangle]
+pub unsafe extern "C" fn canvas_parameter_preview_asset_copy(snapshot:*const CanvasParameterPreviewSnapshot,id:u64,dst:*mut u8,len:usize)->bool{
+    guard(false,||{
+        let bytes=unsafe{snapshot.as_ref()}.and_then(|s|s.0.asset_bytes(id)).ok_or("missing preview asset")?;
+        if dst.is_null()||len!=bytes.len(){return Ok(false);}
+        unsafe{std::ptr::copy_nonoverlapping(bytes.as_ptr(),dst,len);}
+        Ok(true)
+    })
+}
+/// Read-only contextual preview using the ordinary render vocabulary.
+/// The caller retains the snapshot until all work completes.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_parameter_preview_sweeps(snapshot:*const CanvasParameterPreviewSnapshot,requests:*const c_char)->*mut c_char{
     result_string(||{
+        let snapshot=unsafe{snapshot.as_ref()}.ok_or("missing preview snapshot")?;
         let requests:Vec<canvas_core::SweepRequest>=serde_json::from_str(&unsafe{string(requests)}?)?;
         if requests.len()>64{return Err("too many parameter previews".into());}
-        let sweeps=session(|s|Ok(s.editor.parameter_sweeps(&requests)))?;
+        let sweeps=snapshot.0.parameter_sweeps(&requests);
         let items:Vec<_>=sweeps.into_iter().map(|sweep|match sweep{
             Ok(Some(sweep))=>{
                 let paths:Vec<_>=sweep.paths.iter().map(|p|primitive_wire(p,None,&mut None)).collect();
