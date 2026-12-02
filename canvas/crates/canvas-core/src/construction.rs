@@ -169,6 +169,20 @@ pub struct PropertyChange{
 pub struct EditingRepresentation{pub id:&'static str,pub label:&'static str}
 pub trait PayloadEditing:Send+Sync{
     fn editing_representations(&self)->Vec<EditingRepresentation>{vec![]}
+    /// Providers may choose the initial mode from their construction
+    /// definition rather than the order in which options are listed.
+    fn default_editing_representation(&self,_schema:u32,_payload:&Value,_method:Option<&Value>)->Option<&'static str>{
+        self.editing_representations().first().map(|m|m.id)
+    }
+    fn active_editing_representation(&self,s:u32,payload:&Value,method:Option<&Value>)->Option<&'static str>{
+        let modes=self.editing_representations();
+        method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str)
+            .and_then(|id|modes.iter().find(|m|m.id==id).map(|m|m.id))
+            .or_else(||self.default_editing_representation(s,payload,method))
+    }
+    fn validates_representation_constraints(&self,method:Option<&Value>)->bool{
+        method.and_then(|m|m.get("editing_representation")).is_some()
+    }
     fn representation_handles(&self,s:u32,payload:&Value,_method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         self.handles(s,payload)
     }
@@ -1194,9 +1208,9 @@ impl ToolRead<'_>{
     pub fn geometry_editing_representations(&self,id:u64)->Result<(Vec<EditingRepresentation>,Option<String>)>{
         let target=geometry_edit_target(self.contributions,self.document,id)?;
         let o=self.document.editable_object(target).ok_or("object not editable")?;
-        let modes=provider(self,o).and_then(|p|p.editing()).map_or_else(Vec::new,|e|e.editing_representations());
-        let active=o.construction.as_ref().and_then(|v|v.get("editing_representation")).and_then(Value::as_str)
-            .or_else(||modes.first().map(|m|m.id)).map(str::to_owned);
+        let Some(editing)=provider(self,o).and_then(|p|p.editing())else{return Ok((vec![],None));};
+        let modes=editing.editing_representations();
+        let active=editing.active_editing_representation(o.schema,&o.payload,o.construction.as_ref()).map(str::to_owned);
         Ok((modes,active))
     }
     pub fn geometry_binding_handles(&self,id:u64)->Result<Vec<String>>{
@@ -1382,7 +1396,7 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
                 let mode=o.construction.as_ref();
                 let edit_payload=|position|->Result<Value>{
                     let payload=editing.edit_in_representation(o.schema,&o.payload,mode,o.transform,&h.key,position)?;
-                    if mode.and_then(|m|m.get("editing_representation")).is_some(){
+                    if editing.validates_representation_constraints(mode){
                         let (subject,source_editing)=ctx.property_subject(o.id)?;
                         let source=subject.object;
                         let before=source_editing.handles(source.schema,&source.payload)?;
@@ -1405,7 +1419,7 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
                 if distance>0.&&matches!(h.target,ControlTarget::Point)&&!o.geometry_bindings.contains_key(&h.key){
                     // Evaluate the real unconstrained handle location first:
                     // semantic edits may clamp or otherwise project the pointer.
-                    let raw_handle=editing.handles(o.schema,&payload)?.into_iter().find(|control|control.key==h.key);
+                    let raw_handle=editing.representation_handles(o.schema,&payload,mode,o.transform)?.into_iter().find(|control|control.key==h.key);
                     if let Some(raw_handle)=raw_handle{
                         let world=o.transform.apply(raw_handle.position);
                         let exclude=BTreeSet::from([id]);
@@ -1421,7 +1435,7 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
                         if let Some((target,reference,hit))=candidate{
                             if let Ok(proposed)=edit_payload(inverse.apply(target)){
                                 if p.validate(o.schema,&proposed).is_ok(){
-                                    let resolved=editing.handles(o.schema,&proposed)?.into_iter().find(|control|control.key==h.key);
+                                    let resolved=editing.representation_handles(o.schema,&proposed,mode,o.transform)?.into_iter().find(|control|control.key==h.key);
                                     if resolved.is_some_and(|control|dist(o.transform.apply(control.position),target)<=1e-6/ctx.view.scale){
                                         payload=proposed;feedback.snap=hit;
                                         if hit.is_none(){
