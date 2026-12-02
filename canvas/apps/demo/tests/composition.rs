@@ -3282,3 +3282,34 @@ fn selected_line_context_halo_and_editing_representation_preserve_geometry()->Re
     assert_eq!(e.document().object(line).unwrap().construction.as_ref().unwrap()["editing_representation"],"origin-direction");
     Ok(())
 }
+
+
+#[test]
+fn circle_context_switch_generates_three_points_only_on_edit()->Result<()>{
+    let mut doc=Document::default();
+    let circle=doc.insert(0,"phenix.geometry.guide.circle",1,json!({
+        "center":{"x":200.,"y":200.},"radius":60.,
+        "definition":{"method":"radius","point":{"x":236.,"y":248.}}
+    }))?;
+    let mut e=Editor::new(doc,standard())?;
+    let normal="phenix.selection.select";
+    e.apply(normal,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply_gesture(normal,0,&gesture((260.,200.),(260.,200.)))?;
+    assert!(e.selection().contains(&circle));
+    let before=e.document().object(circle).unwrap().payload.clone();
+    let menu=e.context_menu(normal,Point::new(280.,200.))?.ok_or("missing circle context")?;
+    let action=menu.choices.iter().find(|c|c.input["mode"]=="three_points").ok_or("missing circle mode")?;
+    e.apply(normal,0,action.input.clone())?;
+    assert_eq!(e.document().object(circle).unwrap().payload,before);
+    let angle=48_f64.atan2(36.)+std::f64::consts::TAU/3.;
+    let (x,y)=(200.+60.*angle.cos(),200.+60.*angle.sin());
+    e.apply_gesture(normal,0,&gesture((x,y),(x-10.,y+8.)))?;
+    let after=e.document().object(circle).unwrap();
+    assert!(after.payload.get("three_point_angles").is_some());
+    assert_eq!(after.payload["definition"]["point"],before["definition"]["point"]);
+    assert!(e.undo());
+    assert_eq!(e.document().object(circle).unwrap().payload,before);
+    assert!(e.redo());
+    assert!(e.document().object(circle).unwrap().payload.get("three_point_angles").is_some());
+    Ok(())
+}
