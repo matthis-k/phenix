@@ -212,7 +212,9 @@ pub(crate) fn optimized_crossing(
         if components.len()!=input.views.components.len(){return vec![];}
         let t=input.curve.constrain_parameter(input.seed);
         let domain=input.curve.domain();
-        let slack=0.02*(domain.max-domain.min);
+        let span=domain.max-domain.min;
+        if !span.is_finite()||span<=0.{return vec![];}
+        let slack=0.02*span;
         let mut out=Vec::new();
         for (i,c) in components.into_iter().enumerate(){
             if !c.valid(){continue;}
@@ -244,27 +246,47 @@ pub(crate) fn optimized_crossing(
         }
         let ca=children(a);let cb=children(b);
         // Keep native trim validation at each leaf, then lift coordinates
-        // through every parent and verify against that parent's curve.
+        // through every parent. Validate the map before running refinement;
+        // never repair a wrong component mapping by jumping to another root.
+        let at=|i:Input<'_>,t:f64|i.transform.apply(i.curve.point_at(i.curve.constrain_parameter(t)));
+        let pa=at(a,a.seed);let pb=at(b,b.seed);
+        let mut hits=Vec::new();
+        let mut lift=|point:Point,u:f64,v:f64|{
+            if (at(a,u)-point).hypot()>error||(at(b,v)-point).hypot()>error{return;}
+            if let Some(hit)=verify(u,v){
+                let score=(hit.0-pa).hypot()+(hit.0-pb).hypot();
+                if score.is_finite(){hits.push((score,hit));}
+            }
+        };
         if !ca.is_empty()&&!cb.is_empty(){
             for (ma,x) in &ca{for (mb,y) in &cb{
-                if let Some((_,u,v,_))=visit(solvers,*x,*y,error,depth+1,budget){
-                    if let Some(hit)=verify(ma.to_parent(u),mb.to_parent(v)){return Some(hit);}
+                if let Some((p,u,v,_))=visit(solvers,*x,*y,error,depth+1,budget){
+                    lift(p,ma.to_parent(u),mb.to_parent(v));
                 }
             }}
         }else if !ca.is_empty(){
             for (map,x) in ca{
-                if let Some((_,u,v,_))=visit(solvers,x,b,error,depth+1,budget){
-                    if let Some(hit)=verify(map.to_parent(u),v){return Some(hit);}
+                if let Some((p,u,v,_))=visit(solvers,x,b,error,depth+1,budget){
+                    lift(p,map.to_parent(u),v);
                 }
             }
         }else{
             for (map,y) in cb{
-                if let Some((_,u,v,_))=visit(solvers,a,y,error,depth+1,budget){
-                    if let Some(hit)=verify(u,map.to_parent(v)){return Some(hit);}
+                if let Some((p,u,v,_))=visit(solvers,a,y,error,depth+1,budget){
+                    lift(p,u,map.to_parent(v));
                 }
             }
         }
-        None
+        hits.sort_by(|a,b|a.0.total_cmp(&b.0));
+        let (score,hit)=*hits.first()?;
+        // Equal-score distinct native branches remain ambiguous, even
+        // at a self-intersection with coincident world positions.
+        let diff=|c:&dyn Curve,x:f64,y:f64|{
+            let d=(x-y).abs();if c.closed(){let d=d.rem_euclid(1.);d.min(1.-d)}else{d}
+        };
+        if hits.iter().skip(1).any(|(s,h)|(*s-score).abs()<=error&&
+            ((h.0-hit.0).hypot()>error||diff(a.curve,h.1,hit.1)>1e-8||diff(b.curve,h.2,hit.2)>1e-8)){return None;}
+        Some(hit)
     }
     visit(solvers,Input{curve:a,transform:ta,views:ra,seed:u},Input{curve:b,transform:tb,views:rb,seed:v},error,0,&mut 64)
 }
@@ -313,6 +335,48 @@ mod tests{
         cache.put(&edited,0,Arc::new(RepresentationSet::default()));
         assert!(cache.get(&original,0).is_none());
         cache.remove_object(id);assert!(cache.get(&edited,0).is_none());
+    }
+    #[test]
+    fn nested_composites_use_contributed_primitive_strategies_and_lift_native_parameters()->crate::Result<()>{
+        use crate::{CompositeCurve,EllipticArc,Contributions};
+        use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+        struct MathPlugin;
+        impl PluginInstance for MathPlugin{
+            fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+                r.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("test.line-line",100,LineLineSolver))?;
+                r.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("test.affine-conic",100,AffineConicSolver))
+            }
+        }
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("test.math",|()|Ok(MathPlugin))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let c=Contributions::resolve(&set)?;
+        let line=|a,b|Box::new(AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}) as Box<dyn Curve>;
+        let arc=EllipticArc::circular(p(10.,5.),5.,-std::f64::consts::FRAC_PI_2,std::f64::consts::PI)?;
+        let nested=CompositeCurve::new(vec![line(p(0.,0.),p(10.,0.)),Box::new(arc)],false)?;
+        let chain=CompositeCurve::new(vec![Box::new(nested),line(p(10.,10.),p(0.,10.))],false)?;
+        let cross=CompositeCurve::new(vec![line(p(13.,-2.),p(13.,6.)),line(p(13.,6.),p(18.,6.))],false)?;
+        let t=Transform::default();let a=RepresentationSet::build(&chain,t);let b=RepresentationSet::build(&cross,t);
+        assert!(a.get::<ConicEquation>().is_none());assert_eq!(a.components.len(),2);
+        assert!(a.components[0].components[1].get::<ConicEquation>().is_some());
+        // The lower intersection is at (13,1); the other supporting
+        // circle root lies outside the first cutter segment.
+        let expected=p(13.,1.);
+        let u=chain.project(expected,t).unwrap().parameter;
+        let v=cross.project(expected,t).unwrap().parameter;
+        let hit=optimized_crossing(&c.intersection_solvers,&chain,t,&a,&cross,t,&b,u+0.001,v-0.001,1e-8).ok_or("no specialized composite crossing")?;
+        assert!((hit.0-expected).hypot()<1e-8);
+        assert!((chain.point_at(hit.1)-expected).hypot()<1e-8);
+        assert!((cross.point_at(hit.2)-expected).hypot()<1e-8);
+        let swapped=optimized_crossing(&c.intersection_solvers,&cross,t,&b,&chain,t,&a,v,u,1e-8).ok_or("no swapped composite crossing")?;
+        assert!((swapped.0-expected).hypot()<1e-8);assert_eq!(hit.3,-swapped.3);
+        // An unsupported provider remains outside this optimized path.
+        struct Custom;
+        impl Curve for Custom{fn point_at(&self,t:f64)->Point{p(13.,-2.+8.*t)}}
+        let custom=Custom;let empty=RepresentationSet::build(&custom,t);
+        assert!(optimized_crossing(&c.intersection_solvers,&chain,t,&a,&custom,t,&empty,u,0.375,1e-8).is_none());
+        assert!(crate::geometry::refine_curve_crossing(&chain,t,&custom,t,u,0.375,1e-8).is_some());
+        Ok(())
     }
     #[test]
     fn candidate_validation_rejects_points_outside_native_trim(){
