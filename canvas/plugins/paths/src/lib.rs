@@ -22,11 +22,11 @@ impl Curve for Cubic {
         let b=self.bernstein().transformed(t);
         if b.finite(){out.insert(b);}
     }
-    fn tangent(&self,t:f64,transform:canvas_core::Transform)->Option<canvas_core::kurbo::Vec2>{
+    fn derivative(&self,t:f64,transform:canvas_core::Transform)->Option<canvas_core::kurbo::Vec2>{
         let d=self.bernstein().derivative(t);
         let [a,b,c,d2,_,_]=transform.0;
         let world=canvas_core::kurbo::Vec2::new(a*d.x+c*d.y,b*d.x+d2*d.y);
-        let n=world.hypot();(n.is_finite()&&n>1e-12).then(||world/n)
+        (world.x.is_finite()&&world.y.is_finite()).then_some(world)
     }
     fn point_at(&self,t:f64)->Point{self.math().point_at(t)}
     fn project(&self,q:Point,t:canvas_core::Transform)->Option<canvas_core::Projection>{self.math().project(q,t)}
