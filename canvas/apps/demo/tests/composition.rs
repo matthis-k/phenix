@@ -3451,3 +3451,37 @@ fn contiguous_region_spans_do_not_depend_on_incidental_cuts()->Result<()>{
     assert!(r.sources().any(|id|id==cutter));
     Ok(())
 }
+
+
+#[test]
+fn periodic_region_spans_merge_across_seam_without_incidental_dependency()->Result<()>{
+    use canvas_core::{Arrangement,ArrangementEdge,CurveSpan};
+    let p=Point::new;
+    let vertices=vec![p(10.,0.),p(0.,10.),p(-10.,0.),p(0.,-10.),p(20.,0.)];
+    let mut doc=Document::default();
+    let circle=doc.insert(0,"phenix.geometry.guide.circle",1,json!({"center":p(0.,0.),"radius":10.}))?;
+    let cutter=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":vertices[0],"end":vertices[4]}))?;
+    let edge=|id,feature:&str,a:usize,b:usize,start,end|ArrangementEdge{
+        span:CurveSpan{object_id:id,feature:feature.into(),start,end},
+        vertices:[a,b],samples:vec![vertices[a],vertices[b]]
+    };
+    let arrangement=Arrangement{
+        edges:vec![edge(circle,"circumference",0,1,0.,0.25),edge(circle,"circumference",1,2,0.25,0.5),
+            edge(circle,"circumference",2,3,0.5,0.75),edge(circle,"circumference",3,0,0.75,1.),
+            edge(cutter,"segment",0,4,0.,1.)],
+        vertices,clipped_vertices:vec![false;5],
+        periodic_features:std::collections::BTreeMap::from([(circle,std::collections::BTreeSet::from(["circumference".into()]))]),
+        faces:vec![],boundaries:vec![]
+    };
+    let editor=Editor::new(doc,standard())?;
+    for (path,start,end) in [(vec![3,4,1,2],0.,1.),(vec![-2,-1,-4,-3],1.,0.)]{
+        let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(true,path)],0.01)?;
+        assert_eq!(r.paths[0].spans.len(),1);
+        let s=&r.paths[0].spans[0];
+        assert_eq!((s.span.start,s.span.end),(start,end));
+        assert!(s.crossings.iter().all(Option::is_none));
+        assert_eq!(r.sources().collect::<Vec<_>>(),vec![circle]);
+        assert_eq!(arrangement.relation_edges(&r),std::collections::BTreeSet::from([0,1,2,3]));
+    }
+    Ok(())
+}
