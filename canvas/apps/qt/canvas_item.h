@@ -1416,6 +1416,54 @@ public:
             out<<mode<<'\t'<<n<<'\t'<<stage<<'\t'<<times.size()<<'\t'<<percentile(.5)<<'\t'<<percentile(.95)<<'\t'<<times.back()<<'\n';out.flush();
         };
         QElapsedTimer timer;
+        // Long eraser gestures on the same committed graphite stroke.
+        // Separate CPU preview preparation, synchronous frame readback,
+        // and commit; compare the early and late parts of the gesture.
+        // A second cut after many gap retraces exercises retained fragments.
+        {
+            const QString eraser="phenix.ink.eraser";
+            setTool(eraser);
+            if(!setParameter(eraser,"radius",12.))return false;
+            for(const QString &eraseMode:QStringList{"stroke","partial"}){
+                if(!setParameter(eraser,"mode",eraseMode))return false;
+                for(int count:{256,1024}){
+                    std::vector<double> early,late,frames,commits;
+                    const auto pos=[&](int i){
+                        const int third=count*3/4;
+                        if(i<third){
+                            const double wave=1.-std::abs(std::fmod(double(i)/8.,2.)-1.);
+                            return QPointF(190.,100.+130.*wave);
+                        }
+                        if(i==third)return QPointF(190.,100.);
+                        if(i==third+1)return QPointF(430.,100.);
+                        const double wave=1.-std::abs(std::fmod(double(i-third-1)/8.,2.)-1.);
+                        return QPointF(430.,100.+130.*wave);
+                    };
+                    begin(sample(pos(0),.9,0));
+                    QImage last;
+                    for(int i=1;i<=count;++i){
+                        append(sample(pos(i),.9,i*4));
+                        if(i%16==0){
+                            timer.start();preview();m_frame.stop();
+                            (i<=count/2?early:late).push_back(timer.nsecsElapsed()/1e6);
+                            timer.restart();last=capture();frames.push_back(timer.nsecsElapsed()/1e6);
+                            if(last.isNull())return false;
+                        }
+                    }
+                    timer.restart();finish();commits.push_back(timer.nsecsElapsed()/1e6);
+                    const auto erased=capture();
+                    const auto tag=QString("eraser_%1_").arg(eraseMode);
+                    report(count,tag+"early_prepare",early);report(count,tag+"late_prepare",late);
+                    report(count,tag+"frame_readback",frames);report(count,tag+"commit",commits);
+                    if(!check(m_order.size()==(eraseMode=="partial"?3:0),"long eraser preserves expected fragments")||
+                       !check(!erased.isNull(),"long eraser produces image")||
+                       !erased.save(artifactDir+"/contact-"+mode+"-"+eraseMode+"-erase-"+QString::number(count)+".png"))return false;
+                    undo();if(!check(m_order.size()==1&&capture()==committed,"long eraser undo restores original pigment"))return false;
+                }
+            }
+            if(!setParameter(eraser,"mode","stroke"))return false;
+            setTool(pencil);
+        }
         for(int count:{256,1024,4096}){
             std::vector<double> prepare,frame,commit,growing,growingFrames;
             size_t retainedChunkUpdates=0;
