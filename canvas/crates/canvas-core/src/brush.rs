@@ -114,6 +114,15 @@ impl<B:Brush> Tool for BrushTool<B>{
         if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||ctx.profile.is_construction()&&self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
         Ok(())
     }
+    fn parameter_settings_edit(&self,ctx:&ToolRead<'_>,patch:&Value)->Result<Option<ParameterSettingsEdit>>{
+        let parameters=self.parameters(ctx.profile);
+        let before=resolve_parameters(&parameters,ctx.settings)?;
+        let settings=update_parameter_overrides(&parameters,ctx.settings,patch)?;
+        let after=resolve_parameters(&parameters,&settings)?;
+        // The adapter's committed overlay depends only on guide visibility;
+        // the transient hover footprint is invalidated by the host.
+        Ok(Some(ParameterSettingsEdit{settings,refresh_scene:before["follow_guides"]!=after["follow_guides"]}))
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
             *ctx.settings=update_parameter_overrides(&self.parameters(ctx.profile),ctx.settings,settings)?;return Ok(());

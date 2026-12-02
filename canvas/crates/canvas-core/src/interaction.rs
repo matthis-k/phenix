@@ -215,6 +215,10 @@ impl GesturePreview {
 /// The context provides mechanisms; tools decide how to change the document or view.
 #[derive(Clone,Copy,Serialize)]
 pub struct ToolGroup{pub id:&'static str,pub label:&'static str}
+/// Read-only parameter validation can return replacement tool settings
+/// without opening a general document transaction. Scene refresh is
+/// conservative unless the contributing adapter knows its overlay contract.
+pub struct ParameterSettingsEdit{pub settings:Value,pub refresh_scene:bool}
 pub trait Tool: Send + Sync {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
@@ -263,6 +267,10 @@ pub trait Tool: Send + Sync {
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
+    /// Optional pure-settings edit. No mutation of document, selection,
+    /// viewport or control state is possible through this read-only context.
+    /// Returning None retains the ordinary transactional action path.
+    fn parameter_settings_edit(&self,_:&ToolRead<'_>,_:&Value)->Result<Option<ParameterSettingsEdit>>{Ok(None)}
     /// Optional per-tool override of the core-generated radial quick menu.
     fn radial_layout(&self,_:&ToolRead<'_>)->RadialLayout{RadialLayout::Automatic}
     /// Optional read-only preview; neither document nor tool settings are mutated.
