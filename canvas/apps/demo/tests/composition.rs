@@ -1504,6 +1504,32 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     Ok(())
 }
 
+#[test] fn detached_parameter_preview_is_stable_across_live_edits()->Result<()>{
+    use canvas_core::{SweepRequest,SweepViewport};
+    let mut e=Editor::new(Document::default(),standard())?;
+    let id=canvas_ink::TOOL;
+    let viewport=SweepViewport{width:160.,height:36.};
+    let requests=[SweepRequest{tool:id.into(),key:String::new(),values:Value::Null,viewport}];
+    let expected=e.parameter_sweep(id,"",&Value::Null,viewport)?;
+    let snapshot=e.parameter_preview_snapshot();
+    let revision=e.document_revision();
+    let before=e.document().clone();
+    let update=e.update_parameter(id,"width",json!(25.))?;
+    assert!(update.changed&&!update.refresh_scene&&!update.document_changed);
+    assert_eq!(e.document_revision(),revision);
+    assert_eq!(e.document(),&before);
+    assert!(!e.update_parameter(id,"width",json!(25.))?.changed);
+    assert!(e.update_parameter(id,"width",json!(-1.)).is_err());
+    let latest=e.parameter_sweep(id,"",&Value::Null,viewport)?;
+    assert_ne!(latest,expected);
+    let detached=std::thread::spawn(move||snapshot.parameter_sweeps(&requests));
+    assert_eq!(detached.join().unwrap().remove(0)?,expected);
+    let toggle=e.update_parameter(id,"follow_guides",json!(true))?;
+    assert!(toggle.changed&&toggle.refresh_scene&&!toggle.document_changed);
+    assert_eq!(e.document_revision(),revision);
+    Ok(())
+}
+
 #[test] fn graphite_hardness_controls_material_transfer_not_grain_size()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let tool="phenix.ink.pencil";
