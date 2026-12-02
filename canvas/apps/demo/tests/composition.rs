@@ -404,13 +404,14 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
 }
 #[test] fn movement_previews_the_actual_transform_without_mutating_document(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
+    // Give the body, center, radius and rotation handles distinct screen
+    // regions; on the previous 10-unit radius the hit areas overlap.
+    e.apply(canvas_geometry::TOOL,0,json!({"center":{"x":150.,"y":150.},"radius":60.})).unwrap();
     let id=e.document().objects()[0].id;
     let tool="phenix.selection.select";
-    e.apply_gesture(tool,0,&gesture((40.,50.),(40.,50.))).unwrap();
-    // The center is now an explicit radius-mode editing handle. Start on
-    // the opposite circumference to exercise body translation instead.
-    let drag=gesture((20.,50.),(50.,90.));
+    e.apply_gesture(tool,0,&gesture((210.,150.),(210.,150.))).unwrap();
+    assert!(e.selection().contains(&id));
+    let drag=gesture((90.,150.),(120.,190.));
     let before=e.document().clone();
     let p=e.preview(tool,&drag).unwrap();
     assert!(p.replace_overlay);
