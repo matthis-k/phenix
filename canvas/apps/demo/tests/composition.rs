@@ -1709,8 +1709,8 @@ fn distance_snapping_applies_to_segments_and_curved_guide_tracing()->Result<()>{
 fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     for (tool,count) in [
-        ("phenix.geometry.circle-tool",3),("phenix.geometry.construct.circle",3),
-        ("phenix.geometry.rectangle-tool",3),("phenix.geometry.construct.rectangle",3),
+        ("phenix.geometry.circle-tool",5),("phenix.geometry.construct.circle",5),
+        ("phenix.geometry.rectangle-tool",5),("phenix.geometry.construct.rectangle",5),
         ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
         ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
     ]{
@@ -3355,6 +3355,32 @@ fn same_axis_gestures_produce_same_oriented_extents_across_shape_families()->Res
             results.push((o.payload.clone(),o.transform));
         }
         assert_eq!(results[0],results[1],"{kind}: centered and diameter gestures diverged");
+    }
+    Ok(())
+}
+
+
+#[test]
+fn circle_square_bounds_share_diagonal_and_confirmation_workflow()->Result<()>{
+    for tool in ["phenix.geometry.circle-tool","phenix.geometry.construct.circle"]{
+        for method in ["square_diagonal","square_bounds"]{
+            let mut e=Editor::new(Document::default(),standard())?;
+            e.apply(tool,0,json!({"settings":{"circle_method":method,"geometry_snap_distance":0.,"snap_property":"off"}}))?;
+            let committed=e.apply_gesture(tool,0,&gesture((100.,100.),(180.,140.)))?;
+            assert_eq!(committed,method=="square_diagonal");
+            if method=="square_bounds"{
+                assert!(e.document().objects().is_empty());
+                assert!(e.interaction_status(tool)?.unwrap().confirm.is_some());
+                e.apply(tool,0,json!({"construction":{"kind":"confirm"}}))?;
+            }
+            let o=e.document().objects().last().ok_or("missing circle")?;
+            let center:Point=serde_json::from_value(o.payload["center"].clone())?;
+            assert!((center-Point::new(130.,130.)).hypot()<1e-8);
+            assert!((o.payload["radius"].as_f64().unwrap()-30.).abs()<1e-8);
+            assert!(o.geometry_bindings.is_empty());
+            assert!(e.undo());
+            assert!(e.document().objects().is_empty());
+        }
     }
     Ok(())
 }
