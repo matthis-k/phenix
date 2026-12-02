@@ -112,6 +112,9 @@ pub struct Arrangement{
     /// True only at artificial viewport clipping endpoints.
     pub clipped_vertices:Vec<bool>,
     pub edges:Vec<ArrangementEdge>,
+    /// Closed unit-period source features, supplied by their curve providers.
+    /// Never infer periodicity from the numerical range of a span.
+    pub periodic_features:BTreeMap<u64,BTreeSet<String>>,
     pub faces:Vec<ArrangementFace>,
     /// Directed edge indices: positive = forward, negative = reversed;
     /// encode as +/- (index+1). Outer cycle followed by hole cycles.
@@ -218,7 +221,11 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
             edges.push(ArrangementEdge{span:CurveSpan{object_id:c.object_id,feature:c.feature.clone(),start:a.t,end:b.t},vertices:[va,vb],samples});
         }
     }
-    let mut arrangement=Arrangement{vertices,clipped_vertices:clipped.clone(),edges,faces:vec![],boundaries:vec![]};
+    let mut periodic_features=BTreeMap::<u64,BTreeSet<String>>::new();
+    for c in curves.iter().filter(|c|c.closed){
+        periodic_features.entry(c.object_id).or_default().insert(c.feature.clone());
+    }
+    let mut arrangement=Arrangement{vertices,clipped_vertices:clipped.clone(),edges,periodic_features,faces:vec![],boundaries:vec![]};
     arrangement.extract_faces(&clipped,eps)?;
     Ok(arrangement)
 }
@@ -299,15 +306,27 @@ impl Arrangement{
     /// Recover the current arrangement membership of a persistent region.
     /// Subdivision may introduce new cuts; compare native intervals rather
     /// than transient edge indices or rounded coordinates.
+    fn covers_edge(&self,s:&CurveSpan,e:&CurveSpan)->bool{
+        if s.object_id!=e.object_id||s.feature!=e.feature{return false;}
+        let (lo,hi)=(s.start.min(s.end),s.start.max(s.end));
+        let (a,b)=(e.start.min(e.end),e.start.max(e.end));
+        if ![lo,hi,a,b].iter().all(|v|v.is_finite()){return false;}
+        const EPS:f64=1e-8;
+        let periodic=self.periodic_features.get(&s.object_id).is_some_and(|names|names.contains(&s.feature));
+        if !periodic{return a>=lo-EPS&&b<=hi+EPS;}
+        let width=hi-lo;
+        if width>1.+EPS{return false;}
+        // A whole turn covers every edge regardless of where its seam lies.
+        if width>=1.-EPS{return true;}
+        // Compare both lifts adjacent to the lower bound. Keep the entire
+        // edge in a single lift so a partial arc cannot claim a longer edge.
+        let shift=(lo-a).floor();
+        [shift,shift+1.].into_iter().any(|k|a+k>=lo-EPS&&b+k<=hi+EPS)
+    }
     pub fn relation_edges(&self,relation:&crate::RegionRelation)->BTreeSet<usize>{
         self.edges.iter().enumerate().filter_map(|(i,e)|{
-            relation.paths.iter().flat_map(|p|&p.spans).any(|s|{
-                let s=&s.span;let e=&e.span;
-                if s.object_id!=e.object_id||s.feature!=e.feature{return false;}
-                let (lo,hi)=(s.start.min(s.end),s.start.max(s.end));
-                let (a,b)=(e.start.min(e.end),e.start.max(e.end));
-                a>=lo-1e-8&&b<=hi+1e-8
-            }).then_some(i)
+            relation.paths.iter().flat_map(|p|&p.spans)
+                .any(|s|self.covers_edge(&s.span,&e.span)).then_some(i)
         }).collect()
     }
     /// Recover face membership via the oriented boundary and the dual
@@ -315,12 +334,11 @@ impl Arrangement{
     /// at a selected boundary only the left-hand face is inside.
     pub fn relation_faces(&self,relation:&crate::RegionRelation)->Result<BTreeSet<usize>>{
         let mut boundary=BTreeMap::<usize,i32>::new();
-        for i in self.relation_edges(relation){
-            let e=&self.edges[i].span;
+        for (i,e) in self.edges.iter().enumerate(){
+            let e=&e.span;
             for s in relation.paths.iter().flat_map(|p|&p.spans).map(|s|&s.span){
-                if s.object_id==e.object_id&&s.feature==e.feature&&
-                    e.start.min(e.end)>=s.start.min(s.end)-1e-8&&e.start.max(e.end)<=s.start.max(s.end)+1e-8{
-                    *boundary.entry(i).or_default()+=if (s.end-s.start)*(e.end-e.start)>0.{1}else{-1};
+                if self.covers_edge(s,e){
+                    *boundary.entry(i).or_default()+=if (s.end>s.start)==(e.end>e.start){1}else{-1};
                 }
             }
         }
@@ -463,6 +481,32 @@ mod tests{
             let c=&curves[i];let point=c.samples.windows(2).find(|w|u>=w[0].0&&u<=w[1].0).map(|w|w[0].1+(w[1].1-w[0].1)*((u-w[0].0)/(w[1].0-w[0].0))).unwrap();
             Ok(Some((u,v,point)))
         }).unwrap()
+    }
+    #[test]fn periodic_region_membership_preserves_unwrapped_and_reversed_spans(){
+        use crate::{RegionRelation,RegionPath,RegionSpan};
+        let vertices=vec![p(0.,0.),p(10.,0.),p(10.,10.),p(0.,10.),p(0.,0.)];
+        let loop_curve=SampledCurve{object_id:1,feature:"loop".into(),samples:vertices.into_iter().enumerate().map(|(i,p)|(i as f64/4.,p)).collect(),closed:true,clipped:[false;2]};
+        let mut a=build(&[loop_curve]);
+        assert_eq!(a.faces.len(),1);
+        let relation=|start,end|RegionRelation{paths:vec![RegionPath{closed:true,spans:vec![RegionSpan{
+            span:CurveSpan{object_id:1,feature:"loop".into(),start,end},crossings:[None,None]
+        }]}],error:0.01};
+        for start in [-1.25,0.,0.25,1.75]{
+            let r=relation(start,start+1.);
+            assert_eq!(a.relation_edges(&r),(0..a.edges.len()).collect());
+            assert_eq!(a.relation_faces(&r).unwrap(),BTreeSet::from([0]));
+        }
+        let span=|start,end|CurveSpan{object_id:1,feature:"loop".into(),start,end};
+        for (start,end) in [(0.75,1.25),(1.25,0.75),(-0.25,0.25)]{
+            let s=span(start,end);
+            assert!(a.covers_edge(&s,&span(0.,0.25)));
+            assert!(a.covers_edge(&s,&span(0.75,1.)));
+            assert!(!a.covers_edge(&s,&span(0.25,0.75)));
+            assert!(!a.covers_edge(&s,&span(0.,0.5)));
+        }
+        // Open/unbounded curves with identical numbers are not periodic.
+        a.periodic_features.clear();
+        assert!(!a.covers_edge(&span(0.75,1.25),&span(0.,0.25)));
     }
     #[test]fn adaptive_samples_keep_exact_endpoints_and_reject_open_trim_escape(){
         use crate::{AffineCurve,CurveDomain};

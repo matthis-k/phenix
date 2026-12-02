@@ -3404,7 +3404,7 @@ fn region_turn_binds_selected_neighbors_instead_of_unrelated_incident_guide()->R
     let unrelated=edges[0].span.object_id;
     let first=edges[1].span.object_id;
     let second=edges[2].span.object_id;
-    let arrangement=Arrangement{vertices,clipped_vertices:vec![false;4],edges,faces:vec![],boundaries:vec![]};
+    let arrangement=Arrangement{vertices,clipped_vertices:vec![false;4],edges,periodic_features:Default::default(),faces:vec![],boundaries:vec![]};
     let editor=Editor::new(doc,standard())?;
     for (directed,expected) in [(vec![-2,3],[first,second]),(vec![-3,2],[second,first])]{
         let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(false,directed)],0.01)?;
@@ -3434,7 +3434,7 @@ fn contiguous_region_spans_do_not_depend_on_incidental_cuts()->Result<()>{
         vertices:[a,b],samples:vec![vertices[a],vertices[b]]
     };
     let arrangement=Arrangement{edges:vec![edge(line,0,1,0.,0.5),edge(line,1,2,0.5,1.),edge(cutter,1,3,0.,1.)],
-        vertices,clipped_vertices:vec![false;4],faces:vec![],boundaries:vec![]};
+        vertices,clipped_vertices:vec![false;4],periodic_features:Default::default(),faces:vec![],boundaries:vec![]};
     let editor=Editor::new(doc,standard())?;
     for (path,start,end) in [(vec![1,2],0.,1.),(vec![-2,-1],1.,0.)]{
         let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(false,path)],0.01)?;
