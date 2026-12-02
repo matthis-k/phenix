@@ -502,10 +502,12 @@ mod cpu_contact_tests{
             let width=(240.*zoom) as usize;
             let height=(216.*zoom) as usize;
             let mut image=vec![[0.;4];width*height];
-            let t=crate::plan::Affine{xx:1./zoom,xy:0.,yx:0.,yy:1./zoom,tx:0.,ty:0.};
             for (row,diameter) in [5.,16.,32.].into_iter().enumerate(){
                 for (col,passes) in [1,8].into_iter().enumerate(){
-                    let x=8.+120.*col as f32;let y=36.+72.*row as f32;
+                    // Both columns use identical paper coordinates so
+                    // differences reflect buildup, not another noise sample.
+                    let t=crate::plan::Affine{xx:1./zoom,xy:0.,yx:0.,yy:1./zoom,tx:-120.*col as f64,ty:0.};
+                    let x=8.;let y=36.+72.*row as f32;
                     let c=Contact{start:[x+12.,y+9.],end:[x+92.,y-9.],
                         axes:[diameter*0.65,diameter*0.5,0.8,0.6],
                         transfer:[0.78,0.325,2.2,0.25],
@@ -519,7 +521,7 @@ mod cpu_contact_tests{
                     for py in 0..height{for px in 0..width{
                         let i=py*width+px;let source=pixels[i];
                         if source[3]>0.{image[i]=source;}
-                        let wx=(px as f64+0.5)/zoom;let wy=(py as f64+0.5)/zoom;
+                        let wx=(px as f64+0.5)/zoom+t.tx;let wy=(py as f64+0.5)/zoom;
                         if wx>=bounds[0] as f64&&wx<=bounds[2] as f64&&wy>=bounds[1] as f64&&wy<=bounds[3] as f64{
                             total+=source[3] as f64;covered+=usize::from(source[3]>=0.1);samples+=1;
                         }
