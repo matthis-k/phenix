@@ -751,13 +751,35 @@ int main(int argc,char **argv) {
                    !capture("qt-dock-hold-settings"))return 8;
                 // Exercise physical pointer dispatch on the disclosure
                 // affordance and header, on both anchored dock sides.
+                // Compare committed render groups independently of the visible
+                // dock and overlays: moving the dock can uncover old ink,
+                // but a navigation gesture must never add or change ink.
+                auto committedGroups=[&]()->std::optional<QJsonArray>{
+                    const QByteArray id=canvas->tool().toUtf8();
+                    std::unique_ptr<char,decltype(&canvas_free_string)> raw(canvas_scene(id.constData()),canvas_free_string);
+                    if(!raw)return std::nullopt;
+                    const auto scene=QJsonDocument::fromJson(QByteArray(raw.get())).object();
+                    if(!scene.value("groups").isArray())return std::nullopt;
+                    QJsonArray groups;
+                    for(const auto &value:scene.value("groups").toArray()){
+                        const auto group=value.toObject();
+                        if(!group.value("object").isNull()&&!group.value("object").isUndefined())groups.append(group);
+                    }
+                    return groups;
+                };
+                const auto beforeDisclosure=committedGroups();
+                if(!beforeDisclosure)return 8;
+                auto unchangedDisclosure=[&]{
+                    if(committedGroups()==beforeDisclosure)return true;
+                    std::fprintf(stderr,"Settings disclosure changed committed canvas content\n");return false;
+                };
                 for(bool right:{false,true}){
                     if(right){if(!QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;settle();}
                     const double direction=right?-1.:1.;
                     if(!pointerSwipe("fullSettingsToggle",{QPointF(direction*18,0),QPointF(direction*42,0),QPointF(direction*72,0)})||
-                       !visible("toolSettingsPanel")||!capture(right?"qt-settings-swipe-expanded-right":"qt-settings-swipe-expanded-left")||
+                       !visible("toolSettingsPanel")||!unchangedDisclosure()||!capture(right?"qt-settings-swipe-expanded-right":"qt-settings-swipe-expanded-left")||
                        !pointerSwipe("collapseFullSettings",{QPointF(-direction*18,0),QPointF(-direction*42,0),QPointF(-direction*72,0)})||
-                       visible("toolSettingsPanel")||!visible("compactSettingsPanel")||
+                       visible("toolSettingsPanel")||!visible("compactSettingsPanel")||!unchangedDisclosure()||
                        !capture(right?"qt-settings-swipe-compact-right":"qt-settings-swipe-compact-left")){
                         std::fprintf(stderr,"Settings disclosure swipe failed (%s dock)\n",right?"right":"left");return 8;
                     }
