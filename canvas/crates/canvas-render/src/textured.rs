@@ -497,12 +497,12 @@ mod cpu_contact_tests{
         let dir=std::path::PathBuf::from(dir);
         fs::create_dir_all(&dir).unwrap();
         let mut metrics=BufWriter::new(fs::File::create(dir.join("metrics.tsv")).unwrap());
-        writeln!(metrics,"variant\tzoom\twidth\tpasses\tms\tmean_alpha\tcovered_fraction").unwrap();
+        writeln!(metrics,"variant\tzoom\twidth\tpasses\tms\tmean_alpha\tcovered_fraction\tfixture").unwrap();
         fn render<const E:bool,const T:bool>(dir:&std::path::Path,metrics:&mut impl Write,name:&str,zoom:f64){
             let width=(240.*zoom) as usize;
-            let height=(216.*zoom) as usize;
+            let height=(360.*zoom) as usize;
             let mut image=vec![[0.;4];width*height];
-            for (row,diameter) in [5.,16.,32.].into_iter().enumerate(){
+            for (row,(diameter,fixture)) in [(5.,"straight"),(16.,"straight"),(32.,"straight"),(16.,"taps"),(16.,"curved-pressure")].into_iter().enumerate(){
                 for (col,passes) in [1,8].into_iter().enumerate(){
                     // Both columns use identical paper coordinates so
                     // differences reflect buildup, not another noise sample.
@@ -512,12 +512,34 @@ mod cpu_contact_tests{
                         axes:[diameter*0.65,diameter*0.5,0.8,0.6],
                         transfer:[0.78,0.325,2.2,0.25],
                         grain:[0.32,0.55,0.,0.],material:[90./255.,90./255.,90./255.,1.]};
+                    // Analytic contacts, not synthetic screen drawings:
+                    // a radial tap and a curved chain with increasing
+                    // transfer and footprint share the same engine as the
+                    // straight reference. All variants use identical data.
+                    let contacts:Vec<Contact>=match fixture{
+                        "taps"=>[0.35_f32,0.65,0.95].into_iter().enumerate().map(|(i,pressure)|{
+                            let p=[24.+32.*i as f32,y];
+                            Contact{start:p,end:p,axes:[diameter*(0.4+0.25*pressure),diameter*(0.3+0.2*pressure),0.8,0.6],
+                                transfer:[pressure,c.transfer[1],c.transfer[2],c.transfer[3]],..c}
+                        }).collect(),
+                        "curved-pressure"=>{
+                            let point=|u:f32|[20.+80.*u,y+16.*(u*std::f32::consts::TAU).sin()];
+                            (0..24).map(|i|{
+                                let u=i as f32/24.;let v=(i+1) as f32/24.;
+                                let pressure=0.25+0.7*(u+v)*0.5;
+                                Contact{start:point(u),end:point(v),
+                                    axes:[diameter*(0.4+0.25*pressure),diameter*(0.3+0.2*pressure),0.8,0.6],
+                                    transfer:[pressure,c.transfer[1],c.transfer[2],c.transfer[3]],..c}
+                            }).collect()
+                        }
+                        _=>vec![c],
+                    };
                     let mut pixels=vec![[0.;4];width*height];
                     let timer=Instant::now();
-                    for _ in 0..passes{paint_contact_affine_rim::<E,T>(&[c],t,width,height,&mut pixels).unwrap();}
+                    for _ in 0..passes{paint_contact_affine_rim::<E,T>(&contacts,t,width,height,&mut pixels).unwrap();}
                     let elapsed=timer.elapsed().as_secs_f64()*1000.;
                     let mut total=0.;let mut covered=0usize;let mut samples=0usize;
-                    let bounds=c.bounds().unwrap();
+                    let bounds=contacts.iter().map(|c|c.bounds().unwrap()).reduce(|a,b|[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]).unwrap();
                     for py in 0..height{for px in 0..width{
                         let i=py*width+px;let source=pixels[i];
                         if source[3]>0.{image[i]=source;}
@@ -526,7 +548,7 @@ mod cpu_contact_tests{
                             total+=source[3] as f64;covered+=usize::from(source[3]>=0.1);samples+=1;
                         }
                     }}
-                    writeln!(metrics,"{name}\t{zoom}\t{diameter}\t{passes}\t{elapsed:.3}\t{:.6}\t{:.6}",total/samples as f64,covered as f64/samples as f64).unwrap();
+                    writeln!(metrics,"{name}\t{zoom}\t{diameter}\t{passes}\t{elapsed:.3}\t{:.6}\t{:.6}\t{fixture}",total/samples as f64,covered as f64/samples as f64).unwrap();
                 }
             }
             let mut file=BufWriter::new(fs::File::create(dir.join(format!("{name}-{zoom}x.ppm"))).unwrap());

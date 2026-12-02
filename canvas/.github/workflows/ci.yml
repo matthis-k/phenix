@@ -170,7 +170,7 @@ jobs:
               png(root / f"comparison-{zoom}x.png", width*4+24, height, sheet)
           (root / "README.txt").write_text(
               "Columns in comparison: existing baseline, erosion, threshold, combined.\n"
-              "Each panel: rows = 5,16,32 document-unit stroke widths; left = one pass, right = eight passes.\n"
+              "Each panel: rows = straight widths 5,16,32, pressure-varied taps, curved pressure ramp; left = one pass, right = eight passes.\n"
               "Same paper coordinates per pass count and variant. Actual CPU affine contact engine; "
               "representative analytic contacts, not calibrated tablet pressure. Production remains erosion-only.\n"
               "metrics.tsv reports broad bounding-box alpha/coverage and CPU render time; not physical tablet timing.\n")
