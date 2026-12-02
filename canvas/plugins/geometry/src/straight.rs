@@ -202,15 +202,26 @@ impl<S:Shape> Construction for Provider<S>{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
 }
+fn rectangle_mode(method:Option<&Value>)->&str{
+    method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str).unwrap_or("corners")
+}
 fn origin_direction(method:Option<&Value>)->bool{
     method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str)==Some("origin-direction")
 }
 impl<S:Shape> PayloadEditing for Provider<S>{
     fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{
         use canvas_core::EditingRepresentation as Mode;
-        if S::closed(){vec![]}else{vec![Mode{id:"endpoints",label:"Independent endpoints"},Mode{id:"origin-direction",label:"Origin + direction"}]}
+        if S::closed(){
+            let mut modes=canvas_core::ExtentFrame::modes();
+            // The first option is the unchanged default for rectangles.
+            modes.sort_by_key(|m|m.id!="corners");modes
+        }else{vec![Mode{id:"endpoints",label:"Independent endpoints"},Mode{id:"origin-direction",label:"Origin + direction"}]}
     }
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,transform:Transform)->Result<Vec<CanvasControl>>{
+        if S::closed()&&rectangle_mode(method)!="corners"{
+            let e=decode::<S>(s,v)?;
+            return Ok(canvas_core::ExtentFrame::from_corners(e.start,e.end).controls(rectangle_mode(method)));
+        }
         let mut handles=self.handles(s,v)?;
         if !S::closed()&&origin_direction(method){
             let e=decode::<S>(s,v)?;
@@ -225,7 +236,18 @@ impl<S:Shape> PayloadEditing for Provider<S>{
         Ok(handles)
     }
     fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,transform:Transform,key:&str,p:Point)->Result<Value>{
-        if S::closed()||!origin_direction(method){return self.edit(s,v,key,p);}
+        if S::closed(){
+            if rectangle_mode(method)=="corners"{return self.edit(s,v,key,p);}
+            let e=decode::<S>(s,v)?;
+            let frame=canvas_core::ExtentFrame::from_corners(e.start,e.end).edited(key,p)?;
+            // Preserve the original defining corner identities even for
+            // rectangles created with reversed drag directions.
+            let x=if e.start.x<e.end.x{-frame.x}else{frame.x};
+            let y=if e.start.y<e.end.y{-frame.y}else{frame.y};
+            let payload=serde_json::to_value(Ends{start:frame.at(x,y),end:frame.at(-x,-y)})?;
+            decode::<S>(s,&payload)?;return Ok(payload);
+        }
+        if !origin_direction(method){return self.edit(s,v,key,p);}
         let mut e=decode::<S>(s,v)?;
         match key{
             "start"=>{e.end=e.end+(p-e.start);e.start=p;},
@@ -314,6 +336,9 @@ impl<S:Shape> PayloadEditing for Provider<S>{
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let e=decode::<S>(s,v)?;
         if S::oriented(){if let Some(m)=method{
+            if m.get("editing_representation").is_some(){
+                if let Some(g)=canvas_core::ExtentFrame::from_corners(e.start,e.end).guides(rectangle_mode(Some(m))){return Ok(g);}
+            }
             if m["free_orientation"].as_bool()==Some(true){let x=e.start.x/2.+e.end.x/2.;return Ok(vec![(e.start,Point::new(e.end.x,e.start.y)),(Point::new(x,e.start.y),Point::new(x,e.end.y))]);}
             if crate::boundaries::enabled(m){let p=S::vertices(e);return Ok((0..p.len()).map(|i|(p[i],p[(i+1)%p.len()])).collect());}
         }}
@@ -344,6 +369,21 @@ pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_
 #[cfg(test)]
 mod shared_capture_tests{
     use super::*;
+    #[test]
+    fn rectangle_extent_edits_preserve_reversed_corner_identity()->Result<()>{
+        let shape=Provider::<Rectangle>(PhantomData);
+        let value=serde_json::json!({"start":{"x":30.,"y":20.},"end":{"x":-10.,"y":-20.}});
+        let method=serde_json::json!({"editing_representation":"four-boundaries"});
+        let controls=shape.representation_handles(1,&value,Some(&method),Transform::default())?;
+        assert_eq!(controls.len(),4);
+        let edited=shape.edit_in_representation(1,&value,Some(&method),Transform::default(),"view-right",Point::new(50.,0.))?;
+        let e=decode::<Rectangle>(1,&edited)?;
+        assert_eq!(e.start,Point::new(50.,20.));assert_eq!(e.end,Point::new(-10.,-20.));
+        let next=shape.edit_in_representation(1,&edited,Some(&method),Transform::default(),"view-right",Point::new(-30.,0.))?;
+        let e=decode::<Rectangle>(1,&next)?;
+        assert!(e.start.x>e.end.x);assert_eq!(e.end,Point::new(-10.,-20.));
+        Ok(())
+    }
     #[test]
     fn rectangular_center_and_diameter_share_the_same_oriented_frame()->Result<()>{
         let shape=Provider::<Rectangle>(PhantomData);
