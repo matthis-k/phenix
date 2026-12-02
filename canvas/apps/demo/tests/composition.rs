@@ -3222,6 +3222,26 @@ fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Res
     assert_eq!(e.document(),&after);
     assert!(e.redo());
     assert_eq!(e.document(),&unavailable);
+
+    // Reopen while the crossing is missing. Its identity and oriented
+    // branch must survive serialization, not just the in-memory history.
+    let encoded=serde_json::to_vec(&unavailable)?;
+    let saved:Document=serde_json::from_slice(&encoded)?;
+    assert_eq!(saved,unavailable);
+    let mut reopened=Editor::new(saved,standard())?;
+    assert!(reopened.visible_objects().all(|o|o.id!=id));
+    assert!(reopened.document().editable_object(id).is_none());
+    assert_eq!(reopened.document().object(id).unwrap().intersection,unavailable.object(id).unwrap().intersection);
+    reopened.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    reopened.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
+    assert!(reopened.selection().contains(&endpoint));
+    assert!(reopened.apply_gesture(select,0,&gesture((80.,140.),(220.,140.)))?);
+    assert!(!reopened.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&reopened,id)?,Point::new(120.,120.)));
+    assert_eq!(reopened.document().object(id).unwrap().intersection.as_ref().unwrap().orientation,relation.orientation);
+    assert!(reopened.undo());
+    assert_eq!(reopened.document(),&unavailable);
+
     e.apply(select,0,json!({"context":"clear"}))?;
     e.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
     assert!(e.apply_gesture(select,0,&gesture((80.,140.),(220.,140.)))?);
