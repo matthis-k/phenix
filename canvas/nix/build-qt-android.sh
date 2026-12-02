@@ -37,10 +37,18 @@ cat > "$GRADLE_USER_HOME/init.d/phenix-offline.init.gradle" <<'GRADLE'
 gradle.startParameter.offline = System.getenv('PHENIX_GRADLE_OFFLINE') == '1'
 GRADLE
 
+# Qt 6.8's FindEGL/FindGLESv2 compile probes succeed with the NDK,
+# but CMake's rooted header search can miss the symlinked Nix SDK.
+# Supply only the target NDK headers, never host OpenGL headers.
+ndk_include="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/include"
+test -f "$ndk_include/EGL/egl.h"
+test -f "$ndk_include/GLES2/gl2.h"
+
 "$QT_ANDROID_PATH/bin/qt-cmake" -S apps/qt -B "$build_dir" -GNinja \
     -DQT_HOST_PATH="$QT_HOST_PATH" \
     -DANDROID_SDK_ROOT="$ANDROID_HOME" \
     -DANDROID_NDK_ROOT="$ANDROID_NDK_HOME" \
+    -DEGL_INCLUDE_DIR:PATH="$ndk_include" -DGLESv2_INCLUDE_DIR:PATH="$ndk_include" \
     -DANDROID_ABI="$abi" -DANDROID_PLATFORM="android-$ANDROID_MIN_SDK" \
     -DCANVAS_ANDROID_VERSION_CODE="$version_code" \
     -DCANVAS_BUILD_REVISION="$revision" -DCMAKE_BUILD_TYPE=Debug
