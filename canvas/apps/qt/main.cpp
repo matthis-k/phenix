@@ -996,6 +996,11 @@ int main(int argc,char **argv) {
                     }while(deadline.elapsed()<5000);
                     std::fprintf(stderr,"Brush parameter track missing latest rendered preview: %s\n",name);return false;
                 };
+                QVariant previewPriority;
+                if(!QMetaObject::invokeMethod(window,"previewPrioritySelfTest",Qt::DirectConnection,Q_RETURN_ARG(QVariant,previewPriority))||
+                   !previewPriority.toBool()){
+                    std::fprintf(stderr,"Live reference preview must outrank optional help sweeps\n");return 8;
+                }
                 if(!previewReady("compact-live-stroke"))return 8;
                 auto semanticTrack=[&](const char *name,const char *style){
                     auto *track=findUi(name);
