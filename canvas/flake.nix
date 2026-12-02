@@ -42,6 +42,24 @@
         ANDROID_MIN_SDK = "26";
         JAVA_HOME = "${pkgs.jdk17}";
       };
+      # Qt 6.8's official Android kit uses NDK r27c. Keep this explicit
+      # until the older non-Qt APK is removed; do not silently substitute
+      # a different NDK for prebuilt Qt libraries.
+      qtNdkVersion = "27.2.12479018";
+      qtAndroid = pkgs.androidenv.composeAndroidPackages {
+        platformVersions = [ compileSdk ];
+        buildToolsVersions = [ buildTools ];
+        includeNDK = true;
+        ndkVersions = [ qtNdkVersion ];
+        includeEmulator = false;
+        includeSystemImages = false;
+      };
+      qtSdk = "${qtAndroid.androidsdk}/libexec/android-sdk";
+      qtAndroidEnv = env // {
+        ANDROID_HOME = qtSdk;
+        ANDROID_SDK_ROOT = qtSdk;
+        ANDROID_NDK_HOME = "${qtSdk}/ndk/${qtNdkVersion}";
+      };
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
@@ -166,6 +184,13 @@
       devShells.${system} = {
         default = pkgs.mkShell (env // {
           packages = tools;
+        });
+        # No host compiler is injected: qt-cmake selects the NDK compiler.
+        # The official Qt host/target kits are provided as explicit inputs.
+        qt-android = pkgs.mkShellNoCC (qtAndroidEnv // {
+          packages = tools ++ [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.git ];
+          PHENIX_CARGO_VENDOR = cargoDeps;
+          CARGO_NET_OFFLINE = "true";
         });
         qt = pkgs.mkShell {
           inputsFrom = [ qtApp ];
