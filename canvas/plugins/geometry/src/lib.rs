@@ -469,6 +469,9 @@ impl Circle{
 }
 impl canvas_core::Curve for Circle {
     fn closed(&self)->bool{true}
+    fn derivative(&self,t:f64,transform:canvas_core::Transform)->Option<canvas_core::kurbo::Vec2>{
+        canvas_core::Curve::derivative(&self.perimeter(),t,transform)
+    }
     fn mathematical_views(&self,t:canvas_core::Transform,out:&mut canvas_core::RepresentationSet){
         canvas_core::Curve::mathematical_views(&self.perimeter(),t,out);
     }
