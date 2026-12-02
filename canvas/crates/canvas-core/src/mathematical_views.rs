@@ -91,6 +91,94 @@ impl CurveComponent<'_>{
 #[derive(Clone,Copy,Debug)]
 pub struct AffineParametric{pub origin:Point,pub direction:Vec2}
 
+/// A directed elliptic arc in world coordinates with normalized-angle
+/// native parameter. Unlike its supporting equation, this view retains
+/// the trim, orientation and seam.
+#[derive(Clone,Copy,Debug)]
+pub struct EllipticArcView{center:Point,x:Vec2,y:Vec2,start:f64,sweep:f64}
+impl EllipticArcView{
+    pub fn new(center:Point,x:Vec2,y:Vec2,start:f64,sweep:f64)->Option<Self>{
+        let det=x.x*y.y-x.y*y.x;
+        ([center.x,center.y,x.x,x.y,y.x,y.y,start,sweep,det].iter().all(|v|v.is_finite())
+            &&det!=0.&&sweep!=0.&&sweep.abs()<=std::f64::consts::TAU).then_some(Self{center,x,y,start,sweep})
+    }
+    pub fn at(self,t:f64)->Point{
+        let (s,c)=(self.start+self.sweep*t).sin_cos();self.center+self.x*c+self.y*s
+    }
+    pub fn supporting_equation(self)->Option<ConicEquation>{
+        ConicEquation::from_ellipse(self.center,self.x,self.y).ok()
+    }
+    /// At most quarter-turn spans keep every rational middle weight
+    /// positive and well-conditioned. The arc stays a single document feature.
+    pub fn rational(self)->Option<RationalArc>{
+        let count=(self.sweep.abs()/std::f64::consts::FRAC_PI_2).ceil() as usize;
+        let delta=self.sweep/count as f64;
+        let half=delta*0.5;let weight=half.cos();
+        if half==0.||!weight.is_finite()||weight<=0.{return None;}
+        let radial=|a:f64|{let (s,c)=a.sin_cos();self.x*c+self.y*s};
+        let mut pieces=Vec::with_capacity(count);
+        for i in 0..count{
+            let lo=i as f64/count as f64;let hi=(i+1) as f64/count as f64;
+            let a=self.start+self.sweep*lo;
+            // Do not claim a conversion if floating-point angle arithmetic
+            // cannot resolve this span in the original representation.
+            let end=self.start+self.sweep*hi;
+            if a==end{return None;}
+            let controls=[self.center+radial(a),self.center+radial(a+half)/weight,self.center+radial(end)];
+            if !controls.iter().all(|p|p.x.is_finite()&&p.y.is_finite()){return None;}
+            pieces.push(RationalArcPiece{controls,weight,half,lo,hi});
+        }
+        Some(RationalArc{pieces})
+    }
+}
+
+/// A rational quadratic Bézier span with weights [1,w,1]. Its local
+/// Bézier coordinate is deliberately distinct from native normalized angle.
+#[derive(Clone,Copy,Debug)]
+pub struct RationalArcPiece{controls:[Point;3],weight:f64,half:f64,lo:f64,hi:f64}
+impl RationalArcPiece{
+    pub fn controls(&self)->[Point;3]{self.controls}
+    pub fn weights(&self)->[f64;3]{[1.,self.weight,1.]}
+    pub fn native_interval(&self)->[f64;2]{[self.lo,self.hi]}
+    pub fn at(&self,u:f64)->Option<Point>{
+        if !(0. ..=1.).contains(&u){return None;}
+        let v=1.-u;let b=2.*v*u*self.weight;let c=u*u;let sum=v*v+b+c;
+        let [p,q,r]=self.controls;
+        // Evaluate relative to the first point, not the global origin.
+        let out=p+((q-p)*b+(r-p)*c)/sum;
+        (out.x.is_finite()&&out.y.is_finite()).then_some(out)
+    }
+    pub fn native_to_local(&self,t:f64)->Option<f64>{
+        if !(self.lo..=self.hi).contains(&t){return None;}
+        if t==self.lo{return Some(0.);}if t==self.hi{return Some(1.);}
+        let fraction=(t-self.lo)/(self.hi-self.lo);
+        let a=(self.half*fraction).sin();let b=(self.half*(1.-fraction)).sin();
+        let u=a/(a+b);u.is_finite().then_some(u.clamp(0.,1.))
+    }
+    pub fn local_to_native(&self,u:f64)->Option<f64>{
+        if !(0. ..=1.).contains(&u){return None;}
+        if u==0.{return Some(self.lo);}if u==1.{return Some(self.hi);}
+        let a=(u*self.half.sin()).atan2(1.-u+u*self.half.cos());
+        let fraction=a/self.half;
+        fraction.is_finite().then_some(self.lo+(self.hi-self.lo)*fraction.clamp(0.,1.))
+    }
+}
+
+/// Exact rational representation with an explicit non-affine mapping to
+/// the original arc parameter. Never treat piece-local u as a binding or
+/// as the affine component parameter of a generic CompositeCurve.
+#[derive(Clone,Debug)]
+pub struct RationalArc{pieces:Vec<RationalArcPiece>}
+impl RationalArc{
+    pub fn pieces(&self)->&[RationalArcPiece]{&self.pieces}
+    pub fn heap_bytes(&self)->usize{self.pieces.capacity()*std::mem::size_of::<RationalArcPiece>()}
+    pub fn at(&self,native:f64)->Option<Point>{
+        if !(0. ..=1.).contains(&native){return None;}
+        let piece=self.pieces.iter().find(|p|native<=p.hi)?;
+        piece.at(piece.native_to_local(native)?)
+    }
+}
+
 /// Cubic Bernstein control points in the native unit parameter domain.
 /// Use Kurbo for evaluation rather than an alternative tessellation path.
 #[derive(Clone,Copy,Debug)]
@@ -605,5 +693,58 @@ mod conversion_registry_tests{
         assert!(built.get::<Seed>().is_none());
         assert_eq!(built.components[0].get::<End>(),Some(&End(9)));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rational_arc_tests{
+    use super::*;
+    #[test]
+    fn exact_rational_arc_preserves_directed_native_coordinates(){
+        for shift in [0.,1e8]{
+            for sweep in [0.2,std::f64::consts::FRAC_PI_2,4.3,std::f64::consts::TAU,-0.2,-4.3,-std::f64::consts::TAU]{
+                // General affine frame including reflection and shear.
+                let arc=EllipticArcView::new(Point::new(shift+10.,20.),Vec2::new(40.,12.),Vec2::new(5.,-17.),0.4,sweep).unwrap();
+                let rational=arc.rational().unwrap();
+                let implicit=arc.supporting_equation().unwrap();
+                assert!((1..=4).contains(&rational.pieces().len()));
+                for piece in rational.pieces(){
+                    let [lo,hi]=piece.native_interval();
+                    let weights=piece.weights();
+                    assert_eq!(weights[0],1.);assert_eq!(weights[2],1.);
+                    assert!(weights[1]>=std::f64::consts::FRAC_1_SQRT_2-1e-14);
+                    for i in 0..=32{
+                        let u=i as f64/32.;
+                        let t=piece.local_to_native(u).unwrap();
+                        assert!(t>=lo&&t<=hi);
+                        assert!((piece.native_to_local(t).unwrap()-u).abs()<1e-12);
+                        let q=piece.at(u).unwrap();
+                        assert!((q-arc.at(t)).hypot()<1e-6);
+                        assert!(implicit.value(q).abs()<1e-7);
+                    }
+                }
+                for i in 0..=100{
+                    let t=i as f64/100.;
+                    assert!((rational.at(t).unwrap()-arc.at(t)).hypot()<1e-6);
+                }
+                assert!(rational.at(-0.1).is_none());
+                assert!(rational.at(f64::NAN).is_none());
+            }
+        }
+    }
+    #[test]
+    fn quarter_circle_weights_and_control_polygon_are_exact(){
+        let arc=EllipticArcView::new(Point::new(0.,0.),Vec2::new(1.,0.),Vec2::new(0.,1.),0.,std::f64::consts::FRAC_PI_2).unwrap();
+        let rational=arc.rational().unwrap();
+        let p=&rational.pieces()[0];
+        let [a,b,c]=p.controls();
+        assert!((a-Point::new(1.,0.)).hypot()<1e-14);
+        assert!((b-Point::new(1.,1.)).hypot()<1e-14);
+        assert!((c-Point::new(0.,1.)).hypot()<1e-14);
+        assert!((p.weights()[1]-std::f64::consts::FRAC_1_SQRT_2).abs()<1e-14);
+        let u=0.25;let t=p.local_to_native(u).unwrap();
+        assert!((t-u).abs()>1e-3);
+        assert!((p.at(u).unwrap()-arc.at(t)).hypot()<1e-14);
+        assert!(EllipticArcView::new(Point::new(0.,0.),Vec2::new(1.,0.),Vec2::new(2.,0.),0.,1.).is_none());
     }
 }
