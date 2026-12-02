@@ -3428,6 +3428,25 @@ fn circle_square_bounds_share_diagonal_and_confirmation_workflow()->Result<()>{
 
 
 #[test]
+fn tangent_contact_does_not_block_independent_closed_region_fill()->Result<()>{
+    let mut doc=Document::default();
+    let circle=doc.insert(0,"phenix.geometry.guide.circle",1,json!({"center":{"x":150.,"y":120.},"radius":50.}))?;
+    doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":50.,"y":70.},"end":{"x":250.,"y":70.}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    for scale in [0.5,1.,2.,8.]{
+        let error=0.15/scale;
+        let arrangement=e.read("phenix.geometry.fill").construction_arrangement([0.,0.,320.,240.],error,&Default::default())?;
+        assert_eq!(arrangement.faces.len(),1,"scale {scale}");
+        let relation=e.read("phenix.geometry.fill").arrangement_area_relation(&arrangement,&std::collections::BTreeSet::from([0]),error)?;
+        assert!(relation.is_fillable());
+        assert_eq!(relation.sources().collect::<std::collections::BTreeSet<_>>(),std::collections::BTreeSet::from([circle]));
+    }
+    assert!(e.apply_gesture("phenix.geometry.fill",0,&gesture((150.,120.),(150.,120.)))?);
+    assert_eq!(e.document().objects().len(),3);
+    Ok(())
+}
+
+#[test]
 fn region_turn_binds_selected_neighbors_instead_of_unrelated_incident_guide()->Result<()>{
     use canvas_core::{Arrangement,ArrangementEdge,CurveSpan};
     let p=Point::new;
