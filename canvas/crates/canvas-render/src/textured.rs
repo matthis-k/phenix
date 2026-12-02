@@ -264,6 +264,16 @@ fn paper_rim_offset(edge:f32,tooth:f32,lod:f32,roughness:f32,depth:f32)->f32{
     depth*roughness.clamp(0.,1.)*(1.-lod)*
         (1.-smoothstep(0.18,0.82,tooth))*smoothstep(0.72,0.91,edge)
 }
+// Candidate only: retain tooth peaks above a threshold that increases
+// toward the boundary. Narrow soft comparison avoids a binary aliasing
+// transition; unresolved grain fades back to the existing smooth support.
+fn paper_rim_threshold(edge:f32,tooth:f32,lod:f32,roughness:f32,depth:f32)->f32{
+    if depth<=0.||roughness<=0.||edge<=1.-depth{return 1.;}
+    let band=smoothstep(1.-depth,1.,edge);
+    let cutoff=band*(0.5+0.5*roughness.clamp(0.,1.));
+    let accepted=smoothstep(cutoff-0.045,cutoff+0.045,tooth);
+    mix(1.,accepted,(1.-lod)*smoothstep(0.,0.08,cutoff))
+}
 fn contact_dose(along:f32,edge:f32,length:f32,tap:bool)->f32{
     let radius=(1.-edge*edge).max(0.).sqrt();
     if tap{smoothstep(0.,0.25,(1.-edge*edge).max(0.))}
@@ -282,6 +292,11 @@ impl<'a> CpuContact<'a>{
     // fwidth of paper coordinates divided by grain size. For an
     // axis-aligned grid this is max(pixel_width,pixel_height)/grain.
     fn sample(&self,paper:[f32;2],footprint:f32)->[f32;4]{
+        self.sample_rim::<true,false>(paper,footprint)
+    }
+    // Constant specialization: production always selects erosion alone.
+    // Other combinations are only instantiated by the offline experiment.
+    fn sample_rim<const ERODE:bool,const THRESHOLD:bool>(&self,paper:[f32;2],footprint:f32)->[f32;4]{
         let c=self.contact;
         let [along,across,length]=self.frame.project(paper);
         let edge=if self.frame.tap{along.hypot(across)}else{across.abs()};
@@ -315,8 +330,17 @@ impl<'a> CpuContact<'a>{
         // Recompute the finite integral only near the rim. Use the same
         // effective cross-section for each segment, not random stamps.
         let tooth=mix(broad,rim_tooth,0.65*(1.-lod));
-        let offset=paper_rim_offset(edge,tooth,broad_lod,c.grain[1],self.rim_depth);
-        if offset>0.{dose=contact_dose(along,edge+offset,length,self.frame.tap);}
+        if ERODE{
+            let offset=paper_rim_offset(edge,tooth,broad_lod,c.grain[1],self.rim_depth);
+            if offset>0.{dose=contact_dose(along,edge+offset,length,self.frame.tap);}
+        }
+        // Experimental threshold is evaluated against the ORIGINAL
+        // cross-section, not per-segment longitudinal end caps. Thus
+        // subdividing a straight sweep cannot invent new paper boundaries.
+        // Taps use radial distance. Keep all center deposition unchanged.
+        if THRESHOLD{
+            dose*=paper_rim_threshold(edge,tooth,broad_lod,c.grain[1],self.rim_depth);
+        }
         if dose<=0.{return [0.;4];}
         // Match the native shader's post-band valley transfer floor.
         pigment=pigment.max(mean*(0.25+0.65*mean));
@@ -349,6 +373,10 @@ pub fn paint_contact_tile(contacts:&[Contact],origin:[f64;2],pixel_size:[f64;2],
 /// No intermediate allocations proportional to stroke length or tile area.
 /// Rotations, reflection, nonuniform scaling and skew use the same material.
 pub fn paint_contact_affine(contacts:&[Contact],paper_from_pixel:crate::plan::Affine,
+    width:usize,height:usize,pixels:&mut [[f32;4]])->Result<(),&'static str>{
+    paint_contact_affine_rim::<true,false>(contacts,paper_from_pixel,width,height,pixels)
+}
+fn paint_contact_affine_rim<const ERODE:bool,const THRESHOLD:bool>(contacts:&[Contact],paper_from_pixel:crate::plan::Affine,
     width:usize,height:usize,pixels:&mut [[f32;4]])->Result<(),&'static str>{
     if width.checked_mul(height)!=Some(pixels.len()){return Err("invalid contact tile length");}
     let pixel_from_paper=paper_from_pixel.inverse().ok_or("invalid contact tile transform")?;
@@ -388,7 +416,7 @@ pub fn paint_contact_affine(contacts:&[Contact],paper_from_pixel:crate::plan::Af
         let footprint=fwidth/contact.grain[0].max(0.0001);
         for y in ys{for x in xs.clone(){
             let (px,py)=t.point(x as f64+0.5,y as f64+0.5);
-            let source=evaluator.sample([px as f32,py as f32],footprint);
+            let source=evaluator.sample_rim::<ERODE,THRESHOLD>([px as f32,py as f32],footprint);
             let dest=&mut pixels[y*width+x];
             for i in 0..4{dest[i]=source[i]+dest[i]*(1.-source[3]);}
         }}
@@ -430,6 +458,91 @@ mod cpu_contact_tests{
         // Same derived material data in the CPU evaluator and native mesh.
         assert_eq!(mesh(&[c]).unwrap()[0].grain[2],depth);
     }
+    #[test]fn candidate_threshold_is_local_and_preserves_sweep_subdivision(){
+        let c=contact();
+        assert_eq!(paper_rim_threshold(0.7,0.,0.,1.,0.2),1.);
+        assert_eq!(paper_rim_threshold(0.99,0.,1.,1.,0.2),1.);
+        assert!(paper_rim_threshold(0.99,0.2,0.,1.,0.2)<paper_rim_threshold(0.99,1.,0.,1.,0.2));
+        let a=Contact{end:[8.,4.],..c};let b=Contact{start:[8.,4.],..c};
+        let full=CpuContact::new(&c).unwrap();
+        let first=CpuContact::new(&a).unwrap();
+        let second=CpuContact::new(&b).unwrap();
+        for fwidth in [0.05,0.4,2.,10.]{
+            for y in [2.4,2.65,3.,4.,5.35,5.48,5.6]{
+                for x in [0.,2.,6.,8.,9.,14.,16.]{
+                    let p=[x,y];let lod=fwidth/c.grain[0];
+                    let baseline=full.sample_rim::<false,false>(p,lod);
+                    let threshold=full.sample_rim::<false,true>(p,lod);
+                    let combined=full.sample_rim::<true,true>(p,lod);
+                    assert!(threshold[3]<=baseline[3]+1e-6);
+                    assert!(combined[3]<=full.sample(p,lod)[3]+1e-6);
+                    if y==4.{assert_eq!(baseline,threshold);assert_eq!(baseline,combined);}
+                    let x1=first.sample_rim::<true,true>(p,lod);
+                    let x2=second.sample_rim::<true,true>(p,lod);
+                    for i in 0..4{assert!((combined[i]-(x2[i]+x1[i]*(1.-x2[3]))).abs()<2e-5);}
+                }
+            }
+        }
+    }
+
+    // Opt-in comparison artifact; uses the exact production affine tile
+    // evaluator, source-over and paper field, not a second renderer.
+    // Representative graphite contact coefficients, not calibrated pencil
+    // grades or recorded tablet input. No alternative production brush mode.
+    #[test]
+    #[ignore="explicit experimental rendering artifact"]
+    fn graphite_rim_experiment(){
+        use std::{fs,io::{BufWriter,Write},time::Instant};
+        let dir=std::env::var_os("PHENIX_GRAPHITE_EXPERIMENT_DIR").expect("set artifact directory");
+        let dir=std::path::PathBuf::from(dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut metrics=BufWriter::new(fs::File::create(dir.join("metrics.tsv")).unwrap());
+        writeln!(metrics,"variant\tzoom\twidth\tpasses\tms\tmean_alpha\tcovered_fraction").unwrap();
+        fn render<const E:bool,const T:bool>(dir:&std::path::Path,metrics:&mut impl Write,name:&str,zoom:f64){
+            let width=(240.*zoom) as usize;
+            let height=(216.*zoom) as usize;
+            let mut image=vec![[0.;4];width*height];
+            let t=crate::plan::Affine{xx:1./zoom,xy:0.,yx:0.,yy:1./zoom,tx:0.,ty:0.};
+            for (row,diameter) in [5.,16.,32.].into_iter().enumerate(){
+                for (col,passes) in [1,8].into_iter().enumerate(){
+                    let x=8.+120.*col as f32;let y=36.+72.*row as f32;
+                    let c=Contact{start:[x+12.,y+9.],end:[x+92.,y-9.],
+                        axes:[diameter*0.65,diameter*0.5,0.8,0.6],
+                        transfer:[0.78,0.325,2.2,0.25],
+                        grain:[0.32,0.55,0.,0.],material:[90./255.,90./255.,90./255.,1.]};
+                    let mut pixels=vec![[0.;4];width*height];
+                    let timer=Instant::now();
+                    for _ in 0..passes{paint_contact_affine_rim::<E,T>(&[c],t,width,height,&mut pixels).unwrap();}
+                    let elapsed=timer.elapsed().as_secs_f64()*1000.;
+                    let mut total=0.;let mut covered=0usize;let mut samples=0usize;
+                    let bounds=c.bounds().unwrap();
+                    for py in 0..height{for px in 0..width{
+                        let i=py*width+px;let source=pixels[i];
+                        if source[3]>0.{image[i]=source;}
+                        let wx=(px as f64+0.5)/zoom;let wy=(py as f64+0.5)/zoom;
+                        if wx>=bounds[0] as f64&&wx<=bounds[2] as f64&&wy>=bounds[1] as f64&&wy<=bounds[3] as f64{
+                            total+=source[3] as f64;covered+=usize::from(source[3]>=0.1);samples+=1;
+                        }
+                    }}
+                    writeln!(metrics,"{name}\t{zoom}\t{diameter}\t{passes}\t{elapsed:.3}\t{:.6}\t{:.6}",total/samples as f64,covered as f64/samples as f64).unwrap();
+                }
+            }
+            let mut file=BufWriter::new(fs::File::create(dir.join(format!("{name}-{zoom}x.ppm"))).unwrap());
+            write!(file,"P6\n{width} {height}\n255\n").unwrap();
+            for p in image{
+                let rgb=[250.,249.,244.];
+                let color=std::array::from_fn::<u8,3,_>(|i|(p[i]*255.+rgb[i]*(1.-p[3])).round().clamp(0.,255.) as u8);
+                file.write_all(&color).unwrap();
+            }
+        }
+        for zoom in [0.5,1.,4.]{
+            render::<false,false>(&dir,&mut metrics,"baseline",zoom);
+            render::<true,false>(&dir,&mut metrics,"erosion",zoom);
+            render::<false,true>(&dir,&mut metrics,"threshold",zoom);
+            render::<true,true>(&dir,&mut metrics,"combined",zoom);
+        }
+    }
+
     #[test]fn finite_sweep_is_additive_and_repeated_passes_fill(){
         let c=contact();
         let a=Contact{end:[8.,4.],..c};let b=Contact{start:[8.,4.],..c};
