@@ -61,6 +61,15 @@ fn contact_radius(ink:&Ink,scale:f64,a:Sample,b:Sample)->f64{
     }else{ink.width};
     width*scale/2.
 }
+/// Bounds of the raw splitter geometry, invariant during one eraser
+/// gesture. Include the maximum possible segment contact radius.
+pub(super) fn fragment_bounds(ink:&Ink,transform:Transform)->[f64;4]{
+    let b=ink.samples.iter().map(|s|transform.apply(s.position)).fold(
+        [f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],
+        |b,p|[b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)]);
+    let pad=ink.width*ink.texture.map_or(1.,|t|1.+t.tilt_gain)*world_scale(transform)/2.;
+    [b[0]-pad,b[1]-pad,b[2]+pad,b[3]+pad]
+}
 fn append(samples:&mut Vec<Sample>,s:Sample){
     if samples.last()!=Some(&s){samples.push(s);}
 }
