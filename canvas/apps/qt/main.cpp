@@ -987,10 +987,14 @@ int main(int argc,char **argv) {
                     std::fprintf(stderr,"Palette must fill the remaining quick lane\n");return 8;
                 }
                 auto previewReady=[&](const char *name){
-                    settle();
-                    auto *track=findUi(name);
-                    if(track&&track->property("renderedPreview").toBool())return true;
-                    std::fprintf(stderr,"Brush parameter track missing actual rendered preview: %s\n",name);return false;
+                    QElapsedTimer deadline;deadline.start();
+                    do{
+                        settle();
+                        auto *track=findUi(name);
+                        if(track&&track->property("renderedPreview").toBool()&&
+                           track->property("renderedSignature")==track->property("signature"))return true;
+                    }while(deadline.elapsed()<5000);
+                    std::fprintf(stderr,"Brush parameter track missing latest rendered preview: %s\n",name);return false;
                 };
                 if(!previewReady("compact-live-stroke"))return 8;
                 auto semanticTrack=[&](const char *name,const char *style){
@@ -1000,7 +1004,22 @@ int main(int argc,char **argv) {
                 if(!semanticTrack("direct-preview-width","width")||!semanticTrack("direct-preview-opacity","opacity"))return 8;
                 if(!capture("qt-tablet-semantic-rail")||!capture("qt-tablet-dock-palette"))return 8;
                 auto *direct=findUi("direct-opacity");
-                if(!direct||!direct->setProperty("value",(.75-.01)/(.99))||!invoke("direct-opacity","moved")||std::abs(value("opacity").toDouble()-.75)>0.00001)return 8;
+                if(!direct)return 8;
+                // Simulate an input burst without delivering a display tick.
+                // Intermediate values must not run native transactions.
+                const auto opacityBeforeBurst=value("opacity");
+                for(int i=0;i<100;++i){
+                    if(!direct->setProperty("value",double(i)/100.)||
+                       !QMetaObject::invokeMethod(direct,"moved",Qt::DirectConnection))return 8;
+                }
+                if(value("opacity")!=opacityBeforeBurst){
+                    std::fprintf(stderr,"Slider burst applied unsampled intermediate values\n");return 8;
+                }
+                if(!direct->setProperty("value",(.75-.01)/(.99))||
+                   !QMetaObject::invokeMethod(direct,"moved",Qt::DirectConnection))return 8;
+                settle();
+                if(std::abs(value("opacity").toDouble()-.75)>0.00001||!previewReady("compact-live-stroke"))return 8;
+                std::fprintf(stderr,"Latest-value slider burst and preview: PASS\n");
                 if(!invoke("direct-color-2","clicked")||!checkValue("color",QVariantList{185,45,45}))return 8;
                 auto *selectedSwatch=findUi("direct-color-2");
                 auto *otherSwatch=findUi("direct-color-1");
@@ -1093,6 +1112,7 @@ int main(int argc,char **argv) {
                 if(!range||!visible("full-range-pressure_range")||visible("full-slider-pressure_opacity"))return 8;
                 auto pressure=range->property("first").value<QObject*>();
                 if(!pressure||!pressure->setProperty("value",.3)||!QMetaObject::invokeMethod(pressure,"moved",Qt::DirectConnection))return 8;
+                settle();
                 const auto limits=value("pressure_range").toList();
                 if(limits.size()!=2||std::abs(limits[0].toDouble()-.3)>1e-8||std::abs(limits[1].toDouble()-1.)>1e-8)return 8;
                 if(!previewReady("full-live-stroke")||!capture("qt-pressure-effect-range"))return 8;
