@@ -108,7 +108,7 @@ pub trait Construction: Send + Sync {
     fn shows_references(&self)->bool{false}
     /// Completed references normally accept on an outside tap. A drag
     /// remains a new capture, allowing chained geometry without extra taps.
-    fn accept_on_outside_tap(&self)->bool{self.shows_references()}
+    fn accept_on_outside_tap(&self)->bool{self.shows_references()&&self.object().geometry().and_then(|g|g.independent_point_handle()).is_none()}
     /// Reuse semantic anchor snapping for rigid translation of guides.
     fn snap_translation_anchors(&self)->bool{self.shows_references()}
 }
@@ -393,10 +393,44 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors,#[serde(default,skip_serializing_if="Option::is_none")] intersection:Option<CurveIntersection>}, ReusePoint{id:u64}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors,#[serde(default,skip_serializing_if="Option::is_none")] intersection:Option<CurveIntersection>}, ReusePoint{id:u64}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Accept, Cancel, Confirm }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
+    // The gallery fixture must really be outside the mathematical shape,
+    // including unbounded curves. Never use an arbitrary AABB corner.
+    fn scenario_acceptance_point(&self,shape:&ObjectDraft)->Result<Option<Point>>{
+        if !self.0.accept_on_outside_tap(){return Ok(None);}
+        let Some(g)=self.0.object().geometry()else{return Ok(None);};
+        let curves=g.curves(1,&shape.payload)?;
+        let anchors=g.anchors(1,&shape.payload)?;
+        Ok([Point::new(220.,150.),Point::new(20.,155.),Point::new(220.,20.),Point::new(155.,190.)].into_iter().find(|p|
+            anchors.iter().all(|a|dist(*p,shape.transform.apply(*a))>24.)&&
+            curves.iter().all(|c|c.project(*p,shape.transform).is_some_and(|q|q.distance>24.))))
+    }
+    fn selected_reference_accepts(&self,ctx:&ToolRead<'_>,samples:&[PointerSample])->Result<bool>{
+        if !self.0.accept_on_outside_tap(){return Ok(false);}
+        let (a,_)=gesture_points(samples,ctx)?;
+        // A loop returning to its origin is a stroke, not a tap.
+        if samples.iter().any(|s|dist(a,ctx.view.to_document(s.position))*ctx.view.scale>8.*ctx.input_precision){return Ok(false);}
+        let mut selected=false;
+        for &id in ctx.selection{
+            let Some(o)=editable(ctx,id)else{continue;};
+            if !self.editable_target(ctx,o)?||!is_editable_reference(ctx,o)?{continue;}
+            selected=true;
+            let tolerance=ctx.control_tolerance(8.);
+            if handle_positions(ctx,o)?.iter().any(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).is_some()){
+                return Ok(false);
+            }
+            if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+                if g.anchors(o.schema,&o.payload)?.iter().any(|p|dist(a,o.transform.apply(*p))<=tolerance)||
+                   g.curves(o.schema,&o.payload)?.iter().any(|c|c.project(a,o.transform).is_some_and(|p|p.distance<=tolerance)){
+                    return Ok(false);
+                }
+            }else{return Ok(false);}
+        }
+        Ok(selected)
+    }
     fn scenario_variants(&self)->Result<Vec<(ScenarioMethod,Value,Vec<u8>)>>{
         let mut methods=self.0.representations();
         if methods.is_empty(){methods.push(("Default",json!({})));}
@@ -570,6 +604,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         let mut rows=vec![];
+        let mut acceptance_added=false;
         for (method,settings,modes) in self.scenario_variants()?{
             if modes.iter().all(|m|*m==0){
                 let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
@@ -585,18 +620,30 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     }
                 }
             }
+            if !acceptance_added&&modes.iter().all(|m|*m==0)&&self.0.accept_on_outside_tap(){
+                let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
+                if let Some(points)=self.0.scenario_points(&full){
+                    if self.scenario_acceptance_point(&self.0.build(&points,&full)?)?.is_some(){
+                        rows.push(ScenarioMethod::pointer(format!("{}/outside-acceptance",method.id)));
+                        acceptance_added=true;
+                    }
+                }
+            }
             rows.push(method);
         }
         Ok(rows)
     }
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
         let mut cases=vec![];
+        let mut acceptance_added=false;
         for (method,settings,modes) in self.scenario_variants()?{
             let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
             let Some(points)=self.0.scenario_points(&full)else{continue;};
             let captures=self.0.captures(&full);
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
             let expected=self.0.build(&points,&full)?;
+            let acceptance=if !acceptance_added&&modes.iter().all(|m|*m==0){self.scenario_acceptance_point(&expected)?}else{None};
+            if acceptance.is_some(){acceptance_added=true;}
             let linked=!self.0.shows_references()&&self.0.linked_reference_type().is_some();
             let committed_objects=1+(if linked{1}else{0})+if (self.0.shows_references()||linked)&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
             for device in &method.devices{
@@ -667,6 +714,13 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     cases.push(ToolScenario{method:format!("{}/back-and-recapture-partial",method.id),device:device.clone(),steps:back});
                 }
                 steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),object_type:Some(self.0.object().id().into()),construction:Some(settings.clone()),payload:Some(expected.payload.clone()),transform:Some(expected.transform),pending:Some(false),..Default::default()}));
+                if let Some(at)=acceptance{
+                    let mut accept=steps.clone();
+                    accept.push(ScenarioStep::Expect(ScenarioExpectation{selection:Some(1),..Default::default()}));
+                    accept.push(scenario_gesture(fixture_device,&[at]));
+                    accept.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(committed_objects),selection:Some(0),pending:Some(false),payload:Some(expected.payload.clone()),transform:Some(expected.transform),..Default::default()}));
+                    cases.push(ToolScenario{method:format!("{}/outside-acceptance",method.id),device:device.clone(),steps:accept});
+                }
                 cases.push(ToolScenario{method:method.id.clone(),device:device.clone(),steps});
             }
         }
@@ -813,7 +867,7 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
                 Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors,None)}
-                Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("edit_reference");}ctx.selection.clear();Ok(())}
+                Command::Accept|Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("edit_reference");}ctx.selection.clear();Ok(())}
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
@@ -910,6 +964,9 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                 }else{prior}
             }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new(),intersection:None}})));
         }
+        if prior.is_empty()&&self.selected_reference_accepts(ctx,samples)?{
+            return Ok(Some(json!({"construction":Command::Accept})));
+        }
         let point_creator=self.0.shows_references()&&self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_some();
         if prior.is_empty()&&point_creator{
             let (_,at)=gesture_points(samples,ctx)?;
@@ -960,7 +1017,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                     if let Some(provider)=provider(ctx,o){present_details(provider,PresentationSubject{schema:o.schema,payload:edit.payload.as_ref().unwrap_or(o.payload.as_ref()),transform:edit.transform},ctx,self.radians(ctx.settings),&mut p.paths)?;}
                 }}return Ok(p);
             },
-            Command::Cancel=>{
+            Command::Accept|Command::Cancel=>{
                 if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
             }
             Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::Confirm|Command::Select{..}|Command::ReusePoint{..}|Command::Remove{..}=>{},
