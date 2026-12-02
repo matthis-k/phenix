@@ -510,6 +510,17 @@ impl GeometryCache{
 }
 
 impl Contributions {
+    // Capture the exact leased provider set, without sharing mutable derived
+    // caches between a detached preview and the live document.
+    fn detached(&self)->Self{
+        Self{
+            intersection_solvers:self.intersection_solvers.clone(),
+            mathematical_conversions:self.mathematical_conversions.clone(),
+            objects:self.objects.clone(),tools:self.tools.clone(),
+            workspaces:self.workspaces.clone(),
+            ..Self::default()
+        }
+    }
     pub fn resolve(set: &PluginSet) -> Result<Self> {
         let mut result = Self::default();
         for snapshot in set.snapshots() {
@@ -661,7 +672,34 @@ impl Contributions {
 /// Bound retained reversible edits; the current document stays authoritative.
 const HISTORY_LIMIT:usize=64;
 pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatial:spatial::SpatialCaches, document_revision:u64, profile:InteractionProfile, input_precision:f64, screen_extent:[f64;2], document: Document, contributions: Contributions, undo: Vec<std::sync::Arc<DocumentChanges>>, redo: Vec<std::sync::Arc<DocumentChanges>>, view: Viewport, selection: BTreeSet<u64>, active_layer:u64, settings:BTreeMap<String,Value>, focus:Option<Attachment>, control_state:BTreeMap<u64,Value>, selection_pivot:Option<SelectionPivot>, requested_tool:Option<String>,clipboard:Option<ClipboardFragment> }
+/// Immutable read context for asynchronous parameter illustration work.
+/// Document clones retain persistent data, provider leases pin the exact
+/// plugin revision, and all derived caches are private to the snapshot.
+pub struct ParameterPreviewSnapshot{editor:Editor}
+/// Outcome for hosts which can avoid rebuilding an unaffected scene.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ParameterUpdate{pub changed:bool,pub refresh_scene:bool,pub document_changed:bool}
+impl ParameterPreviewSnapshot{
+    pub fn parameter_sweeps(&self,requests:&[SweepRequest])->Vec<Result<Option<ParameterSweep>>>{
+        self.editor.parameter_sweeps(requests)
+    }
+    pub fn asset_bytes(&self,id:u64)->Option<&[u8]>{
+        self.editor.document.asset(id).map(|a|a.bytes.as_ref())
+    }
+}
 impl Editor {
+    pub fn parameter_preview_snapshot(&self)->ParameterPreviewSnapshot{
+        ParameterPreviewSnapshot{editor:Self{
+            last_changes:None,spatial:spatial::SpatialCaches::default(),
+            document_revision:self.document_revision,profile:self.profile,
+            input_precision:self.input_precision,screen_extent:self.screen_extent,
+            document:self.document.clone(),contributions:self.contributions.detached(),
+            undo:vec![],redo:vec![],view:self.view,selection:self.selection.clone(),
+            active_layer:self.active_layer,settings:self.settings.clone(),focus:self.focus.clone(),
+            control_state:self.control_state.clone(),selection_pivot:self.selection_pivot.clone(),
+            requested_tool:None,clipboard:self.clipboard.clone(),
+        }}
+    }
     pub fn new(document: Document, contributions: Contributions) -> Result<Self> {
         contributions.validate_known(&document)?;
         let active_layer=document.layers().iter().rev().find(|l|l.visible&&!l.locked).unwrap_or(&document.layers()[0]).id;
@@ -813,6 +851,24 @@ impl Editor {
         if !self.document.layers().iter().any(|l|l.id==self.active_layer&&l.visible&&!l.locked) {
             if let Some(l)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){self.active_layer=l.id;}
         }
+    }
+    pub fn update_parameter(&mut self,id:&str,key:&str,value:Value)->Result<ParameterUpdate>{
+        let tool=self.contributions.tools.get(id).ok_or("unknown tool")?;
+        let read=self.read(id);
+        let panel=tool.0.parameter_panel(&read)?.ok_or("tool has no parameter panel")?;
+        if !panel.values.as_object().is_some_and(|v|v.contains_key(key)){return Err("unknown tool parameter".into());}
+        let mut edits=serde_json::Map::new();edits.insert(key.to_owned(),value);
+        let patch=Value::Object(edits);
+        if let Some(edit)=tool.0.parameter_settings_edit(&read,&patch)?{
+            let changed=&edit.settings!=read.settings;
+            if changed{
+                if edit.settings.is_null(){self.settings.remove(id);}
+                else{self.settings.insert(id.into(),edit.settings);}
+            }
+            return Ok(ParameterUpdate{changed,refresh_scene:changed&&edit.refresh_scene,document_changed:false});
+        }
+        let document_changed=self.apply(id,self.active_layer,serde_json::json!({"settings":patch}))?;
+        Ok(ParameterUpdate{changed:true,refresh_scene:true,document_changed})
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
         let edit_selection=self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action());

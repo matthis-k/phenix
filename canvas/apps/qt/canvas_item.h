@@ -51,6 +51,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QThreadPool>
 #include <QHash>
 #include <QCache>
 #include <QSet>
@@ -322,6 +323,7 @@ public:
         qInfo("Canvas contact renderer: %s",m_hybrid?"GPU":"CPU");
         m_save.stop();
         m_open = true;
+        cancelParameterPreviews();m_parameterPreviews.clear();
         // View state is a local presentation preference, not a document
         // edit or an undo entry. Separate notebooks retain separate views.
         m_viewPreference="notebookView/"+QString::fromLatin1(QCryptographicHash::hash(QDir::cleanPath(path).toUtf8(),QCryptographicHash::Sha256).toHex());
@@ -519,17 +521,28 @@ public:
         const QPointF center(width()/2.,height()/2.);
         return navigate(m_view,center,center,1.,false,-viewRotation());
     }
-    Q_INVOKABLE QVariantList parameterPreviews(const QVariantList &requests) {
+    ~CanvasItem() override {
+        if(m_previewCancel)m_previewCancel->store(true,std::memory_order_relaxed);
+        m_previewWorkers.waitForDone();
+    }
+    QVariantList parameterPreviews(const QVariantList &requests) {
         return parameterPreviewsImpl(requests,true);
     }
-    QVariantList parameterPreviewsImpl(const QVariantList &requests,bool parallelRaster) {
+    struct ParameterPreviewJob {qsizetype index;QString key;int w,h;};
+    struct ParameterPreviewBatch {
         QVariantList results;
-        for(qsizetype i=0;i<requests.size();++i)results.append(QVariantMap{});
-        if(!m_open||requests.size()>64)return results;
-        const double dpr=window()?std::clamp(window()->devicePixelRatio(),1.,3.):1.;
-        struct Pending {qsizetype index;QString key;int w,h;};
-        std::vector<Pending> pending;
+        std::vector<ParameterPreviewJob> pending;
         QJsonArray wire;
+        double dpr=1.;
+        qint64 prepareNs=0,pluginNs=0,rasterNs=0;
+    };
+    using ParameterSnapshot=std::shared_ptr<CanvasParameterPreviewSnapshot>;
+    ParameterPreviewBatch prepareParameterPreviews(const QVariantList &requests) {
+        QElapsedTimer timer;timer.start();
+        ParameterPreviewBatch batch;
+        for(qsizetype i=0;i<requests.size();++i)batch.results.append(QVariantMap{});
+        if(!m_open||requests.size()>64)return batch;
+        batch.dpr=window()?std::clamp(window()->devicePixelRatio(),1.,3.):1.;
         for(qsizetype i=0;i<requests.size();++i){
             const auto request=actionValue(requests[i]).toObject();
             const auto id=request.value("tool").toString(),key=request.value("key").toString();
@@ -537,88 +550,151 @@ public:
             if(id.isEmpty()||w<8||w>1024||h<8||h>256)continue;
             const auto settings=request.value("values").toObject();
             auto context=settings;if(!key.isEmpty())context.remove(key);
-            const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(dpr)+"|"+QString::fromUtf8(json(context));
-            if(const auto *cached=m_parameterPreviews.get(cacheKey.toStdString())){results[i]=*cached;continue;}
-            pending.push_back({i,cacheKey,w,h});
-            wire.append(QJsonObject{{"tool",id},{"key",key},{"values",settings},{"viewport",QJsonObject{{"width",w},{"height",h}}}});
+            const auto cacheKey=id+"|"+key+"|"+QString::number(w)+"x"+QString::number(h)+"|"+QString::number(batch.dpr)+"|"+QString::fromUtf8(json(context));
+            if(const auto *cached=m_parameterPreviews.get(cacheKey.toStdString())){batch.results[i]=*cached;continue;}
+            batch.pending.push_back({i,cacheKey,w,h});
+            batch.wire.append(QJsonObject{{"tool",id},{"key",key},{"values",settings},{"viewport",QJsonObject{{"width",w},{"height",h}}}});
         }
-        if(pending.empty())return results;
-        const auto sweeps=object(canvas_parameter_sweeps(json(wire).constData())).value("items").toArray();
-        if(size_t(sweeps.size())!=pending.size())return results;
-        std::vector<QVariantMap> rendered(pending.size());
-        std::vector<QJsonObject> scenes;
-        scenes.reserve(pending.size());
-        bool independent=true;
-        for(const auto &entry:sweeps){
-            const auto sweep=entry.toObject();
-            for(const auto &path:sweep.value("paths").toArray()){
-                const auto primitive=path.toObject();
-                // Dynamic primitives can access host-owned media or text
-                // caches. Keep those batches on the calling thread.
-                if(primitive.contains("label")||primitive.contains("image"))independent=false;
-            }
-            scenes.push_back(sweep);
-        }
-        // Each worker owns its painter, pixels and prepared primitives.
-        // Reuse the existing renderer pool; nested tile work stays serial.
-        canvas_work::rendererWorkers().run(pending.size(),[&](size_t i){
-            const auto &job=pending[i];
-            const auto &sweep=scenes[i];
-            QVariantMap result;
+        batch.prepareNs=timer.nsecsElapsed();
+        return batch;
+    }
+    static ParameterSnapshot captureParameterSnapshot(){
+        return ParameterSnapshot(canvas_parameter_preview_snapshot(),canvas_parameter_preview_snapshot_free);
+    }
+    // Shared renderer; all mutable caches, painters and pixels used here
+    // are job-local. Never access a live editor or CanvasItem from a worker.
+    static std::vector<QVariantMap> renderParameterPreviews(ParameterPreviewBatch &batch,
+            const ParameterSnapshot &snapshot,bool parallelRaster,const std::atomic_bool *cancel=nullptr){
+        std::vector<QVariantMap> rendered(batch.pending.size());
+        const auto stopped=[&]{return cancel&&cancel->load(std::memory_order_relaxed);};
+        if(!snapshot||batch.pending.empty()||stopped())return rendered;
+        QElapsedTimer timer;timer.start();
+        const auto sweeps=object(canvas_parameter_preview_sweeps(snapshot.get(),json(batch.wire).constData())).value("items").toArray();
+        batch.pluginNs=timer.nsecsElapsed();timer.restart();
+        if(size_t(sweeps.size())!=batch.pending.size()||stopped())return rendered;
+        const double dpr=batch.dpr;
+        canvas_work::rendererWorkers().run(batch.pending.size(),[&](size_t i){
+            if(stopped())return;
+            const auto &job=batch.pending[i];
+            const auto sweep=sweeps.at(qsizetype(i)).toObject();
             const auto scale=sweep.value("scale").toDouble();
-            if(sweep.contains("paths")&&scale>0.){
-                QImage image(int(std::ceil(job.w*dpr)),int(std::ceil(job.h*dpr)),QImage::Format_ARGB32_Premultiplied);
-                image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
-                QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);painter.scale(scale,scale);
-                // Use the same native chunk decoder and CPU tile evaluator
-                // as the canvas, with an independent fixed reference camera.
-                // Preview chunks are never live and do not touch the live cache.
-                const auto wire=sweep.value("contacts").toArray();
-                bool painted=true;
-                if(!wire.isEmpty()){
-                    std::vector<double> data;data.reserve(size_t(wire.size()));
-                    for(const auto &v:wire)data.push_back(v.toDouble());
-                    PreparedGroup group;
-                    const QJsonObject packet{{"contacts",QJsonObject{{"offset",0},{"count",wire.size()}}},{"paths",QJsonArray{}}};
-                    painted=prepareTypedGroup(packet,nullptr,data.data(),data.size(),group,false)&&paintContact(&painter,group,nullptr);
-                }
-                for(const auto &path:sweep.value("paths").toArray())paintPrepared(&painter,preparePrimitive(path.toObject()));
-                painter.end();
-                if(!painted){rendered[i]={};return;}
-                QByteArray bytes;QBuffer buffer(&bytes);
-                if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
-                    result.insert("source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64()));
-                    result.insert("scale",scale);
-                }
+            if(!sweep.contains("paths")||!std::isfinite(scale)||scale<=0.)return;
+            QImage image(int(std::ceil(job.w*dpr)),int(std::ceil(job.h*dpr)),QImage::Format_ARGB32_Premultiplied);
+            if(image.isNull())return;
+            image.setDevicePixelRatio(dpr);image.fill(Qt::transparent);
+            QPainter painter(&image);painter.setRenderHint(QPainter::Antialiasing);painter.scale(scale,scale);
+            const auto wire=sweep.value("contacts").toArray();
+            if(!wire.isEmpty()){
+                std::vector<double> data;data.reserve(size_t(wire.size()));
+                for(const auto &v:wire)data.push_back(v.toDouble());
+                PreparedGroup group;
+                const QJsonObject packet{{"contacts",QJsonObject{{"offset",0},{"count",wire.size()}}},{"paths",QJsonArray{}}};
+                if(!prepareTypedGroup(packet,nullptr,data.data(),data.size(),group,false)||
+                   !paintContactWith(&painter,group,nullptr,nullptr,cancel))return;
             }
-            rendered[i]=std::move(result);
-        },parallelRaster&&independent);
-        // Cache and Qt-facing result list are confined to the calling thread.
-        for(size_t i=0;i<pending.size();++i){
-            // Byte and entry limits are independent core cache policy.
+            // Dynamic image primitives resolve bytes against the same
+            // immutable notebook snapshot, never the active session.
+            canvas_media::Cache images(8ll*1024*1024);
+            const auto loadAsset=[&](qint64 id)->QByteArray{
+                const auto size=canvas_parameter_preview_asset_len(snapshot.get(),uint64_t(id));
+                if(!size||size>128*1024*1024)return {};
+                QByteArray bytes(qsizetype(size),Qt::Uninitialized);
+                if(!canvas_parameter_preview_asset_copy(snapshot.get(),uint64_t(id),reinterpret_cast<uint8_t*>(bytes.data()),size))return {};
+                return bytes;
+            };
+            for(const auto &path:sweep.value("paths").toArray()){
+                if(stopped())return;
+                paintPreparedWith(&painter,preparePrimitive(path.toObject()),nullptr,true,images,loadAsset,false);
+            }
+            painter.end();
+            if(stopped())return;
+            QByteArray bytes;QBuffer buffer(&bytes);
+            if(buffer.open(QIODevice::WriteOnly)&&image.save(&buffer,"PNG")){
+                rendered[i]={{"source","data:image/png;base64,"+QString::fromLatin1(bytes.toBase64())},{"scale",scale}};
+            }
+        },parallelRaster);
+        batch.rasterNs=timer.nsecsElapsed();
+        return rendered;
+    }
+    QVariantList publishParameterPreviews(ParameterPreviewBatch &batch,const std::vector<QVariantMap> &rendered){
+        for(size_t i=0;i<batch.pending.size()&&i<rendered.size();++i){
             const auto source=rendered[i].value("source").toString();
             if(!source.isEmpty()){
-                const auto bytes=size_t(source.size())*sizeof(QChar)+sizeof(QVariantMap)+size_t(pending[i].key.size())*sizeof(QChar);
-                m_parameterPreviews.put(pending[i].key.toStdString(),rendered[i],bytes);
+                const auto bytes=size_t(source.size())*sizeof(QChar)+sizeof(QVariantMap)+size_t(batch.pending[i].key.size())*sizeof(QChar);
+                m_parameterPreviews.put(batch.pending[i].key.toStdString(),rendered[i],bytes);
             }
-            results[pending[i].index]=rendered[i];
+            batch.results[batch.pending[i].index]=rendered[i];
         }
-        return results;
+        return batch.results;
     }
-    Q_INVOKABLE QVariantMap parameterPreview(const QString &id,const QString &key,const QVariant &values,int w,int h) {
+    QVariantList parameterPreviewsImpl(const QVariantList &requests,bool parallelRaster){
+        auto batch=prepareParameterPreviews(requests);
+        if(batch.pending.empty())return batch.results;
+        const auto rendered=renderParameterPreviews(batch,captureParameterSnapshot(),parallelRaster);
+        return publishParameterPreviews(batch,rendered);
+    }
+    // A single outstanding batch. QML keeps a single replaceable pending
+    // request per visible track; no worker queue can grow with input rate.
+    Q_INVOKABLE bool requestParameterPreviews(const QVariantList &requests){
+        if(m_previewInFlight)return false;
+        auto batch=std::make_shared<ParameterPreviewBatch>(prepareParameterPreviews(requests));
+        m_previewInFlight=true;
+        const auto cancel=std::make_shared<std::atomic_bool>(false);
+        m_previewCancel=cancel;
+        const auto snapshot=batch->pending.empty()?ParameterSnapshot{}:captureParameterSnapshot();
+        m_previewWorkers.setMaxThreadCount(1);
+        m_previewWorkers.start([this,batch,snapshot,cancel]{
+            std::vector<QVariantMap> rendered;
+            try{rendered=renderParameterPreviews(*batch,snapshot,false,cancel.get());}
+            catch(...){qWarning("Parameter preview worker failed");}
+            QMetaObject::invokeMethod(this,[this,batch,cancel,rendered=std::move(rendered)]{
+                m_previewInFlight=false;m_previewCancel.reset();
+                const bool valid=!cancel->load(std::memory_order_relaxed);
+                if(qEnvironmentVariableIsSet("PHENIX_PREVIEW_PROFILE")||batch->pluginNs+batch->rasterNs>100000000)
+                    qInfo("parameter preview: prepare=%.2fms plugin=%.2fms raster+encode=%.2fms jobs=%zu cancelled=%d",
+                        batch->prepareNs/1e6,batch->pluginNs/1e6,batch->rasterNs/1e6,batch->pending.size(),!valid);
+                emit parameterPreviewsReady(valid?publishParameterPreviews(*batch,rendered):QVariantList{},valid);
+            },Qt::QueuedConnection);
+        });
+        return true;
+    }
+    Q_INVOKABLE void cancelParameterPreviews(){
+        if(m_previewCancel)m_previewCancel->store(true,std::memory_order_relaxed);
+    }
+    QVariantMap parameterPreview(const QString &id,const QString &key,const QVariant &values,int w,int h) {
         return parameterPreviews({QVariantMap{{"tool",id},{"key",key},{"values",values},{"width",w},{"height",h}}}).value(0).toMap();
     }
     Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
-        const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
-        auto values=descriptor.value("values").toObject();
-        if(!values.contains(key))return fail("Unknown tool parameter");
+        QElapsedTimer timing;timing.start();
         const auto next=actionValue(value);
         if(next.isNull()||next.isUndefined())return fail("Invalid tool parameter");
         if(m_drawing){
+            const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
+            if(!descriptor.value("values").toObject().contains(key))return fail("Unknown tool parameter");
             m_pendingParameters[id].insert(key,next.toVariant());
             return true;
         }
-        return action(id,QJsonObject{{"settings",QJsonObject{{key,next}}}}.toVariantMap());
+        const auto encoded=QJsonDocument(QJsonArray{next}).toJson(QJsonDocument::Compact).mid(1).chopped(1);
+        const auto outcome=object(canvas_set_parameter(id.toUtf8().constData(),key.toUtf8().constData(),encoded.constData()));
+        const auto applyNs=timing.nsecsElapsed();timing.restart();
+        if(!outcome.value("ok").toBool())return fail(outcome.value("error").toString("Invalid tool parameter"));
+        if(outcome.value("changed").toBool()){
+            m_error.clear();emit errorChanged();
+            if(outcome.value("refresh_scene").toBool()){
+                cancel();changed();
+            }else if(!m_hover.isEmpty()){
+                // Brush settings change the next hover footprint, not
+                // committed geometry. Invalidate only the transient paint.
+                canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+                m_hover={};presentDamage(damage);
+            }
+            emit toolSettingsChanged();
+        }
+        const auto notifyNs=timing.nsecsElapsed();
+        if(qEnvironmentVariableIsSet("PHENIX_PREVIEW_PROFILE")||applyNs+notifyNs>16000000)
+            qInfo("parameter apply: %s/%s apply=%.2fms reload+notify=%.2fms scene=%d",
+                qPrintable(id),qPrintable(key),applyNs/1e6,notifyNs/1e6,outcome.value("refresh_scene").toBool());
+        return true;
     }
     Q_INVOKABLE QVariantMap objectProperties(const QString &tool,const QString &id){
         return object(canvas_object_properties(tool.toUtf8().constData(),id.toUtf8().constData())).toVariantMap();
@@ -3202,6 +3278,7 @@ signals:
     void toolChanged();
     void interactionChanged();
     void toolSettingsChanged();
+    void parameterPreviewsReady(const QVariantList &results,bool valid);
     void errorChanged();
     void fingerDrawChanged();
     void bindingsChanged();
@@ -3986,7 +4063,7 @@ private:
     }
     // A single physical-pixel compositing convention for retained and
     // damaged regions, independent of the caller's viewport transform.
-    bool blitDevice(QPainter *p,const QImage &image,QPoint at,const QRegion *clip=nullptr){
+    static bool blitDevice(QPainter *p,const QImage &image,QPoint at,const QRegion *clip=nullptr){
         p->save();p->resetTransform();
         bool invertible=false;
         const auto inverse=p->deviceTransform().inverted(&invertible);
@@ -4532,10 +4609,10 @@ private:
         const auto clipped=device.intersected(QRectF(0,0,p->device()->width(),p->device()->height()));
         return !clipped.isEmpty() && (!dirty||dirty->intersects(clipped.toAlignedRect()));
     }
-    void paintPoints(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty){
+    static void paintPoints(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty,bool cull){
         const auto view=canvas_render_geometry_view(d.geometry.get());
         CanvasPointSpan span{0,view.count/2};
-        if(m_cull&&p->deviceTransform().isAffine()){
+        if(cull&&p->deviceTransform().isAffine()){
             bool invertible=false;
             const auto inverse=p->deviceTransform().inverted(&invertible);
             if(invertible){
@@ -4580,19 +4657,31 @@ private:
         return d.path;
     }
     static void paintPath(QPainter *p,const PreparedPrimitive &d){p->drawPath(preparedPath(d));}
-    void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
+    static QByteArray liveAsset(qint64 id){
+        const auto size=canvas_asset_len(uint64_t(id));
+        if(!size||size>128*1024*1024)return {};
+        QByteArray bytes(qsizetype(size),Qt::Uninitialized);
+        if(!canvas_asset_copy(uint64_t(id),reinterpret_cast<uint8_t *>(bytes.data()),size))return {};
+        return bytes;
+    }
+    template<class LoadAsset>
+    static void paintPreparedWith(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty,bool cull,
+                                  canvas_media::Cache &images,LoadAsset load,bool parallel=true){
         p->save();
         p->setPen(d.pen);p->setBrush(d.brush);
         switch(d.kind){
         case PreparedPrimitive::Kind::Path:paintPath(p,d);break;
-        case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty);break;
-        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty);break;
+        case PreparedPrimitive::Kind::Points:paintPoints(p,d,dirty,cull);break;
+        case PreparedPrimitive::Kind::Dynamic:paintDynamic(p,d.dynamic,dirty,images,load);break;
         case PreparedPrimitive::Kind::Ribbon:
             if(d.ribbon.uniformAlpha()&&d.ribbon.contourSafe())canvas_ribbon::paintUniform(*p,d.ribbon,d.ribbonColor);
-            else canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty);
+            else canvas_ribbon::paint(*p,d.ribbon,d.ribbonColor,true,dirty,true,parallel);
             break;
         }
         p->restore();
+    }
+    void paintPrepared(QPainter *p,const PreparedPrimitive &d,const QRegion *dirty=nullptr){
+        paintPreparedWith(p,d,dirty,m_cull,m_images,liveAsset);
     }
     using CpuContactPixel=float[4];
     struct CpuContactTile{
@@ -4604,6 +4693,10 @@ private:
     // through all chunks of one object, then composite once into the
     // existing QPainter scene. Cache admission/damage stay in its owner.
     bool paintContact(QPainter *p,const PreparedGroup &g,const QRegion *dirty){
+        return paintContactWith(p,g,dirty,this);
+    }
+    static bool paintContactWith(QPainter *p,const PreparedGroup &g,const QRegion *dirty,CanvasItem *owner,
+                                 const std::atomic_bool *cancel=nullptr){
         if(!g.contact||!p->device())return false;
         const auto device=p->deviceTransform();
         bool invertible=false;
@@ -4624,6 +4717,7 @@ private:
         const auto byte=[](float v){return qBound(0,qRound(v*255.f),255);};
         for(int y=area.top()/side*side;y<=area.bottom();y+=side){
             for(int x=area.left()/side*side;x<=area.right();x+=side){
+                if(cancel&&cancel->load(std::memory_order_relaxed))return false;
                 const QRect tile=QRect(x,y,side,side).intersected(viewport);
                 if(dirty&&!dirty->intersects(tile))continue;
                 const size_t n=size_t(tile.width())*size_t(tile.height());
@@ -4642,7 +4736,7 @@ private:
                 size_t first=0;
                 // The last chunk is mutable. Cache only the stable prefix
                 // using the shared core's ordered composition policy.
-                if(g.contact->live&&!m_contactReferenceReplay&&count>1&&g.contact->chunkIdentities.size()==count){
+                if(g.contact->live&&owner&&!owner->m_contactReferenceReplay&&count>1&&g.contact->chunkIdentities.size()==count){
                     const size_t stable=count-1;
                     std::vector<CanvasCompositionMember> identities;
                     std::vector<size_t> indices;
@@ -4653,7 +4747,7 @@ private:
                         QString scope=QString::number(qulonglong(g.contact->streamIdentity))+":"+QString::number(tile.width())+":"+QString::number(tile.height());
                         for(double v:{paper.xx,paper.xy,paper.yx,paper.yy,paper.tx,paper.ty})scope+=":"+QString::number(v,'g',17);
                         uint8_t kind=255;
-                        auto resource=m_cpuContactPrefixTiles.compose({tile.x(),tile.y()},scope.toStdString(),identities,true,
+                        auto resource=owner->m_cpuContactPrefixTiles.compose({tile.x(),tile.y()},scope.toStdString(),identities,true,
                             [&](const CpuContactResource *base,size_t start,size_t length)
                                 ->std::optional<std::pair<CpuContactResource,size_t>>{
                                 if(start>indices.size()||length>indices.size()-start)return std::nullopt;
@@ -4661,19 +4755,19 @@ private:
                                 if(base&&*base)std::memcpy(next->pixels.get(),(*base)->pixels.get(),n*sizeof(Pixel));
                                 for(size_t j=start;j<start+length;++j){
                                     if(!shade(indices[j],next->pixels.get()))return std::nullopt;
-                                    ++m_cpuContactStableDraws;
+                                    ++owner->m_cpuContactStableDraws;
                                 }
                                 return std::make_pair(CpuContactResource(next),sizeof(CpuContactTile)+n*sizeof(Pixel));
                             },&kind);
                         if(resource&&*resource){
                             std::memcpy(pixels.get(),(*resource)->pixels.get(),n*sizeof(Pixel));
-                            if(kind==0)++m_cpuContactPrefixReuses;
+                            if(kind==0)++owner->m_cpuContactPrefixReuses;
                             first=stable;
                         }
                     }else first=stable;
                 }
                 for(size_t i=first;i<count;++i)if(visible(i)){
-                    if(!shade(i,pixels.get()))return false;
+                    if((cancel&&cancel->load(std::memory_order_relaxed))||!shade(i,pixels.get()))return false;
                 }
                 QImage image(tile.size(),QImage::Format_ARGB32_Premultiplied);
                 if(image.isNull())return false;
@@ -5024,7 +5118,8 @@ private:
         }
         drawGroup(p,m_groups.value(id),replacement,dirty);
     }
-    void paintDynamic(QPainter *p,const QJsonObject &d,const QRegion *dirty=nullptr){
+    template<class LoadAsset>
+    static void paintDynamic(QPainter *p,const QJsonObject &d,const QRegion *dirty,canvas_media::Cache &images,LoadAsset load){
         if (d.contains("label")) {
             const auto pos = point(d.value("position").toArray(), 0);
             // Presentation labels follow their document anchor, but their
@@ -5049,13 +5144,7 @@ private:
             const auto id = d.value("image").toInteger();
             const auto r=d.value("rect").toArray();
             const QRectF rect(r.at(0).toDouble(),r.at(1).toDouble(),r.at(2).toDouble(),r.at(3).toDouble());
-            const auto image=m_images.getEncoded(id,rect,p->deviceTransform(),[&]()->QByteArray{
-                const auto size=canvas_asset_len(uint64_t(id));
-                if(!size||size>128*1024*1024)return {};
-                QByteArray bytes(qsizetype(size),Qt::Uninitialized);
-                if(!canvas_asset_copy(uint64_t(id),reinterpret_cast<uint8_t *>(bytes.data()),size))return {};
-                return bytes;
-            });
+            const auto image=images.getEncoded(id,rect,p->deviceTransform(),[&]{return load(id);});
             p->drawImage(rect,image);
         } else if(d.contains("ribbon")) {
             canvas_ribbon::paint(*p,d.value("ribbon").toArray(),color(d.value("color").toArray()),true,dirty);
@@ -5666,6 +5755,9 @@ private:
     std::optional<qint64> m_uiTabletDevice;
     QVariantList m_tools;
     static constexpr size_t parameterPreviewBudget=16u*1024u*1024u;
+    QThreadPool m_previewWorkers;
+    bool m_previewInFlight=false;
+    std::shared_ptr<std::atomic_bool> m_previewCancel;
     canvas_tiles::Cache<QVariantMap> m_parameterPreviews{parameterPreviewBudget,int(canvas_tiles::side),64};
     QString m_tool, m_gestureTool, m_error;
     QJsonObject m_gestureInvocation;
