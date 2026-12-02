@@ -754,6 +754,7 @@ impl IntersectionSolver<RationalArc,ConicEquation> for RationalArcConicSolver{
 /// If a candidate is outside the local branch neighborhood, leave the
 /// existing bounded Newton refinement responsible for continuation.
 pub(crate) fn candidate_seeds(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transform,u:f64,v:f64,error:f64,points:Vec<Point>)->Option<(f64,f64)>{
+    if !u.is_finite()||!v.is_finite()||!error.is_finite()||error<=0.||!a.domain().valid()||!b.domain().valid(){return None;}
     let distance=|c:&dyn Curve,seed:f64,t:f64|{
         let d=(seed-t).abs();
         if c.closed(){let d=d.rem_euclid(1.);d.min(1.-d)}else{d}
@@ -762,20 +763,35 @@ pub(crate) fn candidate_seeds(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transfor
         let span=c.domain().max-c.domain().min;
         !span.is_finite()||distance(c,seed,t)<=0.2*span
     };
-    let pa=ta.apply(a.point_at(a.constrain_parameter(u)));
-    let pb=tb.apply(b.point_at(b.constrain_parameter(v)));
+    let at=|c:&dyn Curve,transform:Transform,t:f64|transform.apply(c.point_at(c.constrain_parameter(t)));
+    let finite=|p:Point|p.x.is_finite()&&p.y.is_finite();
+    let pa=at(a,ta,u);let pb=at(b,tb,v);
+    if !finite(pa)||!finite(pb){return None;}
     let mut candidates=Vec::new();
     for p in points{
+        if !finite(p){continue;}
         let (Some(x),Some(y))=(a.project(p,ta),b.project(p,tb))else{continue;};
         if !a.domain().contains(x.parameter)||!b.domain().contains(y.parameter)||
+            !x.distance.is_finite()||!y.distance.is_finite()||x.distance<0.||y.distance<0.||
             x.distance>error||y.distance>error||!local(a,u,x.parameter)||!local(b,v,y.parameter){continue;}
+        // A provider projection is an optimization, not authority. Check
+        // the actual native curve evaluation as well as reported distance.
+        let (qa,qb)=(at(a,ta,x.parameter),at(b,tb,y.parameter));
+        if !finite(qa)||!finite(qb)||(qa-p).hypot()>error||(qb-p).hypot()>error{continue;}
         let score=(p-pa).hypot()+(p-pb).hypot();
         if score.is_finite(){candidates.push((score,x.parameter,y.parameter));}
     }
-    candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
+    candidates.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2)));
     let first=candidates.first()?;
-    // Ambiguous supporting roots must not silently choose another branch.
-    if candidates.get(1).is_some_and(|x|(x.0-first.0).abs()<=error){return None;}
+    // Multiple algebraic copies of the same native root (including a
+    // closed seam) are not ambiguity; genuinely different branches are.
+    let same=|c:&dyn Curve,x:f64,y:f64|{
+        let span=c.domain().max-c.domain().min;
+        let tolerance=if span.is_finite(){span*1e-10}else{1e-10};
+        distance(c,x,y)<=tolerance
+    };
+    if candidates.iter().skip(1).any(|x|(x.0-first.0).abs()<=error&&
+        (!same(a,x.1,first.1)||!same(b,x.2,first.2))){return None;}
     Some((first.1,first.2))
 }
 
@@ -961,6 +977,98 @@ mod tests{
         assert!(optimized_crossing(&c.intersection_solvers,&chain,t,&a,&custom,t,&empty,u,0.375,1e-8).is_none());
         assert!(crate::geometry::refine_curve_crossing(&chain,t,&custom,t,u,0.375,1e-8).is_some());
         Ok(())
+    }
+    /// Compare the full cached-view dispatch/refinement path against
+    /// direct numerical refinement. Timings are observational, while
+    /// native coordinate and point parity are hard requirements.
+    #[test]
+    #[ignore = "observational release-mode intersection benchmark"]
+    fn intersection_dispatch_benchmark()->crate::Result<()>{
+        use crate::{CompositeCurve,EllipticArc,Contributions};
+        use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+        use std::{hint::black_box,time::Instant};
+        struct MathPlugin;
+        impl PluginInstance for MathPlugin{
+            fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+                r.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("bench.line-line",100,LineLineSolver))?;
+                r.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("bench.affine-conic",100,AffineConicSolver))
+            }
+        }
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("bench.math",|()|Ok(MathPlugin))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let contributions=Contributions::resolve(&set)?;
+        let line=|a,b|AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT};
+        let horizontal=line(p(0.,0.),p(10.,0.));
+        let vertical=line(p(5.,-5.),p(5.,5.));
+        let ellipse=EllipticArc::circular(p(0.,1.),3.,0.,std::f64::consts::TAU)?;
+        let cutter=line(p(0.,-5.),p(0.,5.));
+        let arc=EllipticArc::circular(p(10.,5.),5.,-std::f64::consts::FRAC_PI_2,std::f64::consts::PI)?;
+        let inner=CompositeCurve::new(vec![Box::new(line(p(0.,0.),p(10.,0.))),Box::new(arc)],false)?;
+        let composite=CompositeCurve::new(vec![Box::new(inner),Box::new(line(p(10.,10.),p(0.,10.)))],false)?;
+        let cross=line(p(13.,-2.),p(13.,6.));
+        let cases:[(&str,&dyn Curve,&dyn Curve,Point);3]=[
+            ("line_line",&horizontal,&vertical,p(5.,0.)),
+            ("line_circle",&cutter,&ellipse,p(0.,4.)),
+            ("nested_composite",&composite,&cross,p(13.,1.)),
+        ];
+        let t=Transform::default();let error=1e-8;
+        const BATCH:usize=256;const REPEATS:usize=7;
+        println!("intersection_bench\tcase\tstrategy\titerations_per_batch\tmedian_ns_per_crossing");
+        for (name,a,b,expected) in cases{
+            let ra=RepresentationSet::build(a,t,&[]);let rb=RepresentationSet::build(b,t,&[]);
+            let u=a.project(expected,t).ok_or("missing benchmark seed a")?.parameter;
+            let v=b.project(expected,t).ok_or("missing benchmark seed b")?.parameter;
+            let seed=|i:usize|{
+                let d=(i%17) as f64/16.*0.02-0.01;
+                (a.constrain_parameter(u+d),b.constrain_parameter(v-d))
+            };
+            let run=|optimized:bool,i:usize|{
+                let (u,v)=black_box(seed(i));
+                let hit=if optimized{
+                    optimized_crossing(&contributions.intersection_solvers,a,t,&ra,b,t,&rb,u,v,error)
+                }else{crate::geometry::refine_curve_crossing(a,t,b,t,u,v,error)};
+                black_box(hit)
+            };
+            for i in 0..BATCH{
+                let x=run(true,i).ok_or("specialized benchmark crossing failed")?;
+                let y=run(false,i).ok_or("numerical benchmark crossing failed")?;
+                assert!((x.0-expected).hypot()<=error&&(y.0-expected).hypot()<=error);
+                assert!((a.point_at(x.1)-a.point_at(y.1)).hypot()<=2.*error);
+                assert!((b.point_at(x.2)-b.point_at(y.2)).hypot()<=2.*error);
+                assert_eq!(x.3,y.3);
+            }
+            let mut timings=[Vec::new(),Vec::new()];
+            // Alternate order to reduce systematic warm-cache bias.
+            for repeat in 0..REPEATS{for index in [repeat%2,1-repeat%2]{
+                let start=Instant::now();
+                for i in 0..BATCH{assert!(run(index==0,i).is_some());}
+                timings[index].push(start.elapsed().as_nanos() as f64/BATCH as f64);
+            }}
+            for (index,strategy) in ["cached_dispatch","numerical_refinement"].into_iter().enumerate(){
+                timings[index].sort_by(f64::total_cmp);
+                println!("intersection_bench\t{name}\t{strategy}\t{BATCH}\t{:.1}",timings[index][REPEATS/2]);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn candidate_validation_rejects_untrusted_projection_and_duplicate_roots_are_not_ambiguous(){
+        struct BadProjection{distance:f64}
+        impl Curve for BadProjection{
+            fn point_at(&self,t:f64)->Point{p(t,10.)}
+            fn project(&self,q:Point,_:Transform)->Option<crate::Projection>{
+                Some(crate::Projection{point:q,distance:self.distance,parameter:0.5})
+            }
+        }
+        let a=AffineCurve{origin:p(0.,0.),direction_point:p(1.,0.),domain:CurveDomain::UNIT};
+        let b=AffineCurve{origin:p(0.5,-1.),direction_point:p(0.5,1.),domain:CurveDomain::UNIT};
+        let t=Transform::default();let point=p(0.5,0.);
+        for distance in [f64::NAN,-1.,0.]{
+            assert!(candidate_seeds(&a,t,&BadProjection{distance},t,0.5,0.5,1e-8,vec![point]).is_none());
+        }
+        assert_eq!(candidate_seeds(&a,t,&b,t,0.5,0.5,1e-8,vec![point,point,p(f64::NAN,0.)]),Some((0.5,0.5)));
+        assert!(candidate_seeds(&a,t,&b,t,0.5,0.5,f64::NAN,vec![point]).is_none());
     }
     #[test]
     fn candidate_validation_rejects_points_outside_native_trim(){
