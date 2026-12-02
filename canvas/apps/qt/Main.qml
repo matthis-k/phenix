@@ -254,7 +254,7 @@ ApplicationWindow {
     }
     function refreshFullSettings() {
         if(fullSettings && settings.toolId===canvas.tool)
-            settings.menuData=canvas.menu(canvas.tool)
+            settings.menuData=quickMenu
     }
     // The dock is anchored, never draggable. Left/right is a preference.
     readonly property bool sideDock: true
@@ -417,16 +417,37 @@ ApplicationWindow {
         quickPopup.fromSettings=!!fromSettings
         quickPopup.open()
     }
+    // Each input event updates the local thumb immediately. Only the
+    // newest value for a property is applied at the next display tick.
+    property var pendingParameterValues:({})
+    function parameterQueueKey(id,key){return JSON.stringify([id,key])}
+    function queueParameter(id,key,value){
+        pendingParameterValues[parameterQueueKey(id,key)]={id:id,key:key,value:value}
+        if(!parameterFrameTimer.running)parameterFrameTimer.start()
+    }
+    function flushParameter(id,key){
+        const k=parameterQueueKey(id,key),entry=pendingParameterValues[k]
+        if(entry){delete pendingParameterValues[k];applyParameter(entry.id,entry.key,entry.value)}
+    }
+    function flushParameters(){
+        const queued=pendingParameterValues
+        pendingParameterValues=({})
+        for(const k in queued){const entry=queued[k];applyParameter(entry.id,entry.key,entry.value)}
+    }
+    Timer{id:parameterFrameTimer;interval:16;repeat:false;onTriggered:root.flushParameters()}
     function applyParameter(id,key,value) {
+        delete pendingParameterValues[parameterQueueKey(id,key)]
         if (!canvas.setParameter(id,key,value)) return false
-        let menu=canvas.menu(id)
+        // toolSettingsChanged has already synchronously refreshed the
+        // active menu. Reuse it instead of rebuilding the radial catalog.
+        let menu=id===canvas.tool?quickMenu:canvas.menu(id)
         let parameter=menu.panel && menu.panel.parameters.find(p=>p.key===key)
         if(parameter && parameter.kind.type==="color"){
             recentColors=[Array.from(value)].concat(recentColors.filter(c=>hex(c)!==hex(value))).slice(0,8)
             canvas.setUiPreference("recentColors",JSON.stringify(recentColors))
         }
-        if (settings.opened && settings.toolId===id) settings.menuData=canvas.menu(id)
-        if (quickPopup.opened && quickPopup.toolId===id) quickPopup.menuData=canvas.menu(id)
+        if (settings.opened && settings.toolId===id) settings.menuData=menu
+        if (quickPopup.opened && quickPopup.toolId===id) quickPopup.menuData=menu
         return true
     }
     function openSettings(t) {
@@ -494,25 +515,56 @@ ApplicationWindow {
     }
     // A single live reference stroke and optional help sweeps use the
     // document renderer. Slider tracks are purely semantic illustrations.
-    // Coalesce independent visible tracks into one read-only Rust batch.
+    // At most one detached native render batch; while it runs, retain
+    // only the latest request for each track. Do not blank the previous
+    // valid image or wait for plugin/raster work in the GUI event loop.
     property var pendingPreviewTracks:[]
+    property var activePreviewBatch:[]
+    property bool previewBusy:false
+    property int previewContext:0
+    function previewEligible(t){
+        return t && (t.visible || t.sample) && t.previewEnabled &&
+            (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number"))
+    }
     function requestPreview(track){
         if(!pendingPreviewTracks.includes(track))pendingPreviewTracks.push(track)
-        if(!previewBatchTimer.running)previewBatchTimer.start()
+        if(previewBusy && !activePreviewBatch.some(e=>previewEligible(e.track)&&e.track.previewTarget===e.target))
+            canvas.cancelParameterPreviews()
+        if(!previewBusy&&!previewBatchTimer.running)previewBatchTimer.start()
+    }
+    function finishPreviewBatch(results,valid){
+        const entries=activePreviewBatch
+        activePreviewBatch=[];previewBusy=false
+        for(let i=0;i<entries.length;i++){
+            const entry=entries[i],track=entry.track
+            if(!previewEligible(track)||track.previewTarget!==entry.target)continue
+            if(valid){
+                // During continuous movement show the newest completed
+                // frame, never a result for a different tool or geometry.
+                // A newer pending signature will replace it next.
+                let preview=results[i]||({})
+                if(preview.source || track.signature===entry.signature){
+                    track.rendered=preview.source||""
+                    track.previewScale=preview.scale||1
+                }
+            }
+            if(!valid || track.signature!==entry.signature)requestPreview(track)
+        }
+        if(pendingPreviewTracks.length&&!previewBatchTimer.running)previewBatchTimer.start()
     }
     Timer {
         id:previewBatchTimer
         interval:16
         repeat:false
         onTriggered:{
-            let tracks=root.pendingPreviewTracks.filter(t=>t && (t.visible || t.sample) && t.previewEnabled && (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number")))
+            if(root.previewBusy)return
+            let tracks=root.pendingPreviewTracks.filter(root.previewEligible)
             root.pendingPreviewTracks=[]
             if(!tracks.length)return
-            let result=canvas.parameterPreviews(tracks.map(t=>t.previewRequest()))
-            for(let i=0;i<tracks.length;i++){
-                let preview=result[i]||({})
-                tracks[i].rendered=preview.source||""
-                tracks[i].previewScale=preview.scale||1
+            root.activePreviewBatch=tracks.map(t=>({track:t,target:t.previewTarget,signature:t.signature}))
+            root.previewBusy=true
+            if(!canvas.requestParameterPreviews(tracks.map(t=>t.previewRequest()))){
+                root.finishPreviewBatch([],false)
             }
         }
     }
@@ -565,10 +617,11 @@ ApplicationWindow {
         property bool previewEnabled:true
         property real fraction:0
         readonly property var contextValues:values||({})
+        readonly property string previewTarget:root.previewContext+"|"+toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)
         readonly property string signature:{
             let v=Object.assign({},contextValues)
             if(!sample)delete v[descriptor.key]
-            return toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)+"|"+JSON.stringify(v)
+            return previewTarget+"|"+JSON.stringify(v)
         }
         property string rendered:""
         property real previewScale:1
@@ -583,6 +636,7 @@ ApplicationWindow {
             return {tool:toolId,key:sample?"":descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
         }
         onSignatureChanged:schedule()
+        onToolIdChanged:rendered=""
         onVisibleChanged:schedule()
         onPreviewEnabledChanged:schedule()
         Component.onCompleted:schedule()
@@ -598,6 +652,7 @@ ApplicationWindow {
             height:previewTrack.vertical?previewTrack.width:previewTrack.sample?previewTrack.sampleHeight:previewTrack.height
             rotation:previewTrack.vertical?-90:0
             source:previewTrack.rendered
+            asynchronous:true;retainWhileLoading:true
             cache:false
             fillMode:Image.PreserveAspectFit
             visible:previewTrack.renderedPreview
@@ -895,7 +950,8 @@ ApplicationWindow {
     }
     Connections {
         target: canvas
-        function onToolsChanged() { root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
+        function onToolsChanged() { root.previewContext++;root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
+        function onParameterPreviewsReady(results,valid){root.finishPreviewBatch(results,valid)}
         function onToolChanged() {
             if(radialWheel.visible)radialWheel.close()
             root.followExternalTool()
@@ -1360,8 +1416,9 @@ ApplicationWindow {
                                 }
                                 value:normalized(current)
                                 function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
-                                onMoved:commitValue()
+                                onMoved:root.queueParameter(canvas.tool,quickEntry.descriptor.key,actual(value))
                                 onPressedChanged:if(!pressed){
+                                    root.flushParameter(canvas.tool,quickEntry.descriptor.key)
                                     if(Math.abs(actual(value)-current)>0.00001)commitValue()
                                 }
                             }
@@ -1918,10 +1975,11 @@ ApplicationWindow {
                 if(p.integer)value=Math.round(value)
             }
             if(JSON.stringify(value)===JSON.stringify(panel.values[p.key]))return
-            if(root.applyParameter(toolId,p.key,value)){
-                panel=canvas.menu(toolId).panel
-                wheelPaint.requestPaint()
-            }
+            const values=Object.assign({},panel.values)
+            values[p.key]=value
+            panel=Object.assign({},panel,{values:values})
+            root.queueParameter(toolId,p.key,value)
+            wheelPaint.requestPaint()
         }
         function positionAt(px,py){
             const x=px*360/width-center,y=py*360/height-center
@@ -1983,6 +2041,7 @@ ApplicationWindow {
         }
         function finishAt(px,py){
             const pos=positionAt(px,py)
+            if(activeSector>=0){chooseNumber(activeSector,pos.r);root.flushParameter(toolId,sectors[activeSector].parameter.key)}
             updateFlick(pos)
             const pending=flickArmed?flickTarget:pendingNavigation
             pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3
@@ -2003,8 +2062,8 @@ ApplicationWindow {
             }
             wheelPaint.requestPaint()
         }
-        function cancelAt(){pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3;wheelPaint.requestPaint()}
-        onClosed:{pendingNavigation=-3;page=0;selectedGroup=null;activeSector=-1;flickArmed=false;flickTarget=-3;canvas.forceActiveFocus()}
+        function cancelAt(){if(activeSector>=0)root.flushParameter(toolId,sectors[activeSector].parameter.key);pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3;wheelPaint.requestPaint()}
+        onClosed:{if(activeSector>=0)root.flushParameter(toolId,sectors[activeSector].parameter.key);pendingNavigation=-3;page=0;selectedGroup=null;activeSector=-1;flickArmed=false;flickTarget=-3;canvas.forceActiveFocus()}
         contentItem:Item{
             Canvas {
                 id:wheelPaint
@@ -2347,8 +2406,9 @@ ApplicationWindow {
                 onMoved: {
                     let next=toValue(value)
                     quickValue.text=quickPopup.formatNumber(next)
-                    root.applyParameter(quickPopup.toolId,quickPopup.parameter.key,next)
+                    root.queueParameter(quickPopup.toolId,quickPopup.parameter.key,next)
                 }
+                onPressedChanged:if(!pressed)root.flushParameter(quickPopup.toolId,quickPopup.parameter.key)
             }
             RowLayout {
                 visible: quickPopup.kind.type==="number"
@@ -2935,10 +2995,7 @@ ApplicationWindow {
         readonly property var additionalParameters:descriptorParameters.filter(p=>!!p.advanced&&!isConstructionParameter(p))
         readonly property var orderedParameters:primaryParameters.concat(additionalParameters)
         readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
-        function applyParameter(key, value) {
-            if (root.applyParameter(toolId,key,value))
-                menuData = canvas.menu(toolId)
-        }
+        function applyParameter(key, value) { root.applyParameter(toolId,key,value) }
         function applyAction(action) {
             if (canvas.action(toolId, action.input))
                 menuData = canvas.menu(toolId)
@@ -3348,8 +3405,9 @@ ApplicationWindow {
                                 enabled:hi>lo
                                 value:normalized(Number(parameter.value)||0)
                                 function commitValue(){settings.applyParameter(parameter.modelData.key,actual(value))}
-                                onMoved:commitValue()
+                                onMoved:root.queueParameter(settings.toolId,parameter.modelData.key,actual(value))
                                 onPressedChanged:if(!pressed){
+                                    root.flushParameter(settings.toolId,parameter.modelData.key)
                                     if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
                                 }
                             }
@@ -3389,8 +3447,10 @@ ApplicationWindow {
                                 first.value:parameter.kind.type==="range"?Number(parameter.value[0]):from
                                 second.value:parameter.kind.type==="range"?Number(parameter.value[1]):to
                                 live:true
-                                first.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
-                                second.onMoved:settings.applyParameter(parameter.modelData.key,[first.value,second.value])
+                                first.onMoved:root.queueParameter(settings.toolId,parameter.modelData.key,[first.value,second.value])
+                                second.onMoved:root.queueParameter(settings.toolId,parameter.modelData.key,[first.value,second.value])
+                                first.onPressedChanged:if(!first.pressed)root.flushParameter(settings.toolId,parameter.modelData.key)
+                                second.onPressedChanged:if(!second.pressed)root.flushParameter(settings.toolId,parameter.modelData.key)
                                 Accessible.name:parameter.modelData.label
                             }
                         }
