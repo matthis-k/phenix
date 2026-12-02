@@ -198,7 +198,44 @@ impl<S:Shape> Construction for Provider<S>{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
 }
+fn origin_direction(method:Option<&Value>)->bool{
+    method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str)==Some("origin-direction")
+}
 impl<S:Shape> PayloadEditing for Provider<S>{
+    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{
+        use canvas_core::EditingRepresentation as Mode;
+        if S::closed(){vec![]}else{vec![Mode{id:"endpoints",label:"Independent endpoints"},Mode{id:"origin-direction",label:"Origin + direction"}]}
+    }
+    fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,transform:Transform)->Result<Vec<CanvasControl>>{
+        let mut handles=self.handles(s,v)?;
+        if !S::closed()&&origin_direction(method){
+            let e=decode::<S>(s,v)?;
+            let d=transform.apply(e.end)-transform.apply(e.start);let length=d.hypot();
+            if length>0.&&length.is_finite(){
+                let n=d/length;let side=Point::new(-n.y,n.x);
+                let p=|x:f64,y:f64|Point::new(n.x*x+side.x*y,n.y*x+side.y*y);
+                handles[1].icon=vec![PathCommand::Move(p(-0.75,0.)),PathCommand::Line(p(0.75,0.)),
+                    PathCommand::Move(p(0.15,-0.5)),PathCommand::Line(p(0.75,0.)),PathCommand::Line(p(0.15,0.5))];
+            }
+        }
+        Ok(handles)
+    }
+    fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,transform:Transform,key:&str,p:Point)->Result<Value>{
+        if S::closed()||!origin_direction(method){return self.edit(s,v,key,p);}
+        let mut e=decode::<S>(s,v)?;
+        match key{
+            "start"=>{e.end=e.end+(p-e.start);e.start=p;},
+            "end"=>{
+                let a=transform.apply(e.start);let b=transform.apply(e.end);
+                let d=transform.apply(p)-a;let length=d.hypot();
+                if !length.is_finite()||length<=1e-12{return Ok(v.clone());}
+                let inverse=transform.inverse().ok_or("invalid line placement")?;
+                e.end=inverse.apply(a+d/length*(b-a).hypot());
+            },
+            _=>return Err("unknown direction control".into()),
+        }
+        let payload=serde_json::to_value(e)?;decode::<S>(s,&payload)?;Ok(payload)
+    }
     fn properties(&self,s:&canvas_core::PropertySubject<'_>)->Result<Vec<canvas_core::GeometryProperty>>{
         use canvas_core::GeometryProperty as Field;
         if S::closed(){return Ok(vec![]);}
@@ -207,19 +244,23 @@ impl<S:Shape> PayloadEditing for Provider<S>{
         let unit=s.format.unit;let scale=s.format.document_units_per_unit;
         let x=b.x-a.x;let y=b.y-a.y;
         let start=s.can_move("start");let end=s.can_move("end");
+        let direction=origin_direction(o.construction.as_ref());
         let mut fields=vec![
-            Field::number("start-x","Start X",a.x/scale,unit,start),
-            Field::number("start-y","Start Y",a.y/scale,unit,start),
-            Field::number("end-x","End X",b.x/scale,unit,end),
-            Field::number("end-y","End Y",b.y/scale,unit,end),
+            Field::number("start-x","Start X",a.x/scale,unit,start&&(!direction||end)),
+            Field::number("start-y","Start Y",a.y/scale,unit,start&&(!direction||end)),
         ];
+        if !direction{
+            fields.extend([Field::number("end-x","End X",b.x/scale,unit,end),
+                Field::number("end-y","End Y",b.y/scale,unit,end)]);
+        }
         let mut references=vec![];
         if end{references.push(canvas_core::PropertyReference{key:"start",label:"Keep start fixed"});}
-        if start{references.push(canvas_core::PropertyReference{key:"end",label:"Keep end fixed"});}
+        if start&&!direction{references.push(canvas_core::PropertyReference{key:"end",label:"Keep end fixed"});}
+        let editable=if direction{end}else{start||end};
         if S::domain()==canvas_core::CurveDomain::UNIT{
-            fields.push(Field::number("length","Length",x.hypot(y)/scale,unit,start||end).references(references.clone()));
+            fields.push(Field::number("length","Length",x.hypot(y)/scale,unit,editable).references(references.clone()));
         }
-        fields.push(Field::number("angle","Angle",y.atan2(x).to_degrees(),"°",start||end).references(references));
+        fields.push(Field::number("angle","Angle",y.atan2(x).to_degrees(),"°",editable).references(references));
         Ok(fields)
     }
     fn edit_property(&self,s:&canvas_core::PropertySubject<'_>,change:&canvas_core::PropertyChange)->Result<Value>{
@@ -227,9 +268,10 @@ impl<S:Shape> PayloadEditing for Provider<S>{
         let o=s.object;let e=decode::<S>(o.schema,&o.payload)?;
         let mut a=o.transform.apply(e.start);let mut b=o.transform.apply(e.end);
         let scale=s.format.document_units_per_unit;
-        let v=change.value;
+        let v=change.value;let direction=origin_direction(o.construction.as_ref());
         match change.key.as_str(){
-            "start-x"=>a.x=v*scale,"start-y"=>a.y=v*scale,
+            "start-x"=>{if direction{b.x+=v*scale-a.x;}a.x=v*scale;},
+            "start-y"=>{if direction{b.y+=v*scale-a.y;}a.y=v*scale;},
             "end-x"=>b.x=v*scale,"end-y"=>b.y=v*scale,
             "length"|"angle"=>{
                 let x=b.x-a.x;let y=b.y-a.y;
@@ -238,6 +280,7 @@ impl<S:Shape> PayloadEditing for Provider<S>{
                 let angle=if change.key=="angle"{v.to_radians()}else{y.atan2(x)};
                 let dx=length*angle.cos();let dy=length*angle.sin();
                 let reference=change.reference.as_deref().unwrap_or(if s.can_move("end"){"start"}else{"end"});
+                if direction&&reference!="start"{return Err("direction representation retains the origin".into());}
                 match reference{
                     "start" if s.can_move("end")=>b=Point::new(a.x+dx,a.y+dy),
                     "end" if s.can_move("start")=>a=Point::new(b.x-dx,b.y-dy),
