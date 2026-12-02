@@ -733,6 +733,39 @@ mod rational_arc_tests{
         }
     }
     #[test]
+    fn rational_conversion_is_available_for_nested_arc_snapshots()->crate::Result<()>{
+        use crate::{Contributions,CompositeCurve,EllipticArc};
+        use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+        struct Math;
+        impl PluginInstance for Math{
+            fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+                r.add(ConversionContribution::typed_with_heap_cost::<EllipticArcView,RationalArc,_>("test.rational",100,|arc|{
+                    let value=arc.rational()?;let cost=value.heap_bytes();Some((value,cost))
+                }))
+            }
+        }
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("test.rational.conversion",|()|Ok(Math))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let c=Contributions::resolve(&set)?;
+        let arc=EllipticArc::circular(Point::new(1.,2.),10.,0.,std::f64::consts::FRAC_PI_2)?;
+        let t=Transform([1.2,0.3,-0.5,0.8,60.,100.]);
+        let raw=RepresentationSet::build(&arc,t,&[]);
+        assert!(raw.get::<EllipticArcView>().is_some());
+        assert!(raw.get::<RationalArc>().is_none());
+        let chain=CompositeCurve::new(vec![Box::new(arc)],false)?;
+        let views=RepresentationSet::build(&chain,t,&c.mathematical_conversions);
+        assert!(views.get::<RationalArc>().is_none());
+        let child=&views.components[0];
+        let rational=child.get::<RationalArc>().ok_or("missing rational child view")?;
+        assert!(child.bytes()>=rational.heap_bytes());
+        for i in 0..=20{
+            let u=i as f64/20.;
+            assert!((rational.at(u).unwrap()-t.apply(arc.point_at(u))).hypot()<1e-10);
+        }
+        Ok(())
+    }
+    #[test]
     fn quarter_circle_weights_and_control_polygon_are_exact(){
         let arc=EllipticArcView::new(Point::new(0.,0.),Vec2::new(1.,0.),Vec2::new(0.,1.),0.,std::f64::consts::FRAC_PI_2).unwrap();
         let rational=arc.rational().unwrap();
