@@ -666,21 +666,35 @@ public:
     }
     Q_INVOKABLE bool setParameter(const QString &id,const QString &key,const QVariant &value) {
         QElapsedTimer timing;timing.start();
-        const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
-        auto values=descriptor.value("values").toObject();
-        if(!values.contains(key))return fail("Unknown tool parameter");
         const auto next=actionValue(value);
         if(next.isNull()||next.isUndefined())return fail("Invalid tool parameter");
         if(m_drawing){
+            const auto descriptor=object(canvas_menu(id.toUtf8().constData())).value("panel").toObject();
+            if(!descriptor.value("values").toObject().contains(key))return fail("Unknown tool parameter");
             m_pendingParameters[id].insert(key,next.toVariant());
             return true;
         }
-        const auto menuNs=timing.nsecsElapsed();timing.restart();
-        const bool ok=action(id,QJsonObject{{"settings",QJsonObject{{key,next}}}}.toVariantMap());
-        const auto applyNs=timing.nsecsElapsed();
-        if(qEnvironmentVariableIsSet("PHENIX_PREVIEW_PROFILE")||menuNs+applyNs>16000000)
-            qInfo("parameter apply: %s/%s menu=%.2fms action+reload+notify=%.2fms",qPrintable(id),qPrintable(key),menuNs/1e6,applyNs/1e6);
-        return ok;
+        const auto encoded=QJsonDocument(QJsonArray{next}).toJson(QJsonDocument::Compact).mid(1).chopped(1);
+        const auto outcome=object(canvas_set_parameter(id.toUtf8().constData(),key.toUtf8().constData(),encoded.constData()));
+        const auto applyNs=timing.nsecsElapsed();timing.restart();
+        if(!outcome.value("ok").toBool())return fail(outcome.value("error").toString("Invalid tool parameter"));
+        if(outcome.value("changed").toBool()){
+            m_error.clear();emit errorChanged();
+            if(outcome.value("refresh_scene").toBool()){
+                cancel();changed();
+            }else if(!m_hover.isEmpty()){
+                // Brush settings change the next hover footprint, not
+                // committed geometry. Invalidate only the transient paint.
+                canvas_damage::FrameDamage damage;transientDamage(damage,m_hover);
+                m_hover={};presentDamage(damage);
+            }
+            emit toolSettingsChanged();
+        }
+        const auto notifyNs=timing.nsecsElapsed();
+        if(qEnvironmentVariableIsSet("PHENIX_PREVIEW_PROFILE")||applyNs+notifyNs>16000000)
+            qInfo("parameter apply: %s/%s apply=%.2fms reload+notify=%.2fms scene=%d",
+                qPrintable(id),qPrintable(key),applyNs/1e6,notifyNs/1e6,outcome.value("refresh_scene").toBool());
+        return true;
     }
     Q_INVOKABLE QVariantMap objectProperties(const QString &tool,const QString &id){
         return object(canvas_object_properties(tool.toUtf8().constData(),id.toUtf8().constData())).toVariantMap();
