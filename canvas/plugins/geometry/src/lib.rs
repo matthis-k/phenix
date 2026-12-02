@@ -440,7 +440,8 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         into.add(ConversionContribution::typed::<RationalQuadratic,ConicEquation,_>("phenix.math.rational-quadratic-implicit",100,|curve|curve.supporting_equation()))?;
         into.add(ConversionContribution::typed::<RationalArc,ConicEquation,_>("phenix.math.rational-arc-implicit",100,|curve|curve.supporting_equation()))?;
         into.add(ConversionContribution::typed::<ConicEquation,SupportingConic,_>("phenix.math.implicit-supporting-frame",100,|equation|equation.supporting_frame()))?;
-        use canvas_core::{CubicPower,LineCubicSolver,RationalConicSolver,RationalArcConicSolver};
+        use canvas_core::{CubicPower,LineCubicSolver,RationalConicSolver,RationalArcConicSolver,CubicConicSolver};
+        into.add(IntersectionContribution::typed::<CubicPower,ConicEquation,_>("phenix.math.cubic-conic",100,CubicConicSolver))?;
         into.add(IntersectionContribution::typed::<LineEquation,CubicPower,_>("phenix.math.line-cubic",100,LineCubicSolver))?;
         into.add(IntersectionContribution::typed::<RationalQuadratic,ConicEquation,_>("phenix.math.rational-conic",100,RationalConicSolver))?;
         into.add(IntersectionContribution::typed::<RationalArc,ConicEquation,_>("phenix.math.rational-arc-conic",100,RationalArcConicSolver))?;
