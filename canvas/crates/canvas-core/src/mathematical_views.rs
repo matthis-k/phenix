@@ -510,6 +510,91 @@ fn unit_polynomial_roots(mut c:[f64;5],construction_scale:f64)->Option<Vec<f64>>
     Some(out)
 }
 
+/// Isolate roots on [0,1] via the real roots of the derivative. The
+/// derivative partitions the interval into monotone sections, including
+/// stationary roots. Degree is bounded by the cubic/conic substitution.
+/// This is a numerical candidate generator, not a certified root count.
+fn isolated_unit_roots(coefficients:&[f64])->Option<Vec<f64>>{
+    if coefficients.len()>7||!coefficients.iter().all(|v|v.is_finite()){return None;}
+    let n=coefficients.iter().rposition(|v|*v!=0.)?;
+    if n==0{return Some(vec![]);}
+    let scale=coefficients[..=n].iter().map(|v|v.abs()).fold(0.,f64::max);
+    let c:Vec<f64>=coefficients[..=n].iter().map(|v|v/scale).collect();
+    if n==1{
+        let t=-c[0]/c[1];
+        return Some(if (0. ..=1.).contains(&t){vec![t]}else{vec![]});
+    }
+    let derivative:Vec<f64>=c.iter().enumerate().skip(1).map(|(i,v)|*v*i as f64).collect();
+    let mut breaks=vec![0.];
+    breaks.extend(isolated_unit_roots(&derivative)?.into_iter().filter(|t|*t>0.&&*t<1.));
+    breaks.push(1.);
+    breaks.sort_by(f64::total_cmp);
+    breaks.dedup_by(|a,b|*a==*b);
+    let evaluate=|t:f64|c.iter().rev().fold(0.,|acc,v|acc*t+v);
+    let mut roots=Vec::new();
+    for &t in &breaks{
+        if evaluate(t).abs()<=1e-12{roots.push(t);}
+    }
+    for interval in breaks.windows(2){
+        let (mut lo,mut hi)=(interval[0],interval[1]);
+        let mut a=evaluate(lo);let b=evaluate(hi);
+        if a==0.||b==0.||a.is_sign_positive()==b.is_sign_positive(){continue;}
+        for _ in 0..56{
+            let mid=lo+(hi-lo)*0.5;
+            if mid==lo||mid==hi{break;}
+            let v=evaluate(mid);
+            if v==0.{lo=mid;hi=mid;break;}
+            if v.is_sign_positive()==a.is_sign_positive(){lo=mid;a=v;}else{hi=mid;}
+        }
+        roots.push(lo+(hi-lo)*0.5);
+    }
+    roots.sort_by(f64::total_cmp);
+    roots.dedup_by(|a,b|(*a-*b).abs()<1e-12);
+    Some(roots)
+}
+
+/// A cubic substituted into a quadratic implicit equation yields a
+/// polynomial of degree at most six. Work in the conic's translated
+/// frame; normalize the polynomial before root isolation and reject
+/// cancellation-dominated equations, tangencies and ambiguous roots.
+pub struct CubicConicSolver;
+impl IntersectionSolver<CubicPower,ConicEquation> for CubicConicSolver{
+    fn calculate(&self,curve:&CubicPower,conic:&ConicEquation)->SolverOutcome<Vec<Point>>{
+        let origin=curve.origin-conic.origin();
+        let x=[origin.x,curve.linear.x,curve.quadratic.x,curve.cubic.x];
+        let y=[origin.y,curve.linear.y,curve.quadratic.y,curve.cubic.y];
+        let one=[1.,0.,0.,0.];
+        let [a,b,c,d,e,f]=conic.coefficients();
+        let mut coefficients=[0.;7];let mut scale=0.;
+        for (factor,left,right) in [(a,x,x),(b,x,y),(c,y,y),(d,x,one),(e,y,one),(f,one,one)]{
+            for i in 0..4{for j in 0..4{
+                let term=factor*left[i]*right[j];
+                if !term.is_finite(){return SolverOutcome::Inconclusive;}
+                coefficients[i+j]+=term;
+                scale+=term.abs();
+            }}
+        }
+        let max=coefficients.iter().map(|v|v.abs()).fold(0.,f64::max);
+        if !scale.is_finite()||!max.is_finite()||max<=128.*f64::EPSILON*scale{return SolverOutcome::Inconclusive;}
+        for v in &mut coefficients{*v/=max;}
+        let roots=if coefficients[5]==0.&&coefficients[6]==0.{
+            unit_polynomial_roots([coefficients[0],coefficients[1],coefficients[2],coefficients[3],coefficients[4]],1.)
+        }else{isolated_unit_roots(&coefficients)};
+        let Some(roots)=roots else{return SolverOutcome::Inconclusive;};
+        let value=|t:f64|coefficients.iter().rev().fold(0.,|acc,v|acc*t+v);
+        let slope=|t:f64|coefficients.iter().enumerate().skip(1).rev().fold(0.,|acc,(i,v)|acc*t+*v*i as f64);
+        let mut points=Vec::with_capacity(roots.len());
+        for (i,t) in roots.iter().copied().enumerate(){
+            if value(t).abs()>1e-10||slope(t).abs()<1e-10||
+                (i>0&&t-roots[i-1]<1e-9){return SolverOutcome::Inconclusive;}
+            let p=curve.at(t);
+            if !p.x.is_finite()||!p.y.is_finite(){return SolverOutcome::Inconclusive;}
+            points.push(p);
+        }
+        SolverOutcome::Solved(points)
+    }
+}
+
 /// Substitute the cubic's power basis into the normalized line equation.
 /// No semantic path or shape IDs are involved.
 pub struct LineCubicSolver;
@@ -1114,5 +1199,37 @@ mod analytic_polynomial_tests{
             assert!((hits[0]-p(1.,0.)).hypot()<1e-8);
             assert!((hits[1]-p(0.,1.)).hypot()<1e-8);
         }
+    }
+}
+
+#[cfg(test)]
+mod cubic_conic_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    #[test]
+    fn degree_six_cubic_conic_has_six_transverse_roots(){
+        for shift in [0.,1e8]{
+            let curve=CubicPower{origin:p(shift,-0.08),linear:Vec2::new(1.,0.66),quadratic:Vec2::new(0.,-1.5),cubic:Vec2::new(0.,1.)};
+            let equation=ConicEquation::from_ellipse(p(shift+0.5,0.),Vec2::new(100.,0.),Vec2::new(0.,0.004)).unwrap();
+            let SolverOutcome::Solved(hits)=CubicConicSolver.calculate(&curve,&equation)else{panic!("missing sextic roots");};
+            assert_eq!(hits.len(),6);
+            for (hit,sign) in hits.iter().zip([-1.,1.,1.,-1.,-1.,1.]){
+                assert!(hit.y*sign>0.);
+                assert!(equation.value(*hit).abs()/equation.gradient(*hit).unwrap().hypot()<1e-7);
+                assert!(hit.x>=shift&&hit.x<=shift+1.);
+            }
+            assert!(hits.windows(2).all(|w|w[0].x<w[1].x));
+        }
+    }
+    #[test]
+    fn cubic_conic_reuses_lower_degree_solver_and_rejects_tangencies(){
+        let line=CubicPower{origin:p(-2.,0.),linear:Vec2::new(4.,0.),quadratic:Vec2::ZERO,cubic:Vec2::ZERO};
+        let circle=ConicEquation::from_ellipse(p(0.,0.),Vec2::new(1.,0.),Vec2::new(0.,1.)).unwrap();
+        let SolverOutcome::Solved(hits)=CubicConicSolver.calculate(&line,&circle)else{panic!("missing quadratic roots");};
+        assert_eq!(hits.len(),2);assert!((hits[0]-p(-1.,0.)).hypot()<1e-9);assert!((hits[1]-p(1.,0.)).hypot()<1e-9);
+        let tangent=CubicPower{origin:p(-2.,1.),..line};
+        assert!(matches!(CubicConicSolver.calculate(&tangent,&circle),SolverOutcome::Inconclusive));
+        let disjoint=CubicPower{origin:p(-2.,2.),..line};
+        assert!(matches!(CubicConicSolver.calculate(&disjoint,&circle),SolverOutcome::Solved(h) if h.is_empty()));
     }
 }
