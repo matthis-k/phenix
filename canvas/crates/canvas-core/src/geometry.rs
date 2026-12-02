@@ -389,15 +389,26 @@ pub trait Curve: Send + Sync {
         let mid=(start+end)/2.;let p=at(mid);let a=at(mid-0.001);let b=at(mid+0.001);
         out.measure(Quantity::Length(self.arc_length(start,end,t)),"L ",p,Point::new(b.y-a.y,a.x-b.x),14.);
     }
+    /// Derivative with respect to the native parameter, transformed as
+    /// a vector, never as a translated point. At finite endpoints use
+    /// the actual one-sided interval, and wrap only closed curves.
+    fn derivative(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
+        let domain=self.domain();
+        if !domain.valid()||!t.is_finite(){return None;}
+        let t=self.constrain_parameter(t);
+        let h=domain.finite_span().map_or_else(||1e-5_f64.max(t.abs()*f64::EPSILON*32.),|span|span*1e-5);
+        let (lo,hi)=if self.closed(){(t-h,t+h)}else{(domain.clamp(t-h),domain.clamp(t+h))};
+        if !lo.is_finite()||!hi.is_finite()||hi<=lo{return None;}
+        let local=(self.point_at(self.constrain_parameter(hi))-self.point_at(self.constrain_parameter(lo)))/(hi-lo);
+        let [a,b,c,d,_,_]=transform.0;
+        let world=kurbo::Vec2::new(a*local.x+c*local.y,b*local.x+d*local.y);
+        (world.x.is_finite()&&world.y.is_finite()).then_some(world)
+    }
     /// Tangent vector in document coordinates. Providers can override the
     /// numerical fallback with their native derivative, including at cusps.
     fn tangent(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
-        let domain=self.domain();
-        let h=domain.finite_span().map_or(1e-5,|span|span*1e-5);
-        let a=transform.apply(self.point_at(self.constrain_parameter(t-h)));
-        let b=transform.apply(self.point_at(self.constrain_parameter(t+h)));
-        let d=b-a;let len=d.hypot();
-        (len.is_finite()&&len>1e-12).then(||d/len)
+        let d=self.derivative(t,transform)?;let len=d.hypot();
+        (len.is_finite()&&len>0.).then(||d/len)
     }
     fn project(&self, query: Point, transform: Transform) -> Option<Projection> {
         sampled_projection(self, query, transform)
@@ -433,6 +444,11 @@ where C:ParamCurve+ParamCurveArclen+ParamCurveNearest+Clone+Send+Sync,
 pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
 impl Curve for AffineCurve{
     fn domain(&self)->CurveDomain{self.domain}
+    fn derivative(&self,_t:f64,transform:Transform)->Option<kurbo::Vec2>{
+        let v=self.direction_point-self.origin;let [a,b,c,d,_,_]=transform.0;
+        let result=kurbo::Vec2::new(a*v.x+c*v.y,b*v.x+d*v.y);
+        (result.x.is_finite()&&result.y.is_finite()).then_some(result)
+    }
     fn mathematical_views(&self,t:Transform,out:&mut RepresentationSet){
         let origin=t.apply(self.origin);let end=t.apply(self.direction_point);
         if let Ok(line)=LineEquation::from_points(origin,end){
@@ -659,22 +675,32 @@ fn refine_with_views(c:&Contributions,a:&dyn Curve,ta:Transform,ra:Option<&Repre
     refine_curve_crossing(a,ta,b,tb,u,v,error)
 }
 pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transform,mut u:f64,mut v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
+    if !error.is_finite()||error<=0.||!u.is_finite()||!v.is_finite()||!a.domain().valid()||!b.domain().valid(){return None;}
+    u=a.constrain_parameter(u);v=b.constrain_parameter(v);
     let at=|c:&dyn Curve,t:Transform,u:f64|t.apply(c.point_at(c.constrain_parameter(u)));
-    let derivative=|c:&dyn Curve,t:Transform,u:f64|{let h=1e-5;let p=at(c,t,u-h);let q=at(c,t,u+h);Point::new((q.x-p.x)/(2.*h),(q.y-p.y)/(2.*h))};
     for _ in 0..16{
-        let p=at(a,ta,u);let q=at(b,tb,v);let d=Point::new(q.x-p.x,q.y-p.y);
-        let x=derivative(a,ta,u);let y=derivative(b,tb,v);let det=x.y*y.x-x.x*y.y;
-        let norm=x.x.hypot(x.y)*y.x.hypot(y.y);
-        if !det.is_finite()||norm==0.||det.abs()<norm*1e-7{return None;}
-        if d.x.hypot(d.y)<=error{
+        let p=at(a,ta,u);let q=at(b,tb,v);let d=q-p;
+        let x=a.derivative(u,ta)?;let y=b.derivative(v,tb)?;
+        let nx=x.hypot();let ny=y.hypot();
+        if !nx.is_finite()||!ny.is_finite()||nx<=0.||ny<=0.{return None;}
+        // Normalize columns separately to avoid overflow/underflow in
+        // their product and in the determinant. Restore parameter units
+        // only after solving for distances along the tangent directions.
+        let x=x/nx;let y=y/ny;let det=x.y*y.x-x.x*y.y;
+        if !det.is_finite()||det.abs()<1e-7{return None;}
+        let residual=d.hypot();
+        if !residual.is_finite(){return None;}
+        if residual<=error{
             let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);
-            return Some((point,a.constrain_parameter(u),b.constrain_parameter(v),if det>0.{1}else{-1}));
+            return Some((point,u,v,if det>0.{1}else{-1}));
         }
-        let du=(-d.x*y.y+d.y*y.x)/det;let dv=(x.x*d.y-x.y*d.x)/det;
+        let du=((-d.x*y.y+d.y*y.x)/det)/nx;let dv=((x.x*d.y-x.y*d.x)/det)/ny;
         if !du.is_finite()||!dv.is_finite(){return None;}
-        u+=a.domain().limit_step(du);v+=b.domain().limit_step(dv);
-        if !a.closed(){u=a.domain().clamp(u);}if !b.closed(){v=b.domain().clamp(v);}
-        if !u.is_finite()||!v.is_finite(){return None;}
+        let nu=u+a.domain().limit_step(du);let nv=v+b.domain().limit_step(dv);
+        if !nu.is_finite()||!nv.is_finite(){return None;}
+        let nu=a.constrain_parameter(nu);let nv=b.constrain_parameter(nv);
+        if nu==u&&nv==v{return None;}
+        u=nu;v=nv;
     }
     None
 }
@@ -1877,5 +1903,43 @@ mod persistent_intersection_coordinate_tests{
         assert_eq!(location.seed(&c),Some(0.25));
         assert_eq!(CurveLocation::capture(1,"line".into(),&c,0.25),Some(location));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod crossing_conditioning_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    fn line(a:Point,b:Point)->AffineCurve{AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}}
+    #[test]
+    fn crossing_refinement_handles_tiny_and_large_derivatives(){
+        for scale in [1e-160,1e-6,1.,1e150]{
+            let a=line(p(-scale,0.),p(scale,0.));
+            let b=line(p(0.,-scale),p(0.,scale));
+            let t=Transform::default();
+            let (q,u,v,orientation)=refine_curve_crossing(&a,t,&b,t,0.4,0.6,scale*1e-8).unwrap();
+            assert!(q.x.hypot(q.y)/scale<1e-7);
+            assert!((u-0.5).abs()<1e-7&&(v-0.5).abs()<1e-7);
+            assert_eq!(orientation,-1);
+        }
+    }
+    #[test]
+    fn generic_derivative_ignores_translation_and_uses_one_sided_endpoint_interval(){
+        struct Generic;
+        impl Curve for Generic{fn point_at(&self,t:f64)->Point{p(t,2.*t)}}
+        let transform=Transform([2.,1.,0.,3.,1e15,-1e15]);
+        for t in [0.,0.4,1.]{
+            let d=Generic.derivative(t,transform).unwrap();
+            assert!((d-kurbo::Vec2::new(2.,7.)).hypot()<1e-9);
+        }
+    }
+    #[test]
+    fn translated_crossing_refines_when_world_finite_difference_collapses(){
+        let a=line(p(-1.,0.),p(1.,0.));let b=line(p(0.,-1.),p(0.,1.));
+        let t=Transform::translation(p(1e12,1e12));
+        let (point,u,v,_)=refine_curve_crossing(&a,t,&b,t,0.4,0.6,1e-7).unwrap();
+        assert_eq!(point,p(1e12,1e12));
+        assert!((u-0.5).abs()<1e-4&&(v-0.5).abs()<1e-4);
+        assert!(refine_curve_crossing(&a,t,&a,t,0.5,0.5,1e-7).is_none());
     }
 }
