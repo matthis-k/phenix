@@ -989,7 +989,24 @@ impl ToolRead<'_> {
                 let x=if a.closed(){x+(u-x).round()}else{x};
                 let y=if b.closed(){y+(v-y).round()}else{y};
                 Ok(Some((x,y,point)))
-            }else{Ok(None)}
+            }else{
+                // A verified tangential contact at a sampled native
+                // parameter is a topological meeting, not an oriented
+                // crossing. The intersection-binding solver correctly
+                // rejects its singular Jacobian. Accept only equality
+                // at floating-point roundoff, never chord proximity.
+                let x=a.constrain_parameter(u);let y=b.constrain_parameter(v);
+                let p=ta.apply(a.point_at(x));let q=tb.apply(b.point_at(y));
+                let roundoff=64.*f64::EPSILON*p.x.abs().max(p.y.abs()).max(q.x.abs()).max(q.y.abs()).max(1.);
+                let residual=(p-q).hypot();
+                let tangent=a.derivative(x,*ta).zip(b.derivative(y,*tb)).is_some_and(|(da,db)|{
+                    let na=da.hypot();let nb=db.hypot();
+                    na.is_finite()&&nb.is_finite()&&na>0.&&nb>0.&&{let da=da/na;let db=db/nb;(da.x*db.y-da.y*db.x).abs()<1e-7}
+                });
+                if residual.is_finite()&&residual<=roundoff.min(eps*0.25)&&tangent{
+                    Ok(Some((u,v,Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.))))
+                }else{Ok(None)}
+            }
         })
     }
     /// Convert selected face boundaries or selected guide chains into
