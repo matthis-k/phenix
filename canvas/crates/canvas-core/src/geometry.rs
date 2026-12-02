@@ -620,10 +620,25 @@ impl CurveGuide<'_> {
 pub enum SnapKind{Anchor,Intersection,Curve}
 #[derive(Clone,Copy,Debug,Serialize,Deserialize)]
 pub struct SnapHit{pub point:Point,pub distance:f64,pub kind:SnapKind}
-/// Named contributed curve and a native parameter seed. Curve providers
-/// opt into persistent feature identity through their curve name catalog.
+/// Named contributed curve and its provider-owned persistent coordinate.
+/// The serialized parameter key remains a single value: simple curves
+/// use a number, while named composites retain their component path.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
-pub struct CurveLocation{pub object_id:u64,pub feature:String,pub parameter:f64}
+pub struct CurveLocation{pub object_id:u64,pub feature:String,#[serde(rename="parameter")]pub coordinate:Value}
+impl CurveLocation{
+    fn capture(object_id:u64,feature:String,curve:&dyn Curve,t:f64)->Option<Self>{
+        if !curve.domain().contains(t)||feature.is_empty(){return None;}
+        let coordinate=curve.capture_coordinate(t)?;
+        let location=Self{object_id,feature,coordinate};
+        location.seed(curve)?;
+        Some(location)
+    }
+    fn seed(&self,curve:&dyn Curve)->Option<f64>{
+        if self.coordinate.is_null(){return None;}
+        curve.resolve_coordinate(&self.coordinate).filter(|t|curve.domain().contains(*t))
+    }
+    fn valid(&self)->bool{!self.feature.is_empty()&&!self.coordinate.is_null()}
+}
 /// An oriented crossing retains both curve inputs atomically.
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
 pub struct CurveIntersection{pub curves:[CurveLocation;2],pub orientation:i8}
@@ -937,9 +952,9 @@ impl ToolRead<'_> {
                         let u=if k==0{e.span.start}else{e.span.end};
                         if let Some((point,x,y,orientation))=refine_crossing(self.contributions,&guide,&other_guide,t,u,1e-8){
                             if (point-arrangement.vertices[vertex]).hypot()>1e-6{continue;}
-                            crossings[j]=Some(CurveIntersection{curves:[
-                                CurveLocation{object_id:span.object_id,feature:span.feature.clone(),parameter:x},
-                                CurveLocation{object_id:e.span.object_id,feature:e.span.feature.clone(),parameter:y}],orientation});
+                            let Some(a)=CurveLocation::capture(span.object_id,span.feature.clone(),guide.curve.as_ref(),x)else{continue;};
+                            let Some(b)=CurveLocation::capture(e.span.object_id,e.span.feature.clone(),other_guide.curve.as_ref(),y)else{continue;};
+                            crossings[j]=Some(CurveIntersection{curves:[a,b],orientation});
                             break;
                         }
                     }
@@ -1138,7 +1153,7 @@ impl ToolRead<'_> {
                             let object=self.document.object(guide.object_id)?;
                             let g=self.contributions.objects.get(&object.type_id)?.0.geometry()?;
                             let feature=g.curve_names().get(index)?.to_string();
-                            Some(CurveLocation{object_id:guide.object_id,feature,parameter})
+                            CurveLocation::capture(guide.object_id,feature,guide.curve.as_ref(),parameter)
                         };
                         if let (Some(a),Some(b))=(location(a,*ai,u),location(b,*bi,v)){
                             intersection=Some(CurveIntersection{curves:[a,b],orientation});
@@ -1197,20 +1212,24 @@ fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<
     let representations=Some(c.mathematical_views(o,index,curve.as_ref()));
     Ok(CurveGuide{curve,representations,transform:o.transform,object_id:o.id,_lease:provider})
 }
-fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
+fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<(CurveGuide<'a>,f64)>{
     let guide=named_curve(c,d,location.object_id,&location.feature)?;
-    if !guide.curve.domain().contains(location.parameter){return Err("intersection seed outside curve domain".into());}
-    Ok(guide)
+    let t=location.seed(guide.curve.as_ref()).ok_or("intersection coordinate unavailable")?;
+    Ok((guide,t))
 }
-fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection)>{
-    let a=relation_curve(c,d,&relation.curves[0])?;
-    let b=relation_curve(c,d,&relation.curves[1])?;
-    let (point,u,v,orientation)=refine_crossing(c,&a,&b,relation.curves[0].parameter,relation.curves[1].parameter,1e-7)
+fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection,[f64;2])>{
+    let (a,u)=relation_curve(c,d,&relation.curves[0])?;
+    let (b,v)=relation_curve(c,d,&relation.curves[1])?;
+    let (point,u,v,orientation)=refine_crossing(c,&a,&b,u,v,1e-7)
         .ok_or("required intersection no longer exists")?;
     if orientation!=relation.orientation{return Err("required intersection branch changed".into());}
     let mut next=relation.clone();
-    next.curves[0].parameter=u;next.curves[1].parameter=v;
-    Ok((point,next))
+    next.curves[0]=CurveLocation::capture(a.object_id,relation.curves[0].feature.clone(),a.curve.as_ref(),u)
+        .ok_or("intersection coordinate capture failed")?;
+    next.curves[1]=CurveLocation::capture(b.object_id,relation.curves[1].feature.clone(),b.curve.as_ref(),v)
+        .ok_or("intersection coordinate capture failed")?;
+    // Resolved scalar traversal coordinates belong to this evaluation only.
+    Ok((point,next,[u,v]))
 }
 /// A native span endpoint may be fixed in parameter space or bound to
 /// a specific oriented crossing with another contributed curve.
@@ -1257,7 +1276,7 @@ impl RegionRelation{
             for r in s.crossings.iter().flatten(){
                 let a=&r.curves[0];let b=&r.curves[1];
                 if a.object_id!=s.span.object_id||a.feature!=s.span.feature||!matches!(r.orientation,-1|1)||
-                    r.curves.iter().any(|x|x.feature.is_empty()||!x.parameter.is_finite())||
+                    r.curves.iter().any(|x|!x.valid())||
                     (a.object_id==b.object_id&&a.feature==b.feature){
                     return Err("invalid span crossing".into());
                 }
@@ -1281,8 +1300,7 @@ fn resolve_region(c:&Contributions,d:&Document,relation:&RegionRelation,transfor
             let previous=[s.span.start,s.span.end];let mut parameters=previous;
             for (i,crossing) in s.crossings.iter_mut().enumerate(){
                 if let Some(r)=crossing{
-                    let (_,updated)=resolve_intersection(c,d,r)?;
-                    let t=updated.curves[0].parameter;
+                    let (_,updated,[t,_])=resolve_intersection(c,d,r)?;
                     parameters[i]=if guide.closed(){t+(previous[i]-t).round()}else{t};
                     *r=updated;
                 }
@@ -1518,7 +1536,7 @@ impl GeometryDependencies{
                 if o.path_source.is_some()||!o.geometry_bindings.is_empty(){return Err("intersection cannot also receive independent bindings".into());}
                 if !matches!(relation.orientation,-1|1){return Err("invalid intersection orientation".into());}
                 for a in &relation.curves{
-                    if a.feature.is_empty()||!a.parameter.is_finite()||d.object(a.object_id).is_none(){return Err("invalid intersection curve".into());}
+                    if !a.valid()||d.object(a.object_id).is_none(){return Err("invalid intersection curve".into());}
                     graph.connect(a.object_id,o.id);
                 }
                 if relation.curves[0].object_id==relation.curves[1].object_id&&relation.curves[0].feature==relation.curves[1].feature{
@@ -1624,7 +1642,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             continue;
         }
         if let Some(relation)=&o.intersection{
-            let (world,relation)=resolve_intersection(c,next,relation)?;
+            let (world,relation,_)=resolve_intersection(c,next,relation)?;
             let provider=c.objects.get(&o.type_id).ok_or("missing intersection point provider")?;
             let key=provider.0.geometry().and_then(|g|g.independent_point_handle()).ok_or("intersection receiver is not a point")?;
             let local=o.transform.inverse().ok_or("invalid intersection transform")?.apply(world);
@@ -1813,5 +1831,51 @@ mod associative_dependency_tests{
         assert_eq!(values,old);
         assert!(graph.evaluate([99].into_iter().collect(),&mut values,|_,_|Ok(Some(0))).is_err());
         assert_eq!(values,old);
+    }
+}
+
+#[cfg(test)]
+mod persistent_intersection_coordinate_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    fn line(a:Point,b:Point)->Box<dyn Curve>{
+        Box::new(AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT})
+    }
+    fn chain(width:f64,name:&str)->Result<crate::CompositeCurve>{
+        crate::CompositeCurve::named(vec![
+            ("prefix".into(),line(p(-width,0.),p(0.,0.))),
+            (name.into(),line(p(0.,0.),p(10.,0.))),
+        ],false)
+    }
+    #[test]
+    fn intersection_seed_tracks_named_component_after_parent_reparameterization()->Result<()>{
+        let original=chain(10.,"crossing")?;
+        let location=CurveLocation::capture(1,"perimeter".into(),&original,0.75).unwrap();
+        assert_eq!(location.coordinate["component"],"crossing");
+        assert_eq!(location.coordinate["coordinate"],0.5);
+        let wire=serde_json::to_value(&location)?;
+        assert_eq!(wire["parameter"]["component"],"crossing");
+        let restored:CurveLocation=serde_json::from_value(wire)?;
+        let cutter=AffineCurve{origin:p(5.,-10.),direction_point:p(5.,10.),domain:CurveDomain::UNIT};
+        let moved=chain(100.,"crossing")?;
+        let seed=restored.seed(&moved).unwrap();
+        assert!((seed-0.75).abs()>0.2);
+        assert!((moved.point_at(seed)-p(5.,0.)).hypot()<1e-8);
+        let t=Transform::default();
+        let (point,u,v,_)=refine_curve_crossing(&moved,t,&cutter,t,seed,0.5,1e-8).unwrap();
+        assert!((point-p(5.,0.)).hypot()<1e-8);
+        assert!((v-0.5).abs()<1e-8);
+        let updated=CurveLocation::capture(1,"perimeter".into(),&moved,u).unwrap();
+        assert_eq!(updated.coordinate["component"],"crossing");
+        assert!(restored.seed(&chain(100.,"replacement")?).is_none());
+        Ok(())
+    }
+    #[test]
+    fn scalar_curves_keep_the_existing_wire_coordinate()->Result<()>{
+        let c=AffineCurve{origin:p(0.,0.),direction_point:p(2.,0.),domain:CurveDomain::UNIT};
+        let location:CurveLocation=serde_json::from_value(serde_json::json!({"object_id":1,"feature":"line","parameter":0.25}))?;
+        assert_eq!(location.seed(&c),Some(0.25));
+        assert_eq!(CurveLocation::capture(1,"line".into(),&c,0.25),Some(location));
+        Ok(())
     }
 }
