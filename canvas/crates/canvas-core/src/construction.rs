@@ -1003,7 +1003,7 @@ impl AdjustmentFeedback{
     pub fn draw(&self,view:Viewport,out:&mut Vec<Primitive>){draw_alignment_guides(&self.guides,view,out);if let Some(hit)=self.snap{hit.draw(view,out);}}
 }
 fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
-    ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
+    ctx.document.objects().iter().find(|o|o.id==id&&!o.geometry_unavailable&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
 }
 fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
     ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
@@ -1123,6 +1123,7 @@ fn hull_frame<'a>(ctx:&ToolRead<'_>,objects:impl IntoIterator<Item=&'a Object>,a
     Ok(enclosing_frame(&convex_hull(points),Point::new(t[0],t[1])))
 }
 pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
+    if o.geometry_unavailable{return Ok(None);}
     match frame_mode(ctx){
         "tight"=>return hull_frame(ctx,std::iter::once(o),false),
         "axis"=>return hull_frame(ctx,std::iter::once(o),true),
@@ -1657,6 +1658,7 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
 // Reference selection uses its semantic shape, including view-clipped
 // infinite curves. No shape-specific bounding-box or hit-test policy.
 fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mut Vec<Primitive>)->Result<bool>{
+    if o.geometry_unavailable{return Ok(false);}
     let Some(provider)=provider(ctx,o)else{return Ok(false);};
     let Some(mut paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?else{return Ok(false);};
     for path in &mut paths{
