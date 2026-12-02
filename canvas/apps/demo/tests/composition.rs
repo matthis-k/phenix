@@ -2607,6 +2607,46 @@ fn construction_default_lock_binds_and_explicit_off_does_not()->Result<()>{
 }
 
 #[test]
+fn curve_bound_point_shows_locus_and_moves_all_attached_geometry()->Result<()>{
+    use canvas_core::{FeatureCoordinate,GeometryAnchor};
+    let mut doc=Document::default();
+    let source=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":220.,"y":100.}}))?;
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
+    let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":100.},"end":{"x":170.,"y":160.}}))?;
+    let binding=GeometryAnchor{object_id:source,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(0.4)}};
+    let incidence=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    doc.bind_geometry(point,"point",binding.clone())?;
+    doc.bind_geometry(child,"start",incidence.clone())?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.selection.select";
+    e.apply(tool,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(tool,0,json!({"context":"properties","object":point.to_string()}))?;
+    let overlay=e.overlay(tool)?;
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="Move along guide")));
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{commands,stroke:Some(s),..} if s.color==Color(205,128,34)&&commands.first()==Some(&PathCommand::Move(Point::new(20.,100.)))&&commands.last()==Some(&PathCommand::Line(Point::new(220.,100.))))));
+    let before=e.document().clone();
+    let drag=gesture((100.,100.),(150.,125.));
+    let preview=e.preview(tool,&drag)?;
+    assert!(preview.hidden_objects.contains(&point)&&preview.hidden_objects.contains(&child));
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(tool,0,&drag)?);
+    let at=|id,key:&str|->Result<Point>{
+        let o=e.document().object(id).ok_or("missing geometry")?;
+        let p=if key=="point"{(*o.payload).clone()}else{o.payload[key].clone()};
+        Ok(o.transform.apply(serde_json::from_value(p)?))
+    };
+    assert_eq!(at(point,"point")?,Point::new(150.,100.));
+    assert_eq!(at(child,"start")?,Point::new(150.,100.));
+    assert_eq!(e.document().object(child).unwrap().geometry_bindings["start"],incidence);
+    let next=&e.document().object(point).unwrap().geometry_bindings["point"];
+    assert_eq!(next.object_id,binding.object_id);
+    assert_eq!(next.feature.feature,binding.feature.feature);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
+
+#[test]
 fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result<()>{
     use canvas_core::{GeometryAnchor,FeatureCoordinate};
     let mut doc=Document::default();
