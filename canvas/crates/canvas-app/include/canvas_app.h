@@ -53,6 +53,7 @@ void canvas_geometry_free(CanvasGeometryPacket *packet);
 
 
 bool canvas_action(const char *tool, const char *input);
+char *canvas_set_parameter(const char *id,const char *key,const char *value);
 char *canvas_action_result(const char *tool, const char *input);
 char *canvas_object_properties(const char *tool, const char *object_id);
 bool canvas_view(const char *input);
@@ -67,7 +68,12 @@ bool canvas_export(const char *path);
 size_t canvas_asset_len(uint64_t id);
 bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
 char *canvas_menu(const char *tool);
-char *canvas_parameter_sweeps(const char *requests);
+typedef struct CanvasParameterPreviewSnapshot CanvasParameterPreviewSnapshot;
+CanvasParameterPreviewSnapshot *canvas_parameter_preview_snapshot(void);
+void canvas_parameter_preview_snapshot_free(CanvasParameterPreviewSnapshot *snapshot);
+char *canvas_parameter_preview_sweeps(const CanvasParameterPreviewSnapshot *snapshot,const char *requests);
+size_t canvas_parameter_preview_asset_len(const CanvasParameterPreviewSnapshot *snapshot,uint64_t id);
+bool canvas_parameter_preview_asset_copy(const CanvasParameterPreviewSnapshot *snapshot,uint64_t id,uint8_t *dst,size_t len);
 char *canvas_context_menu(const char *tool, double x, double y, bool global);
 void canvas_free_string(char *value);
 // Per-frontend input router, independent of the open notebook.
