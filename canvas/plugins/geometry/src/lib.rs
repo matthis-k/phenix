@@ -433,6 +433,10 @@ pub struct GeometryPlugin;
 impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         use canvas_core::{IntersectionContribution,LineEquation,LineLineSolver,AffineParametric,ConicEquation,AffineConicSolver};
+        use canvas_core::{ConversionContribution,EllipticArcView,RationalArc};
+        into.add(ConversionContribution::typed_with_heap_cost::<EllipticArcView,RationalArc,_>("phenix.math.elliptic-rational",100,|arc|{
+            let value=arc.rational()?;let cost=value.heap_bytes();Some((value,cost))
+        }))?;
         into.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("phenix.math.line-line",100,LineLineSolver))?;
         into.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("phenix.math.affine-conic",100,AffineConicSolver))?;
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
