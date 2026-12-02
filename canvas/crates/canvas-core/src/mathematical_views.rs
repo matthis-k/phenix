@@ -132,6 +132,72 @@ impl EllipticArcView{
     }
 }
 
+/// General rational quadratic Bernstein representation with strictly
+/// positive finite weights. Parameter is its own unit Bézier coordinate.
+/// No claim is made that this parameter equals an angular or length fraction.
+#[derive(Clone,Copy,Debug)]
+pub struct RationalQuadratic{controls:[Point;3],weights:[f64;3]}
+impl RationalQuadratic{
+    pub fn new(controls:[Point;3],mut weights:[f64;3])->Option<Self>{
+        if !controls.iter().all(|p|p.x.is_finite()&&p.y.is_finite())
+            ||!weights.iter().all(|w|w.is_finite()&&*w>0.){return None;}
+        let scale=weights.iter().copied().fold(0.,f64::max);
+        for w in &mut weights{*w/=scale;}
+        weights.iter().all(|w|*w>0.).then_some(Self{controls,weights})
+    }
+    pub fn controls(&self)->[Point;3]{self.controls}
+    pub fn weights(&self)->[f64;3]{self.weights}
+    pub fn at(&self,u:f64)->Option<Point>{
+        if !(0. ..=1.).contains(&u){return None;}
+        if u==0.{return Some(self.controls[0]);}if u==1.{return Some(self.controls[2]);}
+        let v=1.-u;let [w0,w1,w2]=self.weights;
+        let a=v*v*w0;let b=2.*v*u*w1;let c=u*u*w2;let sum=a+b+c;
+        let [p,q,r]=self.controls;
+        let out=p+(q-p)*(b/sum)+(r-p)*(c/sum);
+        (out.x.is_finite()&&out.y.is_finite()).then_some(out)
+    }
+    // Normalized triangle area is independent of uniform spatial scale.
+    fn conditioning(&self)->f64{
+        let [p,q,r]=self.controls;let x=q-p;let y=r-p;
+        let scale=x.x.abs().max(x.y.abs()).max(y.x.abs()).max(y.y.abs());
+        if !scale.is_finite()||scale==0.{return 0.;}
+        let x=x/scale;let y=y/scale;
+        (x.x*y.y-x.y*y.x).abs()
+    }
+    /// Implicitize using barycentric coordinates of the control triangle.
+    /// For rational Bernstein weights the homogeneous equation is
+    /// w0*w2*L1^2 - 4*w1^2*L0*L2 = 0. No sampled fitting is involved.
+    /// Reject nearly collinear triangles and unrepresentable scales
+    /// rather than mislabeling a degenerate or ill-conditioned conic.
+    pub fn supporting_equation(&self)->Option<ConicEquation>{
+        if self.conditioning()<=1e-10{return None;}
+        let [p,q,r]=self.controls;let x=q-p;let y=r-p;
+        let scale=x.x.abs().max(x.y.abs()).max(y.x.abs()).max(y.y.abs());
+        let x=x/scale;let y=y/scale;
+        let det=x.x*y.y-x.y*y.x;
+        // Homogeneous barycentric forms: L1=a·(P-p), L2=b·(P-p),
+        // L0=k-L1-L2. Avoid division by the triangle determinant.
+        let k=det*scale;
+        if !k.is_finite()||k==0.{return None;}
+        let s=k.abs().max(x.x.abs()).max(x.y.abs()).max(y.x.abs()).max(y.y.abs());
+        let a=Vec2::new(y.y,-y.x)/s;let b=Vec2::new(-x.y,x.x)/s;let k=k/s;
+        let [w0,w1,w2]=self.weights;
+        let c1=w0*w2;let c2=4.*w1*w1;
+        if c1==0.||c2==0.||k==0.{return None;}
+        let z=c1.max(c2);let c1=c1/z;let c2=c2/z;let h=a+b;
+        let coefficients=[
+            c1*a.x*a.x+c2*h.x*b.x,
+            2.*c1*a.x*a.y+c2*(h.x*b.y+h.y*b.x),
+            c1*a.y*a.y+c2*h.y*b.y,
+            -c2*k*b.x,-c2*k*b.y,0.,
+        ];
+        // A nondegenerate conic must still contain a quadratic part and
+        // a nonzero endpoint gradient after floating-point scaling.
+        if coefficients[..3].iter().all(|x|*x==0.)||coefficients[3..5].iter().all(|x|*x==0.){return None;}
+        ConicEquation::new(p,coefficients).ok()
+    }
+}
+
 /// A rational quadratic Bézier span with weights [1,w,1]. Its local
 /// Bézier coordinate is deliberately distinct from native normalized angle.
 #[derive(Clone,Copy,Debug)]
@@ -140,6 +206,7 @@ impl RationalArcPiece{
     pub fn controls(&self)->[Point;3]{self.controls}
     pub fn weights(&self)->[f64;3]{[1.,self.weight,1.]}
     pub fn native_interval(&self)->[f64;2]{[self.lo,self.hi]}
+    pub fn quadratic(&self)->Option<RationalQuadratic>{RationalQuadratic::new(self.controls,self.weights())}
     pub fn at(&self,u:f64)->Option<Point>{
         if !(0. ..=1.).contains(&u){return None;}
         let v=1.-u;let b=2.*v*u*self.weight;let c=u*u;let sum=v*v+b+c;
@@ -172,6 +239,13 @@ pub struct RationalArc{pieces:Vec<RationalArcPiece>}
 impl RationalArc{
     pub fn pieces(&self)->&[RationalArcPiece]{&self.pieces}
     pub fn heap_bytes(&self)->usize{self.pieces.capacity()*std::mem::size_of::<RationalArcPiece>()}
+    /// All pieces share one supporting conic. Prefer the best-conditioned
+    /// triangle, rather than relying on a particular seam or orientation.
+    pub fn supporting_equation(&self)->Option<ConicEquation>{
+        let mut candidates=self.pieces.iter().filter_map(RationalArcPiece::quadratic).collect::<Vec<_>>();
+        candidates.sort_by(|a,b|b.conditioning().total_cmp(&a.conditioning()));
+        candidates.iter().find_map(RationalQuadratic::supporting_equation)
+    }
     pub fn at(&self,native:f64)->Option<Point>{
         if !(0. ..=1.).contains(&native){return None;}
         let piece=self.pieces.iter().find(|p|native<=p.hi)?;
@@ -779,5 +853,67 @@ mod rational_arc_tests{
         assert!((t-u).abs()>1e-3);
         assert!((p.at(u).unwrap()-arc.at(t)).hypot()<1e-14);
         assert!(EllipticArcView::new(Point::new(0.,0.),Vec2::new(1.,0.),Vec2::new(2.,0.),0.,1.).is_none());
+    }
+}
+
+#[cfg(test)]
+mod rational_implicit_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    fn assert_on(eq:&ConicEquation,q:Point,tolerance:f64){
+        let grad=eq.gradient(q).unwrap().hypot();
+        assert!(grad>0.);
+        assert!(eq.value(q).abs()/grad<tolerance,"residual at {q:?}: {}",eq.value(q).abs()/grad);
+    }
+    #[test]
+    fn implicitization_supports_ellipse_parabola_hyperbola_and_nonuniform_weights(){
+        for shift in [0.,1e8]{
+            let points=[p(shift+1.,0.),p(shift+1.,1.),p(shift,1.)];
+            for (weights,kind) in [
+                ([1.,std::f64::consts::FRAC_1_SQRT_2,1.],-1),
+                ([1.,1.,1.],0),
+                ([1.,2.,1.],1),
+                ([2.,3.,5.],-1),
+            ]{
+                let rational=RationalQuadratic::new(points,weights).unwrap();
+                let eq=rational.supporting_equation().unwrap();
+                let [a,b,c,_,_,_]=eq.coefficients();
+                let discriminant=b*b-4.*a*c;
+                if kind==0{assert!(discriminant.abs()<1e-12);}
+                else{assert!(discriminant*(kind as f64)>0.);}
+                for i in 0..=100{
+                    let t=i as f64/100.;
+                    assert_on(&eq,rational.at(t).unwrap(),1e-7);
+                }
+                // Away from the curve, the implicit equation must not
+                // collapse to the identically-zero polynomial.
+                assert!(eq.value(points[1]).abs()>1e-5);
+            }
+        }
+    }
+    #[test]
+    fn rational_arc_supporting_equation_recovers_the_entire_transformed_ellipse(){
+        for shift in [0.,1e8]{
+            for sweep in [0.2,1.7,-1.7,std::f64::consts::TAU,-std::f64::consts::TAU]{
+                let arc=EllipticArcView::new(p(shift+10.,20.),Vec2::new(40.,12.),Vec2::new(5.,-17.),0.4,sweep).unwrap();
+                let rational=arc.rational().unwrap();let eq=rational.supporting_equation().unwrap();
+                // Check the supporting equation beyond the original trim.
+                let full=EllipticArcView::new(arc.center,arc.x,arc.y,arc.start,std::f64::consts::TAU).unwrap();
+                for i in 0..=100{
+                    let t=i as f64/100.;
+                    assert_on(&eq,rational.at(t).unwrap(),1e-5);
+                    assert_on(&eq,full.at(t),1e-3);
+                }
+            }
+        }
+    }
+    #[test]
+    fn degeneracy_is_not_reported_as_a_conic(){
+        let line=RationalQuadratic::new([p(0.,0.),p(1.,0.),p(2.,0.)],[1.,1.,1.]).unwrap();
+        assert!(line.supporting_equation().is_none());
+        let near=RationalQuadratic::new([p(0.,0.),p(1.,1e-13),p(2.,0.)],[1.,1.,1.]).unwrap();
+        assert!(near.supporting_equation().is_none());
+        assert!(RationalQuadratic::new([p(0.,0.),p(1.,1.),p(2.,0.)],[1.,0.,1.]).is_none());
+        assert!(RationalQuadratic::new([p(0.,0.),p(1.,1.),p(2.,0.)],[1.,f64::NAN,1.]).is_none());
     }
 }
