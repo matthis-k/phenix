@@ -14,6 +14,40 @@ impl ObjectDraft {
     pub fn local(payload:Value)->Self{Self{payload,transform:Transform::default()}}
 
 }
+/// Reusable geometric interpretation of a first axis capture. The
+/// provider selects center-to-extent or end-to-end semantics; all
+/// subsequent perpendicular captures use the same local coordinate frame.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum AxisCaptureOrigin{Center,Diameter,Base}
+#[derive(Clone,Copy,Debug)]
+pub struct CapturedAxis{pub frame:Transform,pub extent:f64,pub origin:AxisCaptureOrigin}
+impl CapturedAxis{
+    pub fn new(a:Point,b:Point,origin:AxisCaptureOrigin)->Result<Self>{
+        let center=if origin==AxisCaptureOrigin::Diameter{Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.)}else{a};
+        let d=b-center;let extent=d.hypot();
+        if !extent.is_finite()||extent<=0.{return Err("invalid captured axis".into());}
+        let frame=Transform::axis_frame(center,Point::new(d.x,d.y)).ok_or("invalid captured axis")?;
+        Ok(Self{frame,extent,origin})
+    }
+    pub fn center(&self)->Point{self.frame.apply(Point::new(0.,0.))}
+    pub fn signed_extent(&self,p:Point)->f64{self.frame.rigid_local(p).y}
+    pub fn perpendicular_mapping(&self,format:MeasurementFormat)->CaptureSnap{
+        CaptureSnap::extent(self.center(),Point::new(self.frame.0[2],self.frame.0[3]),format)
+    }
+    /// Uniform two-stage feedback: first axis, then the actual signed
+    /// perpendicular extent, not the unconstrained pointer trajectory.
+    pub fn guides(&self,a:Point,b:Point,q:Option<Point>,v:Viewport)->Vec<Primitive>{
+        let stroke=|commands,width|Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width,opacity:1.})};
+        let mut out=vec![stroke(vec![PathCommand::Move(a),PathCommand::Line(b)],2./v.scale)];
+        if let Some(q)=q{
+            let h=self.signed_extent(q);let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
+            let x=if self.origin==AxisCaptureOrigin::Base{self.extent/2.}else{0.};
+            let at=|x,y|self.frame.apply(Point::new(x,y));
+            out.push(stroke(vec![PathCommand::Move(at(x,0.)),PathCommand::Line(at(x,h)),PathCommand::Move(at(x-d,h-sign*d)),PathCommand::Line(at(x,h)),PathCommand::Line(at(x+d,h-sign*d))],1./v.scale));
+        }
+        out
+    }
+}
 /// Open behavior. No shape registry or privileged builtin implementation.
 pub trait Construction: Send + Sync {
     fn object(&self)->&dyn ObjectType;
