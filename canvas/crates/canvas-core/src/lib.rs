@@ -541,8 +541,7 @@ impl Contributions {
     fn mathematical_views(&self,object:&Object,index:usize,curve:&dyn Curve)->Arc<RepresentationSet>{
         if let Ok(mut cache)=self.mathematical_cache.lock(){if let Some(v)=cache.get(object,index){return v;}}
         // Do not execute contributed code while holding the cache lock.
-        let mut views=RepresentationSet::default();curve.mathematical_views(object.transform,&mut views);
-        let views=Arc::new(views);
+        let views=Arc::new(RepresentationSet::build(curve,object.transform));
         if let Ok(mut cache)=self.mathematical_cache.lock(){cache.put(object,index,views.clone());}
         views
     }
