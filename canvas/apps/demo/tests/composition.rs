@@ -1713,6 +1713,7 @@ fn active_multi_method_tools_have_complete_unique_icon_catalogs()->Result<()>{
         ("phenix.geometry.rectangle-tool",5),("phenix.geometry.construct.rectangle",5),
         ("phenix.geometry.ellipse-tool",4),("phenix.geometry.construct.ellipse",4),
         ("phenix.geometry.oval-tool",4),("phenix.geometry.construct.oval",4),
+        ("phenix.paths.cubic-tool",3),("phenix.paths.construct.cubic",3),
     ]{
         let panel=e.parameter_panel(tool)?.unwrap();
         assert_eq!(panel.construction_modes.len(),count, "{tool}");
@@ -1750,7 +1751,7 @@ fn circle_construction_modes_share_geometry_and_expose_static_icons()->Result<()
         let tool=canvas_geometry::TOOL;
         e.apply(tool,0,json!({"settings":{"circle_method":method}}))?;
         let panel=e.parameter_panel(tool)?.unwrap();
-        assert_eq!(panel.construction_modes.len(),3);
+        assert_eq!(panel.construction_modes.len(),5);
         assert_eq!(panel.construction_modes.iter().filter(|m|m.selected).count(),1);
         assert!(panel.construction_modes.iter().all(|m|!m.icon.path.is_empty()&&m.icon.accent.is_some()));
         if method=="three_points"{
