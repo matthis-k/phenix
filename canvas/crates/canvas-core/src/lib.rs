@@ -478,6 +478,7 @@ pub struct Contributions {
     // Drop cached plugin-owned mathematical views before provider leases.
     mathematical_cache:std::sync::Mutex<mathematical_views::RepresentationCache>,
     intersection_solvers:Vec<ContributionHandle<IntersectionContribution>>,
+    mathematical_conversions:Vec<ContributionHandle<ConversionContribution>>,
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
@@ -522,6 +523,11 @@ impl Contributions {
                         let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
                         if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
                     }
+                    ConversionContribution::KIND => {
+                        let handle=snapshot.get::<ConversionContribution>(id).ok_or("invalid mathematical conversion")?;
+                        if result.mathematical_conversions.iter().any(|s|s.id()==id){return Err(format!("ambiguous mathematical conversion {id}").into());}
+                        result.mathematical_conversions.push(handle);
+                    }
                     IntersectionContribution::KIND => {
                         let handle=snapshot.get::<IntersectionContribution>(id).ok_or("invalid intersection strategy")?;
                         if result.intersection_solvers.iter().any(|s|s.id()==id){return Err(format!("ambiguous intersection strategy {id}").into());}
@@ -535,13 +541,14 @@ impl Contributions {
                 }
             }
         }
+        result.mathematical_conversions.sort_by(|a,b|b.priority().cmp(&a.priority()).then_with(||a.id().cmp(b.id())));
         result.intersection_solvers.sort_by(|a,b|b.priority().cmp(&a.priority()).then_with(||a.id().cmp(b.id())));
         Ok(result)
     }
     fn mathematical_views(&self,object:&Object,index:usize,curve:&dyn Curve)->Arc<RepresentationSet>{
         if let Ok(mut cache)=self.mathematical_cache.lock(){if let Some(v)=cache.get(object,index){return v;}}
         // Do not execute contributed code while holding the cache lock.
-        let views=Arc::new(RepresentationSet::build(curve,object.transform));
+        let views=Arc::new(RepresentationSet::build(curve,object.transform,&self.mathematical_conversions));
         if let Ok(mut cache)=self.mathematical_cache.lock(){cache.put(object,index,views.clone());}
         views
     }
