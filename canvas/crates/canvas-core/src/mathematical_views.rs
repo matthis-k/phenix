@@ -595,6 +595,91 @@ impl IntersectionSolver<CubicPower,ConicEquation> for CubicConicSolver{
     }
 }
 
+/// Bounded subdivision in the Bernstein control hull, followed by
+/// local two-parameter Newton refinement. The hull rejects disjoint
+/// spans without flattening the curve. Ill-conditioned or unresolved
+/// overlapping spans deliberately defer to the existing crossing resolver.
+pub struct CubicCubicSolver;
+impl IntersectionSolver<CubicBernstein,CubicBernstein> for CubicCubicSolver{
+    fn calculate(&self,a:&CubicBernstein,b:&CubicBernstein)->SolverOutcome<Vec<Point>>{
+        use kurbo::ParamCurve;
+        if !a.finite()||!b.finite(){return SolverOutcome::Inconclusive;}
+        let origin=a.points[0];
+        let scale=a.points.iter().chain(b.points.iter()).map(|p|{
+            let d=*p-origin;d.x.abs().max(d.y.abs())
+        }).fold(0.,f64::max);
+        if scale<=0.||!scale.is_finite(){return SolverOutcome::Inconclusive;}
+        let normalize=|curve:&CubicBernstein|CubicBernstein{points:curve.points.map(|p|{
+            let d=(p-origin)/scale;Point::new(d.x,d.y)
+        })};
+        let (a,b)=(normalize(a),normalize(b));
+        if !a.finite()||!b.finite(){return SolverOutcome::Inconclusive;}
+        let mut reversed=b.points;reversed.reverse();
+        if a.points==b.points||a.points==reversed{return SolverOutcome::Inconclusive;}
+        #[derive(Clone,Copy)]
+        struct Span{curve:kurbo::CubicBez,lo:f64,hi:f64}
+        impl Span{
+            fn hull(&self)->[f64;4]{
+                let p=[self.curve.p0,self.curve.p1,self.curve.p2,self.curve.p3];
+                [p.iter().map(|p|p.x).fold(f64::INFINITY,f64::min),
+                 p.iter().map(|p|p.y).fold(f64::INFINITY,f64::min),
+                 p.iter().map(|p|p.x).fold(f64::NEG_INFINITY,f64::max),
+                 p.iter().map(|p|p.y).fold(f64::NEG_INFINITY,f64::max)]
+            }
+            fn split(self)->[Self;2]{
+                let (left,right)=self.curve.subdivide();let mid=(self.lo+self.hi)*0.5;
+                [Self{curve:left,lo:self.lo,hi:mid},Self{curve:right,lo:mid,hi:self.hi}]
+            }
+        }
+        let cross=|a:Vec2,b:Vec2|a.x*b.y-a.y*b.x;
+        let tolerance=1e-12;
+        let width=1./262144.;
+        let mut stack=vec![(Span{curve:a.kurbo(),lo:0.,hi:1.},Span{curve:b.kurbo(),lo:0.,hi:1.})];
+        let mut roots:Vec<(f64,f64,Point)>=Vec::new();
+        let mut work=0;
+        while let Some((x,y))=stack.pop(){
+            work+=1;if work>8192{return SolverOutcome::Inconclusive;}
+            let (h,k)=(x.hull(),y.hull());
+            if h[2]+tolerance<k[0]||k[2]+tolerance<h[0]||
+                h[3]+tolerance<k[1]||k[3]+tolerance<h[1]{continue;}
+            let (du,dv)=(x.hi-x.lo,y.hi-y.lo);
+            if du<=width&&dv<=width{
+                let (mut u,mut v)=((x.lo+x.hi)*0.5,(y.lo+y.hi)*0.5);
+                let mut hit=None;
+                for _ in 0..12{
+                    let p=a.at(u);let q=b.at(v);let diff=q-p;
+                    let da=a.derivative(u);let db=b.derivative(v);
+                    let det=cross(da,db);let magnitude=da.hypot()*db.hypot();
+                    if !det.is_finite()||!magnitude.is_finite()||magnitude<=0.||
+                        det.abs()<=1e-7*magnitude{break;}
+                    if diff.hypot()<=tolerance{
+                        if u>=x.lo-2.*du&&u<=x.hi+2.*du&&v>=y.lo-2.*dv&&v<=y.hi+2.*dv{
+                            hit=Some((u,v,p+diff*0.5));
+                        }
+                        break;
+                    }
+                    let nu=u+cross(diff,db)/det;let nv=v+cross(diff,da)/det;
+                    if !nu.is_finite()||!nv.is_finite()||nu< -2.*du||nu>1.+2.*du||nv< -2.*dv||nv>1.+2.*dv{break;}
+                    u=nu.clamp(0.,1.);v=nv.clamp(0.,1.);
+                }
+                let Some(hit)=hit else{return SolverOutcome::Inconclusive;};
+                if !roots.iter().any(|r|(r.0-hit.0).abs()<1e-8&&(r.1-hit.1).abs()<1e-8){
+                    roots.push(hit);
+                    if roots.len()>9{return SolverOutcome::Inconclusive;}
+                }
+            }else if du>=dv{
+                for child in x.split(){stack.push((child,y));}
+            }else{
+                for child in y.split(){stack.push((x,child));}
+            }
+        }
+        roots.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let points:Vec<_>=roots.into_iter().map(|(_,_,p)|origin+p.to_vec2()*scale).collect();
+        if points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return SolverOutcome::Inconclusive;}
+        SolverOutcome::Solved(points)
+    }
+}
+
 /// Substitute the cubic's power basis into the normalized line equation.
 /// No semantic path or shape IDs are involved.
 pub struct LineCubicSolver;
@@ -1231,5 +1316,40 @@ mod cubic_conic_tests{
         assert!(matches!(CubicConicSolver.calculate(&tangent,&circle),SolverOutcome::Inconclusive));
         let disjoint=CubicPower{origin:p(-2.,2.),..line};
         assert!(matches!(CubicConicSolver.calculate(&disjoint,&circle),SolverOutcome::Solved(h) if h.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod cubic_cubic_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    #[test]
+    fn cubic_pair_finds_three_transverse_roots_and_is_symmetric(){
+        for shift in [0.,1e8]{
+            let power=CubicPower{origin:p(shift,-0.08),linear:Vec2::new(1.,0.66),quadratic:Vec2::new(0.,-1.5),cubic:Vec2::new(0.,1.)};
+            let a=CubicBernstein::from(power);
+            let b=CubicBernstein{points:a.points.map(|q|p(q.x,-q.y))};
+            for (x,y) in [(&a,&b),(&b,&a)]{
+                let SolverOutcome::Solved(hits)=CubicCubicSolver.calculate(x,y)else{panic!("missing cubic pair roots");};
+                assert_eq!(hits.len(),3);
+                for (hit,t) in hits.into_iter().zip([0.2,0.5,0.8]){
+                    assert!((hit-p(shift+t,0.)).hypot()<1e-7);
+                }
+            }
+            let disjoint=CubicBernstein{points:b.points.map(|q|q+Vec2::new(0.,10.))};
+            assert!(matches!(CubicCubicSolver.calculate(&a,&disjoint),SolverOutcome::Solved(h) if h.is_empty()));
+            assert!(matches!(CubicCubicSolver.calculate(&a,&a),SolverOutcome::Inconclusive));
+            let mut reversed=a.points;reversed.reverse();
+            assert!(matches!(CubicCubicSolver.calculate(&a,&CubicBernstein{points:reversed}),SolverOutcome::Inconclusive));
+        }
+    }
+    #[test]
+    fn cubic_pair_handles_shared_endpoint_and_rejects_tangent_contact(){
+        let a=CubicBernstein{points:[p(0.,0.),p(1.,0.),p(2.,0.),p(3.,0.)]};
+        let b=CubicBernstein{points:[p(0.,0.),p(0.,1.),p(0.,2.),p(0.,3.)]};
+        let SolverOutcome::Solved(hits)=CubicCubicSolver.calculate(&a,&b)else{panic!("missing endpoint");};
+        assert_eq!(hits.len(),1);assert!((hits[0]-p(0.,0.)).hypot()<1e-9);
+        let tangent=CubicBernstein{points:[p(0.,0.),p(1.,0.),p(2.,1.),p(3.,1.)]};
+        assert!(matches!(CubicCubicSolver.calculate(&a,&tangent),SolverOutcome::Inconclusive));
     }
 }
