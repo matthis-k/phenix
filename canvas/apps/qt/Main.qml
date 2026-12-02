@@ -523,13 +523,24 @@ ApplicationWindow {
     property bool previewBusy:false
     property int previewContext:0
     function previewEligible(t){
-        return t && (t.visible || t.sample) && t.previewEnabled &&
+        return t && t.toolId && (t.visible || t.sample) && t.previewEnabled &&
             (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number"))
     }
     function requestPreview(track){
+        if(!previewEligible(track))return
+        // At most one replaceable request per track. Remove dead tracks
+        // eagerly so repeated popup creation cannot grow the pending list.
+        pendingPreviewTracks=pendingPreviewTracks.filter(previewEligible)
         if(!pendingPreviewTracks.includes(track))pendingPreviewTracks.push(track)
-        if(previewBusy && !activePreviewBatch.some(e=>previewEligible(e.track)&&e.track.previewTarget===e.target))
-            canvas.cancelParameterPreviews()
+        if(previewBusy){
+            const valid=activePreviewBatch.some(e=>previewEligible(e.track)&&e.track.previewTarget===e.target)
+            const liveWaiting=track.sample&&!track.helpIllustration
+            const liveRunning=activePreviewBatch.some(e=>e.track&&!e.track.helpIllustration&&e.track.sample)
+            // Do not repeatedly cancel a visible live stroke during a
+            // drag: that would starve it. Allow one completed image, then
+            // pick up the newest value. Optional help is preemptible.
+            if(!valid||(liveWaiting&&!liveRunning))canvas.cancelParameterPreviews()
+        }
         if(!previewBusy&&!previewBatchTimer.running)previewBatchTimer.start()
     }
     function finishPreviewBatch(results,valid){
@@ -560,7 +571,11 @@ ApplicationWindow {
         onTriggered:{
             if(root.previewBusy)return
             let tracks=root.pendingPreviewTracks.filter(root.previewEligible)
-            root.pendingPreviewTracks=[]
+            const live=tracks.filter(t=>t.sample&&!t.helpIllustration)
+            // A costly multi-value help sweep must not delay publication
+            // of a single reference stroke. Never batch the two classes.
+            if(live.length)tracks=live
+            root.pendingPreviewTracks=root.pendingPreviewTracks.filter(t=>root.previewEligible(t)&&!tracks.includes(t))
             if(!tracks.length)return
             root.activePreviewBatch=tracks.map(t=>({track:t,target:t.previewTarget,signature:t.signature}))
             root.previewBusy=true
@@ -596,6 +611,7 @@ ApplicationWindow {
                 Label {Layout.fillWidth:true;text:help.description;wrapMode:Text.WordWrap;color:root.uiOnSurface}
                 PreviewTrack {
                     objectName:"help-preview-"+(help.descriptor.key||"")
+                    helpIllustration:true
                     Layout.fillWidth:true;Layout.preferredHeight:44
                     visible:help.descriptor.kind && (help.descriptor.kind.type==="number"||help.descriptor.kind.type==="range")
                     sample:help.descriptor.kind && help.descriptor.kind.type==="range"
@@ -614,6 +630,7 @@ ApplicationWindow {
         property var values:({})
         property bool vertical:false
         property bool sample:false
+        property bool helpIllustration:false
         property int sampleHeight:64
         property bool previewEnabled:true
         property real fraction:0
@@ -638,7 +655,7 @@ ApplicationWindow {
             return {tool:toolId,key:sample?"":descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
         }
         onSignatureChanged:schedule()
-        onToolIdChanged:{rendered="";renderedSignature=""}
+        onToolIdChanged:{rendered="";renderedSignature="";schedule()}
         onVisibleChanged:schedule()
         onPreviewEnabledChanged:schedule()
         Component.onCompleted:schedule()
