@@ -356,6 +356,10 @@ pub trait Curve: Send + Sync {
     /// for a geometry snapshot. Expensive views can be supplied later by
     /// independent conversion strategies without altering the curve contract.
     fn mathematical_views(&self,_transform:Transform,_out:&mut RepresentationSet){}
+    /// Optional exact mathematical decomposition. Child native domains
+    /// map affinely into increasing parent intervals. This is independent
+    /// of semantic shape features and does not create document objects.
+    fn components(&self)->Vec<CurveComponent<'_>>{vec![]}
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
@@ -622,17 +626,8 @@ fn refine_crossing(c:&Contributions,a:&CurveGuide<'_>,b:&CurveGuide<'_>,u:f64,v:
 }
 fn refine_with_views(c:&Contributions,a:&dyn Curve,ta:Transform,ra:Option<&RepresentationSet>,b:&dyn Curve,tb:Transform,rb:Option<&RepresentationSet>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
     if let (Some(ra),Some(rb))=(ra,rb){
-        for solver in &c.intersection_solvers{
-            match solver.candidates(ra,rb){
-                SolverOutcome::Solved(points)=>{
-                    if let Some((x,y))=mathematical_views::candidate_seeds(a,ta,b,tb,u,v,error,points){
-                        // Shared refinement remains the final authority on
-                        // transversality, native parameters and orientation.
-                        if let Some(hit)=refine_curve_crossing(a,ta,b,tb,x,y,error){return Some(hit);}
-                    }
-                }
-                SolverOutcome::NotApplicable|SolverOutcome::Inconclusive=>{}
-            }
+        if let Some(hit)=mathematical_views::optimized_crossing(&c.intersection_solvers,a,ta,ra,b,tb,rb,u,v,error){
+            return Some(hit);
         }
     }
     refine_curve_crossing(a,ta,b,tb,u,v,error)
