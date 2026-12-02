@@ -1001,12 +1001,23 @@ impl ToolRead<'_> {
         for (i,e) in arrangement.edges.iter().enumerate(){
             for j in 0..2{incident.entry(e.vertices[j]).or_default().push((i,j));}
         }
+        // Adjacent spans of one feature may have different integer lifts
+        // of a closed unit-period coordinate. Join only equal orientations
+        // and genuinely contiguous endpoints, never unrelated branches.
+        let periodic=|s:&CurveSpan|arrangement.periodic_features.get(&s.object_id).is_some_and(|names|names.contains(&s.feature));
+        let joined_end=|a:&CurveSpan,b:&CurveSpan|->Option<f64>{
+            if a.object_id!=b.object_id||a.feature!=b.feature||
+                (a.end-a.start).signum()!=(b.end-b.start).signum(){return None;}
+            let delta=a.end-b.start;
+            let shift=if periodic(a){delta.round()}else{0.};
+            if (delta-shift).abs()>1e-10{return None;}
+            let end=b.end+shift;
+            if periodic(a)&&(end-a.start).abs()>1.+1e-8{return None;}
+            Some(end)
+        };
         for (closed,path) in paths{
-            // Arrangement cuts are interaction subdivisions, not necessarily
-            // semantic dependencies. Coalesce consecutive intervals of one
-            // source before capturing the remaining boundary endpoints.
-            // Keep explicit closed-curve seams so membership can still use
-            // the arrangement's native parameter interval without wrapping.
+            // Arrangement cuts, including the arbitrary parameter seam,
+            // are not themselves persistent dependencies.
             let mut runs:Vec<(CurveSpan,[usize;2],i64,i64)>=vec![];
             for &h in path{
                 let index=h.unsigned_abs().checked_sub(1).ok_or("invalid directed edge")? as usize;
@@ -1017,15 +1028,10 @@ impl ToolRead<'_> {
                 if vertices.iter().any(|&v|arrangement.clipped_vertices.get(v)!=Some(&false)){
                     return Err("segment ends at artificial viewport boundary".into());
                 }
-                let joins=|a:&CurveSpan,b:&CurveSpan|{
-                    a.object_id==b.object_id&&a.feature==b.feature&&
-                    (a.end-a.start).signum()==(b.end-b.start).signum()&&
-                    (a.end-b.start).abs()<=1e-10
-                };
                 if let Some((prior,ends,_,last))=runs.last_mut(){
                     if ends[1]!=vertices[0]{return Err("disconnected selected boundary".into());}
-                    if joins(prior,&span){
-                        prior.end=span.end;ends[1]=vertices[1];*last=h;
+                    if let Some(end)=joined_end(prior,&span){
+                        prior.end=end;ends[1]=vertices[1];*last=h;
                         continue;
                     }
                 }
@@ -1035,10 +1041,8 @@ impl ToolRead<'_> {
                 let (first,start,_,last_edge)=runs.first().unwrap();
                 let (last,end,_,_)=runs.last().unwrap();
                 if end[1]!=start[0]{return Err("disconnected selected boundary".into());}
-                if last.object_id==first.object_id&&last.feature==first.feature&&
-                    (last.end-last.start).signum()==(first.end-first.start).signum()&&
-                    (last.end-first.start).abs()<=1e-10{
-                    let finish=first.end;let vertex=start[1];let edge=*last_edge;
+                if let Some(finish)=joined_end(last,first){
+                    let vertex=start[1];let edge=*last_edge;
                     let (last,end,_,last_edge)=runs.last_mut().unwrap();
                     last.end=finish;end[1]=vertex;*last_edge=edge;
                     runs.remove(0);
@@ -1046,9 +1050,18 @@ impl ToolRead<'_> {
             }
             let mut spans=vec![];
             for (position,(span,vertices,_,_)) in runs.iter().enumerate(){
-                let span=span.clone();
+                let mut span=span.clone();
                 let guide=named_curve(self.contributions,self.document,span.object_id,&span.feature)?;
                 let mut crossings=[None,None];
+                // A complete single-feature loop has no crossing endpoints.
+                // Canonicalize it independently of which arrangement edge
+                // happened to be first, preserving the selected orientation.
+                if *closed&&runs.len()==1&&guide.closed()&&vertices[0]==vertices[1]&&
+                    ((span.end-span.start).abs()-1.).abs()<=1e-10{
+                    (span.start,span.end)=if span.end>span.start{(0.,1.)}else{(1.,0.)};
+                    spans.push(RegionSpan{span,crossings});
+                    continue;
+                }
                 for (j,vertex) in vertices.iter().copied().enumerate(){
                     if arrangement.clipped_vertices.get(vertex)!=Some(&false){return Err("segment ends at artificial viewport boundary".into());}
                     let t=if j==0{span.start}else{span.end};
@@ -1095,7 +1108,8 @@ impl ToolRead<'_> {
                     // Intrinsic endpoints and closed seams can remain fixed
                     // parameters. A split interior needs a crossing branch.
                     let domain=guide.curve.domain();
-                    let intrinsic=(t-domain.min).abs()<=1e-8||(t-domain.max).abs()<=1e-8;
+                    let native=if guide.closed(){guide.curve.constrain_parameter(t)}else{t};
+                    let intrinsic=(native-domain.min).abs()<=1e-8||(native-domain.max).abs()<=1e-8;
                     if crossings[j].is_none()&&!intrinsic{return Err("unresolved persistent segment endpoint".into());}
                 }
                 spans.push(RegionSpan{span,crossings});
