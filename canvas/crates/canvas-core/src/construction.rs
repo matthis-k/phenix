@@ -163,7 +163,18 @@ pub struct PropertyChange{
     /// Optional handle retained by a dimension edit, e.g. start or end.
     #[serde(default)] pub reference:Option<String>,
 }
+/// An editing representation changes the editable degrees of freedom,
+/// not the underlying supporting geometry or the existing bindings.
+#[derive(Clone,Copy,Debug)]
+pub struct EditingRepresentation{pub id:&'static str,pub label:&'static str}
 pub trait PayloadEditing:Send+Sync{
+    fn editing_representations(&self)->Vec<EditingRepresentation>{vec![]}
+    fn representation_handles(&self,s:u32,payload:&Value,_method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
+        self.handles(s,payload)
+    }
+    fn edit_in_representation(&self,s:u32,payload:&Value,_method:Option<&Value>,_transform:Transform,key:&str,position:Point)->Result<Value>{
+        self.edit(s,payload,key,position)
+    }
     fn properties(&self,_subject:&PropertySubject<'_>)->Result<Vec<GeometryProperty>>{Ok(vec![])}
     fn edit_property(&self,_subject:&PropertySubject<'_>,_change:&PropertyChange)->Result<Value>{Err("unsupported object property".into())}
     fn handles(&self,schema:u32,payload:&Value)->Result<Vec<CanvasControl>>;
@@ -1122,6 +1133,18 @@ fn geometry_edit_target(c:&Contributions,doc:&Document,mut id:u64)->Result<u64>{
         id=source_id;
     }
 }
+/// Switch editing coordinates without rewriting shape payloads or
+/// detaching constraints. Linked appearances inherit source metadata.
+pub fn set_geometry_editing_representation(ctx:&mut ToolContext<'_>,id:u64,mode:&str)->Result<()>{
+    let (modes,_)=ctx.read().geometry_editing_representations(id)?;
+    if !modes.iter().any(|m|m.id==mode){return Err("unknown editing representation".into());}
+    let target=geometry_edit_target(ctx.contributions,ctx.document,id)?;
+    let o=ctx.document.editable_object(target).ok_or("object not editable")?;
+    let mut method=o.construction.clone().unwrap_or_else(||json!({}));
+    method.as_object_mut().ok_or("invalid construction metadata")?.insert("editing_representation".into(),json!(mode));
+    ctx.document.set_construction(target,method)?;
+    ctx.selection.clear();ctx.selection.insert(id);Ok(())
+}
 /// Detach an incidence without losing the defining position. Shared or
 /// constrained targets become new independent points where supported.
 pub fn detach_geometry_handle(ctx:&mut ToolContext<'_>,id:u64,handle:&str)->Result<()>{
@@ -1147,6 +1170,35 @@ pub fn detach_geometry_handle(ctx:&mut ToolContext<'_>,id:u64,handle:&str)->Resu
     Ok(())
 }
 impl ToolRead<'_>{
+    /// Only a context action receives the generous selection halo. Normal
+    /// hit testing, drag initiation, and other objects keep their tolerances.
+    pub fn selected_context_hit(&self,at:Point,pixels:f64)->Result<bool>{
+        if self.selection.len()!=1||!finite(at)||!pixels.is_finite()||pixels<=0.{return Ok(false);}
+        let id=*self.selection.first().unwrap();
+        let Some(o)=self.document.editable_object(id)else{return Ok(false);};
+        let Some(p)=provider(self,o)else{return Ok(false);};
+        let tolerance=pixels/self.view.scale;
+        if let Some(g)=p.geometry(){
+            for curve in g.curves(o.schema,&o.payload)?{
+                if curve.project(at,o.transform).is_some_and(|h|h.distance<=tolerance){return Ok(true);}
+            }
+            if g.anchors(o.schema,&o.payload)?.iter().any(|q|dist(at,o.transform.apply(*q))<=tolerance){return Ok(true);}
+        }
+        if p.reference_only(){
+            if let Some(paths)=reference_world_paths(p,o.schema,&o.payload,o.transform,self.view,self.screen_extent,1.)?{
+                return Ok(crate::interaction::reference_path_distance(&paths,Transform::default(),at).is_some_and(|d|d<=tolerance));
+            }
+        }
+        Ok(self.hits_along_where(&[at],tolerance,|o|o.id==id)?.contains(&id))
+    }
+    pub fn geometry_editing_representations(&self,id:u64)->Result<(Vec<EditingRepresentation>,Option<String>)>{
+        let target=geometry_edit_target(self.contributions,self.document,id)?;
+        let o=self.document.editable_object(target).ok_or("object not editable")?;
+        let modes=provider(self,o).and_then(|p|p.editing()).map_or_else(Vec::new,|e|e.editing_representations());
+        let active=o.construction.as_ref().and_then(|v|v.get("editing_representation")).and_then(Value::as_str)
+            .or_else(||modes.first().map(|m|m.id)).map(str::to_owned);
+        Ok((modes,active))
+    }
     pub fn geometry_binding_handles(&self,id:u64)->Result<Vec<String>>{
         let id=geometry_edit_target(self.contributions,self.document,id)?;
         Ok(self.document.object(id).ok_or("missing geometry target")?.geometry_bindings.keys().cloned().collect())
@@ -1250,7 +1302,7 @@ pub fn preview_group_adjustment(ctx:&ToolRead<'_>,mut frame:SelectionFrame,chang
 }
 fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
     match provider(ctx,o).and_then(|p|p.editing()){
-        Some(e)=>{let mut handles=e.handles(o.schema,&o.payload)?;for h in &mut handles{h.radius*=ctx.input_precision;}Ok(handles)},None=>Ok(vec![])
+        Some(e)=>{let mut handles=e.representation_handles(o.schema,&o.payload,o.construction.as_ref(),o.transform)?;for h in &mut handles{h.radius*=ctx.input_precision;}Ok(handles)},None=>Ok(vec![])
     }
 }
 /// Hit precedence: rotation, semantic handles, selected interior, then the
@@ -1327,7 +1379,24 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
                 let local=Point::new(target.x+d.x,target.y+d.y);
                 let p=provider(ctx,o).ok_or("missing provider")?;
                 let editing=p.editing().ok_or("missing editing capability")?;
-                let mut payload=editing.edit(o.schema,&o.payload,&h.key,local)?;
+                let mode=o.construction.as_ref();
+                let edit_payload=|position|->Result<Value>{
+                    let payload=editing.edit_in_representation(o.schema,&o.payload,mode,o.transform,&h.key,position)?;
+                    if mode.and_then(|m|m.get("editing_representation")).is_some(){
+                        let (subject,source_editing)=ctx.property_subject(o.id)?;
+                        let source=subject.object;
+                        let before=source_editing.handles(source.schema,&source.payload)?;
+                        let after=editing.handles(o.schema,&payload)?;
+                        for old in before.iter().filter(|h|!subject.can_move(&h.key)){
+                            let new=after.iter().find(|h|h.key==old.key).ok_or("edit removed a constrained handle")?;
+                            if dist(source.transform.apply(old.position),o.transform.apply(new.position))>1e-8{
+                                return Err("editing representation would move constrained geometry".into());
+                            }
+                        }
+                    }
+                    Ok(payload)
+                };
+                let mut payload=edit_payload(local)?;
                 // A provider may project a handle onto a shape-specific axis.
                 // Accept a snap only when the resulting handle actually meets
                 // the target; invalid or unattainable snaps fall back to raw.
@@ -1350,7 +1419,7 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
                             _=>None
                         };
                         if let Some((target,reference,hit))=candidate{
-                            if let Ok(proposed)=editing.edit(o.schema,&o.payload,&h.key,inverse.apply(target)){
+                            if let Ok(proposed)=edit_payload(inverse.apply(target)){
                                 if p.validate(o.schema,&proposed).is_ok(){
                                     let resolved=editing.handles(o.schema,&proposed)?.into_iter().find(|control|control.key==h.key);
                                     if resolved.is_some_and(|control|dist(o.transform.apply(control.position),target)<=1e-6/ctx.view.scale){
