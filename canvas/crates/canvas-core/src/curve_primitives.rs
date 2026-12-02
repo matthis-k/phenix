@@ -50,11 +50,11 @@ impl Curve for EllipticArc{
         let (s,c)=(self.start+self.sweep*t).sin_cos();
         Point::new(self.center.x+self.x_axis.x*c+self.y_axis.x*s,self.center.y+self.x_axis.y*c+self.y_axis.y*s)
     }
-    fn tangent(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
+    fn derivative(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
         let (_,x,y)=self.world_frame(transform);
         let (s,c)=(self.start+self.sweep*t).sin_cos();
-        let d=(y*c-x*s)*self.sweep.signum();let n=d.hypot();
-        (n.is_finite()&&n>0.).then(||d/n)
+        let d=(y*c-x*s)*self.sweep;
+        (d.x.is_finite()&&d.y.is_finite()).then_some(d)
     }
     fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
         let (_,x,y)=self.world_frame(t);
