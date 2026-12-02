@@ -526,6 +526,20 @@ ApplicationWindow {
         return t && t.toolId && (t.visible || t.sample) && t.previewEnabled &&
             (t.sample || (t.descriptor.kind && t.descriptor.kind.type==="number"))
     }
+    // Pure dispatch policy, also exercised by the shell regression.
+    function prioritizePreviewTracks(tracks){
+        const eligible=tracks.filter(previewEligible)
+        const live=eligible.filter(t=>t.sample&&!t.helpIllustration)
+        return live.length?live:eligible
+    }
+    function previewPrioritySelfTest(){
+        const live={toolId:"brush",sample:true,helpIllustration:false,previewEnabled:true,visible:true}
+        const help={toolId:"brush",sample:false,helpIllustration:true,previewEnabled:true,visible:true,descriptor:{kind:{type:"number"}}}
+        const hidden={toolId:"brush",sample:true,helpIllustration:false,previewEnabled:false,visible:false}
+        const prioritized=prioritizePreviewTracks([help,hidden,live])
+        const deferred=prioritizePreviewTracks([help,hidden])
+        return prioritized.length===1&&prioritized[0]===live&&deferred.length===1&&deferred[0]===help
+    }
     function requestPreview(track){
         if(!previewEligible(track))return
         // At most one replaceable request per track. Remove dead tracks
@@ -570,11 +584,9 @@ ApplicationWindow {
         repeat:false
         onTriggered:{
             if(root.previewBusy)return
-            let tracks=root.pendingPreviewTracks.filter(root.previewEligible)
-            const live=tracks.filter(t=>t.sample&&!t.helpIllustration)
             // A costly multi-value help sweep must not delay publication
             // of a single reference stroke. Never batch the two classes.
-            if(live.length)tracks=live
+            const tracks=root.prioritizePreviewTracks(root.pendingPreviewTracks)
             root.pendingPreviewTracks=root.pendingPreviewTracks.filter(t=>root.previewEligible(t)&&!tracks.includes(t))
             if(!tracks.length)return
             root.activePreviewBatch=tracks.map(t=>({track:t,target:t.previewTarget,signature:t.signature}))
