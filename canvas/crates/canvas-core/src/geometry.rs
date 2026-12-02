@@ -370,6 +370,14 @@ pub trait Curve: Send + Sync {
     fn resolve_coordinate(&self,coordinate:&Value)->Option<f64>{
         coordinate.as_f64().filter(|t|self.domain().contains(*t))
     }
+    /// Resolve a persistent coordinate as a seed for an oriented crossing.
+    /// A positional attachment can survive a collapsed component, but an
+    /// intersection additionally needs that component's traversal to exist.
+    /// Composite providers may reject unavailable branches without changing
+    /// their ordinary positional attachment semantics.
+    fn resolve_crossing_coordinate(&self,coordinate:&Value)->Option<f64>{
+        self.resolve_coordinate(coordinate)
+    }
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
@@ -646,12 +654,28 @@ impl CurveLocation{
         if !curve.domain().contains(t)||feature.is_empty(){return None;}
         let coordinate=curve.capture_coordinate(t)?;
         let location=Self{object_id,feature,coordinate};
-        location.seed(curve)?;
+        let restored=location.seed(curve)?;
+        // Validate the provider's inverse mapping before making it the
+        // persisted authority. Closed 0/1 coordinates denote one seam.
+        let delta=(curve.constrain_parameter(t)-curve.constrain_parameter(restored)).abs();
+        let delta=if curve.closed(){delta.min(1.-delta)}else{delta};
+        let scale=t.abs().max(restored.abs()).max(curve.domain().finite_span().unwrap_or(0.));
+        if delta>32.*f64::EPSILON*scale{return None;}
         Some(location)
     }
     fn seed(&self,curve:&dyn Curve)->Option<f64>{
         if self.coordinate.is_null(){return None;}
-        curve.resolve_coordinate(&self.coordinate).filter(|t|curve.domain().contains(*t))
+        curve.resolve_crossing_coordinate(&self.coordinate).filter(|t|curve.domain().contains(*t))
+    }
+    fn refresh(&self,curve:&dyn Curve,t:f64)->Option<Self>{
+        let previous=self.seed(curve)?;
+        // Do not re-capture a stationary shared endpoint through the
+        // adjacent component merely because it owns the parent boundary.
+        // If the root actually moves, capture its current native location.
+        if curve.domain().contains(t)&&curve.constrain_parameter(previous)==curve.constrain_parameter(t){
+            return Some(self.clone());
+        }
+        Self::capture(self.object_id,self.feature.clone(),curve,t)
     }
     fn valid(&self)->bool{!self.feature.is_empty()&&!self.coordinate.is_null()}
 }
@@ -1268,9 +1292,9 @@ fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection
         .ok_or("required intersection no longer exists")?;
     if orientation!=relation.orientation{return Err("required intersection branch changed".into());}
     let mut next=relation.clone();
-    next.curves[0]=CurveLocation::capture(a.object_id,relation.curves[0].feature.clone(),a.curve.as_ref(),u)
+    next.curves[0]=relation.curves[0].refresh(a.curve.as_ref(),u)
         .ok_or("intersection coordinate capture failed")?;
-    next.curves[1]=CurveLocation::capture(b.object_id,relation.curves[1].feature.clone(),b.curve.as_ref(),v)
+    next.curves[1]=relation.curves[1].refresh(b.curve.as_ref(),v)
         .ok_or("intersection coordinate capture failed")?;
     // Resolved scalar traversal coordinates belong to this evaluation only.
     Ok((point,next,[u,v]))
@@ -1913,6 +1937,39 @@ mod persistent_intersection_coordinate_tests{
         assert_eq!(updated.coordinate["component"],"crossing");
         assert!(restored.seed(&chain(100.,"replacement")?).is_none());
         Ok(())
+    }
+    #[test]
+    fn collapsed_intersection_component_is_unavailable_without_losing_attachment()->Result<()>{
+        let original=chain(10.,"crossing")?;
+        let location=CurveLocation::capture(1,"perimeter".into(),&original,0.25).unwrap();
+        assert_eq!(location.coordinate["component"],"prefix");
+        let collapsed=chain(0.,"crossing")?;
+        assert_eq!(collapsed.resolve_coordinate(&location.coordinate),Some(0.));
+        assert!(location.seed(&collapsed).is_none());
+        assert!(location.refresh(&collapsed,0.).is_none());
+        let restored=chain(20.,"crossing")?;
+        let t=location.seed(&restored).unwrap();
+        assert!((restored.point_at(t)-p(-10.,0.)).hypot()<1e-8);
+        Ok(())
+    }
+    #[test]
+    fn stationary_intersection_at_shared_endpoint_retains_original_component()->Result<()>{
+        let curve=chain(10.,"crossing")?;
+        let original=CurveLocation{object_id:1,feature:"perimeter".into(),coordinate:serde_json::json!({"component":"prefix","coordinate":1.})};
+        assert_eq!(original.seed(&curve),Some(0.5));
+        assert_eq!(original.refresh(&curve,0.5),Some(original.clone()));
+        let updated=original.refresh(&curve,0.6).unwrap();
+        assert_eq!(updated.coordinate["component"],"crossing");
+        Ok(())
+    }
+    #[test]
+    fn crossing_capture_rejects_non_inverse_provider_mapping(){
+        struct Bad;
+        impl Curve for Bad{
+            fn point_at(&self,t:f64)->Point{p(t,0.)}
+            fn resolve_coordinate(&self,_:&Value)->Option<f64>{Some(0.75)}
+        }
+        assert!(CurveLocation::capture(1,"bad".into(),&Bad,0.25).is_none());
     }
     #[test]
     fn scalar_curves_keep_the_existing_wire_coordinate()->Result<()>{
