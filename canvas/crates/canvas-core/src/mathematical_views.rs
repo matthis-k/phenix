@@ -9,6 +9,7 @@ use kurbo::Vec2;
 #[derive(Default)]
 pub struct RepresentationSet{
     views:BTreeMap<TypeId,(Box<dyn Any+Send+Sync>,usize)>,
+    components:Vec<RepresentationSet>,
 }
 impl RepresentationSet{
     pub fn insert<T:Any+Send+Sync>(&mut self,value:T){self.insert_with_heap_cost(value,0);}
@@ -17,7 +18,51 @@ impl RepresentationSet{
         self.views.insert(TypeId::of::<T>(),(Box::new(value),std::mem::size_of::<T>().saturating_add(heap_bytes).saturating_add(64)));
     }
     pub fn get<T:Any+Send+Sync>(&self)->Option<&T>{self.views.get(&TypeId::of::<T>())?.0.downcast_ref()}
-    fn bytes(&self)->usize{self.views.values().map(|(_,n)|*n).fold(0usize,usize::saturating_add)}
+    fn bytes(&self)->usize{
+        self.views.values().map(|(_,n)|*n).fold(0usize,usize::saturating_add)
+            .saturating_add(self.components.capacity().saturating_mul(std::mem::size_of::<Self>()))
+            .saturating_add(self.components.iter().map(Self::bytes).fold(0usize,usize::saturating_add))
+    }
+    /// Build views for the same immutable curve tree. Do not retain
+    /// references to provider-owned curves in the cache.
+    pub(crate) fn build(curve:&dyn Curve,transform:Transform)->Self{
+        fn visit(curve:&dyn Curve,t:Transform,depth:usize,budget:&mut usize)->RepresentationSet{
+            let mut out=RepresentationSet::default();
+            if *budget==0{return out;}
+            *budget-=1;curve.mathematical_views(t,&mut out);
+            if depth<16{
+                let children=curve.components();
+                if children.len()<=*budget{
+                    for child in children{out.components.push(visit(child.curve,t,depth+1,budget));}
+                }
+            }
+            out
+        }
+        visit(curve,transform,0,&mut 256)
+    }
+}
+
+/// A mathematical child of a curve with an increasing affine map from
+/// its native domain into the parent parameter interval. The decomposition
+/// is calculation-only; document feature identities are unchanged.
+#[derive(Clone,Copy)]
+pub struct CurveComponent<'a>{
+    pub curve:&'a dyn Curve,
+    pub parent_start:f64,
+    pub parent_end:f64,
+}
+impl CurveComponent<'_>{
+    fn valid(&self)->bool{
+        let d=self.curve.domain();
+        self.parent_start.is_finite()&&self.parent_end.is_finite()&&self.parent_end>self.parent_start&&
+            d.min.is_finite()&&d.max.is_finite()&&d.valid()
+    }
+    fn to_native(&self,t:f64)->f64{
+        let d=self.curve.domain();d.min+(d.max-d.min)*((t-self.parent_start)/(self.parent_end-self.parent_start)).clamp(0.,1.)
+    }
+    fn to_parent(&self,t:f64)->f64{
+        let d=self.curve.domain();self.parent_start+(self.parent_end-self.parent_start)*(t-d.min)/(d.max-d.min)
+    }
 }
 
 /// Affine supporting parameterization, in document coordinates. Native
@@ -148,6 +193,80 @@ pub(crate) fn candidate_seeds(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transfor
     // Ambiguous supporting roots must not silently choose another branch.
     if candidates.get(1).is_some_and(|x|(x.0-first.0).abs()<=error){return None;}
     Some((first.1,first.2))
+}
+
+/// Descend only into components near the local seed. Prefer the
+/// containing interval, then its immediate neighbors, including the seam.
+/// A shared work limit prevents nested composites from exploding into an
+/// unbounded Cartesian product. Unresolved pairs use the outer fallback.
+pub(crate) fn optimized_crossing(
+    solvers:&[phenix_plugin::ContributionHandle<IntersectionContribution>],
+    a:&dyn Curve,ta:Transform,ra:&RepresentationSet,
+    b:&dyn Curve,tb:Transform,rb:&RepresentationSet,u:f64,v:f64,error:f64,
+)->Option<(Point,f64,f64,i8)>{
+    #[derive(Clone,Copy)]
+    struct Input<'a>{curve:&'a dyn Curve,transform:Transform,views:&'a RepresentationSet,seed:f64}
+    fn children<'a>(input:Input<'a>)->Vec<(CurveComponent<'a>,Input<'a>)>{
+        if input.views.components.is_empty(){return vec![];}
+        let components=input.curve.components();
+        if components.len()!=input.views.components.len(){return vec![];}
+        let t=input.curve.constrain_parameter(input.seed);
+        let domain=input.curve.domain();
+        let slack=0.02*(domain.max-domain.min);
+        let mut out=Vec::new();
+        for (i,c) in components.into_iter().enumerate(){
+            if !c.valid(){continue;}
+            let distance=|x:f64|if x<c.parent_start{c.parent_start-x}else if x>c.parent_end{x-c.parent_end}else{0.};
+            let mut nearest=t;let mut gap=distance(t);
+            if input.curve.closed(){
+                for x in [t-1.,t+1.]{let d=distance(x);if d<gap{nearest=x;gap=d;}}
+            }
+            if gap<=slack{
+                out.push((gap,c,Input{curve:c.curve,transform:input.transform,views:&input.views.components[i],seed:c.to_native(nearest)}));
+            }
+        }
+        out.sort_by(|a,b|a.0.total_cmp(&b.0));
+        out.truncate(3);
+        out.into_iter().map(|(_,c,i)|(c,i)).collect()
+    }
+    fn visit(solvers:&[phenix_plugin::ContributionHandle<IntersectionContribution>],a:Input<'_>,b:Input<'_>,error:f64,depth:usize,budget:&mut usize)->Option<(Point,f64,f64,i8)>{
+        if depth>16||*budget==0{return None;}
+        *budget-=1;
+        let verify=|u,v|crate::geometry::refine_curve_crossing(a.curve,a.transform,b.curve,b.transform,u,v,error);
+        for solver in solvers{
+            if *budget==0{return None;}
+            *budget-=1;
+            if let SolverOutcome::Solved(points)=solver.candidates(a.views,b.views){
+                if let Some((u,v))=candidate_seeds(a.curve,a.transform,b.curve,b.transform,a.seed,b.seed,error,points){
+                    if let Some(hit)=verify(u,v){return Some(hit);}
+                }
+            }
+        }
+        let ca=children(a);let cb=children(b);
+        // Keep native trim validation at each leaf, then lift coordinates
+        // through every parent and verify against that parent's curve.
+        if !ca.is_empty()&&!cb.is_empty(){
+            for (ma,x) in &ca{for (mb,y) in &cb{
+                if let Some((_,u,v,_))=visit(solvers,*x,*y,error,depth+1,budget){
+                    if let Some(hit)=verify(ma.to_parent(u),mb.to_parent(v)){return Some(hit);}
+                }
+            }}
+        }else if !ca.is_empty(){
+            for (map,x) in ca{
+                if let Some((_,u,v,_))=visit(solvers,x,b,error,depth+1,budget){
+                    if let Some(hit)=verify(map.to_parent(u),v){return Some(hit);}
+                }
+            }
+        }else{
+            for (map,y) in cb{
+                if let Some((_,u,v,_))=visit(solvers,a,y,error,depth+1,budget){
+                    if let Some(hit)=verify(u,map.to_parent(v)){return Some(hit);}
+                }
+            }
+        }
+        None
+    }
+    visit(solvers,Input{curve:a,transform:ta,views:ra,seed:u},Input{curve:b,transform:tb,views:rb,seed:v},error,0,&mut 64)
 }
 
 #[cfg(test)]
