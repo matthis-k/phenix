@@ -545,6 +545,7 @@ ApplicationWindow {
                 let preview=results[i]||({})
                 if(preview.source || track.signature===entry.signature){
                     track.rendered=preview.source||""
+                    track.renderedSignature=entry.signature
                     track.previewScale=preview.scale||1
                 }
             }
@@ -624,6 +625,7 @@ ApplicationWindow {
             return previewTarget+"|"+JSON.stringify(v)
         }
         property string rendered:""
+        property string renderedSignature:""
         property real previewScale:1
         readonly property bool fitted:rendered.length>0 && previewScale<1-0.0001
         readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
@@ -636,14 +638,14 @@ ApplicationWindow {
             return {tool:toolId,key:sample?"":descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
         }
         onSignatureChanged:schedule()
-        onToolIdChanged:rendered=""
+        onToolIdChanged:{rendered="";renderedSignature=""}
         onVisibleChanged:schedule()
         onPreviewEnabledChanged:schedule()
         Component.onCompleted:schedule()
         Rectangle {
             anchors.fill:parent
             radius:5;color:"#faf9f4";border.color:root.uiOutline
-            visible:previewTrack.renderedPreview
+            visible:previewTrack.rendered.length>0
         }
         Image {
             id:strokeImage
@@ -655,7 +657,7 @@ ApplicationWindow {
             asynchronous:true;retainWhileLoading:true
             cache:false
             fillMode:Image.PreserveAspectFit
-            visible:previewTrack.renderedPreview
+            visible:previewTrack.rendered.length>0
         }
         Text {
             anchors.right:parent.right;anchors.top:parent.top
