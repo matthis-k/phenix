@@ -183,6 +183,12 @@ pub trait PayloadEditing:Send+Sync{
     fn validates_representation_constraints(&self,method:Option<&Value>)->bool{
         method.and_then(|m|m.get("editing_representation")).is_some()
     }
+    /// Derive the active editing controls from authoritative geometry and
+    /// any previously edited representation parameters. The provider owns
+    /// initialization defaults (for example a local axis or symmetric
+    /// angular spacing). Showing or selecting a representation must not
+    /// materialize missing parameters, change payloads, or create objects.
+    /// Commit only the actual edits through edit_in_representation.
     fn representation_handles(&self,s:u32,payload:&Value,_method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         self.handles(s,payload)
     }
