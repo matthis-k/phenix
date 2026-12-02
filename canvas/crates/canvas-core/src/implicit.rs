@@ -25,11 +25,16 @@ pub trait ImplicitEquation:Send+Sync{
 pub struct LineEquation{origin:Point,normal:Vec2}
 impl LineEquation{
     pub fn from_points(a:Point,b:Point)->Result<Self>{
-        let d=b-a;let n=d.hypot();
-        if ![a.x,a.y,b.x,b.y,n].iter().all(|v|v.is_finite())||n<=0.{
+        Self::from_origin_direction(a,b-a)
+    }
+    /// Build from a point and a free vector, without constructing and
+    /// subtracting a translated endpoint.
+    pub fn from_origin_direction(origin:Point,direction:Vec2)->Result<Self>{
+        let n=direction.x.hypot(direction.y);
+        if ![origin.x,origin.y,n].iter().all(|v|v.is_finite())||n<=0.{
             return Err("invalid supporting line".into());
         }
-        Ok(Self{origin:a,normal:Vec2::new(-d.y/n,d.x/n)})
+        Ok(Self{origin,normal:Vec2::new(-direction.y/n,direction.x/n)})
     }
     pub fn from_coefficients(a:f64,b:f64,c:f64)->Result<Self>{
         let n=a.hypot(b);

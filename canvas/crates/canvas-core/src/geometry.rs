@@ -458,23 +458,27 @@ impl Curve for AffineCurve{
         (result.x.is_finite()&&result.y.is_finite()).then_some(result)
     }
     fn mathematical_views(&self,t:Transform,out:&mut RepresentationSet){
-        let origin=t.apply(self.origin);let end=t.apply(self.direction_point);
-        if let Ok(line)=LineEquation::from_points(origin,end){
-            out.insert(AffineParametric{origin,direction:end-origin});out.insert(line);
+        let origin=t.apply(self.origin);
+        if let Some(direction)=self.derivative(0.,t){
+            if let Ok(line)=LineEquation::from_origin_direction(origin,direction){
+                out.insert(AffineParametric{origin,direction});out.insert(line);
+            }
         }
     }
     fn implicit_equation(&self,t:Transform)->Option<Box<dyn ImplicitEquation>>{
-        Some(Box::new(LineEquation::from_points(t.apply(self.origin),t.apply(self.direction_point)).ok()?))
+        Some(Box::new(LineEquation::from_origin_direction(t.apply(self.origin),self.derivative(0.,t)?).ok()?))
     }
     fn arc_length(&self,start:f64,end:f64,t:Transform)->f64{
-        let a=t.apply(self.point_at(self.domain.clamp(start)));
-        let b=t.apply(self.point_at(self.domain.clamp(end)));
-        (b.x-a.x).hypot(b.y-a.y)
+        if !start.is_finite()||!end.is_finite()||!self.domain.valid(){return f64::NAN;}
+        let Some(direction)=self.derivative(0.,t)else{return f64::NAN;};
+        let span=(self.domain.clamp(end)-self.domain.clamp(start)).abs();
+        if span==0.{return 0.;}
+        direction.x.hypot(direction.y)*span
     }
     fn clipped_segment(&self,transform:Transform,bounds:[f64;4])->Option<(Point,Point)>{
-        let a=transform.apply(self.origin);let b=transform.apply(self.direction_point);
+        let a=transform.apply(self.origin);let direction=self.derivative(0.,transform)?;
         let mut lo=self.domain.min;let mut hi=self.domain.max;
-        for (origin,delta,min,max) in [(a.x,b.x-a.x,bounds[0],bounds[2]),(a.y,b.y-a.y,bounds[1],bounds[3])]{
+        for (origin,delta,min,max) in [(a.x,direction.x,bounds[0],bounds[2]),(a.y,direction.y,bounds[1],bounds[3])]{
             if delta==0.{if origin<min||origin>max{return None;}continue;}
             let x=(min-origin)/delta;let y=(max-origin)/delta;
             lo=lo.max(x.min(y));hi=hi.min(x.max(y));
@@ -487,10 +491,9 @@ impl Curve for AffineCurve{
         kurbo::Line::new(kurbo::Point::from(self.origin),kurbo::Point::from(self.direction_point)).eval(t).into()
     }
     fn project(&self,q:Point,transform:Transform)->Option<Projection>{
-        let a=transform.apply(self.origin);
-        let b=transform.apply(self.direction_point);
-        let a=kurbo::Point::from(a);let b=kurbo::Point::from(b);
-        let direction=b-a;let length=direction.hypot();
+        let a=kurbo::Point::from(transform.apply(self.origin));
+        let direction=self.derivative(0.,transform)?;
+        let length=direction.x.hypot(direction.y);
         if !self.domain.valid()||!length.is_finite()||length<=0.{return None;}
         let u=self.domain.clamp((kurbo::Point::from(q)-a).dot(direction/length)/length);
         let point=transform.apply(self.point_at(u));
@@ -1986,6 +1989,26 @@ mod crossing_conditioning_tests{
     use super::*;
     fn p(x:f64,y:f64)->Point{Point::new(x,y)}
     fn line(a:Point,b:Point)->AffineCurve{AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}}
+    #[test]
+    fn affine_views_and_lengths_do_not_lose_small_vectors_to_translation(){
+        let a=line(p(0.,0.),p(0.001,0.));
+        let t=Transform([2.,1.,0.,3.,1e15,-1e15]);
+        // Both translated endpoints round to the same representable point.
+        assert_eq!(t.apply(a.origin),t.apply(a.direction_point));
+        let expected=0.002_f64.hypot(0.001);
+        assert!((a.arc_length(0.,1.,t)-expected).abs()<1e-14);
+        assert!((a.arc_length(0.25,0.75,t)-expected*0.5).abs()<1e-14);
+        let mut views=RepresentationSet::default();
+        a.mathematical_views(t,&mut views);
+        let view=views.get::<AffineParametric>().unwrap();
+        assert_eq!(view.direction,kurbo::Vec2::new(0.002,0.001));
+        let equation=a.implicit_equation(t).unwrap();
+        let normal=equation.gradient(t.apply(a.origin)).unwrap();
+        assert!(normal.dot(view.direction).abs()<1e-14);
+        assert_eq!(equation.value(t.apply(a.origin)),0.);
+        // At this scale point coordinates are still limited by f64;
+        // the mathematical vector and length must not become zero.
+    }
     #[test]
     fn crossing_refinement_handles_tiny_and_large_derivatives(){
         for scale in [1e-160,1e-6,1.,1e160]{
