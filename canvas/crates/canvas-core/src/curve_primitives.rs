@@ -127,6 +127,9 @@ impl CompositeCurve{
 }
 impl Curve for CompositeCurve{
     fn closed(&self)->bool{self.closed}
+    fn components(&self)->Vec<crate::CurveComponent<'_>>{
+        self.pieces.iter().map(|p|crate::CurveComponent{curve:p.curve.as_ref(),parent_start:p.start,parent_end:p.end}).collect()
+    }
     fn point_at(&self,t:f64)->Point{let (p,u)=self.locate(t);p.curve.point_at(u)}
     fn breakpoints(&self)->Vec<f64>{
         let mut out=Vec::new();
