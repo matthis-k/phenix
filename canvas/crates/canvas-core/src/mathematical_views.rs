@@ -978,6 +978,80 @@ mod tests{
         assert!(crate::geometry::refine_curve_crossing(&chain,t,&custom,t,u,0.375,1e-8).is_some());
         Ok(())
     }
+    /// Compare the full cached-view dispatch/refinement path against
+    /// direct numerical refinement. Timings are observational, while
+    /// native coordinate and point parity are hard requirements.
+    #[test]
+    #[ignore = "observational release-mode intersection benchmark"]
+    fn intersection_dispatch_benchmark()->crate::Result<()>{
+        use crate::{CompositeCurve,EllipticArc,Contributions};
+        use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+        use std::{hint::black_box,time::Instant};
+        struct MathPlugin;
+        impl PluginInstance for MathPlugin{
+            fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+                r.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("bench.line-line",100,LineLineSolver))?;
+                r.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("bench.affine-conic",100,AffineConicSolver))
+            }
+        }
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("bench.math",|()|Ok(MathPlugin))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let contributions=Contributions::resolve(&set)?;
+        let line=|a,b|AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT};
+        let horizontal=line(p(0.,0.),p(10.,0.));
+        let vertical=line(p(5.,-5.),p(5.,5.));
+        let ellipse=EllipticArc::circular(p(0.,1.),3.,0.,std::f64::consts::TAU)?;
+        let cutter=line(p(0.,-5.),p(0.,5.));
+        let arc=EllipticArc::circular(p(10.,5.),5.,-std::f64::consts::FRAC_PI_2,std::f64::consts::PI)?;
+        let inner=CompositeCurve::new(vec![Box::new(line(p(0.,0.),p(10.,0.))),Box::new(arc)],false)?;
+        let composite=CompositeCurve::new(vec![Box::new(inner),Box::new(line(p(10.,10.),p(0.,10.)))],false)?;
+        let cross=line(p(13.,-2.),p(13.,6.));
+        let cases:[(&str,&dyn Curve,&dyn Curve,Point);3]=[
+            ("line_line",&horizontal,&vertical,p(5.,0.)),
+            ("line_circle",&cutter,&ellipse,p(0.,4.)),
+            ("nested_composite",&composite,&cross,p(13.,1.)),
+        ];
+        let t=Transform::default();let error=1e-8;
+        const BATCH:usize=256;const REPEATS:usize=7;
+        println!("intersection_bench\\tcase\\tstrategy\\titerations_per_batch\\tmedian_ns_per_crossing");
+        for (name,a,b,expected) in cases{
+            let ra=RepresentationSet::build(a,t,&[]);let rb=RepresentationSet::build(b,t,&[]);
+            let u=a.project(expected,t).ok_or("missing benchmark seed a")?.parameter;
+            let v=b.project(expected,t).ok_or("missing benchmark seed b")?.parameter;
+            let seed=|i:usize|{
+                let d=(i%17) as f64/16.*0.02-0.01;
+                (a.constrain_parameter(u+d),b.constrain_parameter(v-d))
+            };
+            let run=|optimized:bool,i:usize|{
+                let (u,v)=black_box(seed(i));
+                let hit=if optimized{
+                    optimized_crossing(&contributions.intersection_solvers,a,t,&ra,b,t,&rb,u,v,error)
+                }else{crate::geometry::refine_curve_crossing(a,t,b,t,u,v,error)};
+                black_box(hit)
+            };
+            for i in 0..BATCH{
+                let x=run(true,i).ok_or("specialized benchmark crossing failed")?;
+                let y=run(false,i).ok_or("numerical benchmark crossing failed")?;
+                assert!((x.0-expected).hypot()<=error&&(y.0-expected).hypot()<=error);
+                assert!((a.point_at(x.1)-a.point_at(y.1)).hypot()<=2.*error);
+                assert!((b.point_at(x.2)-b.point_at(y.2)).hypot()<=2.*error);
+                assert_eq!(x.3,y.3);
+            }
+            let mut timings=[Vec::new(),Vec::new()];
+            // Alternate order to reduce systematic warm-cache bias.
+            for repeat in 0..REPEATS{for index in [repeat%2,1-repeat%2]{
+                let start=Instant::now();
+                for i in 0..BATCH{assert!(run(index==0,i).is_some());}
+                timings[index].push(start.elapsed().as_nanos() as f64/BATCH as f64);
+            }}
+            for (index,strategy) in ["cached_dispatch","numerical_refinement"].into_iter().enumerate(){
+                timings[index].sort_by(f64::total_cmp);
+                println!("intersection_bench\\t{name}\\t{strategy}\\t{BATCH}\\t{:.1}",timings[index][REPEATS/2]);
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn candidate_validation_rejects_untrusted_projection_and_duplicate_roots_are_not_ambiguous(){
         struct BadProjection{distance:f64}

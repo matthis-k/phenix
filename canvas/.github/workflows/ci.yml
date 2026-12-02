@@ -69,6 +69,13 @@ jobs:
           mkdir -p perf-results
           set -o pipefail
           cargo test --release --locked -p canvas-demo --test revision_reference -- --ignored --nocapture | tee perf-results/revision-reference.log
+      - name: Mathematical intersection dispatch benchmark
+        if: success() || failure()
+        run: |
+          mkdir -p perf-results
+          set -o pipefail
+          cargo test --release --locked -p canvas-core intersection_dispatch_benchmark -- --ignored --nocapture | tee perf-results/intersection-dispatch.log
+          grep '^intersection_bench' perf-results/intersection-dispatch.log > perf-results/intersection-dispatch.tsv
       - name: Compare prior performance reference
         if: always()
         continue-on-error: true
