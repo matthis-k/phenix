@@ -51,12 +51,60 @@ public class CanvasActivity extends QtActivity {
         }
         return MISSING;
     }
+    // Qt 6.8 forwards generic stylus hover as mouse motion and does
+    // not deliver ACTION_BUTTON_PRESS to the tablet event filter.
+    // Forward only the raw non-contact button edge; Qt still owns ink.
+    private static volatile boolean hoverBridgeReady = false;
+    public static void setHoverBridgeReady(boolean ready) { hoverBridgeReady = ready; }
+    private static native void nativeHoverButton(float rawX, float rawY);
+    private int contactDevice = Integer.MIN_VALUE;
+    private int hoverDevice = Integer.MIN_VALUE;
+    private boolean hoverButtonDown = false;
+    private static boolean stylus(MotionEvent event) {
+        return event.getPointerCount() > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS;
+    }
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
         rememberTilt(event);
+        int action = event.getActionMasked();
+        if (stylus(event) && action == MotionEvent.ACTION_DOWN) {
+            contactDevice = event.getDeviceId();
+            hoverButtonDown = false;
+        }
+        if (event.getDeviceId() == contactDevice &&
+            (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            contactDevice = Integer.MIN_VALUE;
+        }
         return super.dispatchTouchEvent(event);
     }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent event) {
         rememberTilt(event);
+        if (hoverBridgeReady && stylus(event)) {
+            int action = event.getActionMasked();
+            int device = event.getDeviceId();
+            if (device != hoverDevice || action == MotionEvent.ACTION_HOVER_EXIT) {
+                hoverDevice = device;
+                hoverButtonDown = false;
+            }
+            boolean hover = action == MotionEvent.ACTION_HOVER_ENTER ||
+                action == MotionEvent.ACTION_HOVER_MOVE ||
+                action == MotionEvent.ACTION_BUTTON_PRESS ||
+                action == MotionEvent.ACTION_BUTTON_RELEASE;
+            if (hover && device != contactDevice && event.getPressure() <= 0f) {
+                int mask = MotionEvent.BUTTON_STYLUS_PRIMARY | MotionEvent.BUTTON_STYLUS_SECONDARY |
+                    MotionEvent.BUTTON_SECONDARY;
+                int buttons = event.getButtonState();
+                if (action == MotionEvent.ACTION_BUTTON_PRESS) buttons |= event.getActionButton();
+                if (action == MotionEvent.ACTION_BUTTON_RELEASE) buttons &= ~event.getActionButton();
+                boolean down = (buttons & mask) != 0;
+                if (down && !hoverButtonDown) nativeHoverButton(event.getRawX(), event.getRawY());
+                hoverButtonDown = down;
+                // Do not turn the side-button click into a mouse action.
+                // Ordinary hover movement and all touch/contact events
+                // remain with Qt, including interaction inside the wheel.
+                if ((action == MotionEvent.ACTION_BUTTON_PRESS || action == MotionEvent.ACTION_BUTTON_RELEASE)
+                    && (event.getActionButton() & mask) != 0) return true;
+            }
+        }
         return super.dispatchGenericMotionEvent(event);
     }
     @Override protected void onDestroy() {
