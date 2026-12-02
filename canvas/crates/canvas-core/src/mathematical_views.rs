@@ -338,9 +338,11 @@ impl CubicPower{
         [self.origin.x,self.origin.y,self.linear.x,self.linear.y,self.quadratic.x,self.quadratic.y,self.cubic.x,self.cubic.y].iter().all(|v|v.is_finite())
     }
 }
-/// A conversion is a pure, exact change of mathematical representation
-/// in the same coordinate system and parameter domain. Approximate fitting,
-/// semantic edits and trim-changing conversions do not belong here.
+/// A conversion is a pure change of mathematical representation in the
+/// same spatial coordinate system. Native-coordinate views must preserve
+/// parameters (or carry an explicit mapping). Supporting-locus views are
+/// distinct capabilities and cannot replace native curve coordinates.
+/// Approximate fitting and semantic edits do not belong here.
 trait ErasedConversion:Send+Sync{
     fn target(&self)->TypeId;
     fn convert(&self,source:&RepresentationSet)->Option<(Box<dyn Any+Send+Sync>,usize)>;
