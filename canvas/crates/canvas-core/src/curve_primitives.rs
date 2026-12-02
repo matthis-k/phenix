@@ -167,6 +167,17 @@ impl Curve for CompositeCurve{
         Some(piece.start+(piece.end-piece.start)*u)
     }
     fn point_at(&self,t:f64)->Point{let (p,u)=self.locate(t);p.curve.point_at(u)}
+    /// Chain rule through the current child interval. At a join use the
+    /// same one-sided child as point_at/capture_coordinate, not an average
+    /// of unrelated tangents across a sharp corner.
+    fn derivative(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
+        if !t.is_finite(){return None;}
+        let (p,u)=self.locate(t);
+        let width=p.end-p.start;
+        if width<=0.||!width.is_finite(){return None;}
+        let d=p.curve.derivative(u,transform)?/width;
+        (d.x.is_finite()&&d.y.is_finite()).then_some(d)
+    }
     fn breakpoints(&self)->Vec<f64>{
         let mut out=Vec::new();
         for p in self.pieces.iter().filter(|p|p.end>p.start){
@@ -242,6 +253,26 @@ mod tests{
         let missing=serde_json::json!({"component":"removed","coordinate":0.5});
         assert!(original.resolve_coordinate(&missing).is_none());
         assert!(CompositeCurve::named(vec![("duplicate".into(),line(Point::new(0.,0.),Point::new(1.,0.))),("duplicate".into(),line(Point::new(1.,0.),Point::new(2.,0.)))],false).is_err());
+        Ok(())
+    }
+    #[test]
+    fn derivative_composes_native_intervals_and_uses_one_sided_join()->Result<()>{
+        let p=Point::new;
+        let inner=CompositeCurve::new(vec![line(p(0.,0.),p(1.,0.)),line(p(1.,0.),p(1.,9.))],false)?;
+        let chain=CompositeCurve::new(vec![Box::new(inner) as Box<dyn Curve>,line(p(1.,9.),p(11.,9.))],false)?;
+        let t=Transform([2.,1.,0.,3.,1e15,-1e15]);
+        for (u,expected) in [
+            (0.,kurbo::Vec2::new(40.,20.)),
+            (0.025,kurbo::Vec2::new(40.,20.)),
+            (0.05,kurbo::Vec2::new(0.,60.)),
+            (0.2,kurbo::Vec2::new(0.,60.)),
+            (0.5,kurbo::Vec2::new(40.,20.)),
+            (1.,kurbo::Vec2::new(40.,20.)),
+        ]{
+            let d=chain.derivative(u,t).unwrap();
+            assert!((d-expected).hypot()<1e-8,"u={u}, d={d:?}");
+        }
+        assert!(chain.derivative(f64::NAN,t).is_none());
         Ok(())
     }
     #[test]

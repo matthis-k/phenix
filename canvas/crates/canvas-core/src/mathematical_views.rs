@@ -754,6 +754,7 @@ impl IntersectionSolver<RationalArc,ConicEquation> for RationalArcConicSolver{
 /// If a candidate is outside the local branch neighborhood, leave the
 /// existing bounded Newton refinement responsible for continuation.
 pub(crate) fn candidate_seeds(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transform,u:f64,v:f64,error:f64,points:Vec<Point>)->Option<(f64,f64)>{
+    if !u.is_finite()||!v.is_finite()||!error.is_finite()||error<=0.||!a.domain().valid()||!b.domain().valid(){return None;}
     let distance=|c:&dyn Curve,seed:f64,t:f64|{
         let d=(seed-t).abs();
         if c.closed(){let d=d.rem_euclid(1.);d.min(1.-d)}else{d}
@@ -762,20 +763,35 @@ pub(crate) fn candidate_seeds(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transfor
         let span=c.domain().max-c.domain().min;
         !span.is_finite()||distance(c,seed,t)<=0.2*span
     };
-    let pa=ta.apply(a.point_at(a.constrain_parameter(u)));
-    let pb=tb.apply(b.point_at(b.constrain_parameter(v)));
+    let at=|c:&dyn Curve,transform:Transform,t:f64|transform.apply(c.point_at(c.constrain_parameter(t)));
+    let finite=|p:Point|p.x.is_finite()&&p.y.is_finite();
+    let pa=at(a,ta,u);let pb=at(b,tb,v);
+    if !finite(pa)||!finite(pb){return None;}
     let mut candidates=Vec::new();
     for p in points{
+        if !finite(p){continue;}
         let (Some(x),Some(y))=(a.project(p,ta),b.project(p,tb))else{continue;};
         if !a.domain().contains(x.parameter)||!b.domain().contains(y.parameter)||
+            !x.distance.is_finite()||!y.distance.is_finite()||x.distance<0.||y.distance<0.||
             x.distance>error||y.distance>error||!local(a,u,x.parameter)||!local(b,v,y.parameter){continue;}
+        // A provider projection is an optimization, not authority. Check
+        // the actual native curve evaluation as well as reported distance.
+        let (qa,qb)=(at(a,ta,x.parameter),at(b,tb,y.parameter));
+        if !finite(qa)||!finite(qb)||(qa-p).hypot()>error||(qb-p).hypot()>error{continue;}
         let score=(p-pa).hypot()+(p-pb).hypot();
         if score.is_finite(){candidates.push((score,x.parameter,y.parameter));}
     }
-    candidates.sort_by(|a,b|a.0.total_cmp(&b.0));
+    candidates.sort_by(|a,b|a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2)));
     let first=candidates.first()?;
-    // Ambiguous supporting roots must not silently choose another branch.
-    if candidates.get(1).is_some_and(|x|(x.0-first.0).abs()<=error){return None;}
+    // Multiple algebraic copies of the same native root (including a
+    // closed seam) are not ambiguity; genuinely different branches are.
+    let same=|c:&dyn Curve,x:f64,y:f64|{
+        let span=c.domain().max-c.domain().min;
+        let tolerance=if span.is_finite(){span*1e-10}else{1e-10};
+        distance(c,x,y)<=tolerance
+    };
+    if candidates.iter().skip(1).any(|x|(x.0-first.0).abs()<=error&&
+        (!same(a,x.1,first.1)||!same(b,x.2,first.2))){return None;}
     Some((first.1,first.2))
 }
 
@@ -961,6 +977,24 @@ mod tests{
         assert!(optimized_crossing(&c.intersection_solvers,&chain,t,&a,&custom,t,&empty,u,0.375,1e-8).is_none());
         assert!(crate::geometry::refine_curve_crossing(&chain,t,&custom,t,u,0.375,1e-8).is_some());
         Ok(())
+    }
+    #[test]
+    fn candidate_validation_rejects_untrusted_projection_and_duplicate_roots_are_not_ambiguous(){
+        struct BadProjection{distance:f64}
+        impl Curve for BadProjection{
+            fn point_at(&self,t:f64)->Point{p(t,10.)}
+            fn project(&self,q:Point,_:Transform)->Option<crate::Projection>{
+                Some(crate::Projection{point:q,distance:self.distance,parameter:0.5})
+            }
+        }
+        let a=AffineCurve{origin:p(0.,0.),direction_point:p(1.,0.),domain:CurveDomain::UNIT};
+        let b=AffineCurve{origin:p(0.5,-1.),direction_point:p(0.5,1.),domain:CurveDomain::UNIT};
+        let t=Transform::default();let point=p(0.5,0.);
+        for distance in [f64::NAN,-1.,0.]{
+            assert!(candidate_seeds(&a,t,&BadProjection{distance},t,0.5,0.5,1e-8,vec![point]).is_none());
+        }
+        assert_eq!(candidate_seeds(&a,t,&b,t,0.5,0.5,1e-8,vec![point,point,p(f64::NAN,0.)]),Some((0.5,0.5)));
+        assert!(candidate_seeds(&a,t,&b,t,0.5,0.5,f64::NAN,vec![point]).is_none());
     }
     #[test]
     fn candidate_validation_rejects_points_outside_native_trim(){
