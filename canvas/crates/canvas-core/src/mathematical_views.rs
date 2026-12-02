@@ -1014,7 +1014,7 @@ mod tests{
         ];
         let t=Transform::default();let error=1e-8;
         const BATCH:usize=256;const REPEATS:usize=7;
-        println!("intersection_bench\\tcase\\tstrategy\\titerations_per_batch\\tmedian_ns_per_crossing");
+        println!("intersection_bench\tcase\tstrategy\titerations_per_batch\tmedian_ns_per_crossing");
         for (name,a,b,expected) in cases{
             let ra=RepresentationSet::build(a,t,&[]);let rb=RepresentationSet::build(b,t,&[]);
             let u=a.project(expected,t).ok_or("missing benchmark seed a")?.parameter;
@@ -1047,7 +1047,7 @@ mod tests{
             }}
             for (index,strategy) in ["cached_dispatch","numerical_refinement"].into_iter().enumerate(){
                 timings[index].sort_by(f64::total_cmp);
-                println!("intersection_bench\\t{name}\\t{strategy}\\t{BATCH}\\t{:.1}",timings[index][REPEATS/2]);
+                println!("intersection_bench\t{name}\t{strategy}\t{BATCH}\t{:.1}",timings[index][REPEATS/2]);
             }
         }
         Ok(())
