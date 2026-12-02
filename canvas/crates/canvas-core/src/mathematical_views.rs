@@ -70,6 +70,91 @@ impl CurveComponent<'_>{
 #[derive(Clone,Copy,Debug)]
 pub struct AffineParametric{pub origin:Point,pub direction:Vec2}
 
+/// Cubic Bernstein control points in the native unit parameter domain.
+/// Use Kurbo for evaluation rather than an alternative tessellation path.
+#[derive(Clone,Copy,Debug)]
+pub struct CubicBernstein{pub points:[Point;4]}
+/// Endpoint derivatives are vectors with respect to the same unit
+/// parameter, not normalized tangent directions.
+#[derive(Clone,Copy,Debug)]
+pub struct CubicHermite{pub start:Point,pub end:Point,pub start_derivative:Vec2,pub end_derivative:Vec2}
+/// Origin plus vector coefficients in increasing polynomial order.
+/// Horner evaluation keeps the document translation separate.
+#[derive(Clone,Copy,Debug)]
+pub struct CubicPower{pub origin:Point,pub linear:Vec2,pub quadratic:Vec2,pub cubic:Vec2}
+/// Four exact interpolation samples at t = 0, 1/3, 2/3, 1.
+/// Fixed sample parameters make the inverse unique; these are not
+/// arc-length fractions or a general curve-fitting approximation.
+#[derive(Clone,Copy,Debug)]
+pub struct CubicInterpolation{pub points:[Point;4]}
+impl CubicBernstein{
+    pub fn transformed(self,t:Transform)->Self{Self{points:self.points.map(|p|t.apply(p))}}
+    pub fn kurbo(self)->kurbo::CubicBez{
+        let [a,b,c,d]=self.points.map(kurbo::Point::from);kurbo::CubicBez::new(a,b,c,d)
+    }
+    pub fn at(self,t:f64)->Point{
+        use kurbo::ParamCurve;
+        self.kurbo().eval(t).into()
+    }
+    pub fn derivative(self,t:f64)->Vec2{
+        let [a,b,c,d]=self.points;let u=1.-t;
+        (b-a)*(3.*u*u)+(c-b)*(6.*u*t)+(d-c)*(3.*t*t)
+    }
+    pub fn finite(self)->bool{self.points.iter().all(|p|p.x.is_finite()&&p.y.is_finite())}
+}
+impl From<CubicBernstein> for CubicHermite{
+    fn from(value:CubicBernstein)->Self{
+        let [a,b,c,d]=value.points;
+        Self{start:a,end:d,start_derivative:(b-a)*3.,end_derivative:(d-c)*3.}
+    }
+}
+impl From<CubicHermite> for CubicBernstein{
+    fn from(v:CubicHermite)->Self{
+        Self{points:[v.start,v.start+v.start_derivative/3.,v.end-v.end_derivative/3.,v.end]}
+    }
+}
+impl From<CubicBernstein> for CubicPower{
+    fn from(v:CubicBernstein)->Self{
+        let [a,b,c,d]=v.points;let x=b-a;let y=c-b;let z=d-c;
+        Self{origin:a,linear:x*3.,quadratic:(y-x)*3.,cubic:z-y*2.+x}
+    }
+}
+impl From<CubicPower> for CubicBernstein{
+    fn from(v:CubicPower)->Self{
+        let a=v.origin;let b=a+v.linear/3.;
+        let c=a+v.linear*(2./3.)+v.quadratic/3.;
+        let d=a+v.linear+v.quadratic+v.cubic;
+        Self{points:[a,b,c,d]}
+    }
+}
+impl CubicPower{
+    pub fn at(self,t:f64)->Point{self.origin+((self.cubic*t+self.quadratic)*t+self.linear)*t}
+    pub fn derivative(self,t:f64)->Vec2{(self.cubic*(3.*t)+self.quadratic*2.)*t+self.linear}
+}
+impl From<CubicBernstein> for CubicInterpolation{
+    fn from(v:CubicBernstein)->Self{
+        Self{points:[v.points[0],v.at(1./3.),v.at(2./3.),v.points[3]]}
+    }
+}
+impl From<CubicInterpolation> for CubicBernstein{
+    fn from(v:CubicInterpolation)->Self{
+        let [a,q,r,d]=v.points;
+        // Solve the two-by-two Bernstein system relative to the origin
+        // to avoid amplifying an unrelated document translation.
+        let x=(q-a)*27.-(d-a);let y=(r-a)*27.-(d-a)*8.;
+        Self{points:[a,a+(x*2.-y)/18.,a+(y*2.-x)/18.,d]}
+    }
+}
+impl CubicHermite{
+    pub fn finite(self)->bool{
+        [self.start.x,self.start.y,self.end.x,self.end.y,self.start_derivative.x,self.start_derivative.y,self.end_derivative.x,self.end_derivative.y].iter().all(|v|v.is_finite())
+    }
+}
+impl CubicPower{
+    pub fn finite(self)->bool{
+        [self.origin.x,self.origin.y,self.linear.x,self.linear.y,self.quadratic.x,self.quadratic.y,self.cubic.x,self.cubic.y].iter().all(|v|v.is_finite())
+    }
+}
 /// An analytic strategy supplies supporting-curve candidates, not a
 /// claim about the originating trim, branch or topology. Empty Solved is
 /// distinct from Inconclusive; the latter always permits another strategy.
@@ -383,5 +468,31 @@ mod tests{
         let a=AffineCurve{origin:p(0.,0.),direction_point:p(1.,0.),domain:CurveDomain::UNIT};
         let b=AffineCurve{origin:p(2.,-1.),direction_point:p(2.,1.),domain:CurveDomain::UNIT};
         assert!(candidate_seeds(&a,Transform::default(),&b,Transform::default(),1.,0.5,1e-8,vec![p(2.,0.)]).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod cubic_conversion_tests{
+    use super::*;
+    #[test]
+    fn exact_cubic_views_preserve_parameters_derivatives_and_endpoints(){
+        for shift in [0.,1e8]{
+            let original=CubicBernstein{points:[Point::new(shift+10.,20.),Point::new(shift-20.,80.),Point::new(shift+150.,-40.),Point::new(shift+100.,35.)]};
+            let h=CubicHermite::from(original);
+            let power=CubicPower::from(original);
+            let samples=CubicInterpolation::from(original);
+            for restored in [CubicBernstein::from(h),CubicBernstein::from(power),CubicBernstein::from(samples)]{
+                for (a,b) in restored.points.into_iter().zip(original.points){assert!((a-b).hypot()<1e-6);}
+                for i in 0..=32{
+                    let t=i as f64/32.;
+                    assert!((restored.at(t)-original.at(t)).hypot()<1e-6);
+                    assert!((power.at(t)-original.at(t)).hypot()<1e-6);
+                    assert!((power.derivative(t)-original.derivative(t)).hypot()<1e-6);
+                }
+            }
+            assert_eq!(h.start_derivative,original.derivative(0.));
+            assert_eq!(h.end_derivative,original.derivative(1.));
+        }
     }
 }
