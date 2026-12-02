@@ -73,7 +73,22 @@ impl Circle{
             None=>vec![("radius",Point::new(self.center.x+self.radius,self.center.y))],
         }
     }
-    fn first_point(&self)->Point{self.defining_points()[0].1}
+    /// Initialization policy: prefer actual captured coordinates. Only
+    /// circles with no captured direction use the local positive X axis.
+    fn first_point(&self)->Point{
+        match &self.definition{
+            Some(CircleDefinition::Radius{point})=>*point,
+            Some(CircleDefinition::Diameter{first,..}|CircleDefinition::ThreePoints{first,..})=>*first,
+            None=>Point::new(self.center.x+self.radius,self.center.y),
+        }
+    }
+    fn diameter_points(&self)->[Point;2]{
+        if let Some(CircleDefinition::Diameter{first,second})=&self.definition{
+            return [*first,*second];
+        }
+        let first=self.first_point();
+        [first,self.center-(first-self.center)]
+    }
     fn angle_point(&self,offset:f64)->Point{
         let d=self.first_point()-self.center;
         let angle=d.y.atan2(d.x)+offset;
@@ -83,7 +98,10 @@ impl Circle{
         if let Some(CircleDefinition::ThreePoints{first,second,third})=&self.definition{
             return [*first,*second,*third];
         }
-        let [a,b]=self.three_point_angles.unwrap_or([std::f64::consts::TAU/3.,2.*std::f64::consts::TAU/3.]);
+        // A missing view is initialized lazily with the best-conditioned
+        // symmetric layout. Previously edited relative angles take priority.
+        const DEFAULT_ANGLES:[f64;2]=[std::f64::consts::TAU/3.,2.*std::f64::consts::TAU/3.];
+        let [a,b]=self.three_point_angles.unwrap_or(DEFAULT_ANGLES);
         [self.first_point(),self.angle_point(a),self.angle_point(b)]
     }
     /// Recompute the supporting circle while preserving original capture
@@ -279,7 +297,10 @@ impl PayloadEditing for CircleType{
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:canvas_core::Transform)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;let first=c.first_point();
         let controls=match self.active_editing_representation(s,v,method){
-            Some("diameter")=>vec![("radius",first),("view-diameter-opposite",c.center-(first-c.center))],
+            Some("diameter")=>{
+                let [a,b]=c.diameter_points();
+                vec![("radius",a),("view-diameter-opposite",b)]
+            },
             Some("three_points")=>{
                 let [a,b,d]=c.three_points();
                 vec![("radius",a),("view-three-2",b),("view-three-3",d)]
@@ -292,7 +313,7 @@ impl PayloadEditing for CircleType{
         let c=decode(s,v)?;
         let next=match self.active_editing_representation(s,v,method){
             Some("diameter")=>{
-                let (mut a,mut b)=(c.first_point(),c.center-(c.first_point()-c.center));
+                let [mut a,mut b]=c.diameter_points();
                 match key{"radius"=>a=p,"view-diameter-opposite"=>b=p,_=>return Err("unknown diameter handle".into())}
                 let center=Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.);
                 c.reframe(center,a)?
@@ -322,7 +343,7 @@ impl PayloadEditing for CircleType{
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let c=decode(s,v)?;let first=c.first_point();
         Ok(match self.active_editing_representation(s,v,method){
-            Some("diameter")=>vec![(first,c.center-(first-c.center))],
+            Some("diameter")=>{let [a,b]=c.diameter_points();vec![(a,b)]},
             Some("three_points")=>c.three_points().into_iter().map(|p|(c.center,p)).collect(),
             _=>vec![(c.center,first)]
         })
@@ -486,6 +507,39 @@ mod circle_definition_tests{
         let shifted=t.edit_in_representation(1,&edited,Some(&radius),Transform::default(),"center",before.center+canvas_core::kurbo::Vec2::new(20.,30.))?;
         let again=t.representation_handles(1,&shifted,Some(&method),Transform::default())?;
         for i in 0..3{close(again[i].position,next[i].position+canvas_core::kurbo::Vec2::new(20.,30.));}
+        Ok(())
+    }
+    #[test]
+    fn initialization_defaults_prefer_captures_then_local_x_axis_without_storage()->Result<()>{
+        use canvas_core::Transform;
+        let t=CircleType;
+        let formula=json!({"center":{"x":10.,"y":20.},"radius":5.});
+        let diameter=json!({"editing_representation":"diameter"});
+        let three=json!({"editing_representation":"three_points"});
+        // Local-axis default follows object placement, rather than resetting
+        // to document X when the object has been rotated.
+        let transform=Transform::rotation(std::f64::consts::FRAC_PI_2);
+        let handles=t.representation_handles(1,&formula,Some(&diameter),transform)?;
+        close(handles[0].position,p(15.,20.));close(handles[1].position,p(5.,20.));
+        close(transform.apply(handles[0].position),p(-20.,15.));
+        close(transform.apply(handles[1].position),p(-20.,5.));
+        let h=t.representation_handles(1,&formula,Some(&three),transform)?;
+        close(h[0].position,p(15.,20.));
+        close(h[1].position,p(7.5,20.+2.5*3_f64.sqrt()));
+        close(h[2].position,p(7.5,20.-2.5*3_f64.sqrt()));
+        assert!(formula.get("definition").is_none());
+        assert!(formula.get("three_point_angles").is_none());
+        let captured=t.build(&[p(13.,24.),p(7.,16.)],&json!({"circle_method":"diameter"}))?.payload;
+        let h=t.representation_handles(1,&captured,Some(&diameter),transform)?;
+        close(h[0].position,p(13.,24.));close(h[1].position,p(7.,16.));
+        let h=t.representation_handles(1,&captured,Some(&three),transform)?;
+        close(h[0].position,p(13.,24.));
+        for i in 0..3{
+            assert!(((h[i].position-h[(i+1)%3].position).hypot()-5.*3_f64.sqrt()).abs()<1e-8);
+        }
+        assert!(captured.get("three_point_angles").is_none());
+        let original=decode(1,&captured)?;
+        close(original.diameter_points()[1],p(7.,16.));
         Ok(())
     }
     #[test]
