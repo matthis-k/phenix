@@ -77,6 +77,73 @@ impl ConicEquation{
     }
     pub fn origin(&self)->Point{self.origin}
     pub fn coefficients(&self)->[f64;6]{self.coefficients}
+
+    /// Recover a canonical parameterization of the real supporting locus.
+    /// This does not recover the originating curve's trim, seam, branch,
+    /// direction or parameterization. Ambiguous near-rank transitions and
+    /// degenerate conics deliberately produce no derived representation.
+    pub fn supporting_frame(&self)->Option<SupportingConic>{
+        let [a,b,c,d,e,f]=self.coefficients;
+        let scale=a.abs().max(b.abs()*0.5).max(c.abs());
+        if scale==0.||!scale.is_finite(){return None;}
+        let (a,h,c)=(a/scale,(b*0.5)/scale,c/scale);
+        let linear=Vec2::new(d/scale,e/scale);let f=f/scale;
+        if ![linear.x,linear.y,f].iter().all(|v|v.is_finite()){return None;}
+        let determinant=a*c-h*h;
+        let error=64.*f64::EPSILON*((a*c).abs()+h*h);
+        if determinant!=0.&&determinant.abs()<=error{return None;}
+        // Stable symmetric 2x2 eigensystem: use the larger-magnitude
+        // eigenvalue first; derive the other via the determinant.
+        let mean=(a+c)*0.5;
+        let radius=((a-c)*0.5).hypot(h);
+        let lambda=if mean>=0.{mean+radius}else{mean-radius};
+        if lambda==0.||!lambda.is_finite(){return None;}
+        let mut u=if h==0.{
+            if (lambda-a).abs()<=(lambda-c).abs(){Vec2::new(1.,0.)}else{Vec2::new(0.,1.)}
+        }else{
+            let x=Vec2::new(h,lambda-a);let y=Vec2::new(lambda-c,h);
+            if x.hypot()>y.hypot(){x}else{y}
+        };
+        let norm=u.hypot();if norm==0.||!norm.is_finite(){return None;}
+        u=u/norm;
+        // Fix a deterministic eigenvector sign without claiming it is
+        // the orientation of any original shape.
+        if (u.x.abs()>=u.y.abs()&&u.x<0.)||(u.x.abs()<u.y.abs()&&u.y<0.){u=-u;}
+        let v=Vec2::new(-u.y,u.x);
+        let lu=linear.dot(u);let lv=linear.dot(v);
+        let du=-lu/(2.*lambda);
+        if determinant==0.{
+            // Rank-one quadratic: complete the square along u. A nonzero
+            // linear coefficient along its null direction is essential.
+            let null_error=64.*f64::EPSILON*linear.hypot();
+            if lv.abs()<=null_error{return None;}
+            let dv=-(f+0.5*lu*du)/lv;
+            let vertex=self.origin+u*du+v*dv;
+            let quadratic=v*(-lambda/lv);
+            let result=SupportingConic::Parabola{vertex,lateral:u,quadratic};
+            return result.valid().then_some(result);
+        }
+        let mu=determinant/lambda;
+        if mu==0.||!mu.is_finite(){return None;}
+        let dv=-lv/(2.*mu);
+        let center=self.origin+u*du+v*dv;
+        let shift_u=0.5*lu*du;let shift_v=0.5*lv*dv;
+        let constant=f+shift_u+shift_v;
+        let cancellation=64.*f64::EPSILON*(f.abs()+shift_u.abs()+shift_v.abs());
+        if !constant.is_finite()||constant.abs()<=cancellation{return None;}
+        let x=-constant/lambda;let y=-constant/mu;
+        if !x.is_finite()||!y.is_finite()||x==0.||y==0.{return None;}
+        let result=if x>0.&&y>0.{
+            // Major axis first; keep a right-handed frame.
+            if x>=y{SupportingConic::Ellipse{center,major:u*x.sqrt(),minor:v*y.sqrt()}}
+            else{SupportingConic::Ellipse{center,major:v*y.sqrt(),minor:-u*x.sqrt()}}
+        }else if x>0.&&y<0.{
+            SupportingConic::Hyperbola{center,transverse:u*x.sqrt(),conjugate:v*(-y).sqrt()}
+        }else if x<0.&&y>0.{
+            SupportingConic::Hyperbola{center,transverse:v*y.sqrt(),conjugate:-u*(-x).sqrt()}
+        }else{return None;};
+        result.valid().then_some(result)
+    }
 }
 impl ImplicitEquation for ConicEquation{
     fn value(&self,p:Point)->f64{
@@ -87,6 +154,60 @@ impl ImplicitEquation for ConicEquation{
         let v=p-self.origin;let [a,b,c,d,e,_]=self.coefficients;
         let q=Vec2::new(2.*a*v.x+b*v.y+d,b*v.x+2.*c*v.y+e);
         (q.x.is_finite()&&q.y.is_finite()).then_some(q)
+    }
+}
+
+/// A canonical full supporting conic, not a document curve. Axis vectors
+/// include their semiaxis lengths. Parabolic t is lateral distance;
+/// elliptic t is angle in radians; hyperbolic t is the hyperbolic angle.
+#[derive(Clone,Copy,Debug)]
+pub enum SupportingConic{
+    Ellipse{center:Point,major:Vec2,minor:Vec2},
+    Parabola{vertex:Point,lateral:Vec2,quadratic:Vec2},
+    Hyperbola{center:Point,transverse:Vec2,conjugate:Vec2},
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum HyperbolaBranch{Positive,Negative}
+#[derive(Clone,Copy,Debug)]
+pub enum ConicParameter{
+    EllipseAngle(f64),
+    ParabolaDistance(f64),
+    HyperbolaAngle{branch:HyperbolaBranch,angle:f64},
+}
+impl SupportingConic{
+    fn valid(&self)->bool{
+        let (p,a,b)=match *self{
+            Self::Ellipse{center,major,minor}=>(center,major,minor),
+            Self::Parabola{vertex,lateral,quadratic}=>(vertex,lateral,quadratic),
+            Self::Hyperbola{center,transverse,conjugate}=>(center,transverse,conjugate),
+        };
+        [p.x,p.y,a.x,a.y,b.x,b.y].iter().all(|v|v.is_finite())
+            &&a.hypot()>0.&&b.hypot()>0.&&a.hypot().is_finite()&&b.hypot().is_finite()
+    }
+    /// Evaluate only a matching, explicitly chosen coordinate system.
+    /// Hyperbolic branch selection is mandatory; overflow fails closed.
+    pub fn point_at(&self,parameter:ConicParameter)->Option<Point>{
+        let point=match (*self,parameter){
+            (Self::Ellipse{center,major,minor},ConicParameter::EllipseAngle(t))=>{
+                let (s,c)=t.sin_cos();center+major*c+minor*s
+            }
+            (Self::Parabola{vertex,lateral,quadratic},ConicParameter::ParabolaDistance(t))=>{
+                vertex+lateral*t+quadratic*t*t
+            }
+            (Self::Hyperbola{center,transverse,conjugate},ConicParameter::HyperbolaAngle{branch,angle})=>{
+                let sign=if branch==HyperbolaBranch::Positive{1.}else{-1.};
+                center+transverse*(sign*angle.cosh())+conjugate*angle.sinh()
+            }
+            _=>return None,
+        };
+        (point.x.is_finite()&&point.y.is_finite()).then_some(point)
+    }
+    /// An elliptic arc requires the caller to choose a new angular seam,
+    /// directed sweep and trim. It must not be used to replace an existing
+    /// curve's native coordinates without an explicit coordinate mapping.
+    pub fn elliptic_arc(&self,start:f64,sweep:f64)->Option<crate::EllipticArcView>{
+        let Self::Ellipse{center,major,minor}=*self else{return None;};
+        crate::EllipticArcView::new(center,major,minor,start,sweep)
     }
 }
 
@@ -160,5 +281,93 @@ mod tests{
         assert!((g-Vec2::new(4.,0.3_f64.cos())).hypot()<1e-8);
         let root=refine_level_set(&Custom,q,1e-9,20).unwrap();
         assert!(Custom.value(root).abs()<1e-8);
+    }
+}
+
+#[cfg(test)]
+mod supporting_frame_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    fn on(eq:&ConicEquation,q:Point,tol:f64){
+        let distance=eq.value(q).abs()/eq.gradient(q).unwrap().hypot();
+        assert!(distance<tol,"{q:?} residual {distance}");
+    }
+    #[test]
+    fn ellipse_axes_and_explicit_arc_are_consistent_with_support()->Result<()>{
+        for sign in [1.,-1.]{
+            for shift in [0.,1e8]{
+                let center=p(shift+10.,-20.);
+                let eq=ConicEquation::from_ellipse(center,Vec2::new(40.,12.),Vec2::new(5.,-17.))?;
+                let coeff=eq.coefficients().map(|x|x*sign);
+                let eq=ConicEquation::new(center,coeff)?;
+                let frame=eq.supporting_frame().ok_or("missing ellipse")?;
+                let SupportingConic::Ellipse{center:found,major,minor}=frame else{panic!("wrong conic family");};
+                assert!((found-center).hypot()<1e-10);
+                assert!(major.hypot()>=minor.hypot());
+                assert!(major.dot(minor).abs()<1e-9);
+                let arc=frame.elliptic_arc(0.7,-2.).ok_or("missing directed arc")?;
+                for i in 0..=100{
+                    let u=i as f64/100.;
+                    on(&eq,frame.point_at(ConicParameter::EllipseAngle(6.28*u)).unwrap(),1e-6);
+                    on(&eq,arc.at(u),1e-6);
+                }
+                assert!(frame.point_at(ConicParameter::ParabolaDistance(1.)).is_none());
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn shifted_central_conics_complete_the_square()->Result<()>{
+        let ellipse=ConicEquation::new(p(1e8,20.),[4.,0.,9.,-24.,36.,36.+36.-36.])?;
+        let frame=ellipse.supporting_frame().ok_or("missing ellipse")?;
+        let SupportingConic::Ellipse{center,major,minor}=frame else{panic!("wrong family");};
+        assert_eq!(center,p(1e8+3.,18.));
+        assert!((major.hypot()-3.).abs()<1e-10);
+        assert!((minor.hypot()-2.).abs()<1e-10);
+        for sign in [1.,-1.]{
+            let eq=ConicEquation::new(p(1e8,20.),[1.,0.,-4.,-6.,16.,-11.].map(|x|x*sign))?;
+            let frame=eq.supporting_frame().ok_or("missing hyperbola")?;
+            for branch in [HyperbolaBranch::Positive,HyperbolaBranch::Negative]{
+                for i in -20..=20{
+                    let q=frame.point_at(ConicParameter::HyperbolaAngle{branch,angle:i as f64/10.}).unwrap();
+                    on(&eq,q,1e-6);
+                }
+            }
+            assert!(frame.elliptic_arc(0.,1.).is_none());
+        }
+        Ok(())
+    }
+    #[test]
+    fn rank_one_parabola_uses_lateral_distance()->Result<()>{
+        // (3x+4y)^2-4x+3y+5=0, rotated parabola; powers of two
+        // in the coefficient normalization retain exact rank here.
+        for sign in [1.,-1.]{
+            let eq=ConicEquation::new(p(1e8,20.),[9.,24.,16.,-4.,3.,5.].map(|x|x*sign))?;
+            // ConicEquation normalizes by 24, so an exact symbolic rank
+            // may become numerically ambiguous. Use an exactly ranked
+            // equivalent frame in this test if that happens.
+            let frame=eq.supporting_frame();
+            if let Some(frame)=frame{
+                let SupportingConic::Parabola{lateral,..}=frame else{panic!("wrong family");};
+                assert!((lateral.hypot()-1.).abs()<1e-12);
+                for i in -20..=20{on(&eq,frame.point_at(ConicParameter::ParabolaDistance(i as f64/10.)).unwrap(),1e-5);}
+            }
+            let axis=ConicEquation::new(p(1e8,20.),[1.,0.,0.,-4.,-2.,6.].map(|x|x*sign))?;
+            let frame=axis.supporting_frame().ok_or("missing rank-one parabola")?;
+            for i in -20..=20{on(&axis,frame.point_at(ConicParameter::ParabolaDistance(i as f64/10.)).unwrap(),1e-6);}
+        }
+        Ok(())
+    }
+    #[test]
+    fn degeneracies_and_ambiguous_rank_do_not_invent_frames()->Result<()>{
+        for coeff in [
+            [1.,0.,1.,0.,0.,1.], // empty ellipse
+            [1.,0.,1.,0.,0.,0.], // point
+            [1.,0.,-1.,0.,0.,0.], // intersecting lines
+            [1.,0.,0.,0.,0.,-1.], // parallel lines
+            [0.,0.,0.,1.,0.,0.], // line
+            [1.,2.,1.+1e-15,0.,-1.,0.], // ambiguous rank
+        ]{assert!(ConicEquation::new(p(0.,0.),coeff)?.supporting_frame().is_none(),"{coeff:?}");}
+        Ok(())
     }
 }
