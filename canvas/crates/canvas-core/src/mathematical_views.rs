@@ -23,22 +23,43 @@ impl RepresentationSet{
             .saturating_add(self.components.capacity().saturating_mul(std::mem::size_of::<Self>()))
             .saturating_add(self.components.iter().map(Self::bytes).fold(0usize,usize::saturating_add))
     }
+    /// Derive alternate exact views in breadth-first order. Provider-native
+    /// views win; among equal-length conversion routes the resolved registry
+    /// order wins. Failed conversions never reserve a destination.
+    fn derive(&mut self,conversions:&[phenix_plugin::ContributionHandle<ConversionContribution>]){
+        let mut remaining=64usize;
+        for _ in 0..8{
+            let mut next=BTreeMap::new();
+            for conversion in conversions{
+                let target=conversion.converter.target();
+                if self.views.contains_key(&target)||next.contains_key(&target){continue;}
+                if let Some(value)=conversion.converter.convert(self){
+                    next.insert(target,value);
+                    remaining-=1;
+                    if remaining==0{break;}
+                }
+            }
+            if next.is_empty(){break;}
+            self.views.extend(next);
+            if remaining==0{break;}
+        }
+    }
     /// Build views for the same immutable curve tree. Do not retain
     /// references to provider-owned curves in the cache.
-    pub(crate) fn build(curve:&dyn Curve,transform:Transform)->Self{
-        fn visit(curve:&dyn Curve,t:Transform,depth:usize,budget:&mut usize)->RepresentationSet{
+    pub(crate) fn build(curve:&dyn Curve,transform:Transform,conversions:&[phenix_plugin::ContributionHandle<ConversionContribution>])->Self{
+        fn visit(curve:&dyn Curve,t:Transform,depth:usize,budget:&mut usize,conversions:&[phenix_plugin::ContributionHandle<ConversionContribution>])->RepresentationSet{
             let mut out=RepresentationSet::default();
             if *budget==0{return out;}
-            *budget-=1;curve.mathematical_views(t,&mut out);
+            *budget-=1;curve.mathematical_views(t,&mut out);out.derive(conversions);
             if depth<16{
                 let children=curve.components();
                 if children.len()<=*budget{
-                    for child in children{out.components.push(visit(child.curve,t,depth+1,budget));}
+                    for child in children{out.components.push(visit(child.curve,t,depth+1,budget,conversions));}
                 }
             }
             out
         }
-        visit(curve,transform,0,&mut 256)
+        visit(curve,transform,0,&mut 256,conversions)
     }
 }
 
@@ -155,6 +176,42 @@ impl CubicPower{
         [self.origin.x,self.origin.y,self.linear.x,self.linear.y,self.quadratic.x,self.quadratic.y,self.cubic.x,self.cubic.y].iter().all(|v|v.is_finite())
     }
 }
+/// A conversion is a pure, exact change of mathematical representation
+/// in the same coordinate system and parameter domain. Approximate fitting,
+/// semantic edits and trim-changing conversions do not belong here.
+trait ErasedConversion:Send+Sync{
+    fn target(&self)->TypeId;
+    fn convert(&self,source:&RepresentationSet)->Option<(Box<dyn Any+Send+Sync>,usize)>;
+}
+struct TypedConversion<A,B,F>{convert:F,types:PhantomData<fn()->(A,B)>}
+impl<A:Any+Send+Sync,B:Any+Send+Sync,F> ErasedConversion for TypedConversion<A,B,F>
+where F:Fn(&A)->Option<(B,usize)>+Send+Sync+'static{
+    fn target(&self)->TypeId{TypeId::of::<B>()}
+    fn convert(&self,source:&RepresentationSet)->Option<(Box<dyn Any+Send+Sync>,usize)>{
+        let (value,heap_bytes)=(self.convert)(source.get::<A>()?)?;
+        Some((Box::new(value),std::mem::size_of::<B>().saturating_add(heap_bytes).saturating_add(64)))
+    }
+}
+/// Leased conversion edge, independent of the originating shape provider.
+/// Higher priority wins among equal-length routes; ID breaks equal priorities.
+pub struct ConversionContribution{id:String,priority:i32,converter:Box<dyn ErasedConversion>}
+impl ConversionContribution{
+    pub fn typed<A:Any+Send+Sync,B:Any+Send+Sync,F>(id:impl Into<String>,priority:i32,convert:F)->Self
+    where F:Fn(&A)->Option<B>+Send+Sync+'static{
+        Self::typed_with_heap_cost::<A,B,_>(id,priority,move |a|convert(a).map(|b|(b,0)))
+    }
+    /// The returned heap cost is included in the existing snapshot LRU budget.
+    pub fn typed_with_heap_cost<A:Any+Send+Sync,B:Any+Send+Sync,F>(id:impl Into<String>,priority:i32,convert:F)->Self
+    where F:Fn(&A)->Option<(B,usize)>+Send+Sync+'static{
+        Self{id:id.into(),priority,converter:Box::new(TypedConversion::<A,B,F>{convert,types:PhantomData})}
+    }
+    pub fn priority(&self)->i32{self.priority}
+}
+impl phenix_plugin::Contribution for ConversionContribution{
+    const KIND:&'static str="canvas.math.conversion";
+    fn id(&self)->&str{&self.id}
+}
+
 /// An analytic strategy supplies supporting-curve candidates, not a
 /// claim about the originating trim, branch or topology. Empty Solved is
 /// distinct from Inconclusive; the latter always permits another strategy.
@@ -441,7 +498,7 @@ mod tests{
         let nested=CompositeCurve::new(vec![line(p(0.,0.),p(10.,0.)),Box::new(arc)],false)?;
         let chain=CompositeCurve::new(vec![Box::new(nested),line(p(10.,10.),p(0.,10.))],false)?;
         let cross=CompositeCurve::new(vec![line(p(13.,-2.),p(13.,6.)),line(p(13.,6.),p(18.,6.))],false)?;
-        let t=Transform::default();let a=RepresentationSet::build(&chain,t);let b=RepresentationSet::build(&cross,t);
+        let t=Transform::default();let a=RepresentationSet::build(&chain,t,&[]);let b=RepresentationSet::build(&cross,t,&[]);
         assert!(a.get::<ConicEquation>().is_none());assert_eq!(a.components.len(),2);
         assert!(a.components[0].components[1].get::<ConicEquation>().is_some());
         // The lower intersection is at (13,1); the other supporting
@@ -458,7 +515,7 @@ mod tests{
         // An unsupported provider remains outside this optimized path.
         struct Custom;
         impl Curve for Custom{fn point_at(&self,t:f64)->Point{p(13.,-2.+8.*t)}}
-        let custom=Custom;let empty=RepresentationSet::build(&custom,t);
+        let custom=Custom;let empty=RepresentationSet::build(&custom,t,&[]);
         assert!(optimized_crossing(&c.intersection_solvers,&chain,t,&a,&custom,t,&empty,u,0.375,1e-8).is_none());
         assert!(crate::geometry::refine_curve_crossing(&chain,t,&custom,t,u,0.375,1e-8).is_some());
         Ok(())
@@ -494,5 +551,59 @@ mod cubic_conversion_tests{
             assert_eq!(h.start_derivative,original.derivative(0.));
             assert_eq!(h.end_derivative,original.derivative(1.));
         }
+    }
+}
+
+#[cfg(test)]
+mod conversion_registry_tests{
+    use super::*;
+    use crate::{Contributions,AffineCurve,CurveDomain,CompositeCurve};
+    use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+    #[derive(Clone,Copy,Debug,PartialEq)] struct Seed(u32);
+    #[derive(Clone,Copy,Debug,PartialEq)] struct Mid(u32);
+    #[derive(Clone,Copy,Debug,PartialEq)] struct End(u32);
+    #[derive(Clone,Copy,Debug,PartialEq)] struct Other(u32);
+    struct Math;
+    impl PluginInstance for Math{
+        fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+            // Deliberately register in non-priority order.
+            r.add(ConversionContribution::typed::<Seed,End,_>("test.direct-z",10,|s|Some(End(s.0+9))))?;
+            r.add(ConversionContribution::typed::<Seed,End,_>("test.direct-a",10,|s|Some(End(s.0+2))))?;
+            r.add(ConversionContribution::typed::<Seed,End,_>("test.failure",100,|_|None))?;
+            r.add(ConversionContribution::typed::<Seed,Mid,_>("test.mid",10,|s|Some(Mid(s.0+1))))?;
+            r.add(ConversionContribution::typed::<Mid,End,_>("test.indirect",200,|s|Some(End(s.0+100))))?;
+            r.add(ConversionContribution::typed::<End,Other,_>("test.other",10,|s|Some(Other(s.0+1))))?;
+            r.add(ConversionContribution::typed::<Other,Seed,_>("test.cycle",10,|s|Some(Seed(s.0+1000))))?;
+            // Use an existing mathematical capability to check derived child views.
+            r.add(ConversionContribution::typed::<AffineParametric,Seed,_>("test.affine",10,|_|Some(Seed(7))))
+        }
+    }
+    #[test]
+    fn exact_conversion_graph_respects_native_views_route_length_priority_and_cycles()->crate::Result<()>{
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("test.math.conversions",|()|Ok(Math))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let c=Contributions::resolve(&set)?;
+        let mut views=RepresentationSet::default();
+        views.insert(Seed(5));views.derive(&c.mathematical_conversions);
+        assert_eq!(views.get::<Seed>(),Some(&Seed(5)));
+        assert_eq!(views.get::<Mid>(),Some(&Mid(6)));
+        assert_eq!(views.get::<End>(),Some(&End(7)));
+        assert_eq!(views.get::<Other>(),Some(&Other(8)));
+        let mut native=RepresentationSet::default();
+        native.insert(Seed(5));native.insert(End(99));native.derive(&c.mathematical_conversions);
+        assert_eq!(native.get::<End>(),Some(&End(99)));
+        assert_eq!(native.get::<Other>(),Some(&Other(100)));
+        let mut indirect=RepresentationSet::default();indirect.insert(Mid(1));
+        indirect.derive(&c.mathematical_conversions);
+        assert_eq!(indirect.get::<End>(),Some(&End(101)));
+        let empty=RepresentationSet::default();assert!(empty.get::<Seed>().is_none());
+        let line=AffineCurve{origin:Point::new(0.,0.),direction_point:Point::new(2.,0.),domain:CurveDomain::UNIT};
+        let second=AffineCurve{origin:Point::new(2.,0.),direction_point:Point::new(2.,2.),domain:CurveDomain::UNIT};
+        let composite=CompositeCurve::new(vec![Box::new(line),Box::new(second)],false)?;
+        let built=RepresentationSet::build(&composite,Transform::default(),&c.mathematical_conversions);
+        assert!(built.get::<Seed>().is_none());
+        assert_eq!(built.components[0].get::<End>(),Some(&End(9)));
+        Ok(())
     }
 }
