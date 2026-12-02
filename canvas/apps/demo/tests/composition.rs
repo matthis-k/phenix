@@ -3239,3 +3239,46 @@ fn constrained_line_properties_are_read_only_when_both_endpoints_depend_on_other
     assert_eq!(e.document(),&before);
     Ok(())
 }
+
+
+#[test]
+fn selected_line_context_halo_and_editing_representation_preserve_geometry()->Result<()>{
+    let mut doc=Document::default();
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":100.},"end":{"x":220.,"y":100.}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    let normal="phenix.selection.select";
+    e.apply(normal,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply_gesture(normal,0,&gesture((160.,100.),(160.,100.)))?;
+    assert!(e.selection().contains(&line));
+    let before=e.document().object(line).unwrap().payload.clone();
+    let menu=e.context_menu(normal,Point::new(160.,125.))?.ok_or("missing selected context halo")?;
+    let action=menu.choices.iter().find(|c|c.input["mode"]=="origin-direction").ok_or("missing representation choice")?;
+    e.apply(normal,0,action.input.clone())?;
+    assert_eq!(&e.document().object(line).unwrap().payload,&before);
+    assert_eq!(e.document().object(line).unwrap().construction.as_ref().unwrap()["editing_representation"],"origin-direction");
+    assert!(e.context_menu(normal,Point::new(160.,160.))?.is_none());
+    // Move origin; direction and length are unchanged.
+    e.apply_gesture(normal,0,&gesture((100.,100.),(100.,140.)))?;
+    let check=|e:&Editor,a:Point,b:Point|{
+        let o=e.document().object(line).unwrap();
+        for (key,want) in [("start",a),("end",b)]{
+            let actual:Point=serde_json::from_value(o.payload[key].clone()).unwrap();
+            assert!((o.transform.apply(actual)-want).hypot()<1e-7);
+        }
+    };
+    check(&e,Point::new(100.,140.),Point::new(220.,140.));
+    // Rotate the directional handle; the radius of rotation stays 120.
+    e.apply_gesture(normal,0,&gesture((220.,140.),(100.,200.)))?;
+    check(&e,Point::new(100.,140.),Point::new(100.,260.));
+    let menu=e.context_menu(normal,Point::new(125.,200.))?.ok_or("missing rotated halo")?;
+    let action=menu.choices.iter().find(|c|c.input["mode"]=="endpoints").ok_or("missing endpoint mode")?;
+    e.apply(normal,0,action.input.clone())?;
+    check(&e,Point::new(100.,140.),Point::new(100.,260.));
+    e.apply_gesture(normal,0,&gesture((100.,260.),(140.,280.)))?;
+    check(&e,Point::new(100.,140.),Point::new(140.,280.));
+    assert!(e.undo());
+    check(&e,Point::new(100.,140.),Point::new(100.,260.));
+    assert!(e.undo());
+    assert_eq!(e.document().object(line).unwrap().construction.as_ref().unwrap()["editing_representation"],"origin-direction");
+    Ok(())
+}
