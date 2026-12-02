@@ -407,7 +407,7 @@ pub trait Curve: Send + Sync {
     /// Tangent vector in document coordinates. Providers can override the
     /// numerical fallback with their native derivative, including at cusps.
     fn tangent(&self,t:f64,transform:Transform)->Option<kurbo::Vec2>{
-        let d=self.derivative(t,transform)?;let len=d.hypot();
+        let d=self.derivative(t,transform)?;let len=d.x.hypot(d.y);
         (len.is_finite()&&len>0.).then(||d/len)
     }
     fn project(&self, query: Point, transform: Transform) -> Option<Projection> {
@@ -681,14 +681,14 @@ pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Tr
     for _ in 0..16{
         let p=at(a,ta,u);let q=at(b,tb,v);let d=q-p;
         let x=a.derivative(u,ta)?;let y=b.derivative(v,tb)?;
-        let nx=x.hypot();let ny=y.hypot();
+        let nx=x.x.hypot(x.y);let ny=y.x.hypot(y.y);
         if !nx.is_finite()||!ny.is_finite()||nx<=0.||ny<=0.{return None;}
         // Normalize columns separately to avoid overflow/underflow in
         // their product and in the determinant. Restore parameter units
         // only after solving for distances along the tangent directions.
         let x=x/nx;let y=y/ny;let det=x.y*y.x-x.x*y.y;
         if !det.is_finite()||det.abs()<1e-7{return None;}
-        let residual=d.hypot();
+        let residual=d.x.hypot(d.y);
         if !residual.is_finite(){return None;}
         if residual<=error{
             let point=Point::new(p.x/2.+q.x/2.,p.y/2.+q.y/2.);
@@ -1913,7 +1913,7 @@ mod crossing_conditioning_tests{
     fn line(a:Point,b:Point)->AffineCurve{AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}}
     #[test]
     fn crossing_refinement_handles_tiny_and_large_derivatives(){
-        for scale in [1e-160,1e-6,1.,1e150]{
+        for scale in [1e-160,1e-6,1.,1e160]{
             let a=line(p(-scale,0.),p(scale,0.));
             let b=line(p(0.,-scale),p(0.,scale));
             let t=Transform::default();
