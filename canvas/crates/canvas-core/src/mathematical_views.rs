@@ -908,6 +908,33 @@ mod rational_implicit_tests{
         }
     }
     #[test]
+    fn registry_can_derive_implicit_from_rational_only_provider()->crate::Result<()>{
+        use crate::Contributions;
+        use phenix_plugin::{PluginCatalog,PluginInstance,Registrar,Failure};
+        struct Math;
+        impl PluginInstance for Math{
+            fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+                r.add(ConversionContribution::typed::<RationalQuadratic,ConicEquation,_>("test.rational-implicit",100,|q|q.supporting_equation()))
+            }
+        }
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("test.rational.only",|()|Ok(Math))?;
+        let mut set=catalog.instance();set.load(&plugin,())?;
+        let c=Contributions::resolve(&set)?;
+        let q=RationalQuadratic::new([p(1.,0.),p(1.,1.),p(0.,1.)],[1.,std::f64::consts::FRAC_1_SQRT_2,1.]).unwrap();
+        let mut views=RepresentationSet::default();views.insert(q);
+        assert!(views.get::<ConicEquation>().is_none());
+        views.derive(&c.mathematical_conversions);
+        let equation=views.get::<ConicEquation>().ok_or("missing derived conic")?;
+        assert_on(equation,p(-1.,0.),1e-12);
+        assert_on(equation,q.at(0.3).unwrap(),1e-12);
+        let mut degenerate=RepresentationSet::default();
+        degenerate.insert(RationalQuadratic::new([p(0.,0.),p(1.,0.),p(2.,0.)],[1.,1.,1.]).unwrap());
+        degenerate.derive(&c.mathematical_conversions);
+        assert!(degenerate.get::<ConicEquation>().is_none());
+        Ok(())
+    }
+    #[test]
     fn degeneracy_is_not_reported_as_a_conic(){
         let line=RationalQuadratic::new([p(0.,0.),p(1.,0.),p(2.,0.)],[1.,1.,1.]).unwrap();
         assert!(line.supporting_equation().is_none());
