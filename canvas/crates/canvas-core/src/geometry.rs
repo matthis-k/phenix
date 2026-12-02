@@ -1360,6 +1360,18 @@ fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<
     let representations=Some(c.mathematical_views(o,index,curve.as_ref()));
     Ok(CurveGuide{curve,representations,transform:o.transform,object_id:o.id,_lease:provider})
 }
+/// Render the actual named motion locus, not the source object's AABB
+/// or all of its unrelated features. Unbounded guides are view-clipped.
+pub(crate) fn draw_constraint_locus(ctx:&ToolRead<'_>,id:u64,feature:&str,color:Color,out:&mut Vec<Primitive>)->Result<()>{
+    let guide=named_curve(ctx.contributions,ctx.document,id,feature)?;
+    let bounds=ctx.view.document_bounds(ctx.screen_extent);
+    let Some(sample)=crate::sample_arrangement_curve(id,feature,guide.curve.as_ref(),guide.transform,bounds,0.5/ctx.view.scale)?else{return Ok(());};
+    let mut commands=vec![PathCommand::Move(sample.samples[0].1)];
+    commands.extend(sample.samples.iter().skip(1).map(|(_,p)|PathCommand::Line(*p)));
+    if sample.closed{commands.push(PathCommand::Close);}
+    out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color,width:2.5/ctx.view.scale,opacity:0.85})});
+    Ok(())
+}
 fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<(CurveGuide<'a>,f64)>{
     let guide=named_curve(c,d,location.object_id,&location.feature)?;
     let t=location.seed(guide.curve.as_ref()).ok_or("intersection coordinate unavailable")?;
