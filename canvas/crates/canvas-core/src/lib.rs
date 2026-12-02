@@ -403,6 +403,8 @@ mod curve_primitives;
 pub use curve_primitives::*;
 mod implicit;
 pub use implicit::*;
+mod mathematical_views;
+pub use mathematical_views::*;
 mod region_selection;
 pub use region_selection::*;
 mod arrangement;
@@ -473,6 +475,9 @@ impl Workspace {
 /// and lifecycle are exclusively handled by phenix-plugin.
 #[derive(Default)]
 pub struct Contributions {
+    // Drop cached plugin-owned mathematical views before provider leases.
+    mathematical_cache:std::sync::Mutex<mathematical_views::RepresentationCache>,
+    intersection_solvers:Vec<ContributionHandle<IntersectionContribution>>,
     objects: BTreeMap<String, ContributionHandle<ObjectContribution>>,
     tools: BTreeMap<String, ContributionHandle<ToolContribution>>,
     workspaces: BTreeMap<String, ContributionHandle<Workspace>>,
@@ -517,6 +522,11 @@ impl Contributions {
                         let handle = snapshot.get::<ToolContribution>(id).ok_or("invalid tool contribution")?;
                         if result.tools.insert(id.into(), handle).is_some() { return Err(format!("ambiguous tool {id}").into()); }
                     }
+                    IntersectionContribution::KIND => {
+                        let handle=snapshot.get::<IntersectionContribution>(id).ok_or("invalid intersection strategy")?;
+                        if result.intersection_solvers.iter().any(|s|s.id()==id){return Err(format!("ambiguous intersection strategy {id}").into());}
+                        result.intersection_solvers.push(handle);
+                    }
                     Workspace::KIND => {
                         let handle = snapshot.get::<Workspace>(id).ok_or("invalid workspace contribution")?;
                         if result.workspaces.insert(id.into(), handle).is_some() { return Err(format!("ambiguous workspace {id}").into()); }
@@ -525,7 +535,16 @@ impl Contributions {
                 }
             }
         }
+        result.intersection_solvers.sort_by(|a,b|b.priority().cmp(&a.priority()).then_with(||a.id().cmp(b.id())));
         Ok(result)
+    }
+    fn mathematical_views(&self,object:&Object,index:usize,curve:&dyn Curve)->Arc<RepresentationSet>{
+        if let Ok(mut cache)=self.mathematical_cache.lock(){if let Some(v)=cache.get(object,index){return v;}}
+        // Do not execute contributed code while holding the cache lock.
+        let mut views=RepresentationSet::default();curve.mathematical_views(object.transform,&mut views);
+        let views=Arc::new(views);
+        if let Ok(mut cache)=self.mathematical_cache.lock(){cache.put(object,index,views.clone());}
+        views
     }
     /// Restrict the resolved application tool surface without removing object
     /// providers required to open existing documents. The composition owner,
@@ -589,6 +608,11 @@ impl Contributions {
         Ok(bounds)
     }
     fn invalidate_changes(&self,changes:&DocumentChanges){
+        if let Ok(mut cache)=self.mathematical_cache.lock(){
+            for (id,change) in &changes.objects{
+                if match (&change.before,&change.after){(Some(a),Some(b))=>!a.same_geometry(b)||a.transform!=b.transform,_=>true}{cache.remove_object(*id);}
+            }
+        }
         if let Ok(mut cache)=self.hit_bounds.lock(){
             for (id,change) in &changes.objects{if change.render_changed(){cache.remove(id);}}
         }
