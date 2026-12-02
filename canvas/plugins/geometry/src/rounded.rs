@@ -169,73 +169,26 @@ impl Construction for EllipseType{
         axis_draft(p,s,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
 }
-// Rounded shapes share local-frame editing mathematics. The oriented
-// bounding frame is derived on demand, never a second mutable definition.
-#[derive(Clone,Copy)]
-struct RoundedFrame{frame:Transform,x:f64,y:f64}
-impl RoundedFrame{
-    fn from_ellipse(e:Ellipse)->Result<Self>{
-        Ok(Self{frame:Transform::axis_frame(e.center,e.axis).ok_or("invalid ellipse frame")?,x:length(e.axis),y:e.minor})
-    }
-    fn from_oval(o:Oval)->Self{
-        let center=mid(o.start,o.end);
-        Self{frame:Transform::translation(center),x:(o.end.x-o.start.x).abs()/2.,y:(o.end.y-o.start.y).abs()/2.}
-    }
-    fn at(self,x:f64,y:f64)->Point{self.frame.apply(Point::new(x,y))}
-    fn modes()->Vec<canvas_core::EditingRepresentation>{
-        use canvas_core::EditingRepresentation as Mode;
-        vec![Mode{id:"symmetric-extents",label:"Symmetric extents"},Mode{id:"center-axes",label:"Center + axes"},Mode{id:"corners",label:"Opposite corners"},Mode{id:"four-boundaries",label:"Four boundaries"}]
-    }
-    fn controls(self,mode:&str)->Vec<CanvasControl>{
-        let x=Point::new(self.frame.0[0],self.frame.0[1]);let y=Point::new(self.frame.0[2],self.frame.0[3]);
-        match mode{
-            "center-axes"=>vec![CanvasControl::handle("view-center",self.at(0.,0.)),CanvasControl::axis_handle("view-positive-x",self.at(self.x,0.),x),CanvasControl::axis_handle("view-positive-y",self.at(0.,self.y),y)],
-            "corners"=>vec![CanvasControl::handle("view-corner-a",self.at(-self.x,-self.y)),CanvasControl::handle("view-corner-b",self.at(self.x,self.y))],
-            "four-boundaries"=>vec![CanvasControl::axis_handle("view-left",self.at(-self.x,0.),x),CanvasControl::axis_handle("view-right",self.at(self.x,0.),x),CanvasControl::axis_handle("view-top",self.at(0.,-self.y),y),CanvasControl::axis_handle("view-bottom",self.at(0.,self.y),y)],
-            _=>vec![],
-        }
-    }
-    fn edited(self,key:&str,p:Point)->Result<Self>{
-        let q=self.frame.rigid_local(p);
-        let(mut l,mut r,mut t,mut b)=(-self.x,self.x,-self.y,self.y);
-        match key{
-            "view-center"=>{l+=q.x;r+=q.x;t+=q.y;b+=q.y;},
-            "view-positive-x"=>{r=q.x.abs();l=-r;},
-            "view-positive-y"=>{b=q.y.abs();t=-b;},
-            "view-corner-a"=>{l=q.x;t=q.y;},
-            "view-corner-b"=>{r=q.x;b=q.y;},
-            "view-left"=>l=q.x,"view-right"=>r=q.x,"view-top"=>t=q.y,"view-bottom"=>b=q.y,
-            _=>return Err("unknown rounded geometry editing handle".into()),
-        }
-        let x=(r-l).abs()/2.;let y=(b-t).abs()/2.;
-        if !x.is_finite()||!y.is_finite()||x<=0.||y<=0.{return Err("rounded geometry needs positive extents".into());}
-        let center=self.at(l/2.+r/2.,t/2.+b/2.);
-        let frame=Transform::axis_frame(center,Point::new(self.frame.0[0],self.frame.0[1])).ok_or("invalid edited frame")?;
-        Ok(Self{frame,x,y})
-    }
-    fn guides(self,mode:&str)->Option<Vec<(Point,Point)>>{
-        match mode{
-            "center-axes"=>Some(vec![(self.at(0.,0.),self.at(self.x,0.)),(self.at(0.,0.),self.at(0.,self.y))]),
-            "corners"|"four-boundaries"=>Some(box_guides(Point::new(0.,0.),self.x,self.y,mode=="four-boundaries").into_iter().map(|(a,b)|(self.frame.apply(a),self.frame.apply(b))).collect()),
-            _=>None,
-        }
-    }
-    fn ellipse(self)->Ellipse{Ellipse{center:self.at(0.,0.),axis:Point::new(self.frame.0[0]*self.x,self.frame.0[1]*self.x),minor:self.y}}
-    fn oval(self)->Oval{Oval{start:self.at(-self.x,-self.y),end:self.at(self.x,self.y)}}
+use canvas_core::ExtentFrame;
+fn ellipse_frame(e:Ellipse)->Result<ExtentFrame>{
+    Ok(ExtentFrame{frame:Transform::axis_frame(e.center,e.axis).ok_or("invalid ellipse frame")?,x:length(e.axis),y:e.minor})
 }
+fn oval_frame(o:Oval)->ExtentFrame{ExtentFrame::from_corners(o.start,o.end)}
+fn ellipse_from_frame(f:ExtentFrame)->Ellipse{Ellipse{center:f.at(0.,0.),axis:Point::new(f.frame.0[0]*f.x,f.frame.0[1]*f.x),minor:f.y}}
+fn oval_from_frame(f:ExtentFrame)->Oval{Oval{start:f.at(-f.x,-f.y),end:f.at(f.x,f.y)}}
 fn rounded_mode(method:Option<&Value>)->&str{
     method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str).unwrap_or("symmetric-extents")
 }
 impl PayloadEditing for EllipseType{
-    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{RoundedFrame::modes()}
+    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{ExtentFrame::modes()}
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         let mode=rounded_mode(method);
         if mode=="symmetric-extents"{return self.handles(s,v);}
-        Ok(RoundedFrame::from_ellipse(ellipse(s,v)?)?.controls(mode))
+        Ok(ellipse_frame(ellipse(s,v)?)?.controls(mode))
     }
     fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform,key:&str,p:Point)->Result<Value>{
         if rounded_mode(method)=="symmetric-extents"{return self.edit(s,v,key,p);}
-        let next=RoundedFrame::from_ellipse(ellipse(s,v)?)?.edited(key,p)?.ellipse();
+        let next=ellipse_from_frame(ellipse_frame(ellipse(s,v)?)?.edited(key,p)?);
         let value=serde_json::to_value(next)?;ellipse(s,&value)?;Ok(value)
     }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
@@ -245,7 +198,7 @@ impl PayloadEditing for EllipseType{
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let Some(m)=method else{return self.guide_lines(s,v);};
         let e=ellipse(s,v)?;
-        if let Some(g)=RoundedFrame::from_ellipse(e)?.guides(rounded_mode(Some(m))){return Ok(g);}
+        if m.get("editing_representation").is_some(){if let Some(g)=ellipse_frame(e)?.guides(rounded_mode(Some(m))){return Ok(g);}}
         if !free(m){
             let frame=Transform::axis_frame(e.center,e.axis).ok_or("invalid axis")?;
             return Ok(box_guides(Point::new(0.,0.),length(e.axis),e.minor,crate::boundaries::enabled(m)).into_iter().map(|(a,b)|(frame.apply(a),frame.apply(b))).collect());
@@ -407,19 +360,19 @@ impl Construction for OvalType{
     }
 }
 impl PayloadEditing for OvalType{
-    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{RoundedFrame::modes()}
+    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{ExtentFrame::modes()}
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         let mode=rounded_mode(method);
         if mode=="symmetric-extents"{return self.handles(s,v);}
         stadium(s,v)?;
         let raw:Oval=serde_json::from_value(v.clone())?;
-        Ok(RoundedFrame::from_oval(raw).controls(mode))
+        Ok(oval_frame(raw).controls(mode))
     }
     fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform,key:&str,p:Point)->Result<Value>{
         if rounded_mode(method)=="symmetric-extents"{return self.edit(s,v,key,p);}
         stadium(s,v)?;
         let raw:Oval=serde_json::from_value(v.clone())?;
-        let next=RoundedFrame::from_oval(raw).edited(key,p)?.oval();
+        let next=oval_from_frame(oval_frame(raw).edited(key,p)?);
         let value=serde_json::to_value(next)?;stadium(s,&value)?;Ok(value)
     }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
@@ -431,7 +384,7 @@ impl PayloadEditing for OvalType{
         let Some(m)=method else{return self.guide_lines(s,v);};
         let o=stadium(s,v)?;
         let raw:Oval=serde_json::from_value(v.clone())?;
-        if let Some(g)=RoundedFrame::from_oval(raw).guides(rounded_mode(Some(m))){return Ok(g);}
+        if m.get("editing_representation").is_some(){if let Some(g)=oval_frame(raw).guides(rounded_mode(Some(m))){return Ok(g);}}
         let x=(raw.end.x-raw.start.x).abs()/2.;let y=(raw.end.y-raw.start.y).abs()/2.;
         if !free(m){return Ok(box_guides(o.center,x,y,crate::boundaries::enabled(m)));}
         Ok(vec![(if diameter(m){Point::new(o.center.x-x,o.center.y)}else{o.center},Point::new(o.center.x+x,o.center.y)),(o.center,Point::new(o.center.x,o.center.y+y))])
@@ -468,14 +421,14 @@ mod stable_feature_tests{
         let mode=|id:&str|serde_json::json!({"editing_representation":id});
         let e=Ellipse{center:Point::new(30.,40.),axis:Point::new(12.,16.),minor:8.};
         let original=serde_json::to_value(e)?;
-        let frame=RoundedFrame::from_ellipse(e)?;
+        let frame=ellipse_frame(e)?;
         let corners=mode("corners");
         let handles=EllipseType.representation_handles(1,&original,Some(&corners),t)?;
         check(handles[0].position,frame.at(-20.,-8.));
         check(handles[1].position,frame.at(20.,8.));
         let target=frame.at(30.,12.);
         let edited=EllipseType.edit_in_representation(1,&original,Some(&corners),t,"view-corner-b",target)?;
-        let result=RoundedFrame::from_ellipse(ellipse(1,&edited)?)?;
+        let result=ellipse_frame(ellipse(1,&edited)?)?;
         check(result.at(-result.x,-result.y),handles[0].position);
         check(result.at(result.x,result.y),target);
         assert!((result.x-25.).abs()<1e-8&&(result.y-10.).abs()<1e-8);
@@ -492,12 +445,12 @@ mod stable_feature_tests{
         let controls=OvalType.representation_handles(1,&oval,Some(&sides),t)?;
         assert_eq!(controls.len(),4);check(controls[0].position,Point::new(-5.,0.));
         let edited=OvalType.edit_in_representation(1,&oval,Some(&sides),t,"view-right",Point::new(45.,0.))?;
-        let result=RoundedFrame::from_oval(serde_json::from_value(edited.clone())?);
+        let result=oval_frame(serde_json::from_value(edited.clone())?);
         check(result.at(-result.x,-result.y),Point::new(-5.,-20.));
         check(result.at(result.x,result.y),Point::new(45.,20.));
         assert!(!stadium(1,&edited)?.vertical);
         let moved=OvalType.edit_in_representation(1,&edited,Some(&axes),t,"view-center",Point::new(100.,100.))?;
-        let result=RoundedFrame::from_oval(serde_json::from_value(moved)?);
+        let result=oval_frame(serde_json::from_value(moved)?);
         check(result.at(0.,0.),Point::new(100.,100.));
         assert_eq!((result.x,result.y),(25.,20.));
         Ok(())
