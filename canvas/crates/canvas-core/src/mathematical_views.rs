@@ -128,7 +128,7 @@ impl EllipticArcView{
             if !controls.iter().all(|p|p.x.is_finite()&&p.y.is_finite()){return None;}
             pieces.push(RationalArcPiece{controls,weight,half,lo,hi});
         }
-        Some(RationalArc{pieces})
+        Some(RationalArc{pieces,closed:self.sweep.abs()==std::f64::consts::TAU})
     }
 }
 
@@ -235,9 +235,10 @@ impl RationalArcPiece{
 /// the original arc parameter. Never treat piece-local u as a binding or
 /// as the affine component parameter of a generic CompositeCurve.
 #[derive(Clone,Debug)]
-pub struct RationalArc{pieces:Vec<RationalArcPiece>}
+pub struct RationalArc{pieces:Vec<RationalArcPiece>,closed:bool}
 impl RationalArc{
     pub fn pieces(&self)->&[RationalArcPiece]{&self.pieces}
+    pub fn closed(&self)->bool{self.closed}
     pub fn heap_bytes(&self)->usize{self.pieces.capacity()*std::mem::size_of::<RationalArcPiece>()}
     /// All pieces share one supporting conic. Prefer the best-conditioned
     /// triangle, rather than relying on a particular seam or orientation.
@@ -573,11 +574,7 @@ impl IntersectionSolver<RationalArc,ConicEquation> for RationalArcConicSolver{
         hits.sort_by(|a,b|a.0.total_cmp(&b.0));
         // Only merge numerical copies of the same piece joint.
         hits.dedup_by(|a,b|(a.0-b.0).abs()<1e-10);
-        let closed=arc.at(0.).zip(arc.at(1.)).is_some_and(|(a,b)|{
-            let scale=arc.pieces().iter().flat_map(|p|p.controls()).map(|p|(p-a).hypot()).fold(0.,f64::max);
-            (a-b).hypot()<=1e-12*scale
-        });
-        if closed&&hits.len()>1&&hits.first().unwrap().0<1e-10&&hits.last().unwrap().0>1.-1e-10{hits.pop();}
+        if arc.closed()&&hits.len()>1&&hits.first().unwrap().0<1e-10&&hits.last().unwrap().0>1.-1e-10{hits.pop();}
         SolverOutcome::Solved(hits.into_iter().map(|(_,p)|p).collect())
     }
 }
@@ -1097,6 +1094,12 @@ mod analytic_polynomial_tests{
         assert!(hits.iter().any(|q|(*q-p(5.,0.)).hypot()<1e-8));
         assert!(hits.iter().any(|q|(*q-p(0.,5.)).hypot()<1e-8));
         assert!(matches!(RationalArcConicSolver.calculate(&arc,&circle(p(0.,0.),5.)),SolverOutcome::Inconclusive));
+        let trimmed=EllipticArcView::new(p(0.,0.),Vec2::new(5.,0.),Vec2::new(0.,5.),0.,std::f64::consts::FRAC_PI_2).unwrap().rational().unwrap();
+        assert!(!trimmed.closed());assert!(arc.closed());
+        let SolverOutcome::Solved(hits)=RationalArcConicSolver.calculate(&trimmed,&circle(p(4.,0.),5.))else{panic!("missing trimmed root");};
+        assert_eq!(hits.len(),1);assert!(hits[0].y>0.);
+        let SolverOutcome::Solved(hits)=RationalArcConicSolver.calculate(&arc,&circle(p(20.,0.),5.))else{panic!("missing disjoint result");};
+        assert!(hits.is_empty());
     }
     #[test]
     fn rational_quadratic_uses_its_own_trim_and_symmetric_dispatch(){
