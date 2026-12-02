@@ -3316,3 +3316,45 @@ fn circle_context_switch_generates_three_points_only_on_edit()->Result<()>{
     assert!(e.document().object(circle).unwrap().payload.get("three_point_angles").is_some());
     Ok(())
 }
+
+
+#[test]
+fn same_axis_gestures_produce_same_oriented_extents_across_shape_families()->Result<()>{
+    use canvas_core::Transform;
+    let c=Point::new(300.,300.);
+    let a=Point::new(270.,260.);
+    let b=Point::new(330.,340.);
+    let width=Point::new(284.,312.);
+    let expected=Transform::axis_frame(c,Point::new(30.,40.)).unwrap();
+    let pair=|p:Point|(p.x,p.y);
+    for (tool,kind) in [
+        ("phenix.geometry.construct.rectangle","rectangle"),
+        ("phenix.geometry.construct.ellipse","ellipse"),
+        ("phenix.geometry.construct.oval","oval"),
+    ]{
+        let mut results=vec![];
+        for diameter in [false,true]{
+            let mut e=Editor::new(Document::default(),standard())?;
+            let settings=if kind=="rectangle"{json!({"free_orientation":true,"axis_origin":if diameter{"diameter"}else{"center"},"boundaries":false,"geometry_snap_distance":0.,"snap_property":"off"})}
+                else{json!({"free_orientation":true,"diameter":diameter,"boundaries":false,"geometry_snap_distance":0.,"snap_property":"off"})};
+            e.apply(tool,0,json!({"settings":settings}))?;
+            assert!(!e.apply_gesture(tool,0,&gesture(pair(if diameter{a}else{c}),pair(b)))?);
+            assert!(e.document().objects().is_empty());
+            assert!(e.apply_gesture(tool,0,&gesture(pair(width),pair(width)))?);
+            let o=e.document().objects().last().ok_or("missing constructed shape")?;
+            for (x,y) in o.transform.0.iter().zip(expected.0){assert!((x-y).abs()<1e-8,"{kind}: incorrect axis frame");}
+            if kind=="ellipse"{
+                assert!((o.payload["axis"]["x"].as_f64().unwrap()-50.).abs()<1e-8);
+                assert!((o.payload["minor"].as_f64().unwrap()-20.).abs()<1e-8);
+            }else{
+                let start:Point=serde_json::from_value(o.payload["start"].clone())?;
+                let end:Point=serde_json::from_value(o.payload["end"].clone())?;
+                assert!((start-Point::new(-50.,-20.)).hypot()<1e-8);
+                assert!((end-Point::new(50.,20.)).hypot()<1e-8);
+            }
+            results.push((o.payload.clone(),o.transform));
+        }
+        assert_eq!(results[0],results[1],"{kind}: centered and diameter gestures diverged");
+    }
+    Ok(())
+}
