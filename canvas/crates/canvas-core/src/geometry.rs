@@ -1787,8 +1787,11 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     for id in graph.order(&graph.affected(dirty))?{
         let Some(o)=next.object(id)else{continue;};
         // Only previously established relations may become unavailable.
-        // Newly authored invalid definitions still fail atomically.
-        let established=old.object(id).is_some_and(|p|
+        // Clipboard fragments preserve the materialized unavailable bit
+        // when allocating remapped identities. Ordinary insert/bind
+        // operations initialize it to false, so a newly authored invalid
+        // relation still fails atomically. Structural errors never qualify.
+        let established=old.object(id).map_or(o.geometry_unavailable,|p|
             p.geometry_bindings==o.geometry_bindings&&p.intersection==o.intersection&&
             p.region_source==o.region_source&&p.path_source==o.path_source);
         let unavailable_parent=o.geometry_sources().any(|source|

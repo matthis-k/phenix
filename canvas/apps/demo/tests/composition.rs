@@ -3249,8 +3249,11 @@ fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Res
 
     // Reopen while the crossing is missing. Its identity and oriented
     // branch must survive serialization, not just the in-memory history.
-    let encoded=serde_json::to_vec(&unavailable)?;
-    let saved:Document=serde_json::from_slice(&encoded)?;
+    let path=std::env::temp_dir().join(format!("canvas-unavailable-intersection-{}.canvas",std::process::id()));
+    let _=std::fs::remove_file(&path);
+    canvas_core::save(&path,&unavailable)?;
+    let saved=canvas_core::load(&path)?;
+    std::fs::remove_file(&path)?;
     assert_eq!(saved,unavailable);
     let mut reopened=Editor::new(saved,standard())?;
     assert!(reopened.visible_objects().all(|o|o.id!=id));
@@ -3265,6 +3268,32 @@ fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Res
     assert_eq!(reopened.document().object(id).unwrap().intersection.as_ref().unwrap().orientation,relation.orientation);
     assert!(reopened.undo());
     assert_eq!(reopened.document(),&unavailable);
+
+    // Explicit fragment duplication is lossless even for a retained
+    // unavailable definition. It stays invisible until its remapped
+    // parents cross again; the original must remain unaffected.
+    let mut copied=Editor::new(unavailable.clone(),standard())?;
+    copied.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    assert!(copied.apply(select,0,json!({"context":"duplicate","ids":[id]}))?);
+    let copy=copied.document().objects().iter().find(|o|o.id!=id&&o.intersection.is_some()).ok_or("missing copied intersection")?.id;
+    let copy_object=copied.document().object(copy).unwrap();
+    assert!(copy_object.geometry_unavailable);
+    assert!(copied.selection().is_empty());
+    assert!(copied.visible_objects().all(|o|o.id!=id&&o.id!=copy));
+    let copied_first=copy_object.intersection.as_ref().unwrap().curves.iter().find_map(|a|{
+        let o=copied.document().object(a.object_id)?;
+        let end=o.geometry_bindings.get("end")?.object_id;
+        let p=at(&copied,end).ok()?;
+        close(p,Point::new(100.,160.)).then_some((o.id,end))
+    }).ok_or("missing remapped endpoint")?;
+    assert_ne!(copied_first.0,first);
+    assert_ne!(copied_first.1,endpoint);
+    copied.apply_gesture(select,0,&gesture((100.,160.),(100.,160.)))?;
+    assert!(copied.selection().contains(&copied_first.1));
+    assert!(copied.apply_gesture(select,0,&gesture((100.,160.),(240.,160.)))?);
+    assert!(!copied.document().object(copy).unwrap().geometry_unavailable);
+    assert!(copied.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&copied,copy)?,Point::new(140.,140.)));
 
     e.apply(select,0,json!({"context":"clear"}))?;
     e.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
