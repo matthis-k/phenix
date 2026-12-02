@@ -471,6 +471,117 @@ impl IntersectionSolver<AffineParametric,ConicEquation> for AffineConicSolver{
     }
 }
 
+/// Real, transverse roots in the unit interval. The polynomial is
+/// normalized before invoking Kurbo; coincident and poorly resolved roots
+/// are deliberately inconclusive, leaving the existing numerical fallback.
+fn unit_polynomial_roots(mut c:[f64;5],construction_scale:f64)->Option<Vec<f64>>{
+    if !construction_scale.is_finite()||construction_scale<=0.||!c.iter().all(|v|v.is_finite()){return None;}
+    let scale=c.iter().map(|x|x.abs()).fold(0.,f64::max);
+    if scale<=128.*f64::EPSILON*construction_scale{return None;}
+    for x in &mut c{*x/=scale;}
+    let [a,b,d,e,f]=c;
+    let roots:Vec<f64>=if f!=0.{kurbo::common::solve_quartic(a,b,d,e,f).into_iter().collect()}
+        else if e!=0.{kurbo::common::solve_cubic(a,b,d,e).into_iter().collect()}
+        else if d!=0.{kurbo::common::solve_quadratic(a,b,d).into_iter().collect()}
+        else if b!=0.{vec![-a/b]}
+        else{vec![]};
+    let mut out:Vec<f64>=Vec::new();
+    for root in roots{
+        if !root.is_finite(){return None;}
+        if !(-1e-10..=1.+1e-10).contains(&root){continue;}
+        let mut t=root.clamp(0.,1.);
+        // Polish a candidate, but never move it to a distant branch.
+        let value=|t:f64|(((f*t+e)*t+d)*t+b)*t+a;
+        let slope=|t:f64|((4.*f*t+3.*e)*t+2.*d)*t+b;
+        for _ in 0..2{
+            let s=slope(t);
+            if !s.is_finite()||s.abs()<1e-10{return None;}
+            let delta=value(t)/s;
+            if !delta.is_finite()||delta.abs()>1e-6{return None;}
+            t=(t-delta).clamp(0.,1.);
+        }
+        if value(t).abs()>1e-10||slope(t).abs()<1e-10{return None;}
+        out.push(t);
+    }
+    out.sort_by(f64::total_cmp);
+    // Duplicate/near-multiple roots are not reliable transverse hits.
+    if out.windows(2).any(|w|(w[1]-w[0]).abs()<1e-9){return None;}
+    Some(out)
+}
+
+/// Substitute the cubic's power basis into the normalized line equation.
+/// No semantic path or shape IDs are involved.
+pub struct LineCubicSolver;
+impl IntersectionSolver<LineEquation,CubicPower> for LineCubicSolver{
+    fn calculate(&self,line:&LineEquation,curve:&CubicPower)->SolverOutcome<Vec<Point>>{
+        let n=line.normal();
+        let c=[line.value(curve.origin),n.dot(curve.linear),n.dot(curve.quadratic),n.dot(curve.cubic),0.];
+        let scale=(curve.origin-line.origin()).hypot().max(curve.linear.hypot()).max(curve.quadratic.hypot()).max(curve.cubic.hypot());
+        let Some(roots)=unit_polynomial_roots(c,scale)else{return SolverOutcome::Inconclusive;};
+        let points:Vec<_>=roots.into_iter().map(|t|curve.at(t)).collect();
+        if points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return SolverOutcome::Inconclusive;}
+        SolverOutcome::Solved(points)
+    }
+}
+
+/// Homogeneous substitution into the supporting conic. The denominator
+/// is strictly positive on the rational span; clearing it adds no roots
+/// there. The resulting polynomial has degree at most four.
+fn rational_conic_roots(curve:&RationalQuadratic,conic:&ConicEquation)->Option<Vec<f64>>{
+    let points=curve.controls();let weights=curve.weights();
+    let delta=points.map(|p|p-conic.origin());
+    let power=|v:[f64;3]|[v[0],2.*(v[1]-v[0]),v[0]-2.*v[1]+v[2]];
+    let x=power(std::array::from_fn(|i|delta[i].x*weights[i]));
+    let y=power(std::array::from_fn(|i|delta[i].y*weights[i]));
+    let w=power(weights);
+    let [a,b,c,d,e,f]=conic.coefficients();
+    let mut coefficients=[0.;5];let mut scale=0.;
+    for (factor,left,right) in [(a,x,x),(b,x,y),(c,y,y),(d,x,w),(e,y,w),(f,w,w)]{
+        for i in 0..3{for j in 0..3{
+            let term=factor*left[i]*right[j];
+            if !term.is_finite(){return None;}
+            coefficients[i+j]+=term;
+            scale+=term.abs();
+        }}
+    }
+    unit_polynomial_roots(coefficients,scale)
+}
+pub struct RationalConicSolver;
+impl IntersectionSolver<RationalQuadratic,ConicEquation> for RationalConicSolver{
+    fn calculate(&self,curve:&RationalQuadratic,conic:&ConicEquation)->SolverOutcome<Vec<Point>>{
+        let Some(roots)=rational_conic_roots(curve,conic)else{return SolverOutcome::Inconclusive;};
+        let Some(points)=roots.into_iter().map(|t|curve.at(t)).collect::<Option<Vec<_>>>()else{return SolverOutcome::Inconclusive;};
+        SolverOutcome::Solved(points)
+    }
+}
+/// Use every exact rational span, retaining its native angle coordinate
+/// while merging duplicate seam roots. Parent trim/branch verification
+/// remains the responsibility of the existing crossing resolver.
+pub struct RationalArcConicSolver;
+impl IntersectionSolver<RationalArc,ConicEquation> for RationalArcConicSolver{
+    fn calculate(&self,arc:&RationalArc,conic:&ConicEquation)->SolverOutcome<Vec<Point>>{
+        let mut hits:Vec<(f64,Point)>=Vec::new();
+        for piece in arc.pieces(){
+            let Some(curve)=piece.quadratic()else{return SolverOutcome::Inconclusive;};
+            let Some(roots)=rational_conic_roots(&curve,conic)else{return SolverOutcome::Inconclusive;};
+            for u in roots{
+                let Some(t)=piece.local_to_native(u)else{return SolverOutcome::Inconclusive;};
+                let Some(p)=piece.at(u)else{return SolverOutcome::Inconclusive;};
+                hits.push((t,p));
+            }
+        }
+        hits.sort_by(|a,b|a.0.total_cmp(&b.0));
+        // Only merge numerical copies of the same piece joint.
+        hits.dedup_by(|a,b|(a.0-b.0).abs()<1e-10);
+        let closed=arc.at(0.).zip(arc.at(1.)).is_some_and(|(a,b)|{
+            let scale=arc.pieces().iter().flat_map(|p|p.controls()).map(|p|(p-a).hypot()).fold(0.,f64::max);
+            (a-b).hypot()<=1e-12*scale
+        });
+        if closed&&hits.len()>1&&hits.first().unwrap().0<1e-10&&hits.last().unwrap().0>1.-1e-10{hits.pop();}
+        SolverOutcome::Solved(hits.into_iter().map(|(_,p)|p).collect())
+    }
+}
+
 /// Convert supporting candidates back into the authoritative native
 /// coordinate systems. Validate trim membership, residual and locality.
 /// If a candidate is outside the local branch neighborhood, leave the
@@ -944,5 +1055,61 @@ mod rational_implicit_tests{
         assert!(near.supporting_equation().is_none());
         assert!(RationalQuadratic::new([p(0.,0.),p(1.,1.),p(2.,0.)],[1.,0.,1.]).is_none());
         assert!(RationalQuadratic::new([p(0.,0.),p(1.,1.),p(2.,0.)],[1.,f64::NAN,1.]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod analytic_polynomial_tests{
+    use super::*;
+    fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    fn circle(center:Point,r:f64)->ConicEquation{
+        ConicEquation::from_ellipse(center,Vec2::new(r,0.),Vec2::new(0.,r)).unwrap()
+    }
+    fn ellipse(center:Point,x:f64,y:f64)->RationalArc{
+        EllipticArcView::new(center,Vec2::new(x,0.),Vec2::new(0.,y),0.,std::f64::consts::TAU).unwrap().rational().unwrap()
+    }
+    #[test]
+    fn line_cubic_finds_three_transverse_unit_roots(){
+        for shift in [0.,1e8]{
+            let line=LineEquation::from_points(p(shift,0.),p(shift+1.,0.)).unwrap();
+            let curve=CubicPower{origin:p(shift,-0.08),linear:Vec2::new(1.,0.66),quadratic:Vec2::new(0.,-1.5),cubic:Vec2::new(0.,1.)};
+            let SolverOutcome::Solved(hits)=LineCubicSolver.calculate(&line,&curve)else{panic!("missing cubic roots");};
+            assert_eq!(hits.len(),3);
+            for (hit,t) in hits.into_iter().zip([0.2,0.5,0.8]){
+                assert!((hit-p(shift+t,0.)).hypot()<1e-7);
+            }
+            let coincident=CubicPower{origin:p(shift,0.),linear:Vec2::new(1.,0.),quadratic:Vec2::ZERO,cubic:Vec2::ZERO};
+            assert!(matches!(LineCubicSolver.calculate(&line,&coincident),SolverOutcome::Inconclusive));
+        }
+    }
+    #[test]
+    fn rational_arcs_find_two_four_and_seam_intersections(){
+        let arc=ellipse(p(0.,0.),5.,5.);
+        let SolverOutcome::Solved(hits)=RationalArcConicSolver.calculate(&arc,&circle(p(4.,0.),5.))else{panic!("missing circle roots");};
+        assert_eq!(hits.len(),2);
+        for hit in hits{assert!((hit.x-2.).abs()<1e-8);assert!((hit.y.abs()-21_f64.sqrt()).abs()<1e-8);}
+        let eq=ConicEquation::from_ellipse(p(0.,0.),Vec2::new(2.,0.),Vec2::new(0.,3.)).unwrap();
+        let SolverOutcome::Solved(hits)=RationalArcConicSolver.calculate(&ellipse(p(0.,0.),3.,2.),&eq)else{panic!("missing ellipse roots");};
+        assert_eq!(hits.len(),4);
+        for hit in hits{assert!((hit.x.abs()-(36_f64/13.).sqrt()).abs()<1e-8);assert!((hit.y.abs()-hit.x.abs()).abs()<1e-8);}
+        let SolverOutcome::Solved(hits)=RationalArcConicSolver.calculate(&arc,&circle(p(5.,5.),5.))else{panic!("missing seam roots");};
+        assert_eq!(hits.len(),2);
+        assert!(hits.iter().any(|q|(*q-p(5.,0.)).hypot()<1e-8));
+        assert!(hits.iter().any(|q|(*q-p(0.,5.)).hypot()<1e-8));
+        assert!(matches!(RationalArcConicSolver.calculate(&arc,&circle(p(0.,0.),5.)),SolverOutcome::Inconclusive));
+    }
+    #[test]
+    fn rational_quadratic_uses_its_own_trim_and_symmetric_dispatch(){
+        let curve=RationalQuadratic::new([p(1.,0.),p(1.,1.),p(0.,1.)],[1.,std::f64::consts::FRAC_1_SQRT_2,1.]).unwrap();
+        let conic=circle(p(1.,1.),1.);
+        let mut a=RepresentationSet::default();a.insert(curve);
+        let mut b=RepresentationSet::default();b.insert(conic);
+        let solver=IntersectionContribution::typed::<RationalQuadratic,ConicEquation,_>("test",1,RationalConicSolver);
+        for (x,y) in [(&a,&b),(&b,&a)]{
+            let SolverOutcome::Solved(hits)=solver.candidates(x,y)else{panic!("missing rational roots");};
+            assert_eq!(hits.len(),2);
+            assert!((hits[0]-p(1.,0.)).hypot()<1e-8);
+            assert!((hits[1]-p(0.,1.)).hypot()<1e-8);
+        }
     }
 }
