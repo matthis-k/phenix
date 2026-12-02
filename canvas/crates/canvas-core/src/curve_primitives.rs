@@ -39,6 +39,7 @@ impl Curve for EllipticArc{
     fn closed(&self)->bool{self.sweep.abs()==TAU}
     fn mathematical_views(&self,t:Transform,out:&mut crate::RepresentationSet){
         let (center,x,y)=self.world_frame(t);
+        if let Some(arc)=crate::EllipticArcView::new(center,x,y,self.start,self.sweep){out.insert(arc);}
         if let Ok(conic)=crate::ConicEquation::from_ellipse(center,x,y){out.insert(conic);}
     }
     fn implicit_equation(&self,t:Transform)->Option<Box<dyn crate::ImplicitEquation>>{
