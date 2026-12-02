@@ -408,7 +408,9 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let id=e.document().objects()[0].id;
     let tool="phenix.selection.select";
     e.apply_gesture(tool,0,&gesture((40.,50.),(40.,50.))).unwrap();
-    let drag=gesture((30.,50.),(60.,90.));
+    // The center is now an explicit radius-mode editing handle. Start on
+    // the opposite circumference to exercise body translation instead.
+    let drag=gesture((20.,50.),(50.,90.));
     let before=e.document().clone();
     let p=e.preview(tool,&drag).unwrap();
     assert!(p.replace_overlay);
