@@ -2473,6 +2473,30 @@ fn completed_reference_accepts_outside_tap_and_rigid_move_snaps_both_ends()->Res
 }
 
 #[test]
+fn same_construction_tool_accepts_outside_without_creating_a_new_point()->Result<()>{
+    for tool in ["phenix.geometry.construct.infinite-line","phenix.geometry.construct.ray","phenix.geometry.construct.line"]{
+        let mut e=Editor::new(Document::default(),standard())?;
+        e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":false}}))?;
+        e.apply_gesture(tool,0,&gesture((40.,40.),(140.,40.)))?;
+        assert_eq!(e.selection().len(),1, "{tool}");
+        let revision=e.document_revision();
+        let before=e.document().clone();
+        let tap=gesture((180.,150.),(184.,150.));
+        let p=e.preview(tool,&tap)?;
+        assert!(p.groups.is_empty(),"{tool}: acceptance must not preview a new shape");
+        assert!(!e.apply_gesture(tool,0,&tap)?);
+        assert!(e.selection().is_empty(),"{tool}: acceptance must clear selection");
+        assert!(!e.interaction_status(tool)?.is_some_and(|s|s.pending),"{tool}: acceptance must not start capture");
+        assert_eq!(e.document_revision(),revision);
+        assert_eq!(e.document(),&before);
+        // The next intentional capture is not swallowed.
+        e.apply_gesture(tool,0,&gesture((180.,150.),(240.,150.)))?;
+        assert!(e.document_revision()>revision);
+    }
+    Ok(())
+}
+
+#[test]
 fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     let tool="phenix.geometry.construct.line";
     let mut e=Editor::new(Document::default(),standard())?;
