@@ -244,7 +244,28 @@ impl<S:Shape> PayloadEditing for Provider<S>{
             // rectangles created with reversed drag directions.
             let x=if e.start.x<e.end.x{-frame.x}else{frame.x};
             let y=if e.start.y<e.end.y{-frame.y}else{frame.y};
-            let payload=serde_json::to_value(Ends{start:frame.at(x,y),end:frame.at(-x,-y)})?;
+            let(mut start,mut end)=(frame.at(x,y),frame.at(-x,-y));
+            // Rectangle payloads retain exact corner coordinates. A
+            // center/half-extent round trip can otherwise perturb an
+            // untouched boundary by one ULP near the minimum span.
+            // Keep the shared frame's drag/clamp policy, but copy all
+            // unaffected coordinates from the authoritative payload.
+            match key{
+                "view-left"|"view-right"=>{
+                    start.y=e.start.y;end.y=e.end.y;
+                    let moving_start=(key=="view-left")== (e.start.x<e.end.x);
+                    if moving_start{end.x=e.end.x;}else{start.x=e.start.x;}
+                },
+                "view-top"|"view-bottom"=>{
+                    start.x=e.start.x;end.x=e.end.x;
+                    let moving_start=(key=="view-top")== (e.start.y<e.end.y);
+                    if moving_start{end.y=e.end.y;}else{start.y=e.start.y;}
+                },
+                "view-positive-x"=>{start.y=e.start.y;end.y=e.end.y;},
+                "view-positive-y"=>{start.x=e.start.x;end.x=e.end.x;},
+                _=>{}
+            }
+            let payload=serde_json::to_value(Ends{start,end})?;
             decode::<S>(s,&payload)?;return Ok(payload);
         }
         if !origin_direction(method){return self.edit(s,v,key,p);}
@@ -382,6 +403,29 @@ mod shared_capture_tests{
         let next=shape.edit_in_representation(1,&edited,Some(&method),Transform::default(),"view-right",Point::new(-30.,0.))?;
         let e=decode::<Rectangle>(1,&next)?;
         assert!(e.start.x>e.end.x);assert_eq!(e.end,Point::new(-10.,-20.));
+        // Clamped drags on every boundary keep the opposite side and
+        // both perpendicular coordinates exactly unchanged.
+        for (start,end) in [
+            (Point::new(-10.,-20.),Point::new(30.,20.)),
+            (Point::new(30.,20.),Point::new(-10.,-20.)),
+            (Point::new(-10.,20.),Point::new(30.,-20.)),
+            (Point::new(30.,-20.),Point::new(-10.,20.)),
+        ]{
+            let original=serde_json::to_value(Ends{start,end})?;
+            for (key,point) in [("view-left",Point::new(100.,0.)),("view-right",Point::new(-100.,0.)),("view-top",Point::new(0.,100.)),("view-bottom",Point::new(0.,-100.))]{
+                let changed=shape.edit_in_representation(1,&original,Some(&method),Transform::default(),key,point)?;
+                let e=decode::<Rectangle>(1,&changed)?;
+                if key=="view-left"||key=="view-right"{
+                    assert_eq!((e.start.y,e.end.y),(start.y,end.y));
+                    if (key=="view-left")== (start.x<end.x){assert_eq!(e.end.x,end.x);}else{assert_eq!(e.start.x,start.x);}
+                    assert_eq!(e.start.x<e.end.x,start.x<end.x);
+                }else{
+                    assert_eq!((e.start.x,e.end.x),(start.x,end.x));
+                    if (key=="view-top")== (start.y<end.y){assert_eq!(e.end.y,end.y);}else{assert_eq!(e.start.y,start.y);}
+                    assert_eq!(e.start.y<e.end.y,start.y<end.y);
+                }
+            }
+        }
         Ok(())
     }
     #[test]
