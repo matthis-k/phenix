@@ -952,6 +952,24 @@ mod tests {
     }
 }
 
+/// Validate and apply a parameter using the contributing tool's contract.
+#[no_mangle]
+pub unsafe extern "C" fn canvas_set_parameter(id:*const c_char,key:*const c_char,value:*const c_char)->*mut c_char{
+    result_string(||{
+        let id=unsafe{string(id)}?;let key=unsafe{string(key)}?;
+        let value:Value=serde_json::from_str(&unsafe{string(value)}?)?;
+        let result=session(|s|{
+            let outcome=s.editor.update_parameter(&id,&key,value)?;
+            if outcome.changed{s.live=None;}
+            s.dirty|=outcome.document_changed;
+            Ok(outcome)
+        });
+        Ok(match result{
+            Ok(outcome)=>json!({"ok":true,"changed":outcome.changed,"refresh_scene":outcome.refresh_scene}),
+            Err(e)=>json!({"ok":false,"error":e.to_string()})
+        })
+    })
+}
 fn perform_action(id:&str,input:Value)->Result<()>{
     session(|s|{s.live=None;s.dirty|=s.editor.apply(id,s.editor.active_layer(),input)?;Ok(())})
 }
