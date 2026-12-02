@@ -247,6 +247,16 @@ ApplicationWindow {
         settings.menuData=canvas.menu(active.id)
         if(!settings.opened)settings.open()
     }
+    // Disclosure gestures start only on the compact affordance or full
+    // header, never on a numeric slider, palette, or scrolling body.
+    function settingsDisclosureSwipe(dx,dy,expand){
+        if(Math.abs(dx)>=24&&Math.abs(dx)>Math.abs(dy)*1.3){
+            const inward=dockInward(dx,dy)
+            if((expand&&inward>0)||(!expand&&inward<0)){
+                if(expandedToolSettings[canvas.tool]!==expand)toggleFullSettings()
+            }
+        }else if(dy>=24&&dy>Math.abs(dx)*1.3)dismissDockSettings()
+    }
     function toggleFullSettings() {
         if(!canvas.tool)return
         setToolExpanded(canvas.tool,!expandedToolSettings[canvas.tool])
@@ -1568,6 +1578,7 @@ ApplicationWindow {
                     objectName:"fullSettingsToggle"
                     visible:canvas.tools.some(t=>t.id===canvas.tool && t.menu)
                     label:"Expand tool settings"
+                    Accessible.description:"Tap or swipe toward canvas to expand; swipe down to dismiss"
                     // A restrained edge indicator, with a full touch target.
                     glyph:root.sideDock?(root.dockX>0.5?"M 15 6 L 9 12 L 15 18":"M 9 6 L 15 12 L 9 18"):"M 6 15 L 12 9 L 18 15"
                     Layout.row:0
@@ -1578,12 +1589,11 @@ ApplicationWindow {
                     onClicked:root.toggleFullSettings()
                     DragHandler {
                         target:null
-                        xAxis.enabled:false
-                        property real distance:0
-                        onActiveTranslationChanged:if(active)distance=activeTranslation.y
+                        property point movement:Qt.point(0,0)
+                        onActiveTranslationChanged:if(active)movement=activeTranslation
                         onActiveChanged:{
-                            if(active)distance=0
-                            else if(distance>=24)root.dismissDockSettings()
+                            if(active)movement=Qt.point(0,0)
+                            else root.settingsDisclosureSwipe(movement.x,movement.y,true)
                         }
                     }
                 }
@@ -3045,12 +3055,11 @@ ApplicationWindow {
             DragHandler {
                 enabled:settings.dockMode
                 target:null
-                xAxis.enabled:false
-                property real distance:0
-                onActiveTranslationChanged:if(active)distance=activeTranslation.y
+                property point movement:Qt.point(0,0)
+                onActiveTranslationChanged:if(active)movement=activeTranslation
                 onActiveChanged:{
-                    if(active)distance=0
-                    else if(distance>=24)root.dismissDockSettings()
+                    if(active)movement=Qt.point(0,0)
+                    else root.settingsDisclosureSwipe(movement.x,movement.y,false)
                 }
             }
             ToolGlyph {
@@ -3077,6 +3086,7 @@ ApplicationWindow {
                 objectName:"collapseFullSettings"
                 visible:settings.dockMode
                 label:"Collapse to quick settings"
+                Accessible.description:"Tap or swipe toward dock to collapse"
                 glyph:root.sideDock?(root.dockX>0.5?"M 9 6 L 15 12 L 9 18":"M 15 6 L 9 12 L 15 18"):"M 6 9 L 12 15 L 18 9"
                 implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
                 focusPolicy:Qt.NoFocus
