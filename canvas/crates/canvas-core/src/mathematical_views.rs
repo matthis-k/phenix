@@ -652,13 +652,20 @@ impl IntersectionSolver<CubicBernstein,CubicBernstein> for CubicCubicSolver{
                     let det=cross(da,db);let magnitude=da.hypot()*db.hypot();
                     if !det.is_finite()||!magnitude.is_finite()||magnitude<=0.||
                         det.abs()<=1e-7*magnitude{break;}
-                    if diff.hypot()<=tolerance{
+                    let step_u=cross(diff,db)/det;
+                    let step_v=cross(diff,da)/det;
+                    // Small positional residual alone is insufficient near
+                    // a multiple root: a tangent can look transverse at a
+                    // nearby parameter. Require a small Newton correction
+                    // as well, so polishing reaches the conditioning check
+                    // instead of accepting an approximate tangent contact.
+                    if diff.hypot()<=tolerance&&step_u.abs()<=1e-10&&step_v.abs()<=1e-10{
                         if u>=x.lo-2.*du&&u<=x.hi+2.*du&&v>=y.lo-2.*dv&&v<=y.hi+2.*dv{
                             hit=Some((u,v,p+diff*0.5));
                         }
                         break;
                     }
-                    let nu=u+cross(diff,db)/det;let nv=v+cross(diff,da)/det;
+                    let nu=u+step_u;let nv=v+step_v;
                     if !nu.is_finite()||!nv.is_finite()||nu< -2.*du||nu>1.+2.*du||nv< -2.*dv||nv>1.+2.*dv{break;}
                     u=nu.clamp(0.,1.);v=nv.clamp(0.,1.);
                 }
@@ -1459,5 +1466,12 @@ mod cubic_cubic_tests{
         assert_eq!(hits.len(),1);assert!((hits[0]-p(0.,0.)).hypot()<1e-9);
         let tangent=CubicBernstein{points:[p(0.,0.),p(1.,0.),p(2.,1.),p(3.,1.)]};
         assert!(matches!(CubicCubicSolver.calculate(&a,&tangent),SolverOutcome::Inconclusive));
+        assert!(matches!(CubicCubicSolver.calculate(&tangent,&a),SolverOutcome::Inconclusive));
+        // A degree-elevated parabola y=(t-0.5)^2 has interior tangent
+        // contact with the horizontal segment. Small residuals away
+        // from the exact contact must not count as transverse roots.
+        let interior=CubicBernstein{points:[p(0.,0.25),p(1.,-1./12.),p(2.,-1./12.),p(3.,0.25)]};
+        assert!(matches!(CubicCubicSolver.calculate(&a,&interior),SolverOutcome::Inconclusive));
+        assert!(matches!(CubicCubicSolver.calculate(&interior,&a),SolverOutcome::Inconclusive));
     }
 }
