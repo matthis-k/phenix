@@ -17,6 +17,7 @@ impl Default for Transform { fn default() -> Self { Self([1., 0., 0., 1., 0., 0.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layer { pub id: u64, pub name: String, pub visible: bool, pub locked: bool }
 
+fn geometry_is_available(unavailable:&bool)->bool{!*unavailable}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     pub id: u64,
@@ -39,6 +40,11 @@ pub struct Object {
     #[serde(default,skip_serializing_if="Option::is_none")] pub region_source:Option<RegionRelation>,
     /// A separately styled representation of another object's exact paths.
     #[serde(default,skip_serializing_if="Option::is_none")] pub path_source:Option<u64>,
+    /// Materialized availability of a previously valid mathematical
+    /// definition. Its payload is retained for recovery, not displayed
+    /// or offered as a snap target while unavailable.
+    #[serde(default,skip_serializing_if="geometry_is_available")]
+    pub geometry_unavailable:bool,
     /// Intrinsic transform in slot-local coordinates; layout is materialized
     /// into transform without losing the original content dimensions.
     #[serde(default,skip_serializing_if="Option::is_none")] pub layout_base:Option<Transform>,
@@ -76,7 +82,7 @@ impl Document {
         self.object_position(id).map(|i|&self.objects[i])
     }
     pub fn editable_object(&self,id:u64)->Option<&Object>{
-        self.object(id).filter(|o|self.layers.iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
+        self.object(id).filter(|o|!o.geometry_unavailable&&self.layers.iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
     }
     fn editable_position(&self,id:u64)->Result<usize>{
         let i=self.object_position(id).ok_or("unknown object")?;
@@ -162,7 +168,7 @@ impl Document {
         let target = self.layers.iter().find(|l| l.id == layer).ok_or("unknown layer")?;
         if target.locked || !target.visible { return Err("layer not editable".into()); }
         let id = self.allocate()?;
-        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),intersection:None,region_source:None,path_source:None,layout_base:None });
+        Arc::make_mut(&mut self.objects).push(Object { id, layer, type_id: type_id.into(), schema, transform, payload:std::sync::Arc::new(payload), outline:None, construction:None, resources,attachment:None,geometry_bindings:BTreeMap::new(),intersection:None,region_source:None,path_source:None,geometry_unavailable:false,layout_base:None });
         Ok(id)
     }
     pub fn remove(&mut self, id: u64) -> Result<()> {
@@ -428,6 +434,7 @@ pub use layout::*;
 mod clipboard;
 pub use clipboard::*;
 fn render_object(provider:&dyn ObjectType,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
+    if o.geometry_unavailable{return Ok(());}
     let start=out.len();
     provider.render(o.schema,&o.payload,out)?;
     if out[start..].iter().any(|p|matches!(p,Primitive::OverlayLabel{..})){return Err("overlay labels are not document content".into());}
@@ -572,10 +579,11 @@ impl Contributions {
         self.objects.get(&o.type_id).is_some_and(|p|p.0.uniform_coverage(o.schema,&o.payload))
     }
     pub fn contact_segments(&self,o:&Object)->Result<Option<Vec<canvas_render::textured::Contact>>>{
-        if o.outline.is_some(){return Ok(None);}
+        if o.outline.is_some()||o.geometry_unavailable{return Ok(None);}
         match self.objects.get(&o.type_id){Some(p)=>p.0.contact_segments(o.schema,&o.payload),None=>Ok(None)}
     }
     fn object_paths(&self,o:&Object)->Result<Option<std::sync::Arc<Vec<Primitive>>>>{
+        if o.geometry_unavailable{return Ok(None);}
         if let Some(paths)=self.geometry_cache.lock().map_err(|_|"geometry cache poisoned")?.get(o){return Ok(Some(paths));}
         let Some(provider)=self.objects.get(&o.type_id)else{return Ok(None);};
         let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
@@ -584,6 +592,7 @@ impl Contributions {
         Ok(Some(paths))
     }
     fn selection_hull(&self,o:&Object)->Result<std::sync::Arc<Vec<Point>>>{
+        if o.geometry_unavailable{return Ok(Arc::new(vec![]));}
         if let Some(hull)=self.selection_hulls.lock().map_err(|_|"selection hull cache poisoned")?.get(o){return Ok(hull);}
         let mut hull=self.object_paths(o)?.map_or_else(Vec::new,|p|paint_hull(&p));
         if hull.is_empty(){
@@ -599,6 +608,7 @@ impl Contributions {
         Ok(())
     }
     fn hit_bounds(&self,o:&Object)->Result<Option<[f64;4]>>{
+        if o.geometry_unavailable{return Ok(None);}
         if let Some((_,bounds))=self.hit_bounds.lock().map_err(|_|"bounds cache poisoned")?.get(&o.id).filter(|(p,_)|p.same_render(o)){
             return Ok(*bounds);
         }
@@ -1057,7 +1067,7 @@ impl Editor {
         render_filtered(&self.document,&self.contributions,Some(ids))
     }
     pub fn visible_objects(&self)->impl Iterator<Item=&Object>{
-        self.document.layers().iter().filter(|l|l.visible).flat_map(|l|self.document.objects().iter().filter(move|o|o.layer==l.id))
+        self.document.layers().iter().filter(|l|l.visible).flat_map(|l|self.document.objects().iter().filter(move|o|o.layer==l.id&&!o.geometry_unavailable))
     }
 }
 impl Object{
@@ -1070,7 +1080,7 @@ impl Object{
         self.transform==other.transform&&self.same_geometry(other)
     }
     fn same_geometry(&self,other:&Self)->bool{
-        self.id==other.id&&self.type_id==other.type_id&&self.schema==other.schema&&self.outline==other.outline&&self.resources==other.resources&&std::sync::Arc::ptr_eq(&self.payload,&other.payload)
+        self.id==other.id&&self.type_id==other.type_id&&self.schema==other.schema&&self.geometry_unavailable==other.geometry_unavailable&&self.outline==other.outline&&self.resources==other.resources&&std::sync::Arc::ptr_eq(&self.payload,&other.payload)
     }
 }
 fn render_document(document:&Document,contributions:&Contributions)->Result<Scene>{render_filtered(document,contributions,None)}
@@ -1078,7 +1088,7 @@ fn render_filtered(document:&Document,contributions:&Contributions,ids:Option<&B
         let mut scene = Scene::default();
         for layer in document.layers().iter().filter(|l| l.visible) {
             for o in document.objects().iter().filter(|o| o.layer == layer.id) {
-                if ids.is_some_and(|ids|!ids.contains(&o.id)){continue;}
+                if o.geometry_unavailable||ids.is_some_and(|ids|!ids.contains(&o.id)){continue;}
                 if let Some(primitives)=contributions.object_paths(o)? {
                     for p in primitives.iter() {
                         if let Primitive::Image{asset,rect}=p {
