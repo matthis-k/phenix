@@ -19,14 +19,8 @@ impl Cubic {
 }
 impl Curve for Cubic {
     fn mathematical_views(&self,t:canvas_core::Transform,out:&mut canvas_core::RepresentationSet){
-        use canvas_core::{CubicHermite,CubicPower,CubicInterpolation,CubicBernstein};
         let b=self.bernstein().transformed(t);
-        if !b.finite(){return;}
-        out.insert(b);
-        let h=CubicHermite::from(b);if h.finite(){out.insert(h);}
-        let power=CubicPower::from(b);if power.finite(){out.insert(power);}
-        let samples=CubicInterpolation::from(b);
-        if (CubicBernstein{points:samples.points}).finite(){out.insert(samples);}
+        if b.finite(){out.insert(b);}
     }
     fn tangent(&self,t:f64,transform:canvas_core::Transform)->Option<canvas_core::kurbo::Vec2>{
         let d=self.bernstein().derivative(t);
@@ -271,6 +265,25 @@ impl PayloadEditing for CubicType{
 pub struct PathsPlugin;
 impl phenix_plugin::PluginInstance for PathsPlugin {
     fn contribute(&self,r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure> {
+        use canvas_core::{ConversionContribution,CubicBernstein,CubicHermite,CubicPower,CubicInterpolation};
+        r.add(ConversionContribution::typed::<CubicBernstein,CubicHermite,_>("phenix.math.bernstein-hermite",100,|v|{
+            let out=CubicHermite::from(*v);out.finite().then_some(out)
+        }))?;
+        r.add(ConversionContribution::typed::<CubicHermite,CubicBernstein,_>("phenix.math.hermite-bernstein",100,|v|{
+            let out=CubicBernstein::from(*v);out.finite().then_some(out)
+        }))?;
+        r.add(ConversionContribution::typed::<CubicBernstein,CubicPower,_>("phenix.math.bernstein-power",100,|v|{
+            let out=CubicPower::from(*v);out.finite().then_some(out)
+        }))?;
+        r.add(ConversionContribution::typed::<CubicPower,CubicBernstein,_>("phenix.math.power-bernstein",100,|v|{
+            let out=CubicBernstein::from(*v);out.finite().then_some(out)
+        }))?;
+        r.add(ConversionContribution::typed::<CubicBernstein,CubicInterpolation,_>("phenix.math.bernstein-interpolation",100,|v|{
+            let out=CubicInterpolation::from(*v);(CubicBernstein{points:out.points}).finite().then_some(out)
+        }))?;
+        r.add(ConversionContribution::typed::<CubicInterpolation,CubicBernstein,_>("phenix.math.interpolation-bernstein",100,|v|{
+            let out=CubicBernstein::from(*v);out.finite().then_some(out)
+        }))?;
         r.add(ObjectContribution(Box::new(CubicType)))?;
         r.add(ToolContribution(Box::new(ConstructionTool(CubicType))))?;
         canvas_core::register_reference(r,||CubicType,"phenix.paths.guide.cubic","phenix.paths.construct.cubic","Construct Bézier")?;
