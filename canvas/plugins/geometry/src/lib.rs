@@ -229,6 +229,9 @@ impl PayloadEditing for CircleType{
 pub struct GeometryPlugin;
 impl phenix_plugin::PluginInstance for GeometryPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
+        use canvas_core::{IntersectionContribution,LineEquation,LineLineSolver,AffineParametric,ConicEquation,AffineConicSolver};
+        into.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("phenix.math.line-line",100,LineLineSolver))?;
+        into.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("phenix.math.affine-conic",100,AffineConicSolver))?;
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
         into.add(canvas_core::ToolContribution(Box::new(ConstructionTool(CircleType))))?;
         canvas_core::register_reference(into,||CircleType,"phenix.geometry.guide.circle","phenix.geometry.construct.circle","Construct circle")?;
@@ -250,6 +253,9 @@ impl Circle{
 }
 impl canvas_core::Curve for Circle {
     fn closed(&self)->bool{true}
+    fn mathematical_views(&self,t:canvas_core::Transform,out:&mut canvas_core::RepresentationSet){
+        canvas_core::Curve::mathematical_views(&self.perimeter(),t,out);
+    }
     fn implicit_equation(&self,t:canvas_core::Transform)->Option<Box<dyn canvas_core::ImplicitEquation>>{
         canvas_core::Curve::implicit_equation(&self.perimeter(),t)
     }
