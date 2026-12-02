@@ -28,3 +28,50 @@ pub fn edit(p:&[Point],key:&str,d:Point)->Result<Vec<Point>>{
         _=>return Err("unknown boundary".into())}
     Ok(vec![Point::new(l,t),Point::new(r,b)])
 }
+
+/// Project a diagonal onto the closest square diagonal, retaining its
+/// first corner. Derived bounds are ordered but the capture is not changed.
+pub fn square(p:&[Point])->Option<[Point;2]>{
+    if p.len()!=2{return None;}
+    let d=p[1]-p[0];let side=d.x.abs()/2.+d.y.abs()/2.;
+    if !side.is_finite()||side<=0.{return None;}
+    let sign=|x:f64|if x<0.{-1.}else{1.};
+    let q=Point::new(p[0].x+sign(d.x)*side,p[0].y+sign(d.y)*side);
+    if !q.x.is_finite()||!q.y.is_finite(){return None;}
+    Some([Point::new(p[0].x.min(q.x),p[0].y.min(q.y)),Point::new(p[0].x.max(q.x),p[0].y.max(q.y))])
+}
+/// Preserve square aspect: keep the opposite side fixed, resize the
+/// perpendicular dimension about its center, or keep the opposite corner
+/// fixed when a corner is dragged. No independent mutable circle bounds.
+pub fn edit_square(p:&[Point],key:&str,d:Point)->Result<Vec<Point>>{
+    let [a,z]=square(p).ok_or("invalid square bounds")?;
+    let cx=a.x/2.+z.x/2.;let cy=a.y/2.+z.y/2.;
+    let side=z.x-a.x;let min=side*1e-6;
+    let (left,top,size)=match key{
+        "left"=>{let s=(side-d.x).max(min);(z.x-s,cy-s/2.,s)},
+        "right"=>{let s=(side+d.x).max(min);(a.x,cy-s/2.,s)},
+        "top"=>{let s=(side-d.y).max(min);(cx-s/2.,z.y-s,s)},
+        "bottom"=>{let s=(side+d.y).max(min);(cx-s/2.,a.y,s)},
+        "top_left"=>{let s=(side-d.x/2.-d.y/2.).max(min);(z.x-s,z.y-s,s)},
+        "top_right"=>{let s=(side+d.x/2.-d.y/2.).max(min);(a.x,z.y-s,s)},
+        "bottom_left"=>{let s=(side-d.x/2.+d.y/2.).max(min);(z.x-s,a.y,s)},
+        "bottom_right"=>{let s=(side+d.x/2.+d.y/2.).max(min);(a.x,a.y,s)},
+        _=>return Err("unknown square boundary".into())
+    };
+    let next=vec![Point::new(left,top),Point::new(left+size,top+size)];
+    square(&next).ok_or("invalid edited square")?;
+    Ok(next)
+}
+pub fn square_controls(p:&[Point],v:Viewport)->Vec<CanvasControl>{
+    let Some(p)=square(p)else{return vec![];};
+    let mut result=controls(&p,v);
+    for control in &mut result{
+        let axis=match control.key.as_str(){
+            "top_left"|"bottom_right"=>Point::new(1.,1.),
+            "top_right"|"bottom_left"=>Point::new(1.,-1.),
+            _=>continue
+        };
+        control.gesture=ControlGesture::DragAlong{axis};
+    }
+    result
+}
