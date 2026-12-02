@@ -786,7 +786,7 @@ impl ToolRead<'_> {
         excluded
     }
     pub(crate) fn unique_snap_candidate(&self,o:&Object,excluded:&BTreeSet<u64>)->bool{
-        if excluded.contains(&o.id){return false;}
+        if o.geometry_unavailable||excluded.contains(&o.id){return false;}
         if let Some(source)=equivalent_source(self.contributions,self.document,o){
             if excluded.contains(&source.id){return false;}
             // Hidden definitions must not suppress a visible appearance.
@@ -876,7 +876,7 @@ impl ToolRead<'_> {
     }
     pub(crate) fn reference_overlay_transformed(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>,transforms:&BTreeMap<u64,Transform>)->Result<()>{
         for layer in self.document.layers().iter().filter(|l|l.visible){
-            for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!excluded.contains(&o.id)){
+            for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!o.geometry_unavailable&&!excluded.contains(&o.id)){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
                 let transform=transforms.get(&o.id).copied().unwrap_or(o.transform);
                 if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,transform,self.view,self.screen_extent,0.55)?{
@@ -1176,7 +1176,7 @@ impl ToolRead<'_> {
     }
     /// Read an object's finite source geometry in document coordinates.
     pub fn source_paths_world(&self,id:u64)->Result<Option<Vec<Vec<PathCommand>>>>{
-        let Some(o)=self.document.object(id)else{return Ok(None);};
+        let Some(o)=self.document.object(id).filter(|o|!o.geometry_unavailable)else{return Ok(None);};
         let Some(provider)=self.contributions.objects.get(&o.type_id)else{return Ok(None);};
         Ok(provider.0.source_paths(o.schema,&o.payload)?.map(|paths|paths.into_iter().map(|p|
             p.iter().map(|c|c.transformed(o.transform)).collect()).collect()))
@@ -1349,7 +1349,7 @@ impl ToolRead<'_> {
 
 /// Resolve a plugin-defined anchor against a particular document snapshot.
 fn resolve_anchor(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<Option<Point>>{
-    let Some(o)=d.object(target.object_id)else{return Ok(None);};
+    let Some(o)=d.object(target.object_id).filter(|o|!o.geometry_unavailable)else{return Ok(None);};
     let Some(g)=c.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
     Ok(g.evaluate_feature(o.schema,&o.payload,&target.feature)?
         .map(|p|o.transform.apply(p)).filter(|p|p.x.is_finite()&&p.y.is_finite()))
@@ -1370,6 +1370,7 @@ pub(crate) fn project_binding_coordinate(c:&Contributions,d:&Document,binding:&G
 /// Resolve a named curve against a proposed document snapshot.
 fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<CurveGuide<'a>>{
     let o=d.object(id).ok_or("missing curve parent")?;
+    if o.geometry_unavailable{return Err(UnavailableGeometry("curve parent is unavailable").into());}
     let provider=c.objects.get(&o.type_id).ok_or("missing curve provider")?;
     let g=provider.0.geometry().ok_or("parent has no geometry")?;
     let index=g.curve_names().iter().position(|name|*name==feature).ok_or("curve feature no longer exists")?;
@@ -1394,12 +1395,18 @@ fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->
     let t=location.seed(guide.curve.as_ref()).ok_or("intersection coordinate unavailable")?;
     Ok((guide,t))
 }
+#[derive(Debug)]
+struct UnavailableGeometry(&'static str);
+impl std::fmt::Display for UnavailableGeometry{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(self.0)}
+}
+impl std::error::Error for UnavailableGeometry{}
 fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection,[f64;2])>{
     let (a,u)=relation_curve(c,d,&relation.curves[0])?;
     let (b,v)=relation_curve(c,d,&relation.curves[1])?;
     let (point,u,v,orientation)=refine_crossing(c,&a,&b,u,v,1e-7)
-        .ok_or("required intersection no longer exists")?;
-    if orientation!=relation.orientation{return Err("required intersection branch changed".into());}
+        .ok_or(UnavailableGeometry("required intersection no longer exists"))?;
+    if orientation!=relation.orientation{return Err(UnavailableGeometry("required intersection branch changed").into());}
     let mut next=relation.clone();
     next.curves[0]=relation.curves[0].refresh(a.curve.as_ref(),u)
         .ok_or("intersection coordinate capture failed")?;
@@ -1486,17 +1493,17 @@ fn resolve_region(c:&Contributions,d:&Document,relation:&RegionRelation,transfor
                 (parameters[1]-parameters[0]).abs()<=1e-12||
                 (guide.closed()&&(parameters[1]-parameters[0]).abs()>1.+1e-8)||
                 (!guide.closed()&&parameters.iter().any(|t|!guide.curve.domain().contains(*t))){
-                return Err("required span topology changed".into());
+                return Err(UnavailableGeometry("required span topology changed").into());
             }
             s.span.start=parameters[0];s.span.end=parameters[1];
             let samples=crate::sample_curve_interval(guide.curve.as_ref(),guide.transform,parameters[0],parameters[1],relation.error)?;
             total_samples+=samples.len();if total_samples>32768{return Err("region path exceeds sample budget".into());}
             if let Some(&last)=points.last(){
-                if (last-samples[0].1).hypot()>1e-6{return Err("required region boundary disconnected".into());}
+                if (last-samples[0].1).hypot()>1e-6{return Err(UnavailableGeometry("required region boundary disconnected").into());}
                 points.extend(samples.into_iter().skip(1).map(|(_,p)|p));
             }else{points.extend(samples.into_iter().map(|(_,p)|p));}
         }
-        if path.closed&&(points[0]-*points.last().unwrap()).hypot()>1e-6{return Err("required region boundary no longer closes".into());}
+        if path.closed&&(points[0]-*points.last().unwrap()).hypot()>1e-6{return Err(UnavailableGeometry("required region boundary no longer closes").into());}
         let mut commands=vec![PathCommand::Move(inverse.apply(points[0]))];
         let count=points.len()-usize::from(path.closed);
         commands.extend(points[1..count].iter().map(|&p|PathCommand::Line(inverse.apply(p))));
@@ -1772,6 +1779,33 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     }).collect();
     for id in graph.order(&graph.affected(dirty))?{
         let Some(o)=next.object(id)else{continue;};
+        // Only previously established relations may become unavailable.
+        // Newly authored invalid definitions still fail atomically.
+        let established=old.object(id).is_some_and(|p|
+            p.geometry_bindings==o.geometry_bindings&&p.intersection==o.intersection&&
+            p.region_source==o.region_source&&p.path_source==o.path_source);
+        let unavailable_parent=o.geometry_sources().any(|source|
+            next.object(source).is_some_and(|p|p.geometry_unavailable));
+        let result=if unavailable_parent{
+            Err(UnavailableGeometry("required geometry source is unavailable").into())
+        }else{reconcile_geometry_receiver(c,next,id)};
+        match result{
+            Ok(())=>set_geometry_unavailable(next,id,false)?,
+            Err(e) if established&&e.downcast_ref::<UnavailableGeometry>().is_some()=>set_geometry_unavailable(next,id,true)?,
+            Err(e)=>return Err(e),
+        }
+    }
+    Ok(())
+}
+fn set_geometry_unavailable(d:&mut Document,id:u64,unavailable:bool)->Result<()>{
+    let i=d.object_position(id).ok_or("missing geometry receiver")?;
+    if d.objects[i].geometry_unavailable!=unavailable{
+        Arc::make_mut(&mut d.objects)[i].geometry_unavailable=unavailable;
+    }
+    Ok(())
+}
+fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Result<()>{
+        let o=next.object(id).ok_or("missing geometry receiver")?;
         if let Some(relation)=&o.region_source{
             let (resolved,paths)=resolve_region(c,next,relation,o.transform)?;
             let provider=c.objects.get(&o.type_id).ok_or("missing region receiver provider")?;
@@ -1781,7 +1815,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             let receiver=&mut Arc::make_mut(&mut next.objects)[i];
             if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
             receiver.region_source=Some(resolved);
-            continue;
+            return Ok(());
         }
         if let Some(source_id)=o.path_source{
             let source=next.object(source_id).ok_or("missing path source")?;
@@ -1802,7 +1836,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
                     receiver.transform=transform;
                     receiver.construction=method;
                 }
-                continue;
+                return Ok(());
             }
             let source_provider=c.objects.get(&source.type_id).ok_or("missing path source provider")?;
             let paths=source_provider.0.source_paths(source.schema,&source.payload)?.ok_or("object has no finite source paths")?;
@@ -1816,7 +1850,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
                 let i=next.object_position(id).ok_or("missing path receiver")?;
                 Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
             }
-            continue;
+            return Ok(());
         }
         if let Some(relation)=&o.intersection{
             let (world,relation,_)=resolve_intersection(c,next,relation)?;
@@ -1830,9 +1864,9 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             let receiver=&mut Arc::make_mut(&mut next.objects)[i];
             if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
             receiver.intersection=Some(relation);
-            continue;
+            return Ok(());
         }
-        if o.geometry_bindings.is_empty(){continue;}
+        if o.geometry_bindings.is_empty(){return Ok(());}
         let mut points=BTreeMap::new();
         let inverse=o.transform.inverse().ok_or("invalid geometry receiver transform")?;
         for (handle,target) in &o.geometry_bindings{
@@ -1849,7 +1883,6 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
             let i=next.object_position(id).ok_or("missing geometry receiver")?;
             Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
         }
-    }
     Ok(())
 }
 
@@ -1865,6 +1898,12 @@ pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Docume
     for o in next.objects(){
         let Some(before)=old.object(o.id)else{continue;};
         if o.same_render(before)||!next.layers().iter().any(|l|l.id==o.layer&&l.visible){continue;}
+        if o.geometry_unavailable{
+            preview.object_transforms.remove(&o.id);
+            preview.hidden_objects.insert(o.id);
+            preview.reference_overrides.insert(o.id);
+            continue;
+        }
         if replace_all||!o.same_geometry(before){
             let provider=c.objects.get(&o.type_id).ok_or("missing preview provider")?;
             let mut paths=vec![];render_object(provider.0.as_ref(),o,&mut paths)?;
