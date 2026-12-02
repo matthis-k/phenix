@@ -29,6 +29,12 @@ pub struct Circle {
     pub radius: f64,
     #[serde(default,skip_serializing_if="Option::is_none")]
     definition:Option<CircleDefinition>,
+    /// Optional edited three-point view for circles constructed by another
+    /// method. Angles are relative to the retained first circumference
+    /// point, so alternate views remain synchronized after geometry edits.
+    /// No storage is allocated merely by displaying or selecting a view.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    three_point_angles:Option<[f64;2]>,
 }
 impl Circle{
     fn from_definition(center:Point,definition:CircleDefinition)->Result<Self>{
@@ -46,13 +52,16 @@ impl Circle{
                 (center,(a-center).hypot())
             }
         };
-        let c=Self{center,radius,definition:Some(definition)};
+        let c=Self{center,radius,definition:Some(definition),three_point_angles:None};
         c.validate_math()?;Ok(c)
     }
     fn validate_math(&self)->Result<()>{
         if !self.center.x.is_finite()||!self.center.y.is_finite()||!self.radius.is_finite()||self.radius<=0.||
             ![self.center.x+self.radius,self.center.x-self.radius,self.center.y+self.radius,self.center.y-self.radius].iter().all(|v|v.is_finite()){
             return Err("invalid circle".into());
+        }
+        if self.three_point_angles.is_some_and(|angles|angles.iter().any(|a|!a.is_finite())){
+            return Err("invalid three-point editing coordinates".into());
         }
         Ok(())
     }
@@ -63,6 +72,41 @@ impl Circle{
             Some(CircleDefinition::ThreePoints{first,second,third})=>vec![("radius",*first),("point-2",*second),("point-3",*third)],
             None=>vec![("radius",Point::new(self.center.x+self.radius,self.center.y))],
         }
+    }
+    fn first_point(&self)->Point{self.defining_points()[0].1}
+    fn angle_point(&self,offset:f64)->Point{
+        let d=self.first_point()-self.center;
+        let angle=d.y.atan2(d.x)+offset;
+        self.center+canvas_core::kurbo::Vec2::new(angle.cos(),angle.sin())*self.radius
+    }
+    fn three_points(&self)->[Point;3]{
+        if let Some(CircleDefinition::ThreePoints{first,second,third})=&self.definition{
+            return [*first,*second,*third];
+        }
+        let [a,b]=self.three_point_angles.unwrap_or([std::f64::consts::TAU/3.,2.*std::f64::consts::TAU/3.]);
+        [self.first_point(),self.angle_point(a),self.angle_point(b)]
+    }
+    /// Recompute the supporting circle while preserving original capture
+    /// identities and their angular relations. The first captured point
+    /// is shared by all editing views, not replaced by a cardinal point.
+    fn reframe(&self,center:Point,first:Point)->Result<Self>{
+        let old=self.first_point()-self.center;let new=first-center;
+        let radius=new.hypot();
+        if !radius.is_finite()||radius<=0.{return Err("invalid circle radius".into());}
+        let a=old/old.hypot();let b=new/radius;
+        let cosine=a.dot(b);let sine=a.x*b.y-a.y*b.x;
+        let map=|p:Point|{
+            let d=(p-self.center)/self.radius;
+            center+canvas_core::kurbo::Vec2::new(d.x*cosine-d.y*sine,d.x*sine+d.y*cosine)*radius
+        };
+        let definition=match &self.definition{
+            Some(CircleDefinition::Diameter{..})=>CircleDefinition::Diameter{first,second:center-(first-center)},
+            Some(CircleDefinition::ThreePoints{second,third,..})=>CircleDefinition::ThreePoints{first,second:map(*second),third:map(*third)},
+            _=>CircleDefinition::Radius{point:first},
+        };
+        let mut next=Self::from_definition(center,definition)?;
+        next.three_point_angles=self.three_point_angles;
+        next.validate_math()?;Ok(next)
     }
     fn with_points(&self,points:&std::collections::BTreeMap<String,Point>)->Result<Self>{
         let get=|key:&str,old:Point|points.get(key).copied().unwrap_or(old);
@@ -82,13 +126,15 @@ impl Circle{
                 let old=allowed[0].1;
                 let point=get("radius",old+(center-self.center));
                 if self.definition.is_none()&&!points.contains_key("radius"){
-                    let c=Self{center,radius:self.radius,definition:None};
+                    let c=Self{center,radius:self.radius,definition:None,three_point_angles:self.three_point_angles};
                     c.validate_math()?;return Ok(c);
                 }
                 CircleDefinition::Radius{point}
             }
         };
-        Self::from_definition(center,definition)
+        let mut next=Self::from_definition(center,definition)?;
+        next.three_point_angles=self.three_point_angles;
+        next.validate_math()?;Ok(next)
     }
 }
 fn decode(schema: u32, value: &Value) -> Result<Circle> {
@@ -96,7 +142,9 @@ fn decode(schema: u32, value: &Value) -> Result<Circle> {
     let c: Circle = serde_json::from_value(value.clone())?;
     c.validate_math()?;
     if let Some(definition)=&c.definition{
-        let derived=Circle::from_definition(c.center,definition.clone())?;
+        let mut derived=Circle::from_definition(c.center,definition.clone())?;
+        derived.three_point_angles=c.three_point_angles;
+        derived.validate_math()?;
         let scale=c.radius.max(derived.radius).max(1.);
         if (c.center-derived.center).hypot()>1e-9*scale||(c.radius-derived.radius).abs()>1e-9*scale{
             return Err("circle definition and mathematical view disagree".into());
@@ -208,12 +256,89 @@ impl Construction for CircleType{
     }
 }
 impl PayloadEditing for CircleType{
+    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{
+        use canvas_core::EditingRepresentation as Mode;
+        vec![Mode{id:"radius",label:"Center + radius point"},Mode{id:"diameter",label:"Diameter endpoints"},Mode{id:"three_points",label:"Three circumference points"}]
+    }
+    fn default_editing_representation(&self,s:u32,v:&Value,method:Option<&Value>)->Option<&'static str>{
+        // Also honor the existing construction-method conversion action.
+        match method.and_then(|m|m.get("circle_method")).and_then(Value::as_str){
+            Some("radius")=>return Some("radius"),
+            Some("diameter")=>return Some("diameter"),
+            Some("three_points")=>return Some("three_points"),
+            _=>{}
+        }
+        let c=decode(s,v).ok()?;
+        Some(match c.definition{
+            Some(CircleDefinition::Diameter{..})=>"diameter",
+            Some(CircleDefinition::ThreePoints{..})=>"three_points",
+            _=>"radius",
+        })
+    }
+    fn validates_representation_constraints(&self,_method:Option<&Value>)->bool{true}
+    fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:canvas_core::Transform)->Result<Vec<CanvasControl>>{
+        let c=decode(s,v)?;let first=c.first_point();
+        let controls=match self.active_editing_representation(s,v,method){
+            Some("diameter")=>vec![("radius",first),("view-diameter-opposite",c.center-(first-c.center))],
+            Some("three_points")=>{
+                let [a,b,d]=c.three_points();
+                vec![("radius",a),("view-three-2",b),("view-three-3",d)]
+            }
+            _=>vec![("radius",first),("center",c.center)],
+        };
+        Ok(controls.into_iter().map(|(key,p)|CanvasControl::handle(key,p)).collect())
+    }
+    fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,_transform:canvas_core::Transform,key:&str,p:Point)->Result<Value>{
+        let c=decode(s,v)?;
+        let next=match self.active_editing_representation(s,v,method){
+            Some("diameter")=>{
+                let (mut a,mut b)=(c.first_point(),c.center-(c.first_point()-c.center));
+                match key{"radius"=>a=p,"view-diameter-opposite"=>b=p,_=>return Err("unknown diameter handle".into())}
+                let center=Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.);
+                c.reframe(center,a)?
+            }
+            Some("three_points")=>{
+                let [mut a,mut b,mut d]=c.three_points();
+                match key{"radius"=>a=p,"view-three-2"=>b=p,"view-three-3"=>d=p,_=>return Err("unknown three-point handle".into())}
+                let solved=Circle::from_definition(c.center,CircleDefinition::ThreePoints{first:a,second:b,third:d})?;
+                if matches!(c.definition.as_ref(),Some(CircleDefinition::ThreePoints{..})){
+                    solved
+                }else{
+                    let mut next=c.reframe(solved.center,a)?;
+                    let angle=|p:Point|{let v=p-next.center;v.y.atan2(v.x)};
+                    let phase=angle(a);
+                    next.three_point_angles=Some([(angle(b)-phase).rem_euclid(std::f64::consts::TAU),(angle(d)-phase).rem_euclid(std::f64::consts::TAU)]);
+                    next
+                }
+            }
+            _=>match key{
+                "center"=>c.reframe(p,c.first_point()+(p-c.center))?,
+                "radius"=>c.reframe(c.center,p)?,
+                _=>return Err("unknown radius handle".into())
+            }
+        };
+        next.validate_math()?;Ok(serde_json::to_value(next)?)
+    }
+    fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
+        let c=decode(s,v)?;let first=c.first_point();
+        Ok(match self.active_editing_representation(s,v,method){
+            Some("diameter")=>vec![(first,c.center-(first-c.center))],
+            Some("three_points")=>c.three_points().into_iter().map(|p|(c.center,p)).collect(),
+            _=>vec![(c.center,first)]
+        })
+    }
     fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
         Ok(Some(serde_json::to_value(decode(s,v)?.with_points(points)?)?))
     }
     fn handles(&self,s:u32,v:&Value)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;
-        Ok(c.defining_points().into_iter().map(|(key,p)|CanvasControl::handle(key,p)).collect())
+        let mut handles:Vec<_>=c.defining_points().into_iter().map(|(key,p)|CanvasControl::handle(key,p)).collect();
+        // Canonical binding handles are independent of visible editing
+        // controls. Include center when it can be an authoritative input.
+        if matches!(c.definition.as_ref(),None|Some(CircleDefinition::Radius{..})){
+            handles.push(CanvasControl::handle("center",c.center));
+        }
+        Ok(handles)
     }
     fn guide_lines(&self,s:u32,v:&Value)->Result<Vec<(Point,Point)>>{
         let c=decode(s,v)?;
@@ -331,6 +456,51 @@ mod circle_definition_tests{
         assert_eq!(decode(1,&bound)?.radius,10.);
         let edited=t.edit(1,&bound,"radius",p(19.,48.))?;
         close(t.evaluate_feature(1,&edited,&point)?.unwrap(),p(19.,48.));
+        Ok(())
+    }
+    #[test]
+    fn alternate_three_point_view_is_lazy_evenly_spaced_and_retains_edits()->Result<()>{
+        use canvas_core::Transform;
+        let t=CircleType;
+        let draft=t.build(&[p(10.,20.),p(13.,24.)],&json!({"circle_method":"radius"}))?;
+        let original=draft.payload;
+        let method=json!({"editing_representation":"three_points"});
+        let handles=t.representation_handles(1,&original,Some(&method),Transform::default())?;
+        assert_eq!(handles.len(),3);
+        close(handles[0].position,p(13.,24.));
+        let distance=5.*3_f64.sqrt();
+        for i in 0..3{
+            assert!(((handles[i].position-handles[(i+1)%3].position).hypot()-distance).abs()<1e-8);
+        }
+        assert!(original.get("three_point_angles").is_none());
+        let moved=handles[1].position+canvas_core::kurbo::Vec2::new(1.5,-2.);
+        let edited=t.edit_in_representation(1,&original,Some(&method),Transform::default(),"view-three-2",moved)?;
+        assert!(edited.get("three_point_angles").is_some());
+        assert_eq!(edited["definition"]["method"],"radius");
+        let next=t.representation_handles(1,&edited,Some(&method),Transform::default())?;
+        close(next[0].position,handles[0].position);
+        close(next[1].position,moved);
+        close(next[2].position,handles[2].position);
+        let radius=json!({"editing_representation":"radius"});
+        let before=decode(1,&edited)?;
+        let shifted=t.edit_in_representation(1,&edited,Some(&radius),Transform::default(),"center",before.center+canvas_core::kurbo::Vec2::new(20.,30.))?;
+        let again=t.representation_handles(1,&shifted,Some(&method),Transform::default())?;
+        for i in 0..3{close(again[i].position,next[i].position+canvas_core::kurbo::Vec2::new(20.,30.));}
+        Ok(())
+    }
+    #[test]
+    fn original_three_point_view_never_regenerates_captured_points()->Result<()>{
+        use canvas_core::Transform;
+        let t=CircleType;let points=[p(10.,10.),p(18.,16.),p(10.,20.)];
+        let draft=t.build(&points,&json!({"circle_method":"three_points"}))?;
+        assert_eq!(t.active_editing_representation(1,&draft.payload,None),Some("three_points"));
+        let handles=t.representation_handles(1,&draft.payload,None,Transform::default())?;
+        for i in 0..3{close(handles[i].position,points[i]);}
+        let moved=p(19.,17.);
+        let edited=t.edit_in_representation(1,&draft.payload,None,Transform::default(),"view-three-2",moved)?;
+        let next=t.representation_handles(1,&edited,None,Transform::default())?;
+        close(next[0].position,points[0]);close(next[1].position,moved);close(next[2].position,points[2]);
+        assert!(edited.get("three_point_angles").is_none());
         Ok(())
     }
     #[test]
