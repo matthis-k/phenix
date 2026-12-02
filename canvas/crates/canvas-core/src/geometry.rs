@@ -360,6 +360,16 @@ pub trait Curve: Send + Sync {
     /// map affinely into increasing parent intervals. This is independent
     /// of semantic shape features and does not create document objects.
     fn components(&self)->Vec<CurveComponent<'_>>{vec![]}
+    /// Persistent coordinate is distinct from the numerical traversal
+    /// parameter. Simple curves retain their native scalar coordinate.
+    /// Composite providers may preserve a named component and its local
+    /// coordinate even when the parent's parameter intervals change.
+    fn capture_coordinate(&self,t:f64)->Option<Value>{
+        self.domain().contains(t).then(||Value::from(t))
+    }
+    fn resolve_coordinate(&self,coordinate:&Value)->Option<f64>{
+        coordinate.as_f64().filter(|t|self.domain().contains(*t))
+    }
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
@@ -541,8 +551,8 @@ pub trait GeometryProvider: Send + Sync {
     fn capture_curve(&self,schema:u32,payload:&Value,index:usize,t:f64)->Result<Option<FeatureCoordinate>>{
         let Some(name)=self.curve_names().get(index)else{return Ok(None);};
         let curves=self.curves(schema,payload)?;
-        if !curves.get(index).is_some_and(|curve|curve.domain().contains(t)){return Ok(None);}
-        Ok(Some(FeatureCoordinate{feature:(*name).into(),coordinate:Value::from(t)}))
+        let Some(coordinate)=curves.get(index).and_then(|curve|curve.capture_coordinate(t))else{return Ok(None);};
+        Ok(Some(FeatureCoordinate{feature:(*name).into(),coordinate}))
     }
     /// Evaluate in object-local coordinates. Invalid features never silently
     /// relocate to a nearby feature.
@@ -551,9 +561,10 @@ pub trait GeometryProvider: Send + Sync {
             let Some(i)=self.anchor_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
             return Ok(self.anchors(schema,payload)?.get(i).copied());
         }
-        let Some(t)=feature.coordinate.as_f64().filter(|t|t.is_finite())else{return Ok(None);};
         let Some(i)=self.curve_names().iter().position(|name|*name==feature.feature.as_str())else{return Ok(None);};
-        Ok(self.curves(schema,payload)?.get(i).filter(|curve|curve.domain().contains(t)).map(|curve|curve.point_at(t)))
+        let curves=self.curves(schema,payload)?;
+        let Some(curve)=curves.get(i)else{return Ok(None);};
+        Ok(curve.resolve_coordinate(&feature.coordinate).filter(|t|curve.domain().contains(*t)).map(|t|curve.point_at(t)))
     }
 }
 
