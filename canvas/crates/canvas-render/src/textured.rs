@@ -458,6 +458,31 @@ mod cpu_contact_tests{
         // Same derived material data in the CPU evaluator and native mesh.
         assert_eq!(mesh(&[c]).unwrap()[0].grain[2],depth);
     }
+    #[test]fn graphite_tap_rim_candidates_preserve_center_and_finite_support(){
+        let c=contact();
+        let tap=Contact{end:c.start,grain:[c.grain[0],c.grain[1],c.grain[2],1.],..c};
+        let evaluator=CpuContact::new(&tap).unwrap();
+        assert!(evaluator.frame.tap);
+        assert_eq!(mesh(&[tap]).unwrap().len(),6);
+        for footprint in [0.05,0.4,2.,10.]{
+            let center=evaluator.sample_rim::<false,false>(tap.start,footprint);
+            assert!(center[3]>0.);
+            assert_eq!(center,evaluator.sample_rim::<true,true>(tap.start,footprint));
+            for x in [0.,0.5,1.,1.5,1.9,2.,2.1,3.]{
+                let p=[tap.start[0]+x,tap.start[1]];
+                let baseline=evaluator.sample_rim::<false,false>(p,footprint);
+                let eroded=evaluator.sample_rim::<true,false>(p,footprint);
+                let threshold=evaluator.sample_rim::<false,true>(p,footprint);
+                let combined=evaluator.sample_rim::<true,true>(p,footprint);
+                assert!(eroded[3]<=baseline[3]+1e-6&&threshold[3]<=baseline[3]+1e-6);
+                assert!(combined[3]<=eroded[3]+1e-6);
+                if x>=2.{assert_eq!(baseline,[0.;4]);assert_eq!(combined,[0.;4]);}
+            }
+        }
+        let empty=Contact{grain:c.grain,..tap};
+        assert_eq!(contact_pixel(&empty,tap.start,0.1),Some([0.;4]));
+        assert!(mesh(&[empty]).unwrap().is_empty());
+    }
     #[test]fn candidate_threshold_is_local_and_preserves_sweep_subdivision(){
         let c=contact();
         assert_eq!(paper_rim_threshold(0.7,0.,0.,1.,0.2),1.);
@@ -520,7 +545,8 @@ mod cpu_contact_tests{
                         "taps"=>[0.35_f32,0.65,0.95].into_iter().enumerate().map(|(i,pressure)|{
                             let p=[24.+32.*i as f32,y];
                             Contact{start:p,end:p,axes:[diameter*(0.4+0.25*pressure),diameter*(0.3+0.2*pressure),0.8,0.6],
-                                transfer:[pressure,c.transfer[1],c.transfer[2],c.transfer[3]],..c}
+                                transfer:[pressure,c.transfer[1],c.transfer[2],c.transfer[3]],
+                                grain:[c.grain[0],c.grain[1],c.grain[2],1.],..c}
                         }).collect(),
                         "curved-pressure"=>{
                             let point=|u:f32|[20.+80.*u,y+16.*(u*std::f32::consts::TAU).sin()];
@@ -548,6 +574,7 @@ mod cpu_contact_tests{
                             total+=source[3] as f64;covered+=usize::from(source[3]>=0.1);samples+=1;
                         }
                     }}
+                    assert!(samples>0&&covered>0&&total>0.,"blank {name}/{fixture}/{zoom}x/{passes} passes");
                     writeln!(metrics,"{name}\t{zoom}\t{diameter}\t{passes}\t{elapsed:.3}\t{:.6}\t{:.6}\t{fixture}",total/samples as f64,covered as f64/samples as f64).unwrap();
                 }
             }
