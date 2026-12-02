@@ -3171,7 +3171,7 @@ fn sparse_fast_oval_trace_follows_cap_and_not_the_pointer_chord()->Result<()>{
 }
 
 #[test]
-fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Result<()>{
+fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let line="phenix.geometry.construct.line";
     let point=canvas_geometry::POINT_TOOL;
@@ -3208,8 +3208,27 @@ fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Resu
     assert!(e.undo());assert_eq!(e.document(),&before);
     assert!(e.redo());assert_eq!(e.document(),&after);
     e.apply_gesture(select,0,&gesture((220.,140.),(220.,140.)))?;
-    assert!(e.apply_gesture(select,0,&gesture((220.,140.),(80.,140.))).is_err());
+    let lost=gesture((220.,140.),(80.,140.));
+    let preview=e.preview(select,&lost)?;
+    assert!(preview.hidden_objects.contains(&id));
     assert_eq!(e.document(),&after);
+    assert!(e.apply_gesture(select,0,&lost)?);
+    let unavailable=e.document().clone();
+    assert!(e.document().object(id).unwrap().geometry_unavailable);
+    assert!(e.document().object(id).unwrap().intersection.is_some());
+    assert!(e.visible_objects().all(|o|o.id!=id));
+    assert!(e.document().editable_object(id).is_none());
+    assert!(e.undo());
+    assert_eq!(e.document(),&after);
+    assert!(e.redo());
+    assert_eq!(e.document(),&unavailable);
+    e.apply(select,0,json!({"context":"clear"}))?;
+    e.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
+    assert!(e.apply_gesture(select,0,&gesture((80.,140.),(220.,140.)))?);
+    assert!(!e.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&e,id)?,Point::new(120.,120.)));
+    assert_eq!(e.document().object(id).unwrap().intersection.as_ref().unwrap().orientation,after.object(id).unwrap().intersection.as_ref().unwrap().orientation);
+    let after=e.document().clone();
     assert!(e.apply(select,0,json!({"context":"delete","ids":[first]})).is_err());
     assert_eq!(e.document(),&after);
     e.apply(select,0,json!({"context":"detach-intersection","ids":[id]}))?;
