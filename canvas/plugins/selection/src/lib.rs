@@ -219,7 +219,10 @@ impl Tool for Select {
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
         let hit=target(ctx,at)?;
         let in_group=group_hit(ctx,at)?;
-        let ids:std::collections::BTreeSet<u64>=if in_group{ctx.selection.clone()}else{match hit{
+        // About one centimeter at nominal 96-dpi logical scaling.
+        // Screen-space grace applies exclusively to an existing selection.
+        let in_selected=ctx.selected_context_hit(at,38.)?;
+        let ids:std::collections::BTreeSet<u64>=if in_group||in_selected{ctx.selection.clone()}else{match hit{
             Some(id) if ctx.selection.contains(&id)=>ctx.selection.clone(),
             Some(id)=>std::collections::BTreeSet::from([id]),
             None=>std::collections::BTreeSet::new(),
@@ -228,6 +231,11 @@ impl Tool for Select {
         if ids.len()==1{
             let id=*ids.first().unwrap();
             choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":id.to_string()})});
+            if let Ok((modes,active))=ctx.geometry_editing_representations(id){
+                for mode in modes.into_iter().filter(|m|active.as_deref()!=Some(m.id)){
+                    choices.push(canvas_core::MenuChoice{label:format!("Edit as: {}",mode.label),input:json!({"context":"editing-representation","object":id.to_string(),"mode":mode.id})});
+                }
+            }
             if let Ok(handles)=ctx.geometry_binding_handles(id){
                 for handle in handles{
                     choices.push(canvas_core::MenuChoice{label:format!("Detach {handle}"),input:json!({"context":"detach-handle","object":id.to_string(),"handle":handle})});
@@ -311,6 +319,11 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         let id=input["object"].as_str().ok_or("missing property object")?.parse::<u64>()?;
         ctx.document.editable_object(id).ok_or("object not editable")?;
         ctx.selection.clear();ctx.selection.insert(id);return Ok(());
+    }
+    if op=="editing-representation"{
+        if ids.len()!=1{return Err("select one object to change editing representation".into());}
+        let mode=input["mode"].as_str().ok_or("missing editing representation")?;
+        return canvas_core::set_geometry_editing_representation(ctx,*ids.first().unwrap(),mode);
     }
     if op=="detach-handle"{
         if ids.len()!=1{return Err("select one object to detach a handle".into());}
