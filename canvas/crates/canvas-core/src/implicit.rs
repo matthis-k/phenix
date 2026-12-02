@@ -339,19 +339,14 @@ mod supporting_frame_tests{
     }
     #[test]
     fn rank_one_parabola_uses_lateral_distance()->Result<()>{
-        // (3x+4y)^2-4x+3y+5=0, rotated parabola; powers of two
-        // in the coefficient normalization retain exact rank here.
+        // (x+y)^2-x+y=0 retains exact rank after normalization,
+        // exercises non-axis-aligned completion of the square.
         for sign in [1.,-1.]{
-            let eq=ConicEquation::new(p(1e8,20.),[9.,24.,16.,-4.,3.,5.].map(|x|x*sign))?;
-            // ConicEquation normalizes by 24, so an exact symbolic rank
-            // may become numerically ambiguous. Use an exactly ranked
-            // equivalent frame in this test if that happens.
-            let frame=eq.supporting_frame();
-            if let Some(frame)=frame{
-                let SupportingConic::Parabola{lateral,..}=frame else{panic!("wrong family");};
-                assert!((lateral.hypot()-1.).abs()<1e-12);
-                for i in -20..=20{on(&eq,frame.point_at(ConicParameter::ParabolaDistance(i as f64/10.)).unwrap(),1e-5);}
-            }
+            let eq=ConicEquation::new(p(1e8,20.),[1.,2.,1.,-1.,1.,0.].map(|x|x*sign))?;
+            let frame=eq.supporting_frame().ok_or("missing rotated parabola")?;
+            let SupportingConic::Parabola{lateral,..}=frame else{panic!("wrong family");};
+            assert!((lateral.hypot()-1.).abs()<1e-12);
+            for i in -20..=20{on(&eq,frame.point_at(ConicParameter::ParabolaDistance(i as f64/10.)).unwrap(),1e-5);}
             let axis=ConicEquation::new(p(1e8,20.),[1.,0.,0.,-4.,-2.,6.].map(|x|x*sign))?;
             let frame=axis.supporting_frame().ok_or("missing rank-one parabola")?;
             for i in -20..=20{on(&axis,frame.point_at(ConicParameter::ParabolaDistance(i as f64/10.)).unwrap(),1e-6);}
