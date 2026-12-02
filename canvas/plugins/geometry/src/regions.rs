@@ -324,10 +324,10 @@ fn check_region_fixture(e:&Editor,spans:usize,kind:Kind)->Result<()>{
     }
     Ok(())
 }
-fn check_area_fixture(e:&Editor)->Result<()>{check_region_fixture(e,6,Kind::Area)}
-fn check_segment_fixture(e:&Editor)->Result<()>{check_region_fixture(e,8,Kind::Segment)}
-fn check_fill_fixture(e:&Editor)->Result<()>{check_region_fixture(e,6,Kind::Fill)}
-fn check_outline_fixture(e:&Editor)->Result<()>{check_region_fixture(e,8,Kind::Outline)}
+fn check_area_fixture(e:&Editor)->Result<()>{check_region_fixture(e,4,Kind::Area)}
+fn check_segment_fixture(e:&Editor)->Result<()>{check_region_fixture(e,4,Kind::Segment)}
+fn check_fill_fixture(e:&Editor)->Result<()>{check_region_fixture(e,4,Kind::Fill)}
+fn check_outline_fixture(e:&Editor)->Result<()>{check_region_fixture(e,4,Kind::Outline)}
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{
     for kind in [Kind::Segment,Kind::Area,Kind::Fill,Kind::Outline]{
         r.add(ObjectContribution(Box::new(Provider(kind))))?;

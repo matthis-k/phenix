@@ -3419,3 +3419,35 @@ fn region_turn_binds_selected_neighbors_instead_of_unrelated_incident_guide()->R
     }
     Ok(())
 }
+
+
+#[test]
+fn contiguous_region_spans_do_not_depend_on_incidental_cuts()->Result<()>{
+    use canvas_core::{Arrangement,ArrangementEdge,CurveSpan};
+    let p=Point::new;
+    let vertices=vec![p(0.,0.),p(10.,0.),p(20.,0.),p(10.,10.)];
+    let mut doc=Document::default();
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":vertices[0],"end":vertices[2]}))?;
+    let cutter=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":vertices[1],"end":vertices[3]}))?;
+    let edge=|id,a:usize,b:usize,start,end|ArrangementEdge{
+        span:CurveSpan{object_id:id,feature:"segment".into(),start,end},
+        vertices:[a,b],samples:vec![vertices[a],vertices[b]]
+    };
+    let arrangement=Arrangement{edges:vec![edge(line,0,1,0.,0.5),edge(line,1,2,0.5,1.),edge(cutter,1,3,0.,1.)],
+        vertices,clipped_vertices:vec![false;4],faces:vec![],boundaries:vec![]};
+    let editor=Editor::new(doc,standard())?;
+    for (path,start,end) in [(vec![1,2],0.,1.),(vec![-2,-1],1.,0.)]{
+        let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(false,path)],0.01)?;
+        assert_eq!(r.paths[0].spans.len(),1);
+        let s=&r.paths[0].spans[0];
+        assert_eq!((s.span.start,s.span.end),(start,end));
+        assert!(s.crossings.iter().all(Option::is_none));
+        assert!(!r.sources().any(|id|id==cutter));
+        assert_eq!(arrangement.relation_edges(&r),std::collections::BTreeSet::from([0,1]));
+    }
+    // A genuinely selected partial interval must still bind its end.
+    let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(false,vec![1])],0.01)?;
+    assert!(r.paths[0].spans[0].crossings[1].is_some());
+    assert!(r.sources().any(|id|id==cutter));
+    Ok(())
+}

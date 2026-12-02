@@ -542,17 +542,17 @@ fn area_segments_case(device:&str)->ToolScenario{
     let mut steps=region_fixture(device);
     steps.push(gesture(device,AREA,&[p(140.,140.),p(260.,140.)]));
     steps.push(ScenarioStep::Check(|e|{
-        let r=selected_relation(e)?;require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==6,"sweep should combine two top cells without internal boundary")
+        let r=selected_relation(e)?;require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==4,"sweep should combine two top cells without internal boundary")
     }));
     normal_construction(&mut steps);
     steps.push(gesture(device,NORMAL,&[p(150.,100.)]));
-    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"Normal must reselect derived area on its shared boundary")));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==4,"Normal must reselect derived area on its shared boundary")));
     steps.push(action(AREA,json!({"settings":{"operation":"add"}})));
     steps.push(gesture(device,AREA,&[p(260.,220.)]));
-    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==8,"add should extend selected region")));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"add should extend selected region")));
     steps.push(action(AREA,json!({"settings":{"operation":"subtract"}})));
     steps.push(gesture(device,AREA,&[p(260.,220.)]));
-    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==6,"subtract should restore original area")));
+    steps.push(ScenarioStep::Check(|e|require(selected_relation(e)?.paths[0].spans.len()==4,"subtract should restore original area")));
     steps.push(ScenarioStep::Check(|e|require(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()),"area reference must not paint")));
     steps.push(action(FILL,json!({"settings":{"color":[62,158,132]}})));
     steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"selected area must offer fill")));
@@ -583,7 +583,7 @@ fn closed_outline_case(device:&str)->ToolScenario{
     steps.push(gesture(device,SEGMENT,&[p(102.,102.),p(198.,102.),p(298.,102.),p(298.,178.),p(298.,258.),p(202.,258.),p(102.,258.),p(102.,182.),p(102.,102.)]));
     steps.push(ScenarioStep::Check(|e|{
         let r=selected_relation(e)?;
-        require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==8,"rough outline must close around all four cells")
+        require(r.is_fillable()&&r.paths.len()==1&&r.paths[0].spans.len()==4,"rough outline must close around all four cells")
     }));
     steps.push(ScenarioStep::Check(|e|require(e.interaction_status(FILL)?.is_some_and(|s|s.confirm.is_some()),"closed outline must offer fill")));
     ToolScenario{method:"workflow/closed-guide-outline".into(),device:device.into(),steps}

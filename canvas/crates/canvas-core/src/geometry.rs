@@ -1002,16 +1002,54 @@ impl ToolRead<'_> {
             for j in 0..2{incident.entry(e.vertices[j]).or_default().push((i,j));}
         }
         for (closed,path) in paths{
-            let mut spans=vec![];
-            for (position,&h) in path.iter().enumerate(){
+            // Arrangement cuts are interaction subdivisions, not necessarily
+            // semantic dependencies. Coalesce consecutive intervals of one
+            // source before capturing the remaining boundary endpoints.
+            // Keep explicit closed-curve seams so membership can still use
+            // the arrangement's native parameter interval without wrapping.
+            let mut runs:Vec<(CurveSpan,[usize;2],i64,i64)>=vec![];
+            for &h in path{
                 let index=h.unsigned_abs().checked_sub(1).ok_or("invalid directed edge")? as usize;
                 let edge=arrangement.edges.get(index).ok_or("unknown arrangement edge")?;
                 let mut span=edge.span.clone();
                 let vertices=arrangement.directed_vertices(h)?;
                 if h<0{std::mem::swap(&mut span.start,&mut span.end);}
+                if vertices.iter().any(|&v|arrangement.clipped_vertices.get(v)!=Some(&false)){
+                    return Err("segment ends at artificial viewport boundary".into());
+                }
+                let joins=|a:&CurveSpan,b:&CurveSpan|{
+                    a.object_id==b.object_id&&a.feature==b.feature&&
+                    (a.end-a.start).signum()==(b.end-b.start).signum()&&
+                    (a.end-b.start).abs()<=1e-10
+                };
+                if let Some((prior,ends,_,last))=runs.last_mut(){
+                    if ends[1]!=vertices[0]{return Err("disconnected selected boundary".into());}
+                    if joins(prior,&span){
+                        prior.end=span.end;ends[1]=vertices[1];*last=h;
+                        continue;
+                    }
+                }
+                runs.push((span,vertices,h,h));
+            }
+            if *closed&&runs.len()>1{
+                let (first,start,_,last_edge)=runs.first().unwrap();
+                let (last,end,_,_)=runs.last().unwrap();
+                if end[1]!=start[0]{return Err("disconnected selected boundary".into());}
+                if last.object_id==first.object_id&&last.feature==first.feature&&
+                    (last.end-last.start).signum()==(first.end-first.start).signum()&&
+                    (last.end-first.start).abs()<=1e-10{
+                    let finish=first.end;let vertex=start[1];let edge=*last_edge;
+                    let (last,end,_,last_edge)=runs.last_mut().unwrap();
+                    last.end=finish;end[1]=vertex;*last_edge=edge;
+                    runs.remove(0);
+                }
+            }
+            let mut spans=vec![];
+            for (position,(span,vertices,_,_)) in runs.iter().enumerate(){
+                let span=span.clone();
                 let guide=named_curve(self.contributions,self.document,span.object_id,&span.feature)?;
                 let mut crossings=[None,None];
-                for (j,vertex) in vertices.into_iter().enumerate(){
+                for (j,vertex) in vertices.iter().copied().enumerate(){
                     if arrangement.clipped_vertices.get(vertex)!=Some(&false){return Err("segment ends at artificial viewport boundary".into());}
                     let t=if j==0{span.start}else{span.end};
                     let mut candidates=incident.get(&vertex).ok_or("missing arrangement vertex")?.clone();
@@ -1021,23 +1059,26 @@ impl ToolRead<'_> {
                     // incident at the same vertex. Bind both ends of
                     // that turn to the same pair of source features.
                     let neighbor=if j==0{
-                        position.checked_sub(1).or_else(||(*closed).then_some(path.len()-1))
-                    }else if position+1<path.len(){Some(position+1)}
+                        position.checked_sub(1).or_else(||(*closed).then_some(runs.len()-1))
+                    }else if position+1<runs.len(){Some(position+1)}
                     else if *closed{Some(0)}else{None};
                     if let Some(position)=neighbor{
-                        let directed=path[position];
+                        let (_,_,first,last)=&runs[position];
+                        let directed=if j==0{*last}else{*first};
                         let other=directed.unsigned_abs().checked_sub(1).ok_or("invalid neighboring edge")? as usize;
                         let e=arrangement.edges.get(other).ok_or("unknown neighboring edge")?;
                         let k=if directed>0{1-j}else{j};
                         if e.vertices[k]!=vertex{return Err("disconnected selected boundary".into());}
                         if e.span.object_id!=span.object_id||e.span.feature!=span.feature{
                             candidates=vec![(other,k)];
+                        }else if guide.closed()&&(t-guide.curve.domain().min).abs().min((t-guide.curve.domain().max).abs())<=1e-8{
+                            // A seam is a fixed intrinsic endpoint, not
+                            // a dependency on an incidental cutter.
+                            candidates.clear();
                         }
                     }
-                    // Straight-through splits and open endpoints still
-                    // need their existing incident crossing or intrinsic
-                    // endpoint, since no different selected neighbor
-                    // defines that cut.
+                    // Open endpoints still need their actual crossing or
+                    // intrinsic endpoint; interior contiguous cuts are gone.
                     for (other,k) in candidates{
                         let e=&arrangement.edges[other];
                         if e.span.object_id==span.object_id&&e.span.feature==span.feature{continue;}
