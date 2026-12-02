@@ -10,6 +10,30 @@
 #include <QMouseEvent>
 #include <qpa/qwindowsysteminterface.h>
 #include <initializer_list>
+#ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
+namespace {
+QPointer<CanvasItem> androidHoverCanvas;
+void JNICALL nativeHoverButton(JNIEnv *,jclass,jfloat x,jfloat y){
+    // Activity callbacks run on Android's UI thread, not Qt's GUI thread.
+    if(auto *app=QCoreApplication::instance()){
+        QMetaObject::invokeMethod(app,[x,y]{
+            if(androidHoverCanvas)androidHoverCanvas->requestRadialFromNativeGlobal({x,y});
+        },Qt::QueuedConnection);
+    }
+}
+void installAndroidHoverBridge(CanvasItem *canvas){
+    constexpr auto activity="dev/phenix/canvas/qtpreview/CanvasActivity";
+    androidHoverCanvas=canvas;
+    QJniEnvironment env;
+    if(env.registerNativeMethods(activity,{{"nativeHoverButton","(FF)V",reinterpret_cast<void*>(&nativeHoverButton)}})){
+        QJniObject::callStaticMethod<void>(activity,"setHoverBridgeReady","(Z)V",jboolean(true));
+    }else{
+        qWarning("Android native stylus hover bridge registration failed");
+    }
+}
+}
+#endif
 
 #include "contact_accumulation.h"
 #ifndef Q_OS_ANDROID
@@ -1281,5 +1305,8 @@ int main(int argc,char **argv) {
     auto *canvas=engine.rootObjects().first()->findChild<CanvasItem *>("canvasSurface");
     if(!canvas){std::fprintf(stderr,"Canvas surface missing\n");return 2;}
     if(!canvas->openDefault()) qWarning("Could not open default notebook");
+#ifdef Q_OS_ANDROID
+    installAndroidHoverBridge(canvas);
+#endif
     return app.exec();
 }
