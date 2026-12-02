@@ -440,6 +440,10 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         into.add(ConversionContribution::typed::<RationalQuadratic,ConicEquation,_>("phenix.math.rational-quadratic-implicit",100,|curve|curve.supporting_equation()))?;
         into.add(ConversionContribution::typed::<RationalArc,ConicEquation,_>("phenix.math.rational-arc-implicit",100,|curve|curve.supporting_equation()))?;
         into.add(ConversionContribution::typed::<ConicEquation,SupportingConic,_>("phenix.math.implicit-supporting-frame",100,|equation|equation.supporting_frame()))?;
+        use canvas_core::{CubicPower,LineCubicSolver,RationalConicSolver,RationalArcConicSolver};
+        into.add(IntersectionContribution::typed::<LineEquation,CubicPower,_>("phenix.math.line-cubic",100,LineCubicSolver))?;
+        into.add(IntersectionContribution::typed::<RationalQuadratic,ConicEquation,_>("phenix.math.rational-conic",100,RationalConicSolver))?;
+        into.add(IntersectionContribution::typed::<RationalArc,ConicEquation,_>("phenix.math.rational-arc-conic",100,RationalArcConicSolver))?;
         into.add(IntersectionContribution::typed::<LineEquation,LineEquation,_>("phenix.math.line-line",100,LineLineSolver))?;
         into.add(IntersectionContribution::typed::<AffineParametric,ConicEquation,_>("phenix.math.affine-conic",100,AffineConicSolver))?;
         into.add(canvas_core::ObjectContribution(Box::new(CircleType)))?;
