@@ -39,14 +39,21 @@ pub fn sample_arrangement_curve(object_id:u64,feature:&str,curve:&dyn Curve,tran
 /// Adaptive samples of an oriented native interval, including reversed
 /// traversal and unwrapped closed-curve seams.
 pub fn sample_curve_interval(curve:&dyn Curve,transform:Transform,lo:f64,hi:f64,error:f64)->Result<Vec<(f64,Point)>>{
-    if !lo.is_finite()||!hi.is_finite()||hi==lo||!error.is_finite()||error<=0.{
+    let domain=curve.domain();let span=(hi-lo).abs();
+    if !domain.valid()||!lo.is_finite()||!hi.is_finite()||!span.is_finite()||span==0.||
+        !error.is_finite()||error<=0.||(!curve.closed()&&(!domain.contains(lo)||!domain.contains(hi))){
         return Err("invalid curve interval sampling".into());
     }
     let at=|u|transform.apply(curve.point_at(curve.constrain_parameter(u)));
     fn distance(p:Point,a:Point,b:Point)->f64{
-        let d=b-a;let n=d.hypot2();
-        let t=if n>0.{((p-a).dot(d)/n).clamp(0.,1.)}else{0.};
-        (p-(a+d*t)).hypot()
+        let d=b-a;let w=p-a;let n=d.x.hypot(d.y);
+        if n==0.{return w.x.hypot(w.y);}
+        if !n.is_finite(){return f64::INFINITY;}
+        let unit=d/n;let along=w.dot(unit);
+        if !along.is_finite(){return f64::INFINITY;}
+        if along<=0.{w.x.hypot(w.y)}
+        else if along>=n{let v=p-b;v.x.hypot(v.y)}
+        else{cross(w,unit).abs()}
     }
     fn refine(at:&impl Fn(f64)->Point,a:(f64,Point),b:(f64,Point),error:f64,depth:u32,out:&mut Vec<(f64,Point)>)->Result<()>{
         if out.len()>=8192{return Err("curve arrangement exceeds sampling budget".into());}
@@ -56,25 +63,42 @@ pub fn sample_curve_interval(curve:&dyn Curve,transform:Transform,lo:f64,hi:f64,
         if probes.iter().all(|(_,p)|distance(*p,a.1,b.1)<=error){
             out.push(b);return Ok(());
         }
-        if depth>=16{return Err("curve arrangement sampling did not converge".into());}
+        if depth>=16||probes[1].0==a.0||probes[1].0==b.0{
+            return Err("curve arrangement sampling did not converge".into());
+        }
         refine(at,a,probes[1],error,depth+1,out)?;
         refine(at,probes[1],b,error,depth+1,out)
     }
-    let mut cuts:Vec<f64>=(1..=16).map(|i|lo+(hi-lo)*i as f64/16.).collect();
-    let joints=curve.breakpoints();
+    // Sample each turn independently even for smooth periodic curves.
+    // A fixed number of probes across many revolutions can alias an
+    // entire loop into coincident points. Keep the work limit explicit.
+    let divisions=if curve.closed(){(span*16.).ceil().max(16.)}else{16.};
+    if divisions>=8192.{return Err("curve arrangement exceeds sampling budget".into());}
+    let divisions=divisions as usize;
     let low=lo.min(hi);let high=lo.max(hi);
-    if !joints.is_empty(){
-        if curve.closed(){
-            let first=low.floor();let last=high.floor();
-            if last-first>8192.{return Err("curve arrangement exceeds sampling budget".into());}
-            for k in 0..=(last-first) as usize{
-                let base=first+k as f64;
-                cuts.extend(std::iter::once(0.).chain(joints.iter().copied()).map(|u|base+u).filter(|u|*u>low&&*u<high));
+    let mut cuts:Vec<f64>=(1..divisions).map(|i|lo+(hi-lo)*(i as f64/divisions as f64))
+        .filter(|u|*u>low&&*u<high).collect();
+    let joints=curve.breakpoints();
+    if curve.closed(){
+        let first=low.floor();let last=high.floor();
+        for k in 0..=(last-first) as usize{
+            let base=first+k as f64;
+            for u in std::iter::once(0.).chain(joints.iter().copied()).filter(|u|*u>=0.&&*u<1.){
+                let t=base+u;
+                if t>low&&t<high{
+                    if cuts.len()>=8191{return Err("curve arrangement exceeds sampling budget".into());}
+                    cuts.push(t);
+                }
             }
-        }else{cuts.extend(joints.into_iter().filter(|u|*u>low&&*u<high));}
+        }
+    }else{
+        cuts.extend(joints.into_iter().filter(|u|*u>low&&*u<high));
     }
     cuts.sort_by(f64::total_cmp);cuts.dedup();
     if hi<lo{cuts.reverse();}
+    // Never reconstruct the requested endpoint by arithmetic: cancellation
+    // can otherwise change a short endpoint following a huge interval.
+    cuts.push(hi);
     let mut samples=vec![(lo,at(lo))];
     for t in cuts{
         let a=*samples.last().unwrap();
@@ -439,6 +463,35 @@ mod tests{
             let c=&curves[i];let point=c.samples.windows(2).find(|w|u>=w[0].0&&u<=w[1].0).map(|w|w[0].1+(w[1].1-w[0].1)*((u-w[0].0)/(w[1].0-w[0].0))).unwrap();
             Ok(Some((u,v,point)))
         }).unwrap()
+    }
+    #[test]fn adaptive_samples_keep_exact_endpoints_and_reject_open_trim_escape(){
+        use crate::{AffineCurve,CurveDomain};
+        let line=AffineCurve{origin:p(0.,0.),direction_point:p(1.,0.),domain:CurveDomain::LINE};
+        let transform=Transform::default();
+        for (start,end) in [(-1e16,1.),(1.,-1e16),(0.1,0.3),(0.3,0.1)]{
+            let samples=sample_curve_interval(&line,transform,start,end,1e-8).unwrap();
+            assert_eq!(samples.first().unwrap().0,start);
+            assert_eq!(samples.last().unwrap().0,end);
+            assert!(samples.windows(2).all(|w|(w[1].0-w[0].0).signum()==(end-start).signum()&&w[1].0!=w[0].0));
+        }
+        let bounded=AffineCurve{domain:CurveDomain::UNIT,..line};
+        assert!(sample_curve_interval(&bounded,transform,-0.1,0.5,1e-8).is_err());
+        assert!(sample_curve_interval(&bounded,transform,1.1,0.5,1e-8).is_err());
+    }
+    #[test]fn periodic_sampling_does_not_alias_multiple_turns()->Result<()>{
+        let curve=crate::EllipticArc::circular(p(0.,0.),1.,0.,std::f64::consts::TAU)?;
+        let transform=Transform::default();
+        for (start,end) in [(0.125,16.125),(16.125,0.125)]{
+            let samples=sample_curve_interval(&curve,transform,start,end,0.01)?;
+            assert_eq!(samples.first().unwrap().0,start);
+            assert_eq!(samples.last().unwrap().0,end);
+            assert!(samples.iter().any(|(t,_)|*t==1.));
+            assert!(samples.iter().any(|(_,p)|p.x < -0.99));
+            let length:f64=samples.windows(2).map(|w|(w[1].1-w[0].1).hypot()).sum();
+            assert!((length-16.*std::f64::consts::TAU).abs()<1.);
+        }
+        assert!(sample_curve_interval(&curve,transform,0.,1024.,0.01).is_err());
+        Ok(())
     }
     #[test]fn crossed_rectangle_produces_four_faces_and_union_cancels_internal_edges(){
         let c=vec![line(1,p(0.,0.),p(20.,0.)),line(2,p(20.,0.),p(20.,20.)),line(3,p(20.,20.),p(0.,20.)),line(4,p(0.,20.),p(0.,0.)),
