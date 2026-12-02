@@ -201,7 +201,17 @@ impl ObjectType for CircleType {
         Ok(())
     }
 }
+fn square_method(s:&Value)->bool{
+    matches!(s["circle_method"].as_str(),Some("square_diagonal"|"square_bounds"))
+}
 impl Construction for CircleType{
+    fn confirm_required(&self,s:&Value)->bool{s["circle_method"]=="square_bounds"}
+    fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<CanvasControl>{
+        if self.confirm_required(s){boundaries::square_controls(p,v)}else{vec![]}
+    }
+    fn edit_draft(&self,p:&[Point],key:&str,d:Point,s:&Value)->Result<Vec<Point>>{
+        if self.confirm_required(s){boundaries::edit_square(p,key,d)}else{Err("unknown circle draft control".into())}
+    }
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
     fn intersection_point_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.point")}
@@ -209,6 +219,9 @@ impl Construction for CircleType{
         match s["circle_method"].as_str(){
             Some("diameter")=>vec![(0,"radius"),(1,"point-2")],
             Some("three_points")=>vec![(0,"radius"),(1,"point-2"),(2,"point-3")],
+            // Square corners are not on the circle. Do not bind a corner
+            // capture as a center or circumference point.
+            Some("square_diagonal"|"square_bounds")=>vec![],
             _=>vec![(0,"center"),(1,"radius")],
         }
     }
@@ -219,13 +232,15 @@ impl Construction for CircleType{
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn representations(&self)->Vec<(&'static str,Value)>{
-        ["radius","diameter","three_points"].into_iter().zip(["Radius","Diameter","Three points"]).map(|(id,label)|(label,serde_json::json!({"circle_method":id}))).collect()
+        ["radius","diameter","three_points","square_diagonal","square_bounds"].into_iter().zip(["Radius","Diameter","Three points","Quick diagonal","Boundaries"]).map(|(id,label)|(label,serde_json::json!({"circle_method":id}))).collect()
     }
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
         const C:&str="M 21 12 A 9 9 0 1 0 3 12 A 9 9 0 1 0 21 12 Z";
         [ "M 12 12 H 21 M 12 12 h .01 M 21 12 h .01",
           "M 3 12 H 21 M 3 12 h .01 M 21 12 h .01",
-          "M 12 3 h .01 M 4.2 16.5 h .01 M 19.8 16.5 h .01"
+          "M 12 3 h .01 M 4.2 16.5 h .01 M 19.8 16.5 h .01",
+          "M 3 3 L 21 21 M 3 3 h .01 M 21 21 h .01",
+          "M 3 3 H 21 V 21 H 3 Z M 1 10 V 14 M 23 10 V 14 M 10 1 H 14 M 10 23 H 14"
         ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:C,accent:Some(accent)}).collect()
     }
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{
@@ -238,7 +253,7 @@ impl Construction for CircleType{
         canvas_core::property_snap_parameters(vec![length],"off")
     }
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
-        (index==1&&s["circle_method"]!="three_points").then(||p.first().copied()).flatten()
+        (index==1&&!square_method(s)&&s["circle_method"]!="three_points").then(||p.first().copied()).flatten()
             .map(|origin|canvas_core::CaptureSnap::radial(origin,format))
     }
     fn captures(&self,s:&Value)->&'static [Capture]{
@@ -250,6 +265,8 @@ impl Construction for CircleType{
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{
         Some(match s["circle_method"].as_str(){
             Some("diameter")=>"Drag between opposite points",
+            Some("square_diagonal")=>"Drag opposite corners of the square",
+            Some("square_bounds")=>"Drag opposite corners, then adjust square bounds",
             Some("three_points")=>["Choose first circumference point","Choose second circumference point","Choose third circumference point"][step.min(2)],
             _=>"Drag center to radius",
         })
@@ -257,6 +274,14 @@ impl Construction for CircleType{
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         let a=*p.first().ok_or("missing first circle point")?;
         let b=*p.get(1).ok_or("missing second circle point")?;
+        if square_method(s){
+            let [l,r]=boundaries::square(&[a,b]).ok_or("invalid square diagonal")?;
+            let center=Point::new(l.x/2.+r.x/2.,l.y/2.+r.y/2.);
+            let radius=(r.x-l.x)/2.;
+            let circle=Circle{center,radius,definition:None,three_point_angles:None};
+            circle.validate_math()?;
+            return Ok(ObjectDraft::local(serde_json::to_value(circle)?));
+        }
         let definition=match s["circle_method"].as_str(){
             Some("diameter")=>CircleDefinition::Diameter{first:a,second:b},
             Some("three_points")=>CircleDefinition::ThreePoints{first:a,second:b,third:*p.get(2).ok_or("missing third circle point")?},
@@ -269,14 +294,16 @@ impl Construction for CircleType{
         let mut commands=vec![];
         let r=2./v.scale;
         for a in p{commands.extend([PathCommand::Move(Point::new(a.x-r,a.y)),PathCommand::Line(Point::new(a.x+r,a.y)),PathCommand::Move(Point::new(a.x,a.y-r)),PathCommand::Line(Point::new(a.x,a.y+r))]);}
-        if p.len()>=2&&s["circle_method"]!="three_points"{commands.extend([PathCommand::Move(p[0]),PathCommand::Line(p[1])]);}
+        if let Some([a,b])=if square_method(s){boundaries::square(p)}else{None}{
+            commands.extend([PathCommand::Move(a),PathCommand::Line(Point::new(b.x,a.y)),PathCommand::Line(b),PathCommand::Line(Point::new(a.x,b.y)),PathCommand::Close,PathCommand::Move(a),PathCommand::Line(b)]);
+        }else if p.len()>=2&&s["circle_method"]!="three_points"{commands.extend([PathCommand::Move(p[0]),PathCommand::Line(p[1])]);}
         Some(vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/v.scale,opacity:1.})}])
     }
 }
 impl PayloadEditing for CircleType{
     fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{
         use canvas_core::EditingRepresentation as Mode;
-        vec![Mode{id:"radius",label:"Center + radius point"},Mode{id:"diameter",label:"Diameter endpoints"},Mode{id:"three_points",label:"Three circumference points"}]
+        vec![Mode{id:"radius",label:"Center + radius point"},Mode{id:"diameter",label:"Diameter endpoints"},Mode{id:"three_points",label:"Three circumference points"},Mode{id:"square_diagonal",label:"Opposite corners"},Mode{id:"square_bounds",label:"Four coupled boundaries"}]
     }
     fn default_editing_representation(&self,s:u32,v:&Value,method:Option<&Value>)->Option<&'static str>{
         // Also honor the existing construction-method conversion action.
@@ -284,6 +311,8 @@ impl PayloadEditing for CircleType{
             Some("radius")=>return Some("radius"),
             Some("diameter")=>return Some("diameter"),
             Some("three_points")=>return Some("three_points"),
+            Some("square_diagonal")=>return Some("square_diagonal"),
+            Some("square_bounds")=>return Some("square_bounds"),
             _=>{}
         }
         let c=decode(s,v).ok()?;
@@ -296,7 +325,14 @@ impl PayloadEditing for CircleType{
     fn validates_representation_constraints(&self,_method:Option<&Value>)->bool{true}
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:canvas_core::Transform)->Result<Vec<CanvasControl>>{
         let c=decode(s,v)?;let first=c.first_point();
-        let controls=match self.active_editing_representation(s,v,method){
+        let mode=self.active_editing_representation(s,v,method);
+        if matches!(mode,Some("square_diagonal"|"square_bounds")){
+            let frame=canvas_core::ExtentFrame::from_corners(Point::new(c.center.x-c.radius,c.center.y-c.radius),Point::new(c.center.x+c.radius,c.center.y+c.radius));
+            let mut controls=frame.controls(if mode==Some("square_diagonal"){"corners"}else{"four-boundaries"});
+            if mode==Some("square_diagonal"){for h in &mut controls{h.gesture=canvas_core::ControlGesture::DragAlong{axis:Point::new(1.,1.)};}}
+            return Ok(controls);
+        }
+        let controls=match mode{
             Some("diameter")=>{
                 let [a,b]=c.diameter_points();
                 vec![("radius",a),("view-diameter-opposite",b)]
@@ -312,6 +348,23 @@ impl PayloadEditing for CircleType{
     fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,_transform:canvas_core::Transform,key:&str,p:Point)->Result<Value>{
         let c=decode(s,v)?;
         let next=match self.active_editing_representation(s,v,method){
+            Some("square_diagonal"|"square_bounds")=>{
+                let a=Point::new(c.center.x-c.radius,c.center.y-c.radius);
+                let b=Point::new(c.center.x+c.radius,c.center.y+c.radius);
+                let (boundary,origin)=match key{
+                    "view-corner-a"=>("top_left",a),"view-corner-b"=>("bottom_right",b),
+                    "view-left"=>("left",Point::new(a.x,c.center.y)),
+                    "view-right"=>("right",Point::new(b.x,c.center.y)),
+                    "view-top"=>("top",Point::new(c.center.x,a.y)),
+                    "view-bottom"=>("bottom",Point::new(c.center.x,b.y)),
+                    _=>return Err("unknown circle bounds handle".into())
+                };
+                let delta=p-origin;
+                let edited=boundaries::edit_square(&[a,b],boundary,Point::new(delta.x,delta.y))?;
+                let center=Point::new(edited[0].x/2.+edited[1].x/2.,edited[0].y/2.+edited[1].y/2.);
+                let radius=(edited[1].x-edited[0].x)/2.;
+                c.reframe(center,center+(c.first_point()-c.center)/c.radius*radius)?
+            }
             Some("diameter")=>{
                 let [mut a,mut b]=c.diameter_points();
                 match key{"radius"=>a=p,"view-diameter-opposite"=>b=p,_=>return Err("unknown diameter handle".into())}
@@ -343,6 +396,10 @@ impl PayloadEditing for CircleType{
     fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
         let c=decode(s,v)?;let first=c.first_point();
         Ok(match self.active_editing_representation(s,v,method){
+            Some("square_diagonal"|"square_bounds")=>{
+                let frame=canvas_core::ExtentFrame::from_corners(Point::new(c.center.x-c.radius,c.center.y-c.radius),Point::new(c.center.x+c.radius,c.center.y+c.radius));
+                frame.guides(if self.active_editing_representation(s,v,method)==Some("square_diagonal"){"corners"}else{"four-boundaries"}).unwrap_or_default()
+            }
             Some("diameter")=>{let [a,b]=c.diameter_points();vec![(a,b)]},
             Some("three_points")=>c.three_points().into_iter().map(|p|(c.center,p)).collect(),
             _=>vec![(c.center,first)]
@@ -540,6 +597,28 @@ mod circle_definition_tests{
         assert!(captured.get("three_point_angles").is_none());
         let original=decode(1,&captured)?;
         close(original.diameter_points()[1],p(7.,16.));
+        Ok(())
+    }
+    #[test]
+    fn square_capture_and_editing_keep_aspect_and_original_radius_direction()->Result<()>{
+        use canvas_core::Transform;
+        let t=CircleType;
+        let settings=json!({"circle_method":"square_diagonal"});
+        let draft=t.build(&[p(10.,20.),p(90.,60.)],&settings)?;
+        let c=decode(1,&draft.payload)?;
+        close(c.center,p(40.,50.));assert_eq!(c.radius,30.);
+        assert!(c.definition.is_none());
+        assert!(t.attachment_handles(&settings).is_empty());
+        let points=boundaries::edit_square(&[p(10.,20.),p(90.,60.)],"right",p(20.,0.))?;
+        close(points[0],p(10.,10.));close(points[1],p(90.,90.));
+        let captured=t.build(&[p(10.,20.),p(13.,24.)],&json!({"circle_method":"radius"}))?.payload;
+        let mode=json!({"editing_representation":"square_bounds"});
+        let controls=t.representation_handles(1,&captured,Some(&mode),Transform::default())?;
+        assert_eq!(controls.len(),4);
+        let edited=t.edit_in_representation(1,&captured,Some(&mode),Transform::default(),"view-right",p(25.,20.))?;
+        let c=decode(1,&edited)?;
+        close(c.center,p(15.,20.));assert_eq!(c.radius,10.);
+        close(c.first_point(),p(21.,28.));
         Ok(())
     }
     #[test]
