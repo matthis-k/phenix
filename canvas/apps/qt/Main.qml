@@ -1843,6 +1843,39 @@ ApplicationWindow {
         property real outerRadius:162
         property real innerRadius:48
         property real center:180
+        // One layout for the navigation glyph and its painted label.
+        // Coordinates are in the canonical 360-unit wheel.
+        function sectorTextBox(a,b,halfHeight){
+            const t=((a+b)/2-90)*Math.PI/180,ux=Math.cos(t),uy=Math.sin(t)
+            const cosHalf=Math.cos(Math.min(89,(b-a)/2-2)*Math.PI/180)
+            function fits(x,y,w){
+                // The nearest point of the rectangle must clear
+                // the hub; its four corners must clear the rim
+                // and both straight sector boundaries.
+                if(Math.hypot(Math.max(0,Math.abs(x)-w),Math.max(0,Math.abs(y)-halfHeight))<innerRadius+3)return false
+                for(const dx of [-w,w])for(const dy of [-halfHeight,halfHeight]){
+                    const px=x+dx,py=y+dy,r=Math.hypot(px,py)
+                    if(r>outerRadius-3||px*ux+py*uy<r*cosHalf)return false
+                }
+                return true
+            }
+            let bestWidth=0,bestRadius=0
+            for(let r=innerRadius+halfHeight;r<=outerRadius-halfHeight;r+=3){
+                let lo=0,hi=70
+                if(!fits(ux*r,uy*r,0))continue
+                for(let j=0;j<8;j++){
+                    const m=(lo+hi)/2
+                    if(fits(ux*r,uy*r,m))lo=m
+                    else hi=m
+                }
+                if(lo>bestWidth){bestWidth=lo;bestRadius=r}
+            }
+            return {x:center+ux*bestRadius,y:center+uy*bestRadius,halfWidth:bestWidth}
+        }
+        function navigationTextBox(index){
+            const step=360/pageItems.length
+            return sectorTextBox(index*step,(index+1)*step,29)
+        }
         function openFor(tool,position){
             const menu=canvas.menu(tool)
             if(tool!==canvas.tool||!menu.radial)return false
@@ -2001,35 +2034,11 @@ ApplicationWindow {
                     // Keep text upright, but fit its entire rectangular block
                     // inside the annular sector. Radial offsets alone make
                     // labels and values collide in horizontal wedges.
-                    function sectorLabel(a,b,title,value){
+                    function sectorLabel(a,b,title,value,withIcon){
                         const hasValue=value!==undefined
-                        const halfHeight=hasValue?18:12
-                        const t=radians((a+b)/2),ux=Math.cos(t),uy=Math.sin(t)
-                        const cosHalf=Math.cos(Math.min(89,(b-a)/2-2)*Math.PI/180)
-                        function fits(x,y,w){
-                            // The nearest point of the rectangle must clear
-                            // the hub; its four corners must clear the rim
-                            // and both straight sector boundaries.
-                            if(Math.hypot(Math.max(0,Math.abs(x)-w),Math.max(0,Math.abs(y)-halfHeight))<inner+3)return false
-                            for(const dx of [-w,w])for(const dy of [-halfHeight,halfHeight]){
-                                const px=x+dx,py=y+dy,r=Math.hypot(px,py)
-                                if(r>outer-3||px*ux+py*uy<r*cosHalf)return false
-                            }
-                            return true
-                        }
-                        let bestWidth=0,bestRadius=0
-                        for(let r=inner+halfHeight;r<=outer-halfHeight;r+=3){
-                            let lo=0,hi=70
-                            if(!fits(ux*r,uy*r,0))continue
-                            for(let j=0;j<8;j++){
-                                const m=(lo+hi)/2
-                                if(fits(ux*r,uy*r,m))lo=m
-                                else hi=m
-                            }
-                            if(lo>bestWidth){bestWidth=lo;bestRadius=r}
-                        }
-                        if(bestWidth<3)return
-                        const x=c+ux*bestRadius,y=c+uy*bestRadius,maxWidth=2*bestWidth-2
+                        const box=radialWheel.sectorTextBox(a,b,withIcon?29:hasValue?18:12)
+                        if(box.halfWidth<3)return
+                        const x=box.x,y=box.y,maxWidth=2*box.halfWidth-2
                         ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillStyle="white"
                         function elide(s){
                             if(ctx.measureText(s).width<=maxWidth)return s
@@ -2048,7 +2057,7 @@ ApplicationWindow {
                                 if(width<score){score=width;lines=[first,second]}
                             }
                         }
-                        const startY=y-(lines.length-1)*6-(hasValue?6:0)
+                        const startY=withIcon?y+7:y-(lines.length-1)*6-(hasValue?6:0)
                         for(let j=0;j<lines.length;j++)ctx.fillText(elide(lines[j]),x,startY+j*12)
                         if(hasValue){
                             ctx.font="11px sans-serif"
@@ -2067,7 +2076,7 @@ ApplicationWindow {
                             const member=items[i]
                             const selected=radialWheel.page===1?member.members.some(t=>t.id===radialWheel.toolId):member.id===radialWheel.toolId
                             wedge(i*step+1,(i+1)*step-1,inner,outer,selected||radialWheel.pendingNavigation===i||radialWheel.flickTarget===i?accent:"#37414d",selected?"white":null)
-                            sectorLabel(i*step,(i+1)*step,member.label)
+                            sectorLabel(i*step,(i+1)*step,member.label,undefined,true)
                         }
                         ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
                         label(0,0,"Back",13,"#303842")
@@ -2126,10 +2135,11 @@ ApplicationWindow {
                 delegate:ToolGlyph{
                     required property var modelData
                     required property int index
-                    readonly property real angle:((index+.5)*360/radialWheel.pageItems.length-90)*Math.PI/180
-                    width:parent.width*32/360;height:width
-                    x:parent.width/2+Math.cos(angle)*parent.width*105/360-width/2
-                    y:parent.height/2+Math.sin(angle)*parent.height*105/360-height/2
+                    readonly property var labelBox:radialWheel.navigationTextBox(index)
+                    visible:labelBox.halfWidth>=12
+                    width:parent.width*24/360;height:width
+                    x:labelBox.x*parent.width/360-width/2
+                    y:(labelBox.y-13)*parent.height/360-height/2
                     svg:modelData.icon||""
                     ink:"white"
                 }
