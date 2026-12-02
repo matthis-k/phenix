@@ -1677,13 +1677,39 @@ pub fn draw_selection_outline(ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive
 }
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);
-    if o.intersection.is_some(){
+    let constrained=Color(205,128,34);
+    if let Some(relation)=&o.intersection{
+        // A crossing itself has no free degree of motion. Show its two
+        // parent features, not an apparently draggable free point.
+        for source in &relation.curves{
+            crate::geometry::draw_constraint_locus(ctx,source.object_id,&source.feature,constrained,out)?;
+        }
         if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
             for p in g.anchors(o.schema,&o.payload)?{
-                SnapHit{point:o.transform.apply(p),distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
+                let p=o.transform.apply(p);
+                SnapHit{point:p,distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
+                let at=Point::new(p.x,p.y-17./ctx.view.scale);
+                out.push(Primitive::OverlayLabel{position:at,text:"Derived crossing: move parents".into(),size:11./ctx.view.scale,color:constrained});
             }
         }
         return Ok(());
+    }
+    // A standalone point bound to a curve can change its native coordinate,
+    // but remains attached to that exact feature and parameter domain.
+    if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+        if let Some(key)=g.independent_point_handle(){
+            if let Some(binding)=o.geometry_bindings.get(key).filter(|b|!b.feature.coordinate.is_null()){
+                if let Some(local)=g.anchors(o.schema,&o.payload)?.first(){
+                    let at=o.transform.apply(*local);
+                    if crate::geometry::project_binding_coordinate(ctx.contributions,ctx.document,binding,at)?.is_some(){
+                        crate::geometry::draw_constraint_locus(ctx,binding.object_id,&binding.feature.feature,constrained,out)?;
+                        SnapHit{point:at,distance:0.,kind:SnapKind::Curve}.draw(ctx.view,out);
+                        out.push(Primitive::OverlayLabel{position:Point::new(at.x,at.y-17./ctx.view.scale),text:"Move along guide".into(),size:11./ctx.view.scale,color:constrained});
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
     if !highlight_reference(ctx,o,blue,3.,out)?{
         frame.draw(ctx.view,out);
