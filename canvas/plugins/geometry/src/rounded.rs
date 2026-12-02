@@ -223,29 +223,28 @@ impl Stadium{
     fn perimeter(self)->Result<canvas_core::CompositeCurve>{
         use canvas_core::{AffineCurve,CurveDomain,EllipticArc};
         use std::f64::consts::{PI,FRAC_PI_2};
-        let h=self.half;let r=self.r;
-        let line=|a:Point,b:Point|Box::new(AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}) as Box<dyn Curve>;
-        let arc=|x:f64,start:f64,sweep:f64|->Result<Box<dyn Curve>>{
-            let rotation=if self.vertical{FRAC_PI_2}else{0.};
-            Ok(Box::new(EllipticArc::circular(self.at(x,0.),r,start+rotation,sweep)?))
+        // Keep the four local-axis corner arcs and straight sides named
+        // independently of which axis is longer. The zero-length sides
+        // survive aspect changes and recover their original fractions if
+        // they expand again. Start at the positive local-X extremum.
+        let (x,y)=if self.vertical{(0.,self.half)}else{(self.half,0.)};
+        let r=self.r;let c=self.center;
+        let p=|u,v|Point::new(c.x+u,c.y+v);
+        let line=|name:&str,a:Point,b:Point|(name.to_owned(),Box::new(AffineCurve{origin:a,direction_point:b,domain:CurveDomain::UNIT}) as Box<dyn Curve>);
+        let arc=|name:&str,u:f64,v:f64,start:f64|->Result<(String,Box<dyn Curve>)>{
+            Ok((name.to_owned(),Box::new(EllipticArc::circular(p(u,v),r,start,FRAC_PI_2)?)))
         };
-        // One semantic perimeter, with the positive local-X extremum
-        // always at t=0. Split the relevant primitive at that seam.
-        let mut pieces:Vec<Box<dyn Curve>>=Vec::new();
-        if self.vertical{
-            if h>0.{pieces.push(line(self.at(0.,-r),self.at(h,-r)));}
-            pieces.push(arc(h,-FRAC_PI_2,PI)?);
-            if h>0.{pieces.push(line(self.at(h,r),self.at(-h,r)));}
-            pieces.push(arc(-h,FRAC_PI_2,PI)?);
-            if h>0.{pieces.push(line(self.at(-h,-r),self.at(0.,-r)));}
-        }else{
-            pieces.push(arc(h,0.,FRAC_PI_2)?);
-            if h>0.{pieces.push(line(self.at(h,r),self.at(-h,r)));}
-            pieces.push(arc(-h,FRAC_PI_2,PI)?);
-            if h>0.{pieces.push(line(self.at(-h,-r),self.at(h,-r)));}
-            pieces.push(arc(h,-FRAC_PI_2,FRAC_PI_2)?);
-        }
-        canvas_core::CompositeCurve::new(pieces,true)
+        canvas_core::CompositeCurve::named(vec![
+            line("right-positive",p(x+r,0.),p(x+r,y)),
+            arc("arc-positive-x-positive-y",x,y,0.)?,
+            line("positive-y",p(x,y+r),p(-x,y+r)),
+            arc("arc-negative-x-positive-y",-x,y,FRAC_PI_2)?,
+            line("negative-x",p(-x-r,y),p(-x-r,-y)),
+            arc("arc-negative-x-negative-y",-x,-y,PI)?,
+            line("negative-y",p(-x,-y-r),p(x,-y-r)),
+            arc("arc-positive-x-negative-y",x,-y,3.*FRAC_PI_2)?,
+            line("right-negative",p(x+r,-y),p(x+r,0.)),
+        ],true)
     }
 }
 struct OvalType;
@@ -292,6 +291,15 @@ impl GeometryProvider for OvalType{
         Ok(vec![c,Point::new(c.x-x,c.y),Point::new(c.x+x,c.y),Point::new(c.x,c.y-y),Point::new(c.x,c.y+y)])
     }
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(stadium(s,v)?.perimeter()?)])}
+    fn capture_curve(&self,s:u32,v:&Value,index:usize,t:f64)->Result<Option<canvas_core::FeatureCoordinate>>{
+        if index!=0||!canvas_core::CurveDomain::UNIT.contains(t){return Ok(None);}
+        let curve=stadium(s,v)?.perimeter()?;
+        // By stadium symmetry the four cardinal extrema always have
+        // these exact traversal fractions, independently of aspect.
+        let cardinal=(t*4.-(t*4.).round()).abs()<=1e-12;
+        let coordinate=if cardinal{Some(Value::from(t))}else{curve.capture_coordinate(t)};
+        Ok(coordinate.map(|coordinate|canvas_core::FeatureCoordinate{feature:"perimeter".into(),coordinate}))
+    }
 }
 impl Construction for OvalType{
     fn scenario_position_only(&self)->bool{true}
@@ -387,6 +395,28 @@ mod stable_feature_tests{
             let p=OvalType.evaluate_feature(1,payload,&perimeter)?.ok_or("missing perimeter point")?;
             assert!((p.x-x).abs()<1e-9&&p.y.abs()<1e-9);
         }
+        Ok(())
+    }
+    #[test]
+    fn oval_component_coordinates_survive_resizing_and_circle_transition()->Result<()>{
+        let shape=|w:f64,h:f64|serde_json::to_value(Oval{start:Point::new(-w,-h),end:Point::new(w,h)});
+        let wide=shape(20.,5.)?;
+        let curve=stadium(1,&wide)?.perimeter()?;
+        let t=curve.project(Point::new(7.5,5.),Transform::default()).unwrap().parameter;
+        let coord=OvalType.capture_curve(1,&wide,0,t)?.ok_or("missing straight coordinate")?;
+        assert_eq!(coord.coordinate["component"],"positive-y");
+        for (w,h,expected) in [(40.,5.,Point::new(17.5,5.)),(5.,5.,Point::new(0.,5.)),(5.,20.,Point::new(0.,20.)),(20.,5.,Point::new(7.5,5.))]{
+            let p=OvalType.evaluate_feature(1,&shape(w,h)?,&coord)?.ok_or("lost oval side")?;
+            assert!((p-expected).hypot()<1e-8,"{p:?} != {expected:?}");
+        }
+        let q=Point::new(15.+5./2_f64.sqrt(),5./2_f64.sqrt());
+        let t=curve.project(q,Transform::default()).unwrap().parameter;
+        let coord=OvalType.capture_curve(1,&wide,0,t)?.unwrap();
+        assert_eq!(coord.coordinate["component"],"arc-positive-x-positive-y");
+        let tall=shape(5.,20.)?;
+        let p=OvalType.evaluate_feature(1,&tall,&coord)?.unwrap();
+        let expected=Point::new(5./2_f64.sqrt(),15.+5./2_f64.sqrt());
+        assert!((p-expected).hypot()<1e-8);
         Ok(())
     }
     #[test]
