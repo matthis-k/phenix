@@ -12,13 +12,28 @@ fn decode(schema:u32,payload:&Value)->Result<Cubic> {
     Ok(curve)
 }
 impl Cubic {
+    fn bernstein(&self)->canvas_core::CubicBernstein{canvas_core::CubicBernstein{points:self.points}}
     fn math(&self)->canvas_core::KurboCurve<canvas_core::kurbo::CubicBez>{
-        use canvas_core::kurbo::{CubicBez,Point as MathPoint};
-        let [a,b,c,d]=self.points.map(MathPoint::from);
-        canvas_core::KurboCurve(CubicBez::new(a,b,c,d))
+        canvas_core::KurboCurve(self.bernstein().kurbo())
     }
 }
 impl Curve for Cubic {
+    fn mathematical_views(&self,t:canvas_core::Transform,out:&mut canvas_core::RepresentationSet){
+        use canvas_core::{CubicHermite,CubicPower,CubicInterpolation,CubicBernstein};
+        let b=self.bernstein().transformed(t);
+        if !b.finite(){return;}
+        out.insert(b);
+        let h=CubicHermite::from(b);if h.finite(){out.insert(h);}
+        let power=CubicPower::from(b);if power.finite(){out.insert(power);}
+        let samples=CubicInterpolation::from(b);
+        if (CubicBernstein{points:samples.points}).finite(){out.insert(samples);}
+    }
+    fn tangent(&self,t:f64,transform:canvas_core::Transform)->Option<canvas_core::kurbo::Vec2>{
+        let d=self.bernstein().derivative(t);
+        let [a,b,c,d2,_,_]=transform.0;
+        let world=canvas_core::kurbo::Vec2::new(a*d.x+c*d.y,b*d.x+d2*d.y);
+        let n=world.hypot();(n.is_finite()&&n>1e-12).then(||world/n)
+    }
     fn point_at(&self,t:f64)->Point{self.math().point_at(t)}
     fn project(&self,q:Point,t:canvas_core::Transform)->Option<canvas_core::Projection>{self.math().project(q,t)}
     fn arc_length(&self,start:f64,end:f64,t:canvas_core::Transform)->f64{self.math().arc_length(start,end,t)}
@@ -72,10 +87,26 @@ impl GeometryProvider for CubicType {
     }
     fn curves(&self,schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>> { Ok(vec![Box::new(decode(schema,payload)?)]) }
 }
+fn cubic_method(s:&Value)->&str{s["cubic_method"].as_str().unwrap_or("endpoint-tangents")}
 impl Construction for CubicType{
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.paths.guide.cubic")}
-    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"start"),(2,"end")]}
+    fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{
+        vec![(0,"start"),(if cubic_method(s)=="endpoint-tangents"{2}else{3},"end")]
+    }
+    fn representations(&self)->Vec<(&'static str,Value)>{
+        [("Endpoint tangents","endpoint-tangents"),("Control points","control-points"),("Four curve points","interpolate")].into_iter()
+            .map(|(label,id)|(label,serde_json::json!({"cubic_method":id}))).collect()
+    }
+    fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
+        const CURVE:&str="M 3 19 C 5 3 19 3 21 19";
+        ["M 3 19 L 5 3 M 21 19 L 19 3","M 3 19 L 5 3 L 19 3 L 21 19","M 3 19 h .01 M 8 8.3 h .01 M 16 8.3 h .01 M 21 19 h .01"]
+            .into_iter().map(|accent|canvas_core::ChoiceIcon{path:CURVE,accent:Some(accent)}).collect()
+    }
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{
+        vec![canvas_core::Parameter::choice("cubic_method","Construction method",serde_json::json!("endpoint-tangents"),
+            self.representations().into_iter().map(|(label,v)|(label,v["cubic_method"].clone())).collect())]
+    }
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Bézier"}
@@ -116,7 +147,19 @@ impl Construction for CubicType{
         let length=(raw.x-anchor.x).hypot(raw.y-anchor.y);
         Ok(if aligned{Point::new(anchor.x+dir.x*length,anchor.y+dir.y*length)}else{raw})
     }
-    fn capture_guides(&self,points:&[Point],_:&Value,view:canvas_core::Viewport)->Option<Vec<Primitive>>{
+    fn capture_guides(&self,points:&[Point],settings:&Value,view:canvas_core::Viewport)->Option<Vec<Primitive>>{
+        if cubic_method(settings)!="endpoint-tangents"{
+            let r=3.5/view.scale;
+            let mut out=vec![];
+            for &p in points{
+                out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(p.x-r,p.y-r)),PathCommand::Line(Point::new(p.x+r,p.y-r)),PathCommand::Line(Point::new(p.x+r,p.y+r)),PathCommand::Line(Point::new(p.x-r,p.y+r)),PathCommand::Close],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1.5/view.scale,opacity:1.})});
+            }
+            if cubic_method(settings)=="control-points"&&points.len()>1{
+                let commands=points.iter().enumerate().map(|(i,&p)|if i==0{PathCommand::Move(p)}else{PathCommand::Line(p)}).collect();
+                out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:0.65})});
+            }
+            return Some(out);
+        }
         // Explicit start/end anchors and hollow control points show the
         // actual cubic definition without suggesting extra ink strokes.
         let mut out=vec![];
@@ -134,14 +177,72 @@ impl Construction for CubicType{
         }
         Some(out)
     }
-    fn captures(&self,_settings:&Value)->&'static [Capture]{&[Capture::Tangent,Capture::Tangent]}
-    fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(25.,40.),Point::new(50.,15.),Point::new(125.,75.),Point::new(155.,100.)])}
-    fn capture_hint(&self,step:usize,_settings:&Value)->Option<&'static str>{Some(if step==0{"Drag from start anchor toward first handle"}else{"Drag from end anchor toward incoming handle · release to create"})}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<ObjectDraft>{
-        Ok(ObjectDraft::local(serde_json::to_value(Cubic{points:[p[0],p[1],p[3],p[2]]})?))
+    fn captures(&self,s:&Value)->&'static [Capture]{
+        if cubic_method(s)=="endpoint-tangents"{&[Capture::Tangent,Capture::Tangent]}else{&[Capture::Point,Capture::Point,Capture::Point,Capture::Point]}
+    }
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{
+        let b=canvas_core::CubicBernstein{points:[Point::new(25.,40.),Point::new(50.,15.),Point::new(155.,100.),Point::new(125.,75.)]};
+        Some(match cubic_method(s){
+            "control-points"=>b.points.to_vec(),
+            "interpolate"=>canvas_core::CubicInterpolation::from(b).points.to_vec(),
+            _=>vec![b.points[0],b.points[1],b.points[3],b.points[2]]
+        })
+    }
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{
+        Some(match cubic_method(s){
+            "control-points"=>["Choose start","Choose outgoing control","Choose incoming control","Choose end"][step.min(3)],
+            "interpolate"=>["Choose start","Choose first curve point","Choose second curve point","Choose end"][step.min(3)],
+            _=>if step==0{"Drag from start anchor toward first handle"}else{"Drag from end anchor toward incoming handle · release to create"}
+        })
+    }
+    fn build(&self,p:&[Point],settings:&Value)->Result<ObjectDraft>{
+        let [a,b,c,d]:[Point;4]=p.try_into().map_err(|_|"incomplete cubic definition")?;
+        let points=match cubic_method(settings){
+            "control-points"=>[a,b,c,d],
+            "interpolate"=>canvas_core::CubicBernstein::from(canvas_core::CubicInterpolation{points:[a,b,c,d]}).points,
+            _=>[a,b,d,c]
+        };
+        let payload=serde_json::to_value(Cubic{points})?;
+        decode(1,&payload)?;Ok(ObjectDraft::local(payload))
     }
 }
 impl PayloadEditing for CubicType{
+    fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{
+        use canvas_core::EditingRepresentation as Mode;
+        vec![Mode{id:"endpoint-tangents",label:"Endpoints + tangents"},Mode{id:"control-points",label:"Independent control points"},Mode{id:"interpolate",label:"Four curve points"}]
+    }
+    fn default_editing_representation(&self,_s:u32,_v:&Value,method:Option<&Value>)->Option<&'static str>{
+        Some(match method.map(cubic_method){Some("control-points")=>"control-points",Some("interpolate")=>"interpolate",_=>"endpoint-tangents"})
+    }
+    fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_t:canvas_core::Transform)->Result<Vec<CanvasControl>>{
+        if self.active_editing_representation(s,v,method)!=Some("interpolate"){return self.handles(s,v);}
+        let samples=canvas_core::CubicInterpolation::from(decode(s,v)?.bernstein());
+        Ok(["start","view-curve-1","view-curve-2","end"].into_iter().zip(samples.points).map(|(key,p)|CanvasControl::handle(key,p)).collect())
+    }
+    fn edit_in_representation(&self,s:u32,v:&Value,method:Option<&Value>,_t:canvas_core::Transform,key:&str,p:Point)->Result<Value>{
+        let mut c=decode(s,v)?;
+        match self.active_editing_representation(s,v,method){
+            Some("control-points")=>{
+                let i=["start","outgoing","incoming","end"].iter().position(|k|*k==key).ok_or("unknown control point")?;
+                c.points[i]=p;
+            }
+            Some("interpolate")=>{
+                let i=["start","view-curve-1","view-curve-2","end"].iter().position(|k|*k==key).ok_or("unknown interpolation point")?;
+                let mut samples=canvas_core::CubicInterpolation::from(c.bernstein());
+                samples.points[i]=p;
+                c.points=canvas_core::CubicBernstein::from(samples).points;
+            }
+            _=>return self.edit(s,v,key,p)
+        }
+        let value=serde_json::to_value(c)?;decode(s,&value)?;Ok(value)
+    }
+    fn method_guides(&self,s:u32,v:&Value,method:Option<&Value>)->Result<Vec<(Point,Point)>>{
+        match self.active_editing_representation(s,v,method){
+            Some("interpolate")=>Ok(vec![]),
+            Some("control-points")=>Ok(decode(s,v)?.points.windows(2).map(|w|(w[0],w[1])).collect()),
+            _=>self.guide_lines(s,v)
+        }
+    }
     fn apply_geometry_points(&self,s:u32,v:&Value,points:&std::collections::BTreeMap<String,Point>)->Result<Option<Value>>{
         let mut c=decode(s,v)?;
         for (name,&p) in points{
@@ -174,5 +275,39 @@ impl phenix_plugin::PluginInstance for PathsPlugin {
         r.add(ToolContribution(Box::new(ConstructionTool(CubicType))))?;
         canvas_core::register_reference(r,||CubicType,"phenix.paths.guide.cubic","phenix.paths.construct.cubic","Construct Bézier")?;
         r.add(Workspace::new("phenix.paths.vector","Vector",&[TOOL]))
+    }
+}
+
+
+#[cfg(test)]
+mod representation_tests{
+    use super::*;
+    use canvas_core::{CubicBernstein,CubicHermite,CubicInterpolation,Transform};
+    use serde_json::json;
+    #[test]
+    fn cubic_creation_modes_and_editing_semantics_share_exact_geometry()->Result<()>{
+        let t=CubicType;
+        let original=CubicBernstein{points:[Point::new(20.,40.),Point::new(50.,10.),Point::new(110.,110.),Point::new(150.,70.)]};
+        let [a,b,c,d]=original.points;
+        let tangent=t.build(&[a,b,d,c],&json!({"cubic_method":"endpoint-tangents"}))?;
+        let controls=t.build(&[a,b,c,d],&json!({"cubic_method":"control-points"}))?;
+        let samples=t.build(&CubicInterpolation::from(original).points,&json!({"cubic_method":"interpolate"}))?;
+        assert_eq!(tangent.payload,controls.payload);
+        let close=|a:Point,b:Point|assert!((a-b).hypot()<1e-8,"{a:?} != {b:?}");
+        for (x,y) in decode(1,&samples.payload)?.points.into_iter().zip(original.points){close(x,y);}
+        let moved=Point::new(10.,70.);
+        let independent=t.edit_in_representation(1,&controls.payload,Some(&json!({"editing_representation":"control-points"})),Transform::default(),"start",moved)?;
+        assert_eq!(decode(1,&independent)?.points,[moved,b,c,d]);
+        let hermite=t.edit_in_representation(1,&tangent.payload,None,Transform::default(),"start",moved)?;
+        let h=CubicHermite::from(decode(1,&hermite)?.bernstein());
+        assert_eq!(h.start_derivative,CubicHermite::from(original).start_derivative);
+        let mode=json!({"editing_representation":"interpolate"});
+        let before=t.representation_handles(1,&tangent.payload,Some(&mode),Transform::default())?;
+        let target=Point::new(60.,100.);
+        let edited=t.edit_in_representation(1,&tangent.payload,Some(&mode),Transform::default(),"view-curve-1",target)?;
+        let after=t.representation_handles(1,&edited,Some(&mode),Transform::default())?;
+        close(after[1].position,target);
+        for i in [0,2,3]{close(before[i].position,after[i].position);}
+        Ok(())
     }
 }
