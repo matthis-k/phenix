@@ -867,7 +867,7 @@ impl Editor {
             }
             return Ok(ParameterUpdate{changed,refresh_scene:changed&&edit.refresh_scene,document_changed:false});
         }
-        let document_changed=self.apply(id,self.active_layer,json!({"settings":patch}))?;
+        let document_changed=self.apply(id,self.active_layer,serde_json::json!({"settings":patch}))?;
         Ok(ParameterUpdate{changed:true,refresh_scene:true,document_changed})
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
