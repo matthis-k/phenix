@@ -392,10 +392,17 @@ public:
     Q_SIGNAL void contextRequested(const QVariantList &sections,QPointF position);
     Q_SIGNAL void radialRequested(const QString &tool,QPointF position);
     Q_INVOKABLE bool requestRadial(QPointF pos){
-        if(!m_open||m_drawing||m_navigating||!contains(pos)||overInputExclusion(mapToScene(pos)))return false;
+        if(!isEnabled()||!m_open||m_drawing||m_navigating||!contains(pos)||overInputExclusion(mapToScene(pos)))return false;
         const auto radial=menu(m_tool).value("radial").toMap();
         if(radial.isEmpty())return false;
         emit radialRequested(m_tool,mapToScene(pos));return true;
+    }
+    // Native Android hover positions are physical global pixels; Qt
+    // item geometry and the wheel anchor use logical scene coordinates.
+    bool requestRadialFromNativeGlobal(QPointF raw){
+        if(!m_window||!m_window->isActive())return false;
+        const auto global=raw/m_window->devicePixelRatio();
+        return requestRadial(mapFromScene(m_window->mapFromGlobal(global)));
     }
     bool showContext(QPointF pos){
         const auto menu=object(canvas_context_menu(m_tool.toUtf8().constData(),pos.x(),pos.y(),true));
