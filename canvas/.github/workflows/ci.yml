@@ -138,6 +138,44 @@ jobs:
         run: |
           cmake -S apps/qt -B build/contact-render -GNinja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/contact-render --parallel 2
+      - name: Graphite rim experiment (shared CPU contact engine)
+        run: |
+          export PHENIX_GRAPHITE_EXPERIMENT_DIR="$PWD/contact-results/graphite-rim-experiment"
+          mkdir -p "$PHENIX_GRAPHITE_EXPERIMENT_DIR"
+          cargo test --release --locked -p canvas-render candidate_threshold_is_local_and_preserves_sweep_subdivision
+          cargo test --release --locked -p canvas-render graphite_rim_experiment -- --ignored --nocapture
+          python3 - "$PHENIX_GRAPHITE_EXPERIMENT_DIR" <<'PY'
+          import pathlib, struct, sys, zlib
+          root = pathlib.Path(sys.argv[1])
+          def chunk(name, data):
+              return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data) & 0xffffffff)
+          def png(path, width, height, data):
+              rows = b"".join(b"\x00" + data[i*width*3:(i+1)*width*3] for i in range(height))
+              path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
+                               chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+          variants = ["baseline", "erosion", "threshold", "combined"]
+          for zoom in ("0.5", "1", "4"):
+              panels = []
+              for variant in variants:
+                  path = root / f"{variant}-{zoom}x.ppm"
+                  magic, size, maximum, data = path.read_bytes().split(b"\n", 3)
+                  assert magic == b"P6" and maximum == b"255"
+                  width, height = map(int, size.split())
+                  assert len(data) == width*height*3
+                  png(path.with_suffix(".png"), width, height, data)
+                  panels.append(data)
+                  path.unlink()
+              gap = b"\xe2\xe0\xda" * 8
+              sheet = b"".join(gap.join(panel[y*width*3:(y+1)*width*3] for panel in panels) for y in range(height))
+              png(root / f"comparison-{zoom}x.png", width*4+24, height, sheet)
+          (root / "README.txt").write_text(
+              "Columns in comparison: existing baseline, erosion, threshold, combined.\n"
+              "Each panel: rows = 5,16,32 document-unit stroke widths; left = one pass, right = eight passes.\n"
+              "Same paper coordinates per pass count and variant. Actual CPU affine contact engine; "
+              "representative analytic contacts, not calibrated tablet pressure. Production remains erosion-only.\n"
+              "metrics.tsv reports broad bounding-box alpha/coverage and CPU render time; not physical tablet timing.\n")
+          PY
+          cat "$PHENIX_GRAPHITE_EXPERIMENT_DIR/metrics.tsv"
       - name: Test shader and measure both actual scene paths
         run: |
           bash nix/test-contact-render.sh build/contact-render/phenix-canvas contact-results
