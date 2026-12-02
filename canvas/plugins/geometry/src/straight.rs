@@ -131,6 +131,10 @@ impl<S:Shape> GeometryProvider for Provider<S>{
         Ok(curves)
     }
 }
+fn rectangle_axis_origin(s:&Value)->canvas_core::AxisCaptureOrigin{
+    use canvas_core::AxisCaptureOrigin::*;
+    match s["axis_origin"].as_str(){Some("center")=>Center,Some("diameter")=>Diameter,_=>Base}
+}
 impl<S:Shape> Construction for Provider<S>{
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{S::LINKED_REFERENCE}
@@ -144,27 +148,21 @@ impl<S:Shape> Construction for Provider<S>{
 
     fn capture_guides(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{
         if !S::oriented()||self.captures(s).len()!=2||p.len()<2{return None;}
-        let a=p[0];let b=p[1];let axis=Point::new(b.x-a.x,b.y-a.y);
-        let frame=Transform::axis_frame(a,axis)?;
-        let commands=vec![PathCommand::Move(a),PathCommand::Line(b)];
-        let mut out=vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:2./v.scale,opacity:1.})}];
-        if let Some(&q)=p.get(2){
-            let h=frame.rigid_local(q).y;let x=axis.x.hypot(axis.y)/2.;let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
-            let at=|x,y|frame.apply(Point::new(x,y));
-            out.push(Primitive::Path{commands:vec![PathCommand::Move(at(x,0.)),PathCommand::Line(at(x,h)),PathCommand::Move(at(x-d,h-sign*d)),PathCommand::Line(at(x,h)),PathCommand::Line(at(x+d,h-sign*d))],fill:None,stroke:Some(Stroke{color:Color(70,140,230),width:1./v.scale,opacity:1.})});
-        }
-        Some(out)
+        let axis=canvas_core::CapturedAxis::new(p[0],p[1],rectangle_axis_origin(s)).ok()?;
+        Some(axis.guides(p[0],p[1],p.get(2).copied(),v))
     }
-    fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"boundaries":true})),("Base and height",serde_json::json!({"free_orientation":true,"boundaries":true}))]}else{vec![]}}
+    fn representations(&self)->Vec<(&'static str,Value)>{if S::oriented(){vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"boundaries":true})),("Base and height",serde_json::json!({"free_orientation":true,"boundaries":true,"axis_origin":"base"})),("Center + extent",serde_json::json!({"free_orientation":true,"boundaries":true,"axis_origin":"center"})),("End to end + width",serde_json::json!({"free_orientation":true,"boundaries":true,"axis_origin":"diameter"}))]}else{vec![]}}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
         if !S::oriented(){return vec![];}
         const RECT:&str="M 3 5 H 21 V 19 H 3 Z";
         ["M 3 5 L 21 19 M 3 5 h .01 M 21 19 h .01",
          "M 3 5 L 21 19 M 3 5 h .01 M 21 19 h .01 M 8 2 H 16 M 8 22 H 16 M 1 9 V 15 M 23 9 V 15",
-         "M 3 19 H 21 M 12 19 V 5 M 9 8 L 12 5 L 15 8"
+         "M 3 19 H 21 M 12 19 V 5 M 9 8 L 12 5 L 15 8",
+         "M 12 12 H 21 M 12 12 V 5 M 12 12 h .01",
+         "M 3 12 H 21 M 12 12 V 5 M 3 12 h .01 M 21 12 h .01"
         ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:RECT,accent:Some(accent)}).collect()
     }
-    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true)]}else{vec![]}}
+    fn construction_parameters(&self)->Vec<canvas_core::Parameter>{if S::oriented(){vec![canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true),canvas_core::Parameter::choice("axis_origin","First axis",serde_json::json!("base"),vec![("Base edge",serde_json::json!("base")),("Center + extent",serde_json::json!("center")),("End to end",serde_json::json!("diameter"))])]}else{vec![]}}
     fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
         if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){p.default=serde_json::json!(profile.is_construction());}
     }
@@ -181,16 +179,22 @@ impl<S:Shape> Construction for Provider<S>{
             1=>canvas_core::endpoint_mapping(*p.first()?,0.,s,format),
             2 if S::closed()&&s["snap_property"]=="length"=>{
                 let a=*p.first()?;let b=*p.get(1)?;
-                Some(canvas_core::CaptureSnap::extent(a,Point::new(a.y-b.y,b.x-a.x),format))
+                Some(canvas_core::CapturedAxis::new(a,b,rectangle_axis_origin(s)).ok()?.perpendicular_mapping(format))
             },_=>None
         }
     }
     fn captures(&self,s:&Value)->&'static [Capture]{if S::oriented()&&s["free_orientation"].as_bool()==Some(true){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{"Drag first edge"}else{"Choose perpendicular height"})}else if S::oriented(){Some(if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"})}else{Some(S::HINT)}}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{if self.captures(s).len()==2{Some(if step==0{match rectangle_axis_origin(s){canvas_core::AxisCaptureOrigin::Center=>"Drag center to first extent",canvas_core::AxisCaptureOrigin::Diameter=>"Drag across first dimension",canvas_core::AxisCaptureOrigin::Base=>"Drag first edge"}}else{"Choose perpendicular extent"})}else if S::oriented(){Some(if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"})}else{Some(S::HINT)}}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(30.,35.),Point::new(110.,if S::closed()&&self.captures(s).len()==1{65.}else{35.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{if self.captures(s).len()==1{return Ok(ObjectDraft::local(serde_json::to_value(Ends{start:p[0],end:p[1]})?));}
-        let axis=Point::new(p[1].x-p[0].x,p[1].y-p[0].y);let frame=Transform::axis_frame(p[0],axis).ok_or("invalid edge")?;
-        let h=frame.rigid_local(p[2]).y;Ok(ObjectDraft{payload:serde_json::to_value(Ends{start:Point::new(0.,0.),end:Point::new(axis.x.hypot(axis.y),h)})?,transform:frame})
+        let axis=canvas_core::CapturedAxis::new(p[0],p[1],rectangle_axis_origin(s))?;
+        let h=axis.signed_extent(p[2]);
+        let ends=if axis.origin==canvas_core::AxisCaptureOrigin::Base{
+            Ends{start:Point::new(0.,0.),end:Point::new(axis.extent,h)}
+        }else{
+            Ends{start:Point::new(-axis.extent,-h.abs()),end:Point::new(axis.extent,h.abs())}
+        };
+        Ok(ObjectDraft{payload:serde_json::to_value(ends)?,transform:axis.frame})
     }
     fn tool_id(&self)->&'static str{S::TOOL}
     fn label(&self)->&'static str{S::LABEL}
@@ -334,4 +338,28 @@ pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_
     canvas_core::register_reference(r,||Provider::<Rectangle>(PhantomData),"phenix.geometry.guide.rectangle","phenix.geometry.construct.rectangle","Construct rectangle")?;
     canvas_core::register_reference(r,||Provider::<InfiniteLine>(PhantomData),"phenix.geometry.guide.infinite-line",INFINITE_LINE_TOOL,"Infinite line")?;
     canvas_core::register_reference(r,||Provider::<Ray>(PhantomData),"phenix.geometry.guide.ray",RAY_TOOL,"Ray")
+}
+
+
+#[cfg(test)]
+mod shared_capture_tests{
+    use super::*;
+    #[test]
+    fn rectangular_center_and_diameter_share_the_same_oriented_frame()->Result<()>{
+        let shape=Provider::<Rectangle>(PhantomData);
+        let c=Point::new(100.,100.);let b=Point::new(130.,140.);let a=Point::new(70.,60.);
+        let width=Point::new(84.,112.);
+        let center=shape.build(&[c,b,width],&serde_json::json!({"free_orientation":true,"axis_origin":"center"}))?;
+        let diameter=shape.build(&[a,b,width],&serde_json::json!({"free_orientation":true,"axis_origin":"diameter"}))?;
+        assert_eq!(center.payload,diameter.payload);
+        assert_eq!(center.transform,diameter.transform);
+        let e=decode::<Rectangle>(1,&center.payload)?;
+        assert!((e.start-Point::new(-50.,-20.)).hypot()<1e-8);
+        assert!((e.end-Point::new(50.,20.)).hypot()<1e-8);
+        let base=shape.build(&[a,b,width],&serde_json::json!({"free_orientation":true,"axis_origin":"base"}))?;
+        let e=decode::<Rectangle>(1,&base.payload)?;
+        assert_eq!(e.start,Point::new(0.,0.));
+        assert!((e.end-Point::new(100.,20.)).hypot()<1e-8);
+        Ok(())
+    }
 }
