@@ -48,6 +48,7 @@ pub struct Vertex{
     /// Interpolate the first two components, keep length constant per quad.
     pub sweep:[f32;3],
     pub transfer:[f32;4],
+    /// Grain size, variation, normalized paper-rim depth, tap flag.
     pub grain:[f32;4],
     pub material:[f32;4],
 }
@@ -75,8 +76,11 @@ fn quads(contacts:impl IntoIterator<Item=Option<Contact>>,mut emit:impl FnMut([V
             let corners=[corner(a,b,-1.,-1.),corner(x,y,1.,-1.),corner(a,b,-1.,1.),corner(x,y,1.,1.)];
             (corners,corners.map(|p|frame.project(p)))
         });
+        // The wire retains the material seed. The analytic shader uses
+        // this otherwise unused vertex channel for the derived rim depth.
+        let mut grain=c.grain;grain[2]=frame.rim_depth(c.grain[0]);
         let quad=std::array::from_fn(|i|Vertex{
-            position:corners[i],sweep:projected[i],transfer:c.transfer,grain:c.grain,material:c.material
+            position:corners[i],sweep:projected[i],transfer:c.transfer,grain,material:c.material
         });
         if quad.iter().any(|v|v.position.iter().chain(&v.sweep).any(|x|!x.is_finite())){return None;}
         emit(quad);
@@ -177,6 +181,14 @@ impl SweepFrame{
         let direction=if length>1e-6{[d[0]/length,d[1]/length]}else{[1.,0.]};
         Self{start:c.start,axes:c.axes,direction,length,tap:c.grain[3]>0.5}
     }
+    fn rim_depth(&self,grain:f32)->f32{
+        // Express a paper-scale inward erosion in normalized coordinates,
+        // capped for fine strokes. Never enlarge conservative mesh bounds.
+        let [major,minor,_,_]=self.axes;
+        let [ux,uy]=self.direction;
+        let gradient=if self.tap{1./major.min(minor)}else{(uy/major).hypot(ux/minor)};
+        (1.8*grain*gradient).clamp(0.,0.20)
+    }
     fn unproject(&self,p:[f64;2])->[f32;2]{
         let [major,minor,ax,ay]=self.axes.map(f64::from);
         let [ux,uy]=self.direction.map(f64::from);
@@ -245,13 +257,27 @@ fn paper_rim_transfer(edge:f32,broad:f32,broad_lod:f32,roughness:f32)->f32{
     1.-roughness.clamp(0.,1.)*(1.-broad_lod)*
         (1.-smoothstep(0.2,0.8,broad))*smoothstep(0.72,0.96,edge)
 }
-struct CpuContact<'a>{contact:&'a Contact,frame:SweepFrame}
+// A valley removes a small, paper-sized portion of the contact support.
+// Use the same field for all pieces of a stroke so subdivision remains
+// additive, and fade unresolved features continuously with the LOD.
+fn paper_rim_offset(edge:f32,tooth:f32,lod:f32,roughness:f32,depth:f32)->f32{
+    depth*roughness.clamp(0.,1.)*(1.-lod)*
+        (1.-smoothstep(0.18,0.82,tooth))*smoothstep(0.72,0.91,edge)
+}
+fn contact_dose(along:f32,edge:f32,length:f32,tap:bool)->f32{
+    let radius=(1.-edge*edge).max(0.).sqrt();
+    if tap{smoothstep(0.,0.25,(1.-edge*edge).max(0.))}
+    else if length>0.000001{0.5*((along+radius).min(length)-(along-radius).max(0.)).max(0.)/radius.max(0.5)}
+    else{0.}
+}
+struct CpuContact<'a>{contact:&'a Contact,frame:SweepFrame,rim_depth:f32}
 impl<'a> CpuContact<'a>{
     fn new(contact:&'a Contact)->Option<Self>{
         contact.bounds()?;
         let frame=SweepFrame::new(contact);
         if !frame.length.is_finite(){return None;}
-        Some(Self{contact,frame})
+        let rim_depth=frame.rim_depth(contact.grain[0]);
+        Some(Self{contact,frame,rim_depth})
     }
     // fwidth of paper coordinates divided by grain size. For an
     // axis-aligned grid this is max(pixel_width,pixel_height)/grain.
@@ -259,12 +285,7 @@ impl<'a> CpuContact<'a>{
         let c=self.contact;
         let [along,across,length]=self.frame.project(paper);
         let edge=if self.frame.tap{along.hypot(across)}else{across.abs()};
-        let radius=(1.-edge*edge).max(0.).sqrt();
-        let dose=if self.frame.tap{
-            smoothstep(0.,0.25,(1.-edge*edge).max(0.))
-        }else if length>0.000001{
-            0.5*((along+radius).min(length)-(along-radius).max(0.)).max(0.)/radius.max(0.5)
-        }else{0.};
+        let mut dose=contact_dose(along,edge,length,self.frame.tap);
         if dose<=0.{return [0.;4];}
         let grain=c.grain[0].max(0.0001);
         let cell=paper.map(|p|p/grain);
@@ -272,10 +293,12 @@ impl<'a> CpuContact<'a>{
         let broad_lod=smoothstep(0.35,1.5,footprint*0.18);
         let mean=(c.transfer[0]*(1.-0.5*c.transfer[1])).clamp(0.,1.);
         let mut pigment=mean*(1.-0.5*c.grain[1]);
+        let mut rim_tooth=0.5;
         if lod<0.999{
             let tooth=paper_noise([cell[0]*0.73+13.7,cell[1]*0.73+29.1]);
             let fine=paper_noise([cell[0]*1.67+71.,cell[1]*1.67+19.]);
             let relief=(tooth*0.72+fine*0.28).clamp(0.,1.);
+            rim_tooth=relief;
             let threshold=1.-mean;
             let spread=0.16+0.12*lod;
             let recruited=smoothstep(threshold-spread,threshold+spread,relief);
@@ -289,6 +312,12 @@ impl<'a> CpuContact<'a>{
             broad=paper_noise([cell[0]*0.18+43.1,cell[1]*0.18+83.7]);
             pigment*=1.+0.65*c.grain[1]*(2.*broad-1.)*(1.-broad_lod);
         }
+        // Recompute the finite integral only near the rim. Use the same
+        // effective cross-section for each segment, not random stamps.
+        let tooth=mix(broad,rim_tooth,0.65*(1.-lod));
+        let offset=paper_rim_offset(edge,tooth,broad_lod,c.grain[1],self.rim_depth);
+        if offset>0.{dose=contact_dose(along,edge+offset,length,self.frame.tap);}
+        if dose<=0.{return [0.;4];}
         // Match the native shader's post-band valley transfer floor.
         pigment=pigment.max(mean*(0.25+0.65*mean));
         let rim=smoothstep(0.85,1.,edge);
@@ -384,6 +413,22 @@ mod cpu_contact_tests{
         let peak=paper_rim_transfer(0.96,0.9,0.,0.6);
         assert!(valley>0.&&valley<0.5&&peak==1.);
         assert!(paper_rim_transfer(0.96,0.1,0.5,0.6)>valley);
+    }
+    #[test]fn paper_contour_erosion_is_local_and_resolves_with_grain(){
+        let c=contact();let f=SweepFrame::new(&c);
+        let depth=f.rim_depth(c.grain[0]);
+        assert!(depth>0.&&depth<=0.20);
+        assert_eq!(paper_rim_offset(0.6,0.,0.,1.,depth),0.);
+        assert_eq!(paper_rim_offset(0.99,0.,1.,1.,depth),0.);
+        assert_eq!(paper_rim_offset(0.99,1.,0.,1.,depth),0.);
+        let offset=paper_rim_offset(0.99,0.,0.,1.,depth);
+        assert!(offset>0.);
+        assert_eq!(contact_dose(2.,0.99+offset,8.,false),0.);
+        assert!(contact_dose(2.,0.99,8.,false)>0.);
+        let wide=Contact{axes:[20.,15.,1.,0.],..c};
+        assert!(SweepFrame::new(&wide).rim_depth(c.grain[0])<depth);
+        // Same derived material data in the CPU evaluator and native mesh.
+        assert_eq!(mesh(&[c]).unwrap()[0].grain[2],depth);
     }
     #[test]fn finite_sweep_is_additive_and_repeated_passes_fill(){
         let c=contact();
