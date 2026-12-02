@@ -676,6 +676,9 @@ pub struct Editor { last_changes:Option<std::sync::Arc<DocumentChanges>>, spatia
 /// Document clones retain persistent data, provider leases pin the exact
 /// plugin revision, and all derived caches are private to the snapshot.
 pub struct ParameterPreviewSnapshot{editor:Editor}
+/// Outcome for hosts which can avoid rebuilding an unaffected scene.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub struct ParameterUpdate{pub changed:bool,pub refresh_scene:bool,pub document_changed:bool}
 impl ParameterPreviewSnapshot{
     pub fn parameter_sweeps(&self,requests:&[SweepRequest])->Vec<Result<Option<ParameterSweep>>>{
         self.editor.parameter_sweeps(requests)
@@ -848,6 +851,24 @@ impl Editor {
         if !self.document.layers().iter().any(|l|l.id==self.active_layer&&l.visible&&!l.locked) {
             if let Some(l)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){self.active_layer=l.id;}
         }
+    }
+    pub fn update_parameter(&mut self,id:&str,key:&str,value:Value)->Result<ParameterUpdate>{
+        let tool=self.contributions.tools.get(id).ok_or("unknown tool")?;
+        let read=self.read(id);
+        let panel=tool.0.parameter_panel(&read)?.ok_or("tool has no parameter panel")?;
+        if !panel.values.as_object().is_some_and(|v|v.contains_key(key)){return Err("unknown tool parameter".into());}
+        let mut edits=serde_json::Map::new();edits.insert(key.to_owned(),value);
+        let patch=Value::Object(edits);
+        if let Some(edit)=tool.0.parameter_settings_edit(&read,&patch)?{
+            let changed=&edit.settings!=read.settings;
+            if changed{
+                if edit.settings.is_null(){self.settings.remove(id);}
+                else{self.settings.insert(id.into(),edit.settings);}
+            }
+            return Ok(ParameterUpdate{changed,refresh_scene:changed&&edit.refresh_scene,document_changed:false});
+        }
+        let document_changed=self.apply(id,self.active_layer,json!({"settings":patch}))?;
+        Ok(ParameterUpdate{changed:true,refresh_scene:true,document_changed})
     }
     pub fn apply(&mut self, id: &str, layer: u64, input: Value) -> Result<bool> {
         let edit_selection=self.contributions.tools.get(id).is_some_and(|t|t.0.edit_selection_after_action());
