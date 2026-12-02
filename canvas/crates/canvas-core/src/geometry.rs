@@ -1770,6 +1770,13 @@ pub(crate) fn validate_geometry_bindings(d:&Document)->Result<()>{
 /// Apply each affected receiver once, after all affected parents. The
 /// enclosing editor snapshot transaction owns rollback, history and rendering.
 pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&mut Document)->Result<()>{
+    // Explicit detachment/deletion of the last dependency promotes the
+    // last materialized payload back to ordinary independent geometry.
+    if next.objects().iter().any(|o|o.geometry_unavailable&&!o.has_geometry_dependencies()){
+        for o in Arc::make_mut(&mut next.objects).iter_mut(){
+            if !o.has_geometry_dependencies(){o.geometry_unavailable=false;}
+        }
+    }
     if !next.objects().iter().any(Object::has_geometry_dependencies){return Ok(());}
     let graph=GeometryDependencies::from_document(next)?;
     let dirty=graph.nodes.iter().filter_map(|&id|{
