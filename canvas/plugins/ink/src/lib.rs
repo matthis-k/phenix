@@ -688,7 +688,41 @@ fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
 }
 // Immutable individual fragments allow repeated eraser sweeps to share
 // unaffected pieces, including their potentially large sample arrays.
-type Fragments=BTreeMap<u64,std::sync::Arc<Vec<std::sync::Arc<Ink>>>>;
+struct EraseFragment{
+    ink:Ink,
+    // Conservative bounds of the raw centerline and its maximum contact
+    // radius, matching the splitter (not a substitute for paint hit tests).
+    bounds:[f64;4],
+    rendered:std::sync::OnceLock<Vec<Primitive>>,
+    contacts:std::sync::OnceLock<Vec<canvas_render::textured::Contact>>,
+}
+impl EraseFragment{
+    fn new(ink:Ink,transform:canvas_core::Transform)->Self{
+        let bounds=erase::fragment_bounds(&ink,transform);
+        Self{ink,bounds,rendered:Default::default(),contacts:Default::default()}
+    }
+    fn overlaps(&self,sweep:[f64;4],radius:f64)->bool{
+        // Nonfinite bounds must never cull a candidate.
+        if !self.bounds.iter().chain(sweep.iter()).all(|v|v.is_finite()){return true;}
+        self.bounds[0]<=sweep[2]+radius&&self.bounds[2]>=sweep[0]-radius&&
+        self.bounds[1]<=sweep[3]+radius&&self.bounds[3]>=sweep[1]-radius
+    }
+    fn paths(&self)->Result<&[Primitive]>{
+        if self.rendered.get().is_none(){
+            let mut paths=vec![];render_ink(self.ink.clone(),&mut paths)?;
+            let _=self.rendered.set(paths);
+        }
+        Ok(self.rendered.get().unwrap())
+    }
+    fn contact_geometry(&self)->Result<&[canvas_render::textured::Contact]>{
+        if self.contacts.get().is_none(){
+            let contacts=contacts_for_ink(&self.ink)?.ok_or("unsupported fragment material")?;
+            let _=self.contacts.set(contacts);
+        }
+        Ok(self.contacts.get().unwrap())
+    }
+}
+type Fragments=BTreeMap<u64,std::sync::Arc<Vec<std::sync::Arc<EraseFragment>>>>;
 #[derive(Clone,Default)]
 struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>,contacts:BTreeMap<u64,std::sync::Arc<Vec<canvas_render::textured::Contact>>>}
 pub struct Eraser;
@@ -699,7 +733,7 @@ impl Tool for Eraser {
     }
     fn id(&self)-> &'static str { ERASE }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","partial-retrace-complete","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
+        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","partial-retrace-complete","partial-retrace-gaps","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
     }
     fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
         use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
@@ -722,6 +756,18 @@ impl Tool for Eraser {
                 scenario_gesture(device,&[Point::new(65.,20.),Point::new(65.,60.),Point::new(65.,20.),Point::new(65.,120.),Point::new(65.,20.)]),
                 ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()})
             ]});
+            // A long retrace crosses already erased gaps and cuts a second
+            // location; untouched fragments must not be regenerated.
+            let mut gap_steps=vec![
+                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(20.,100.),Point::new(220.,100.)])},
+                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":8.}})},
+            ];
+            let mut retrace=vec![Point::new(70.,60.)];
+            for i in 0..24{retrace.push(Point::new(70.,if i%2==0{140.}else{60.}));}
+            retrace.extend([Point::new(170.,60.),Point::new(170.,140.)]);
+            gap_steps.push(scenario_gesture(device,&retrace));
+            gap_steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
+            out.push(ToolScenario{method:"partial-retrace-gaps".into(),device:(*device).into(),steps:gap_steps});
             out.push(ToolScenario{method:"partial-crossing".into(),device:(*device).into(),steps:vec![
                 ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(130.,40.)])},
                 ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial"}})},
@@ -792,13 +838,15 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
     let mut hidden=previous.map_or_else(BTreeSet::new,|p|p.hidden_objects.clone());
     let mut state=previous.and_then(|p|p.state.as_ref()).and_then(|p|p.get::<EraseState>()).cloned().unwrap_or_default();
     if previous.is_none_or(|p|p.sample_count<samples.len()){
+        let sweep=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|b,p|
+            [b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)]);
         let hits=ctx.hits_along_where(&points,radius,|object|{
             // A whole-stroke hit is terminal. In partial mode only a
             // completely removed source is terminal; surviving fragments
             // may still be cut by a subsequent sweep.
             if partial{
                 if object.type_id!=TYPE||object.attachment.is_some()||!object.geometry_bindings.is_empty()||
-                    state.fragments.get(&object.id).is_some_and(|pieces|pieces.is_empty()){return false;}
+                    state.fragments.get(&object.id).is_some_and(|pieces|!pieces.iter().any(|piece|piece.overlaps(sweep,radius))){return false;}
             }else if hidden.contains(&object.id){return false;}
             may_erase(ctx,object.id,&settings)
         })?;
@@ -809,12 +857,17 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
             let old=match state.fragments.get(&id){
                 Some(pieces) if pieces.is_empty()=>continue,
                 Some(pieces)=>pieces.clone(),
-                None=>std::sync::Arc::new(vec![std::sync::Arc::new(decode(o.schema,&o.payload)?)]),
+                None=>std::sync::Arc::new(vec![std::sync::Arc::new(EraseFragment::new(decode(o.schema,&o.payload)?,o.transform))]),
             };
             let mut pieces=vec![];let mut changed=false;
-            for ink in old.iter(){
-                if let Some(next)=erase::split(ink,o.transform,&points,radius){pieces.extend(next.into_iter().map(std::sync::Arc::new));changed=true;}
-                else{pieces.push(ink.clone());}
+            for piece in old.iter(){
+                if piece.overlaps(sweep,radius){
+                    if let Some(next)=erase::split(&piece.ink,o.transform,&points,radius){
+                        pieces.extend(next.into_iter().map(|ink|std::sync::Arc::new(EraseFragment::new(ink,o.transform))));
+                        changed=true;continue;
+                    }
+                }
+                pieces.push(piece.clone());
             }
             if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);state.contacts.remove(&id);}
         }
@@ -822,7 +875,7 @@ fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canva
     Ok((points.last().copied(),hidden,state))
 }
 fn fragment_values(state:&EraseState)->Result<BTreeMap<u64,Vec<Value>>>{
-    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(|p|serde_json::to_value(p.as_ref())).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
+    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(|p|serde_json::to_value(&p.ink)).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
 }
 impl canvas_core::GestureTool for Eraser {
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{self.commit_input(samples,ctx,None)}
@@ -845,7 +898,10 @@ impl canvas_core::GestureTool for Eraser {
         let mut state=EraseState::default();
         if let Some(value)=input.get("fragments"){
             let pieces:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
-            for (id,values) in pieces{state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v).map(std::sync::Arc::new)).collect::<Result<Vec<_>>>()?));}
+            for (id,values) in pieces{
+                let transform=ctx.document.object(id).ok_or("missing fragment source")?.transform;
+                state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v).map(|ink|std::sync::Arc::new(EraseFragment::new(ink,transform)))).collect::<Result<Vec<_>>>()?));
+            }
         }
         eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state,false)
     }
@@ -858,11 +914,11 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
         // negotiated representation as the committed object and keep its
         // layer/stack position. Empty fragment lists need no geometry.
         if pieces.is_empty(){continue;}
-        if accelerated&&o.outline.is_none()&&pieces.iter().all(|ink|ink.texture.is_some_and(analytic_contact_material)){
+        if accelerated&&o.outline.is_none()&&pieces.iter().all(|piece|piece.ink.texture.is_some_and(analytic_contact_material)){
             if !state.contacts.contains_key(id){
                 let mut contacts=vec![];
-                for ink in pieces.iter(){
-                    contacts.extend(contacts_for_ink(ink)?.ok_or("unsupported fragment material")?);
+                for piece in pieces.iter(){
+                    contacts.extend_from_slice(piece.contact_geometry()?);
                 }
                 state.contacts.insert(*id,std::sync::Arc::new(contacts));
             }
@@ -871,7 +927,7 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
         }
         if !state.rendered.contains_key(id){
             let mut paths=vec![];
-            for piece in pieces.iter(){render_ink(piece.as_ref().clone(),&mut paths)?;}
+            for piece in pieces.iter(){paths.extend_from_slice(piece.paths()?);}
             state.rendered.insert(*id,std::sync::Arc::new(paths));
         }
         // The preview transport still owns its group vector; reuse the
