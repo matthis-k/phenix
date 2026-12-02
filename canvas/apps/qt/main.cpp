@@ -749,6 +749,20 @@ int main(int argc,char **argv) {
                    !invoke("familyTool-phenix.ink.pencil","pressAndHold")||visible("compactSettingsPanel")||
                    !invoke("familyTool-phenix.ink.pencil","pressAndHold")||!visible("compactSettingsPanel")||
                    !capture("qt-dock-hold-settings"))return 8;
+                // Exercise physical pointer dispatch on the disclosure
+                // affordance and header, on both anchored dock sides.
+                for(bool right:{false,true}){
+                    if(right){if(!QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;settle();}
+                    const double direction=right?-1.:1.;
+                    if(!pointerSwipe("fullSettingsToggle",{QPointF(direction*18,0),QPointF(direction*42,0),QPointF(direction*72,0)})||
+                       !visible("toolSettingsPanel")||!capture(right?"qt-settings-swipe-expanded-right":"qt-settings-swipe-expanded-left")||
+                       !pointerSwipe("collapseFullSettings",{QPointF(-direction*18,0),QPointF(-direction*42,0),QPointF(-direction*72,0)})||
+                       visible("toolSettingsPanel")||!visible("compactSettingsPanel")||
+                       !capture(right?"qt-settings-swipe-compact-right":"qt-settings-swipe-compact-left")){
+                        std::fprintf(stderr,"Settings disclosure swipe failed (%s dock)\n",right?"right":"left");return 8;
+                    }
+                    if(right){if(!QMetaObject::invokeMethod(window,"changeDockSide",Qt::DirectConnection))return 8;settle();}
+                }
                 if(!invoke("fullSettingsToggle","clicked")||!visible("toolSettingsPanel")||
                    !swipe("familyTool-phenix.ink.pencil",-48)||!visible("mainToolRail")||
                    visible("toolFamilyRail")||visible("toolSettingsPanel")||visible("compactSettingsPanel")||
