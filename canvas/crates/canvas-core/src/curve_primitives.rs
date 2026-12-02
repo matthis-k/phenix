@@ -166,6 +166,18 @@ impl Curve for CompositeCurve{
         if !CurveDomain::UNIT.contains(u){return None;}
         Some(piece.start+(piece.end-piece.start)*u)
     }
+    fn resolve_crossing_coordinate(&self,coordinate:&serde_json::Value)->Option<f64>{
+        // Unnamed composite coordinates explicitly refer to the current
+        // parent traversal. Named coordinates refer to a particular child.
+        if let Some(t)=coordinate.as_f64(){return self.domain().contains(t).then_some(t);}
+        let name=coordinate.get("component")?.as_str()?;
+        let piece=self.pieces.iter().find(|p|p.name.as_deref()==Some(name))?;
+        if piece.end<=piece.start{return None;}
+        let u=piece.curve.resolve_crossing_coordinate(coordinate.get("coordinate")?)?;
+        if !CurveDomain::UNIT.contains(u){return None;}
+        let t=piece.start+(piece.end-piece.start)*u;
+        self.domain().contains(t).then_some(t)
+    }
     fn point_at(&self,t:f64)->Point{let (p,u)=self.locate(t);p.curve.point_at(u)}
     /// Chain rule through the current child interval. At a join use the
     /// same one-sided child as point_at/capture_coordinate, not an average
@@ -249,6 +261,11 @@ mod tests{
             let chain=make(width)?;
             let t=chain.resolve_coordinate(&coordinate).ok_or("lost named component")?;
             assert!((chain.point_at(t)-Point::new(width*0.25,0.)).hypot()<1e-8);
+            if width==0.{
+                assert!(chain.resolve_crossing_coordinate(&coordinate).is_none());
+            }else{
+                assert_eq!(chain.resolve_crossing_coordinate(&coordinate),Some(t));
+            }
         }
         let missing=serde_json::json!({"component":"removed","coordinate":0.5});
         assert!(original.resolve_coordinate(&missing).is_none());
