@@ -201,6 +201,65 @@ pub struct PropertyChange{
 /// not the underlying supporting geometry or the existing bindings.
 #[derive(Clone,Copy,Debug)]
 pub struct EditingRepresentation{pub id:&'static str,pub label:&'static str}
+/// Derived oriented extents and their reusable editing controls. Plugins
+/// own conversion to and from their authoritative payload. No geometry
+/// is persisted or independently mutated by constructing this view.
+#[derive(Clone,Copy,Debug)]
+pub struct ExtentFrame{pub frame:Transform,pub x:f64,pub y:f64}
+impl ExtentFrame{
+    pub fn from_corners(a:Point,b:Point)->Self{
+        let center=Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.);
+        Self{frame:Transform::translation(center),x:(b.x-a.x).abs()/2.,y:(b.y-a.y).abs()/2.}
+    }
+    pub fn at(self,x:f64,y:f64)->Point{self.frame.apply(Point::new(x,y))}
+    pub fn modes()->Vec<EditingRepresentation>{
+        use EditingRepresentation as Mode;
+        vec![Mode{id:"symmetric-extents",label:"Symmetric extents"},Mode{id:"center-axes",label:"Center + axes"},Mode{id:"corners",label:"Opposite corners"},Mode{id:"four-boundaries",label:"Four boundaries"}]
+    }
+    pub fn controls(self,mode:&str)->Vec<CanvasControl>{
+        let x=Point::new(self.frame.0[0],self.frame.0[1]);let y=Point::new(self.frame.0[2],self.frame.0[3]);
+        match mode{
+            "center-axes"=>vec![CanvasControl::handle("view-center",self.at(0.,0.)),CanvasControl::axis_handle("view-positive-x",self.at(self.x,0.),x),CanvasControl::axis_handle("view-positive-y",self.at(0.,self.y),y)],
+            "corners"=>vec![CanvasControl::handle("view-corner-a",self.at(-self.x,-self.y)),CanvasControl::handle("view-corner-b",self.at(self.x,self.y))],
+            "four-boundaries"=>vec![CanvasControl::axis_handle("view-left",self.at(-self.x,0.),x),CanvasControl::axis_handle("view-right",self.at(self.x,0.),x),CanvasControl::axis_handle("view-top",self.at(0.,-self.y),y),CanvasControl::axis_handle("view-bottom",self.at(0.,self.y),y)],
+            "symmetric-extents"=>vec![CanvasControl::axis_handle("view-positive-x",self.at(self.x,0.),x),CanvasControl::axis_handle("view-positive-y",self.at(0.,self.y),y)],
+            _=>vec![],
+        }
+    }
+    pub fn edited(self,key:&str,p:Point)->Result<Self>{
+        let q=self.frame.rigid_local(p);
+        let(mut l,mut r,mut t,mut b)=(-self.x,self.x,-self.y,self.y);
+        match key{
+            "view-center"=>{l+=q.x;r+=q.x;t+=q.y;b+=q.y;},
+            "view-positive-x"=>{r=q.x.abs();l=-r;},
+            "view-positive-y"=>{b=q.y.abs();t=-b;},
+            // Clamp at a small positive span rather than silently switching
+            // the identity of the dragged boundary and its opposite.
+            "view-corner-a"=>{l=q.x.min(r-self.x*1e-9);t=q.y.min(b-self.y*1e-9);},
+            "view-corner-b"=>{r=q.x.max(l+self.x*1e-9);b=q.y.max(t+self.y*1e-9);},
+            "view-left"=>l=q.x.min(r-self.x*1e-9),"view-right"=>r=q.x.max(l+self.x*1e-9),
+            "view-top"=>t=q.y.min(b-self.y*1e-9),"view-bottom"=>b=q.y.max(t+self.y*1e-9),
+            _=>return Err("unknown rounded geometry editing handle".into()),
+        }
+        let x=(r-l).abs()/2.;let y=(b-t).abs()/2.;
+        if !x.is_finite()||!y.is_finite()||x<=0.||y<=0.{return Err("rounded geometry needs positive extents".into());}
+        let center=self.at(l/2.+r/2.,t/2.+b/2.);
+        let frame=Transform::axis_frame(center,Point::new(self.frame.0[0],self.frame.0[1])).ok_or("invalid edited frame")?;
+        Ok(Self{frame,x,y})
+    }
+    pub fn guides(self,mode:&str)->Option<Vec<(Point,Point)>>{
+        match mode{
+            "center-axes"=>Some(vec![(self.at(0.,0.),self.at(self.x,0.)),(self.at(0.,0.),self.at(0.,self.y))]),
+            "corners"=>Some(vec![(self.at(-self.x,-self.y),self.at(self.x,self.y))]),
+            "four-boundaries"=>{
+                let [a,b,c,d]=[self.at(-self.x,-self.y),self.at(self.x,-self.y),self.at(self.x,self.y),self.at(-self.x,self.y)];
+                Some(vec![(a,b),(b,c),(c,d),(d,a)])
+            }
+            "symmetric-extents"=>Some(vec![(self.at(-self.x,0.),self.at(self.x,0.)),(self.at(0.,-self.y),self.at(0.,self.y))]),
+            _=>None,
+        }
+    }
+}
 pub trait PayloadEditing:Send+Sync{
     fn editing_representations(&self)->Vec<EditingRepresentation>{vec![]}
     /// Providers may choose the initial mode from their construction
