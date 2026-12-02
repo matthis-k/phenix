@@ -696,10 +696,28 @@ pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Tr
         }
         let du=((-d.x*y.y+d.y*y.x)/det)/nx;let dv=((x.x*d.y-x.y*d.x)/det)/ny;
         if !du.is_finite()||!dv.is_finite(){return None;}
-        let nu=u+a.domain().limit_step(du);let nv=v+b.domain().limit_step(dv);
-        if !nu.is_finite()||!nv.is_finite(){return None;}
-        let nu=a.constrain_parameter(nu);let nv=b.constrain_parameter(nv);
-        if nu==u&&nv==v{return None;}
+        // Scale the coupled Newton step together. Independently clipping
+        // its two coordinates changes the search direction and may jump
+        // towards a different crossing. Accept only decreasing residuals.
+        let limit=|domain:CurveDomain,step:f64|{
+            if step==0.{1.}else{(domain.limit_step(step)/step).abs().min(1.)}
+        };
+        let mut fraction=limit(a.domain(),du).min(limit(b.domain(),dv));
+        let mut accepted=None;
+        for _ in 0..12{
+            let nu=u+du*fraction;let nv=v+dv*fraction;
+            if nu.is_finite()&&nv.is_finite(){
+                let nu=a.constrain_parameter(nu);let nv=b.constrain_parameter(nv);
+                if nu==u&&nv==v{break;}
+                let difference=at(b,tb,nv)-at(a,ta,nu);
+                let next=difference.x.hypot(difference.y);
+                if next.is_finite()&&next<residual{
+                    accepted=Some((nu,nv));break;
+                }
+            }
+            fraction*=0.5;
+        }
+        let (nu,nv)=accepted?;
         u=nu;v=nv;
     }
     None
@@ -1922,6 +1940,33 @@ mod crossing_conditioning_tests{
             assert!((u-0.5).abs()<1e-7&&(v-0.5).abs()<1e-7);
             assert_eq!(orientation,-1);
         }
+    }
+    #[test]
+    fn crossing_backtracking_avoids_overshoot_in_flat_cubic(){
+        struct Flat;
+        impl Curve for Flat{
+            fn point_at(&self,t:f64)->Point{p(t,(t-0.5).powi(3)-0.001)}
+        }
+        let horizontal=line(p(0.,0.),p(1.,0.));
+        let t=Transform::default();
+        for seed in [0.51,0.52,0.55,0.65,0.95]{
+            let (q,u,v,_)=refine_curve_crossing(&Flat,t,&horizontal,t,seed,seed,1e-10).unwrap();
+            assert!((q-p(0.6,0.)).hypot()<1e-8);
+            assert!((u-0.6).abs()<1e-8&&(v-0.6).abs()<1e-8);
+        }
+    }
+    #[test]
+    fn crossing_step_respects_open_trim_and_closed_seam()->Result<()>{
+        let t=Transform::default();
+        let circle=crate::EllipticArc::circular(p(0.,0.),1.,0.,std::f64::consts::TAU)?;
+        let horizontal=line(p(0.5,-0.01),p(1.5,-0.01));
+        let (q,u,_,_)=refine_curve_crossing(&circle,t,&horizontal,t,0.001,0.5,1e-10).unwrap();
+        assert!(u>0.99&&u<1.);
+        assert!((q-p((1_f64-0.0001).sqrt(),-0.01)).hypot()<1e-8);
+        let short=line(p(0.,0.),p(1.,0.));
+        let outside=line(p(1.1,-1.),p(1.1,1.));
+        assert!(refine_curve_crossing(&short,t,&outside,t,0.95,0.5,1e-10).is_none());
+        Ok(())
     }
     #[test]
     fn generic_derivative_ignores_translation_and_uses_one_sided_endpoint_interval(){
