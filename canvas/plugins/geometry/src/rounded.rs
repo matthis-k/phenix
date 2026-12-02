@@ -10,7 +10,7 @@ const OVAL:&str="phenix.geometry.oval";
 fn mid(a:Point,b:Point)->Point{Point::new(a.x/2.+b.x/2.,a.y/2.+b.y/2.)}
 fn free(s:&Value)->bool{s["free_orientation"].as_bool().unwrap_or(false)}
 fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
-fn representations()->Vec<(&'static str,Value)>{vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":true})),("Radius and width",serde_json::json!({"free_orientation":true,"diameter":false,"boundaries":true})),("Diameter and width",serde_json::json!({"free_orientation":true,"diameter":true,"boundaries":true}))]}
+fn representations()->Vec<(&'static str,Value)>{vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":true})),("Center + extent",serde_json::json!({"free_orientation":true,"diameter":false,"boundaries":true})),("End to end + width",serde_json::json!({"free_orientation":true,"diameter":true,"boundaries":true}))]}
 fn representation_icons(path:&'static str)->Vec<canvas_core::ChoiceIcon>{
     ["M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01",
      "M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01 M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15",
@@ -23,21 +23,28 @@ fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
     canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true),
 ]}
+fn axis_origin(s:&Value)->canvas_core::AxisCaptureOrigin{
+    if diameter(s){canvas_core::AxisCaptureOrigin::Diameter}else{canvas_core::AxisCaptureOrigin::Center}
+}
 fn capture_mapping(index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
     if !free(s){return None;}
     let a=*p.first()?;
     match index{
         1=>canvas_core::endpoint_mapping(a,0.,s,format),
         2 if s["snap_property"]=="length"=>{
-            let b=*p.get(1)?;let center=if diameter(s){mid(a,b)}else{a};
-            Some(canvas_core::CaptureSnap::extent(center,Point::new(a.y-b.y,b.x-a.x),format))
+            let b=*p.get(1)?;
+            Some(canvas_core::CapturedAxis::new(a,b,axis_origin(s)).ok()?.perpendicular_mapping(format))
         },_=>None
     }
 }
-fn axis_draft(center:Point,tip:Point,width:Point,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<ObjectDraft>{
-    let axis=Point::new(tip.x-center.x,tip.y-center.y);
-    let transform=Transform::axis_frame(center,axis).ok_or("invalid axis")?;
-    Ok(ObjectDraft{payload:shape(axis.x.hypot(axis.y),transform.rigid_local(width).y.abs())?,transform})
+fn axis_draft(p:&[Point],s:&Value,shape:impl FnOnce(f64,f64)->Result<Value>)->Result<ObjectDraft>{
+    let (axis,width)=if free(s){
+        (canvas_core::CapturedAxis::new(p[0],p[1],axis_origin(s))?,p[2])
+    }else{
+        let [center,tip,width]=axes_input(p,s);
+        (canvas_core::CapturedAxis::new(center,tip,canvas_core::AxisCaptureOrigin::Center)?,width)
+    };
+    Ok(ObjectDraft{payload:shape(axis.extent,axis.signed_extent(width).abs())?,transform:axis.frame})
 }
 fn axes_input(p:&[Point],s:&Value)->[Point;3]{
     if free(s){[if diameter(s){mid(p[0],p[1])}else{p[0]},p[1],p[2]]}else{
@@ -48,17 +55,8 @@ fn axes_input(p:&[Point],s:&Value)->[Point;3]{
 /// Draw the actual constrained axes rather than the unconstrained pointer path.
 fn axis_guides(p:&[Point],s:&Value,v:canvas_core::Viewport)->Option<Vec<Primitive>>{
     if !free(s)||p.len()<2{return None;}
-    let center=if diameter(s){mid(p[0],p[1])}else{p[0]};
-    let axis=Point::new(p[1].x-center.x,p[1].y-center.y);
-    let frame=Transform::axis_frame(center,axis)?;
-    let at=|x,y|frame.apply(Point::new(x,y));
-    let stroke=|commands,width|Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(70,140,230),width,opacity:1.})};
-    let mut out=vec![stroke(vec![PathCommand::Move(p[0]),PathCommand::Line(p[1])],2./v.scale)];
-    if let Some(&q)=p.get(2){
-        let h=frame.rigid_local(q).y;let d=(7./v.scale).min(h.abs()/2.);let sign=h.signum();
-        out.push(stroke(vec![PathCommand::Move(center),PathCommand::Line(at(0.,h)),PathCommand::Move(at(-d,h-sign*d)),PathCommand::Line(at(0.,h)),PathCommand::Line(at(d,h-sign*d))],1./v.scale));
-    }
-    Some(out)
+    let axis=canvas_core::CapturedAxis::new(p[0],p[1],axis_origin(s)).ok()?;
+    Some(axis.guides(p[0],p[1],p.get(2).copied(),v))
 }
 /// Local bounding guides, independent of the object's document orientation.
 fn box_guides(c:Point,x:f64,y:f64,boundaries:bool)->Vec<(Point,Point)>{
@@ -168,8 +166,7 @@ impl Construction for EllipseType{
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,if self.captures(s).len()>1{40.}else{65.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
-        let [center,tip,width]=axes_input(p,s);
-        axis_draft(center,tip,width,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
+        axis_draft(p,s,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
 }
 // Rounded shapes share local-frame editing mathematics. The oriented
@@ -404,8 +401,7 @@ impl Construction for OvalType{
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,if self.captures(s).len()>1{40.}else{65.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
-        let [center,tip,width]=axes_input(p,s);
-        axis_draft(center,tip,width,|major,minor|{
+        axis_draft(p,s,|major,minor|{
             Ok(serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?)
         })
     }
