@@ -3385,3 +3385,37 @@ fn circle_square_bounds_share_diagonal_and_confirmation_workflow()->Result<()>{
     }
     Ok(())
 }
+
+
+#[test]
+fn region_turn_binds_selected_neighbors_instead_of_unrelated_incident_guide()->Result<()>{
+    use canvas_core::{Arrangement,ArrangementEdge,CurveSpan};
+    let p=Point::new;
+    let vertices=vec![p(10.,10.),p(20.,20.),p(0.,20.),p(0.,10.)];
+    let mut doc=Document::default();
+    let mut edge=|a:usize,b:usize|->Result<ArrangementEdge>{
+        let id=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":vertices[a],"end":vertices[b]}))?;
+        Ok(ArrangementEdge{span:CurveSpan{object_id:id,feature:"segment".into(),start:0.,end:1.},vertices:[a,b],samples:vec![vertices[a],vertices[b]]})
+    };
+    // Put the unselected guide first so the previous index-based policy
+    // would choose it at the shared vertex. The selected path is reversed
+    // along the second guide, then forward along the third.
+    let edges=vec![edge(0,1)?,edge(0,2)?,edge(0,3)?];
+    let unrelated=edges[0].span.object_id;
+    let first=edges[1].span.object_id;
+    let second=edges[2].span.object_id;
+    let arrangement=Arrangement{vertices,clipped_vertices:vec![false;4],edges,faces:vec![],boundaries:vec![]};
+    let editor=Editor::new(doc,standard())?;
+    for (directed,expected) in [(vec![-2,3],[first,second]),(vec![-3,2],[second,first])]{
+        let r=editor.read("phenix.selection.select").arrangement_region_relation(&arrangement,&[(false,directed)],0.01)?;
+        let spans=&r.paths[0].spans;
+        assert_eq!(spans.len(),2);
+        let a=spans[0].crossings[1].as_ref().ok_or("missing first turn binding")?;
+        let b=spans[1].crossings[0].as_ref().ok_or("missing second turn binding")?;
+        assert_eq!(a.curves.each_ref().map(|x|x.object_id),expected);
+        assert_eq!(b.curves.each_ref().map(|x|x.object_id),[expected[1],expected[0]]);
+        assert_eq!(a.orientation,-b.orientation);
+        assert!(!r.sources().any(|id|id==unrelated));
+    }
+    Ok(())
+}

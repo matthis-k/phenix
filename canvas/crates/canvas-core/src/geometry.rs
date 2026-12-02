@@ -1003,7 +1003,7 @@ impl ToolRead<'_> {
         }
         for (closed,path) in paths{
             let mut spans=vec![];
-            for &h in path{
+            for (position,&h) in path.iter().enumerate(){
                 let index=h.unsigned_abs().checked_sub(1).ok_or("invalid directed edge")? as usize;
                 let edge=arrangement.edges.get(index).ok_or("unknown arrangement edge")?;
                 let mut span=edge.span.clone();
@@ -1016,6 +1016,28 @@ impl ToolRead<'_> {
                     let t=if j==0{span.start}else{span.end};
                     let mut candidates=incident.get(&vertex).ok_or("missing arrangement vertex")?.clone();
                     candidates.sort_unstable();
+                    // A boundary turn is defined by the two selected
+                    // neighboring spans, not an arbitrary third guide
+                    // incident at the same vertex. Bind both ends of
+                    // that turn to the same pair of source features.
+                    let neighbor=if j==0{
+                        position.checked_sub(1).or_else(||(*closed).then_some(path.len()-1))
+                    }else if position+1<path.len(){Some(position+1)}
+                    else if *closed{Some(0)}else{None};
+                    if let Some(position)=neighbor{
+                        let directed=path[position];
+                        let other=directed.unsigned_abs().checked_sub(1).ok_or("invalid neighboring edge")? as usize;
+                        let e=arrangement.edges.get(other).ok_or("unknown neighboring edge")?;
+                        let k=if directed>0{1-j}else{j};
+                        if e.vertices[k]!=vertex{return Err("disconnected selected boundary".into());}
+                        if e.span.object_id!=span.object_id||e.span.feature!=span.feature{
+                            candidates=vec![(other,k)];
+                        }
+                    }
+                    // Straight-through splits and open endpoints still
+                    // need their existing incident crossing or intrinsic
+                    // endpoint, since no different selected neighbor
+                    // defines that cut.
                     for (other,k) in candidates{
                         let e=&arrangement.edges[other];
                         if e.span.object_id==span.object_id&&e.span.feature==span.feature{continue;}
