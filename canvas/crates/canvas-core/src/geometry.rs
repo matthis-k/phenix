@@ -352,6 +352,10 @@ pub trait Curve: Send + Sync {
     /// Optional supporting level-set in document coordinates. A zero of
     /// this equation is not necessarily on the trimmed curve domain.
     fn implicit_equation(&self,_transform:Transform)->Option<Box<dyn ImplicitEquation>>{None}
+    /// Populate cheap derived mathematical capabilities when first requested
+    /// for a geometry snapshot. Expensive views can be supplied later by
+    /// independent conversion strategies without altering the curve contract.
+    fn mathematical_views(&self,_transform:Transform,_out:&mut RepresentationSet){}
     /// Optional exact finite viewport representation of an unbounded curve.
     /// Other unbounded curve families may supply their own implementation.
     fn clipped_segment(&self,_transform:Transform,_bounds:[f64;4])->Option<(Point,Point)>{None}
@@ -415,6 +419,12 @@ where C:ParamCurve+ParamCurveArclen+ParamCurveNearest+Clone+Send+Sync,
 pub struct AffineCurve{pub origin:Point,pub direction_point:Point,pub domain:CurveDomain}
 impl Curve for AffineCurve{
     fn domain(&self)->CurveDomain{self.domain}
+    fn mathematical_views(&self,t:Transform,out:&mut RepresentationSet){
+        let origin=t.apply(self.origin);let end=t.apply(self.direction_point);
+        if let Ok(line)=LineEquation::from_points(origin,end){
+            out.insert(AffineParametric{origin,direction:end-origin});out.insert(line);
+        }
+    }
     fn implicit_equation(&self,t:Transform)->Option<Box<dyn ImplicitEquation>>{
         Some(Box::new(LineEquation::from_points(t.apply(self.origin),t.apply(self.direction_point)).ok()?))
     }
@@ -547,6 +557,7 @@ pub trait GeometryProvider: Send + Sync {
 /// cannot outlive the resolved composition.
 pub struct CurveGuide<'a> {
     curve: Box<dyn Curve>,
+    representations:Option<Arc<RepresentationSet>>,
     transform: Transform,
     pub object_id: u64,
     _lease: &'a ContributionHandle<ObjectContribution>,
@@ -606,8 +617,25 @@ pub struct SnapMatch{pub hit:SnapHit,pub target:Option<GeometryAnchor>,#[serde(d
 /// Refine a nearby crossing in the parameters of two contributed curves.
 /// Bounded local solver: parallel/coincident and ill-conditioned crossings
 /// deliberately do not masquerade as exact snap points.
-fn refine_crossing(a:&CurveGuide<'_>,b:&CurveGuide<'_>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
-    refine_curve_crossing(a.curve.as_ref(),a.transform,b.curve.as_ref(),b.transform,u,v,error)
+fn refine_crossing(c:&Contributions,a:&CurveGuide<'_>,b:&CurveGuide<'_>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
+    refine_with_views(c,a.curve.as_ref(),a.transform,a.representations.as_deref(),b.curve.as_ref(),b.transform,b.representations.as_deref(),u,v,error)
+}
+fn refine_with_views(c:&Contributions,a:&dyn Curve,ta:Transform,ra:Option<&RepresentationSet>,b:&dyn Curve,tb:Transform,rb:Option<&RepresentationSet>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
+    if let (Some(ra),Some(rb))=(ra,rb){
+        for solver in &c.intersection_solvers{
+            match solver.candidates(ra,rb){
+                SolverOutcome::Solved(points)=>{
+                    if let Some((x,y))=mathematical_views::candidate_seeds(a,ta,b,tb,u,v,error,points){
+                        // Shared refinement remains the final authority on
+                        // transversality, native parameters and orientation.
+                        if let Some(hit)=refine_curve_crossing(a,ta,b,tb,x,y,error){return Some(hit);}
+                    }
+                }
+                SolverOutcome::NotApplicable|SolverOutcome::Inconclusive=>{}
+            }
+        }
+    }
+    refine_curve_crossing(a,ta,b,tb,u,v,error)
 }
 pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Transform,mut u:f64,mut v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
     let at=|c:&dyn Curve,t:Transform,u:f64|t.apply(c.point_at(c.constrain_parameter(u)));
@@ -855,15 +883,16 @@ impl ToolRead<'_> {
             for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
                 let Some(feature)=geometry.curve_names().get(index)else{continue;};
                 if let Some(sample)=crate::sample_arrangement_curve(object.id,feature,curve.as_ref(),object.transform,bounds,error)?{
-                    sources.push((curve,object.transform));
+                    let views=self.contributions.mathematical_views(object,index,curve.as_ref());
+                    sources.push((curve,object.transform,views));
                     sampled.push(sample);
                 }
             }
         }
         let eps=(error*1e-5).max(1e-8);
         crate::build_arrangement(&sampled,eps,|i,u,j,v|{
-            let (a,ta)=&sources[i];let (b,tb)=&sources[j];
-            if let Some((point,x,y,_))=refine_curve_crossing(a.as_ref(),*ta,b.as_ref(),*tb,u,v,eps*0.25){
+            let (a,ta,ra)=&sources[i];let (b,tb,rb)=&sources[j];
+            if let Some((point,x,y,_))=refine_with_views(self.contributions,a.as_ref(),*ta,Some(ra.as_ref()),b.as_ref(),*tb,Some(rb.as_ref()),u,v,eps*0.25){
                 // Preserve the unwrapped branch nearest each chord seed.
                 let x=if a.closed(){x+(u-x).round()}else{x};
                 let y=if b.closed(){y+(v-y).round()}else{y};
@@ -900,7 +929,7 @@ impl ToolRead<'_> {
                         if e.span.object_id==span.object_id&&e.span.feature==span.feature{continue;}
                         let other_guide=named_curve(self.contributions,self.document,e.span.object_id,&e.span.feature)?;
                         let u=if k==0{e.span.start}else{e.span.end};
-                        if let Some((point,x,y,orientation))=refine_crossing(&guide,&other_guide,t,u,1e-8){
+                        if let Some((point,x,y,orientation))=refine_crossing(self.contributions,&guide,&other_guide,t,u,1e-8){
                             if (point-arrangement.vertices[vertex]).hypot()>1e-6{continue;}
                             crossings[j]=Some(CurveIntersection{curves:[
                                 CurveLocation{object_id:span.object_id,feature:span.feature.clone(),parameter:x},
@@ -1003,7 +1032,7 @@ impl ToolRead<'_> {
                     if let Some(hit)=curve.project(query,object.transform) {
                         if hit.parameter.is_finite()&&hit.distance<=distance && (best.is_none() || hit.distance<distance) {
                             distance=hit.distance;
-                            best=Some(CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider});
+                            best=Some(CurveGuide{curve,representations:None,transform:object.transform,object_id:object.id,_lease:provider});
                         }
                     }
                 }
@@ -1083,7 +1112,8 @@ impl ToolRead<'_> {
                 for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
                     let Some(hit)=curve.project(query,object.transform)else{continue;};
                     if hit.distance<=tolerance*2.{
-                        curves.push((CurveGuide{curve,transform:object.transform,object_id:object.id,_lease:provider},hit,index));
+                        let representations=Some(self.contributions.mathematical_views(object,index,curve.as_ref()));
+                        curves.push((CurveGuide{curve,representations,transform:object.transform,object_id:object.id,_lease:provider},hit,index));
                         curves.sort_by(|a,b|a.1.distance.total_cmp(&b.1.distance));curves.truncate(8);
                     }
                 }
@@ -1091,7 +1121,7 @@ impl ToolRead<'_> {
         let mut intersection=None;
         for i in 0..curves.len(){for j in i+1..curves.len(){
             let(a,x,ai)=&curves[i];let(b,y,bi)=&curves[j];
-            if let Some((point,u,v,orientation))=refine_crossing(a,b,x.parameter,y.parameter,1e-7*tolerance.max(1.)){
+            if let Some((point,u,v,orientation))=refine_crossing(self.contributions,a,b,x.parameter,y.parameter,1e-7*tolerance.max(1.)){
                 let distance=(point.x-query.x).hypot(point.y-query.y);
                 if distance<=tolerance&&best.is_none_or(|(p,_)|distance<p.distance-if point_winner{tie}else{0.}){
                     best=Some((SnapHit{point,distance,kind:SnapKind::Intersection},None));
@@ -1158,7 +1188,8 @@ fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<
     let g=provider.0.geometry().ok_or("parent has no geometry")?;
     let index=g.curve_names().iter().position(|name|*name==feature).ok_or("curve feature no longer exists")?;
     let curve=g.curves(o.schema,&o.payload)?.into_iter().nth(index).ok_or("curve unavailable")?;
-    Ok(CurveGuide{curve,transform:o.transform,object_id:o.id,_lease:provider})
+    let representations=Some(c.mathematical_views(o,index,curve.as_ref()));
+    Ok(CurveGuide{curve,representations,transform:o.transform,object_id:o.id,_lease:provider})
 }
 fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->Result<CurveGuide<'a>>{
     let guide=named_curve(c,d,location.object_id,&location.feature)?;
@@ -1168,7 +1199,7 @@ fn relation_curve<'a>(c:&'a Contributions,d:&Document,location:&CurveLocation)->
 fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection)>{
     let a=relation_curve(c,d,&relation.curves[0])?;
     let b=relation_curve(c,d,&relation.curves[1])?;
-    let (point,u,v,orientation)=refine_crossing(&a,&b,relation.curves[0].parameter,relation.curves[1].parameter,1e-7)
+    let (point,u,v,orientation)=refine_crossing(c,&a,&b,relation.curves[0].parameter,relation.curves[1].parameter,1e-7)
         .ok_or("required intersection no longer exists")?;
     if orientation!=relation.orientation{return Err("required intersection branch changed".into());}
     let mut next=relation.clone();
