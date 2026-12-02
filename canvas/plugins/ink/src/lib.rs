@@ -952,6 +952,33 @@ fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut 
 mod typed_preview_tests{
     use super::*;
     #[test]
+    fn retained_eraser_fragment_has_conservative_bounds_and_reuses_geometry()->Result<()>{
+        use canvas_core::Transform;
+        let ink=Ink{samples:(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect(),
+            width:2.,smoothing:0.,color:[25,40,55],opacity:0.8,pressure:false,pressure_opacity:0.,
+            uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
+        let transform=Transform::rotation(0.3).then(Transform::translation(Point::new(25.,70.)));
+        let piece=EraseFragment::new(ink,transform);
+        let point=transform.apply(Point::new(750.,0.));
+        let miss=transform.apply(Point::new(750.,1000.));
+        assert!(piece.overlaps([point.x,point.y,point.x,point.y],5.));
+        assert!(!piece.overlaps([miss.x,miss.y,miss.x,miss.y],5.));
+        let shared=std::sync::Arc::new(piece);
+        let alias=shared.clone();
+        let paths=shared.paths()?;
+        assert!(!paths.is_empty());
+        assert!(std::ptr::eq(paths,alias.paths()?));
+        let cut=erase::split(&shared.ink,transform,&[point],5.).ok_or("missing cut")?;
+        assert_eq!(cut.len(),2);
+        let pieces:Vec<_>=cut.into_iter().map(|ink|EraseFragment::new(ink,transform)).collect();
+        let start=transform.apply(Point::new(50.,0.));
+        let query=[start.x,start.y,start.x,start.y];
+        assert!(pieces[0].overlaps(query,5.));
+        assert!(!pieces[1].overlaps(query,5.));
+        Ok(())
+    }
+
+    #[test]
     fn pressure_range_maps_raw_input_and_preserves_stored_samples()->Result<()>{
         assert_eq!(map_pressure(0.,[0.2,0.8]),0.2);
         assert_eq!(map_pressure(1.,[0.2,0.8]),0.8);
