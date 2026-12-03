@@ -753,7 +753,7 @@ fn check_crossing_availability(editor:&Editor,available:bool)->Result<()>{
     }
     Ok(())
 }
-fn crossing_recovery_case()->ToolScenario{
+fn crossing_recovery_cases()->Vec<ToolScenario>{
     let device="pen";
     let mut steps=vec![action(GUIDE_LINE,json!({"settings":{"lock_snaps":true,"snap_property":"off"}}))];
     shape(&mut steps,device,GUIDE_LINE,p(120.,220.),p(520.,220.));
@@ -772,11 +772,21 @@ fn crossing_recovery_case()->ToolScenario{
     steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,220.)]));
     steps.push(gesture(device,NORMAL,&[p(520.,220.),p(280.,220.)]));
     steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,false)));
+    let mut lost=steps.clone();
+    lost.push(follow(true));
+    lost.push(ScenarioStep::Check(check_visible));
+    lost.push(ScenarioStep::Check(|e|check_crossing_availability(e,false)));
     steps.push(action(NORMAL,json!({"context":"clear"})));
     steps.push(gesture(device,NORMAL,&[p(280.,220.),p(280.,220.)]));
     steps.push(gesture(device,NORMAL,&[p(280.,220.),p(520.,220.)]));
     steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,true)));
-    ToolScenario{method:"workflow/crossing-disappearance-recovery".into(),device:device.into(),steps}
+    steps.push(follow(true));
+    steps.push(ScenarioStep::Check(check_visible));
+    steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,true)));
+    vec![
+        ToolScenario{method:"workflow/crossing-disappearance".into(),device:device.into(),steps:lost},
+        ToolScenario{method:"workflow/crossing-disappearance-recovery".into(),device:device.into(),steps},
+    ]
 }
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
@@ -828,7 +838,7 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(oval_intersection_case(device));
     }
     out.push(plate_case());
-    out.push(crossing_recovery_case());
+    out.extend(crossing_recovery_cases());
     out.push(slider_crank_case());
     out.push(equilateral_case());
     out.push(diamond_case());
