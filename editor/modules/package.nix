@@ -296,8 +296,11 @@
             export XDG_DATA_HOME="$TMPDIR/data"
             mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMPDIR/project"
             cd "$TMPDIR/project"
+            # Run after normal startup, including the distribution's plugin
+            # loader. Neovim's -l script mode disables startup plugin loading.
             ${nvimNixFbpReview}/bin/nvim-nix-fbp-review --headless \
-              -l ${phenixAiNvimFbpReview}/share/phenix-ai.nvim/fbp_review_product.lua
+              "+lua local ok, err = xpcall(function() dofile('${phenixAiNvimFbpReview}/share/phenix-ai.nvim/fbp_review_product.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              '+qa!'
             touch "$out"
           '';
         }
