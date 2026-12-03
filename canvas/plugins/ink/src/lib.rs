@@ -320,6 +320,7 @@ impl Brush for InkBrush{
         if self.id==PENCIL{
             methods.push(canvas_core::ScenarioMethod::new("tilt-pressure",&["pen"]));
             methods.push(canvas_core::ScenarioMethod::pointer("pigment-buildup"));
+            methods.push(canvas_core::ScenarioMethod::new("paper-contour",&["pen"]));
         }
         methods
     }
@@ -361,6 +362,21 @@ impl Brush for InkBrush{
             }
             steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
             cases.push(ToolScenario{method:"tilt-pressure".into(),device:"pen".into(),steps});
+            // Dedicated contour fixture: comparable long diagonal strokes,
+            // different contact widths, same deterministic paper coordinates.
+            let mut contour=vec![];
+            for (row,width) in [5.,16.,32.].into_iter().enumerate(){
+                contour.push(ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"width":width,"opacity":0.73,"hardness":0.35}})});
+                let samples=(0..97).map(|i|{
+                    let t=i as f64/96.;
+                    let mut sample=Sample::new(Point::new(30.+180.*t,65.+65.*row as f64-38.*t),0.6);
+                    sample.tilt=Some(canvas_core::PenTilt{inclination:1.05,azimuth:Some(1.0)});
+                    sample.time_ms=Some(i as f64*8.);sample
+                }).collect();
+                contour.push(ScenarioStep::Gesture{tool:None,samples});
+            }
+            contour.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
+            cases.push(ToolScenario{method:"paper-contour".into(),device:"pen".into(),steps:contour});
             // Repeated independent passes over one area. Undo/redo must
             // remove/restore only that pass while retaining the paper grain.
             for device in POINTER_DEVICES{

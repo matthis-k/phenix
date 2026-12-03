@@ -20,24 +20,17 @@ float paperNoise(vec2 p){
     return mix(mix(hash(i),hash(i+vec2(1,0)),t.x),
                mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),t.x),t.y);
 }
+// Same finite-sweep integral and conservative support as the CPU path.
+float contactDose(float along,float edge,float length,bool tap){
+    float radius=sqrt(max(0.0,1.0-edge*edge));
+    if(tap)return smoothstep(0.0,0.25,max(0.0,1.0-edge*edge));
+    if(length<=0.000001)return 0.0;
+    return 0.5*max(0.0,min(length,along+radius)-max(0.0,along-radius))/max(radius,0.5);
+}
 void main(){
-    float dose=0.0; float edge=0.0;
-    if(vGrain.w>0.5){
-        edge=length(vContact);
-        dose=smoothstep(0.0,0.25,max(0.0,1.0-edge*edge));
-    }else if(vLength>0.000001){
-        float along=vContact.x;
-        edge=abs(vContact.y);
-        float radius=sqrt(max(0.0,1.0-edge*edge));
-        // Exact finite sweep integral: adjacent segments do not each stamp a
-        // full end-cap. Optical mass is proportional to traversed distance.
-        // Normalize the chord length over the flat contact interior.
-        // The last ~13% of the radius still rolls off to zero. The
-        // correction depends only on cross-section, so finite sweep
-        // contributions remain additive along a straight contact.
-        dose=0.5*max(0.0,min(vLength,along+radius)-max(0.0,along-radius))
-            /max(radius,0.5);
-    }
+    bool tap=vGrain.w>0.5;
+    float edge=tap?length(vContact):abs(vContact.y);
+    float dose=contactDose(vContact.x,edge,vLength,tap);
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
     float footprint=max(fwidth(cell.x),fwidth(cell.y));
@@ -52,6 +45,7 @@ void main(){
     // broad band needs hash evaluation; the fine field stays inexpensive.
     float meanCoverage=clamp(vTransfer.x*(1.0-0.5*vTransfer.y),0.0,1.0);
     float pigment=meanCoverage*(1.0-0.5*vGrain.y);
+    float rimTooth=0.5;
     if(lod<0.999){
         // Two continuous scales make irregular paper valleys, rather than
         // regularly spaced cells. The small scale shares the paper seed,
@@ -59,6 +53,7 @@ void main(){
         float tooth=paperNoise(cell*0.73+vec2(13.7,29.1));
         float fine=paperNoise(cell*1.67+vec2(71.0,19.0));
         float relief=clamp(tooth*0.72+fine*0.28,0.0,1.0);
+        rimTooth=relief;
         float threshold=1.0-meanCoverage;
         float spread=0.16+0.12*lod;
         float recruited=smoothstep(threshold-spread,threshold+spread,relief);
@@ -78,6 +73,13 @@ void main(){
         broad=paperNoise(cell*0.18+vec2(43.1,83.7));
         pigment*=1.0+0.65*vGrain.y*(2.0*broad-1.0)*(1.0-broadLod);
     }
+    // Erode the true support, in paper units, rather than only dimming
+    // a mathematically smooth edge. Never extend beyond the original quad.
+    float tooth=mix(broad,rimTooth,0.65*(1.0-lod));
+    float offset=vGrain.z*clamp(vGrain.y,0.0,1.0)*(1.0-broadLod)*
+        (1.0-smoothstep(0.18,0.82,tooth))*smoothstep(0.72,0.91,edge);
+    if(offset>0.0)dose=contactDose(vContact.x,edge+offset,vLength,tap);
+    if(dose<=0.0)discard;
     // Valleys have a load-dependent minimum transfer AFTER every
     // paper-frequency modulation. The old floor applied only to the
     // fine band, so the broad band could keep suppressing those sites.
