@@ -1689,6 +1689,30 @@ public:
             if(!navigate(graphiteBase,{320,150},{320,150},1.,false))return false;
             update();
             if(!check(capture()==denseReference,"dense graphite zoom restores original pixels"))return false;
+            // Fractional pan offsets must not produce a new composition
+            // domain on every frame. Keep the zoom fixed and restore exact
+            // settled pixels when returning to the baseline.
+            {
+                const auto reused=m_contactRunCounters->reused.load();
+                const auto fallbacks=m_contactRunCounters->fallbacks.load();
+                std::vector<double> elapsed;
+                QImage last;
+                for(int i=1;i<=12;++i){
+                    timer.restart();
+                    if(!navigate(graphiteBase,{320,150},{320.+.125*i,150.+.25*i},1.,true))return false;
+                    last=capture();
+                    elapsed.push_back(timer.nsecsElapsed()/1e6);
+                    if(last.isNull())return false;
+                }
+                if(!check(m_contactRunCounters->reused.load()>reused&&m_contactRunCounters->fallbacks.load()==fallbacks,
+                    "dense fractional pan reuses composed tiles"))return false;
+                report(33,"graphite_dense_fractional_pan_combined",elapsed);
+                if(!last.save(artifactDir+"/graphite-dense-fractional-pan.png"))return false;
+                m_zoomSettle.stop();m_zoomPreview=false;m_rasterInteractive=false;
+                if(!navigate(graphiteBase,{320,150},{320,150},1.,false))return false;
+                update();
+                if(!check(capture()==denseReference,"dense graphite pan restores original pixels"))return false;
+            }
             for(int j=0;j<32;++j)undo();
             if(!check(m_order.size()==1&&capture()==committed,"dense fixture undo restores original scene"))return false;
         }
@@ -5584,7 +5608,7 @@ private:
                     members.push_back({{entry.key.toULongLong(),entry.group->generation},entry.group->contact,entry.group->committedContactBounds});
                 }
                 auto *node=static_cast<ContactRunNode*>(retain(scope,[&]{return new ContactRunNode(window(),&root->tiles,m_contactRunCounters);}));
-                node->sync(std::move(members),scope,contactRun.front().transform,view,boundingRect(),dpr,m_zoomPreview&&!m_drawing);
+                node->sync(std::move(members),scope,contactRun.front().transform,view,boundingRect(),dpr,m_rasterInteractive&&!m_drawing,m_zoomPreview&&!m_drawing);
             }
             contactRun.clear();
         };
