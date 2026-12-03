@@ -299,7 +299,8 @@
             # Run after normal startup, including the distribution's plugin
             # loader. Neovim's -l script mode disables startup plugin loading.
             ${nvimNixFbpReview}/bin/nvim-nix-fbp-review --headless \
-              "+lua local ok, err = xpcall(function() dofile('${phenixAiNvimFbpReview}/share/phenix-ai.nvim/fbp_review_product.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              --cmd "luafile ${../tests/distribution_fbp_review.lua}" \
+              "+lua local ok, err = xpcall(function() phenix_fbp_review_product('${phenixAiNvimFbpReview}/share/phenix-ai.nvim/fbp_review_product.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
               '+qa!'
             touch "$out"
           '';
