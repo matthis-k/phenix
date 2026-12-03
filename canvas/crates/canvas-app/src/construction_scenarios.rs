@@ -736,6 +736,58 @@ fn oval_intersection_case(device:&str)->ToolScenario{
     steps.push(ScenarioStep::Check(check_region_fill));
     ToolScenario{method:"workflow/oval-intersection-fill".into(),device:device.into(),steps}
 }
+fn check_crossing_availability(editor:&Editor,available:bool)->Result<()>{
+    let d=editor.document();
+    let crossing=d.objects().iter().find(|o|o.intersection.is_some()).ok_or("lost persistent crossing identity")?;
+    let circle=d.objects().iter().find(|o|o.type_id=="phenix.geometry.guide.circle").ok_or("lost dependent circle")?;
+    require(circle.geometry_bindings.get("center").is_some_and(|a|a.object_id==crossing.id),"lost circle center binding")?;
+    require(crossing.geometry_unavailable!=available&&circle.geometry_unavailable!=available,"dependency availability did not propagate")?;
+    let visible:std::collections::BTreeSet<_>=editor.visible_objects().map(|o|o.id).collect();
+    require(visible.contains(&crossing.id)==available&&visible.contains(&circle.id)==available,"stale geometry in visible scene")?;
+    let scene=editor.render()?;
+    require(scene.groups.iter().all(|(_,_,id)|available||!id.is_some_and(|id|id==crossing.id||id==circle.id)),"unavailable geometry rendered")?;
+    if available{
+        let at:Point=serde_json::from_value((*crossing.payload).clone())?;
+        let center:Point=serde_json::from_value(circle.payload["center"].clone())?;
+        require(close(crossing.transform.apply(at),circle.transform.apply(center)),"recovered circle center differs from crossing")?;
+    }
+    Ok(())
+}
+fn crossing_recovery_cases()->Vec<ToolScenario>{
+    let device="pen";
+    let mut steps=vec![action(GUIDE_LINE,json!({"settings":{"lock_snaps":true,"snap_property":"off"}}))];
+    shape(&mut steps,device,GUIDE_LINE,p(120.,220.),p(520.,220.));
+    shape(&mut steps,device,GUIDE_LINE,p(320.,110.),p(320.,330.));
+    steps.push(action(GUIDE_LINE,json!({"construction":{"kind":"cancel"}})));
+    steps.push(gesture(device,canvas_geometry::POINT_TOOL,&[p(321.,221.)]));
+    steps.push(action(GUIDE_CIRCLE,json!({"settings":{"circle_method":"radius","lock_snaps":true,"snap_property":"off"}})));
+    let radial=24./2_f64.sqrt();
+    steps.push(gesture(device,GUIDE_CIRCLE,&[p(320.,220.),p(320.+radial,220.+radial)]));
+    steps.push(action(NORMAL,json!({"settings":{"scope":"construction","alignment_distance":0.}})));
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,true)));
+    // Shorten the finite guide until its crossing no longer exists,
+    // then move the same source point back. The two derived definitions
+    // must survive both gestures with no manually recreated objects.
+    steps.push(gesture(device,NORMAL,&[p(520.,220.),p(520.,220.)]));
+    steps.push(gesture(device,NORMAL,&[p(520.,220.),p(280.,220.)]));
+    steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,false)));
+    let mut lost=steps.clone();
+    lost.push(follow(true));
+    lost.push(ScenarioStep::Check(check_visible));
+    lost.push(ScenarioStep::Check(|e|check_crossing_availability(e,false)));
+    steps.push(action(NORMAL,json!({"context":"clear"})));
+    steps.push(gesture(device,NORMAL,&[p(280.,220.),p(280.,220.)]));
+    steps.push(gesture(device,NORMAL,&[p(280.,220.),p(520.,220.)]));
+    steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,true)));
+    steps.push(follow(true));
+    steps.push(ScenarioStep::Check(check_visible));
+    steps.push(ScenarioStep::Check(|e|check_crossing_availability(e,true)));
+    vec![
+        ToolScenario{method:"workflow/crossing-disappearance".into(),device:device.into(),steps:lost},
+        ToolScenario{method:"workflow/crossing-disappearance-recovery".into(),device:device.into(),steps},
+    ]
+}
 pub(super) fn cases() -> Vec<ToolScenario> {
     let mut out=Vec::new();
     for &device in POINTER_DEVICES {
@@ -786,6 +838,7 @@ pub(super) fn cases() -> Vec<ToolScenario> {
         out.push(oval_intersection_case(device));
     }
     out.push(plate_case());
+    out.extend(crossing_recovery_cases());
     out.push(slider_crank_case());
     out.push(equilateral_case());
     out.push(diamond_case());

@@ -144,8 +144,17 @@ impl Tool for RegionTool{
     })}
     fn group(&self)->Option<ToolGroup>{Some(if self.0.reference(){ToolGroup{id:"canvas.construction.references",label:"Construction guides"}}else{ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"}})}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
+    fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
+        let mut methods=vec![ScenarioMethod::pointer("gesture")];
+        if matches!(self.0,Kind::Area|Kind::Fill){methods.push(ScenarioMethod::pointer("tangent-circle"));}
+        Ok(methods)
+    }
     fn scenarios(&self)->Result<Vec<ToolScenario>>{
-        Ok(POINTER_DEVICES.iter().map(|device|region_scenario(self.0,device)).collect())
+        let mut cases:Vec<_>=POINTER_DEVICES.iter().map(|device|region_scenario(self.0,device)).collect();
+        if matches!(self.0,Kind::Area|Kind::Fill){
+            cases.extend(POINTER_DEVICES.iter().map(|device|tangent_circle_scenario(self.0,device)));
+        }
+        Ok(cases)
     }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
     fn has_menu(&self)->bool{true}
@@ -303,6 +312,18 @@ fn region_scenario(kind:Kind,device:&str)->ToolScenario{
     }));
     ToolScenario{method:"gesture".into(),device:device.into(),steps}
 }
+fn tangent_circle_scenario(kind:Kind,device:&str)->ToolScenario{
+    let action=|id:&str,input:Value|ScenarioStep::Action{tool:Some(id.into()),input};
+    ToolScenario{method:"tangent-circle".into(),device:device.into(),steps:vec![
+        action("phenix.geometry.construct.circle",json!({"center":{"x":150.,"y":120.},"radius":50.})),
+        action("phenix.geometry.construct.line",json!({"start":{"x":50.,"y":70.},"end":{"x":250.,"y":70.}})),
+        scenario_position_gesture(&[Point::new(150.,120.)]),
+        ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(kind.object().into()),selection:Some(1),..Default::default()}),
+        ScenarioStep::Check(if kind==Kind::Area{check_tangent_area_fixture}else{check_tangent_fill_fixture}),
+    ]}
+}
+fn check_tangent_area_fixture(e:&Editor)->Result<()>{check_region_fixture(e,1,Kind::Area)}
+fn check_tangent_fill_fixture(e:&Editor)->Result<()>{check_region_fixture(e,1,Kind::Fill)}
 fn check_region_fixture(e:&Editor,spans:usize,kind:Kind)->Result<()>{
     let id=*e.selection().first().ok_or("missing selected region")?;
     let object=e.document().object(id).ok_or("missing region object")?;

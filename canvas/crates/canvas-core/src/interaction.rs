@@ -518,14 +518,14 @@ impl ToolRead<'_> {
             if let Some(caches)=self.spatial{
                 let cache=&caches.semantic;
                 if let Ok(Some(index))=cache.get_or_build(self.document,self.contributions,spatial::Domain::Semantic){
-                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect();
+                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).filter(|o|!o.geometry_unavailable).collect();
                 }
                 cache.observe(self.document.objects().len());
             }
         }
         let mut out=vec![];
         for layer in self.document.layers().iter().rev().filter(|l|l.visible){
-            out.extend(self.document.objects().iter().rev().filter(|o|o.layer==layer.id));
+            out.extend(self.document.objects().iter().rev().filter(|o|o.layer==layer.id&&!o.geometry_unavailable));
         }
         out
     }

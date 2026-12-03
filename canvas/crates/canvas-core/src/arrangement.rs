@@ -195,7 +195,11 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
             }
             let Some((u,v))=chord_hit(p,c,eps)?else{continue;};
             let seed=|ch:Chord,t:f64|{let s=&curves[ch.curve].samples;s[ch.index].0+(s[ch.index+1].0-s[ch.index].0)*t};
-            let Some((u,v,point))=refine(p.curve,seed(p,u),c.curve,seed(c,v))?else{return Err("unresolved construction crossing".into());};
+            let pu=seed(p,u);let cv=seed(c,v);
+            let Some((u,v,point))=refine(p.curve,pu,c.curve,cv)?else{
+                return Err(format!("unresolved construction crossing: {}:{} at {:.9} versus {}:{} at {:.9}",
+                    curves[p.curve].object_id,curves[p.curve].feature,pu,curves[c.curve].object_id,curves[c.curve].feature,cv).into());
+            };
             if !u.is_finite()||!v.is_finite()||!finite(point){return Err("invalid refined crossing".into());}
             for (ch,t) in [(p,u),(c,v)]{
                 let s=&curves[ch.curve].samples;

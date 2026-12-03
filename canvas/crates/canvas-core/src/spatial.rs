@@ -8,6 +8,7 @@ pub(crate) enum Domain{#[default] Hit,Semantic}
 impl Domain{
     fn editable(self,layer:&Layer)->bool{layer.visible&&(matches!(self,Self::Semantic)||!layer.locked)}
     fn bounds(self,c:&Contributions,o:&Object)->Result<Option<Bounds>>{
+        if o.geometry_unavailable{return Ok(None);}
         match self{
             Self::Hit=>c.hit_bounds(o),
             Self::Semantic=>{

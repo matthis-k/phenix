@@ -1060,7 +1060,7 @@ impl AdjustmentFeedback{
     pub fn draw(&self,view:Viewport,out:&mut Vec<Primitive>){draw_alignment_guides(&self.guides,view,out);if let Some(hit)=self.snap{hit.draw(view,out);}}
 }
 fn editable<'a>(ctx:&'a ToolRead<'_>,id:u64)->Option<&'a Object>{
-    ctx.document.objects().iter().find(|o|o.id==id&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
+    ctx.document.objects().iter().find(|o|o.id==id&&!o.geometry_unavailable&&ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible&&!l.locked))
 }
 fn provider<'a>(ctx:&'a ToolRead<'_>,o:&Object)->Option<&'a dyn ObjectType>{
     ctx.contributions.objects.get(o.type_id.as_str()).map(|p|p.0.as_ref())
@@ -1180,6 +1180,7 @@ fn hull_frame<'a>(ctx:&ToolRead<'_>,objects:impl IntoIterator<Item=&'a Object>,a
     Ok(enclosing_frame(&convex_hull(points),Point::new(t[0],t[1])))
 }
 pub fn object_frame(ctx:&ToolRead<'_>,o:&Object)->Result<Option<SelectionFrame>>{
+    if o.geometry_unavailable{return Ok(None);}
     match frame_mode(ctx){
         "tight"=>return hull_frame(ctx,std::iter::once(o),false),
         "axis"=>return hull_frame(ctx,std::iter::once(o),true),
@@ -1714,6 +1715,7 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
 // Reference selection uses its semantic shape, including view-clipped
 // infinite curves. No shape-specific bounding-box or hit-test policy.
 fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mut Vec<Primitive>)->Result<bool>{
+    if o.geometry_unavailable{return Ok(false);}
     let Some(provider)=provider(ctx,o)else{return Ok(false);};
     let Some(mut paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?else{return Ok(false);};
     for path in &mut paths{
@@ -1734,13 +1736,39 @@ pub fn draw_selection_outline(ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive
 }
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
     let blue=Color(70,140,230);
-    if o.intersection.is_some(){
+    let constrained=Color(205,128,34);
+    if let Some(relation)=&o.intersection{
+        // A crossing itself has no free degree of motion. Show its two
+        // parent features, not an apparently draggable free point.
+        for source in &relation.curves{
+            crate::geometry::draw_constraint_locus(ctx,source.object_id,&source.feature,constrained,out)?;
+        }
         if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
             for p in g.anchors(o.schema,&o.payload)?{
-                SnapHit{point:o.transform.apply(p),distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
+                let p=o.transform.apply(p);
+                SnapHit{point:p,distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
+                let at=Point::new(p.x,p.y-17./ctx.view.scale);
+                out.push(Primitive::OverlayLabel{position:at,text:"Derived crossing: move parents".into(),size:11./ctx.view.scale,color:constrained});
             }
         }
         return Ok(());
+    }
+    // A standalone point bound to a curve can change its native coordinate,
+    // but remains attached to that exact feature and parameter domain.
+    if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
+        if let Some(key)=g.independent_point_handle(){
+            if let Some(binding)=o.geometry_bindings.get(key).filter(|b|!b.feature.coordinate.is_null()){
+                if let Some(local)=g.anchors(o.schema,&o.payload)?.first(){
+                    let at=o.transform.apply(*local);
+                    if crate::geometry::project_binding_coordinate(ctx.contributions,ctx.document,binding,at)?.is_some(){
+                        crate::geometry::draw_constraint_locus(ctx,binding.object_id,&binding.feature.feature,constrained,out)?;
+                        SnapHit{point:at,distance:0.,kind:SnapKind::Curve}.draw(ctx.view,out);
+                        out.push(Primitive::OverlayLabel{position:Point::new(at.x,at.y-17./ctx.view.scale),text:"Move along guide".into(),size:11./ctx.view.scale,color:constrained});
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
     if !highlight_reference(ctx,o,blue,3.,out)?{
         frame.draw(ctx.view,out);

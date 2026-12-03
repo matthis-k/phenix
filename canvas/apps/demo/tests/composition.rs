@@ -2657,6 +2657,46 @@ fn construction_default_lock_binds_and_explicit_off_does_not()->Result<()>{
 }
 
 #[test]
+fn curve_bound_point_shows_locus_and_moves_all_attached_geometry()->Result<()>{
+    use canvas_core::{FeatureCoordinate,GeometryAnchor};
+    let mut doc=Document::default();
+    let source=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":220.,"y":100.}}))?;
+    let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
+    let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":100.},"end":{"x":170.,"y":160.}}))?;
+    let binding=GeometryAnchor{object_id:source,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(0.4)}};
+    let incidence=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    doc.bind_geometry(point,"point",binding.clone())?;
+    doc.bind_geometry(child,"start",incidence.clone())?;
+    let mut e=Editor::new(doc,standard())?;
+    let tool="phenix.selection.select";
+    e.apply(tool,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(tool,0,json!({"context":"properties","object":point.to_string()}))?;
+    let overlay=e.overlay(tool)?;
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="Move along guide")));
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{commands,stroke:Some(s),..} if s.color==Color(205,128,34)&&commands.first()==Some(&PathCommand::Move(Point::new(20.,100.)))&&commands.last()==Some(&PathCommand::Line(Point::new(220.,100.))))));
+    let before=e.document().clone();
+    let drag=gesture((100.,100.),(150.,125.));
+    let preview=e.preview(tool,&drag)?;
+    assert!(preview.hidden_objects.contains(&point)&&preview.hidden_objects.contains(&child));
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(tool,0,&drag)?);
+    let at=|id,key:&str|->Result<Point>{
+        let o=e.document().object(id).ok_or("missing geometry")?;
+        let p=if key=="point"{(*o.payload).clone()}else{o.payload[key].clone()};
+        Ok(o.transform.apply(serde_json::from_value(p)?))
+    };
+    assert_eq!(at(point,"point")?,Point::new(150.,100.));
+    assert_eq!(at(child,"start")?,Point::new(150.,100.));
+    assert_eq!(e.document().object(child).unwrap().geometry_bindings["start"],incidence);
+    let next=&e.document().object(point).unwrap().geometry_bindings["point"];
+    assert_eq!(next.object_id,binding.object_id);
+    assert_eq!(next.feature.feature,binding.feature.feature);
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
+
+#[test]
 fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result<()>{
     use canvas_core::{GeometryAnchor,FeatureCoordinate};
     let mut doc=Document::default();
@@ -3181,7 +3221,7 @@ fn sparse_fast_oval_trace_follows_cap_and_not_the_pointer_chord()->Result<()>{
 }
 
 #[test]
-fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Result<()>{
+fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Result<()>{
     let mut e=Editor::new(Document::default(),standard())?;
     let line="phenix.geometry.construct.line";
     let point=canvas_geometry::POINT_TOOL;
@@ -3218,8 +3258,76 @@ fn persistent_intersection_point_follows_parents_and_rejects_lost_branch()->Resu
     assert!(e.undo());assert_eq!(e.document(),&before);
     assert!(e.redo());assert_eq!(e.document(),&after);
     e.apply_gesture(select,0,&gesture((220.,140.),(220.,140.)))?;
-    assert!(e.apply_gesture(select,0,&gesture((220.,140.),(80.,140.))).is_err());
+    let lost=gesture((220.,140.),(80.,140.));
+    let preview=e.preview(select,&lost)?;
+    assert!(preview.hidden_objects.contains(&id));
     assert_eq!(e.document(),&after);
+    assert!(e.apply_gesture(select,0,&lost)?);
+    let unavailable=e.document().clone();
+    assert!(e.document().object(id).unwrap().geometry_unavailable);
+    assert!(e.document().object(id).unwrap().intersection.is_some());
+    assert!(e.visible_objects().all(|o|o.id!=id));
+    assert!(e.document().editable_object(id).is_none());
+    assert!(e.undo());
+    assert_eq!(e.document(),&after);
+    assert!(e.redo());
+    assert_eq!(e.document(),&unavailable);
+
+    // Reopen while the crossing is missing. Its identity and oriented
+    // branch must survive serialization, not just the in-memory history.
+    let path=std::env::temp_dir().join(format!("canvas-unavailable-intersection-{}.canvas",std::process::id()));
+    let _=std::fs::remove_file(&path);
+    canvas_core::save(&path,&unavailable)?;
+    let saved=canvas_core::load(&path)?;
+    std::fs::remove_file(&path)?;
+    assert_eq!(saved,unavailable);
+    let mut reopened=Editor::new(saved,standard())?;
+    assert!(reopened.visible_objects().all(|o|o.id!=id));
+    assert!(reopened.document().editable_object(id).is_none());
+    assert_eq!(reopened.document().object(id).unwrap().intersection,unavailable.object(id).unwrap().intersection);
+    reopened.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    reopened.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
+    assert!(reopened.selection().contains(&endpoint));
+    assert!(reopened.apply_gesture(select,0,&gesture((80.,140.),(220.,140.)))?);
+    assert!(!reopened.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&reopened,id)?,Point::new(120.,120.)));
+    assert_eq!(reopened.document().object(id).unwrap().intersection.as_ref().unwrap().orientation,relation.orientation);
+    assert!(reopened.undo());
+    assert_eq!(reopened.document(),&unavailable);
+
+    // Explicit fragment duplication is lossless even for a retained
+    // unavailable definition. It stays invisible until its remapped
+    // parents cross again; the original must remain unaffected.
+    let mut copied=Editor::new(unavailable.clone(),standard())?;
+    copied.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    assert!(copied.apply(select,0,json!({"context":"duplicate","ids":[id]}))?);
+    let copy=copied.document().objects().iter().find(|o|o.id!=id&&o.intersection.is_some()).ok_or("missing copied intersection")?.id;
+    let copy_object=copied.document().object(copy).unwrap();
+    assert!(copy_object.geometry_unavailable);
+    assert!(copied.selection().is_empty());
+    assert!(copied.visible_objects().all(|o|o.id!=id&&o.id!=copy));
+    let copied_first=copy_object.intersection.as_ref().unwrap().curves.iter().find_map(|a|{
+        let o=copied.document().object(a.object_id)?;
+        let end=o.geometry_bindings.get("end")?.object_id;
+        let p=at(&copied,end).ok()?;
+        close(p,Point::new(100.,160.)).then_some((o.id,end))
+    }).ok_or("missing remapped endpoint")?;
+    assert_ne!(copied_first.0,first);
+    assert_ne!(copied_first.1,endpoint);
+    copied.apply_gesture(select,0,&gesture((100.,160.),(100.,160.)))?;
+    assert!(copied.selection().contains(&copied_first.1));
+    assert!(copied.apply_gesture(select,0,&gesture((100.,160.),(240.,160.)))?);
+    assert!(!copied.document().object(copy).unwrap().geometry_unavailable);
+    assert!(copied.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&copied,copy)?,Point::new(140.,140.)));
+
+    e.apply(select,0,json!({"context":"clear"}))?;
+    e.apply_gesture(select,0,&gesture((80.,140.),(80.,140.)))?;
+    assert!(e.apply_gesture(select,0,&gesture((80.,140.),(220.,140.)))?);
+    assert!(!e.document().object(id).unwrap().geometry_unavailable);
+    assert!(close(at(&e,id)?,Point::new(120.,120.)));
+    assert_eq!(e.document().object(id).unwrap().intersection.as_ref().unwrap().orientation,after.object(id).unwrap().intersection.as_ref().unwrap().orientation);
+    let after=e.document().clone();
     assert!(e.apply(select,0,json!({"context":"delete","ids":[first]})).is_err());
     assert_eq!(e.document(),&after);
     e.apply(select,0,json!({"context":"detach-intersection","ids":[id]}))?;
@@ -3436,6 +3544,25 @@ fn circle_square_bounds_share_diagonal_and_confirmation_workflow()->Result<()>{
     Ok(())
 }
 
+
+#[test]
+fn tangent_contact_does_not_block_independent_closed_region_fill()->Result<()>{
+    let mut doc=Document::default();
+    let circle=doc.insert(0,"phenix.geometry.guide.circle",1,json!({"center":{"x":150.,"y":120.},"radius":50.}))?;
+    doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":50.,"y":70.},"end":{"x":250.,"y":70.}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    for scale in [0.5,1.,2.,8.]{
+        let error=0.15/scale;
+        let arrangement=e.read("phenix.geometry.fill").construction_arrangement([0.,0.,320.,240.],error,&Default::default())?;
+        assert_eq!(arrangement.faces.len(),1,"scale {scale}");
+        let relation=e.read("phenix.geometry.fill").arrangement_area_relation(&arrangement,&std::collections::BTreeSet::from([0]),error)?;
+        assert!(relation.is_fillable());
+        assert_eq!(relation.sources().collect::<std::collections::BTreeSet<_>>(),std::collections::BTreeSet::from([circle]));
+    }
+    assert!(e.apply_gesture("phenix.geometry.fill",0,&gesture((150.,120.),(150.,120.)))?);
+    assert_eq!(e.document().objects().len(),3);
+    Ok(())
+}
 
 #[test]
 fn region_turn_binds_selected_neighbors_instead_of_unrelated_incident_guide()->Result<()>{
