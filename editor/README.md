@@ -154,3 +154,17 @@ features.
 
 The default runtime is P1 Basic. The editor feature modules do not expose
 or reimplement its graph, model provider, permission or session contracts.
+
+### Isolated FBP review
+
+The optional x86_64 Linux package `nvim-nix-fbp-review` uses the ordinary
+Phenix Neovim distribution and sidebar with a deterministic FBP ACP backend.
+It uses a separate Neovim app name and backend state, and does not change
+`nvim-nix`, its provider credentials, or your existing chats.
+
+Run `:Phenix new`, enter a prompt, submit it, and inspect the user text,
+the streamed response, and the tool event. The fake provider repeats your
+prompt as a deterministic test. You can reload a known session ID from the
+same project. This preview is not an authenticated-cutover candidate:
+interactive Auth, provider/model switching, and model-backed inference are
+not part of this package.

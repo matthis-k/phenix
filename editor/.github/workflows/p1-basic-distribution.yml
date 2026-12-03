@@ -94,6 +94,14 @@ jobs:
         with:
           name: ${{ vars.PHENIX_CACHIX_CACHE }}
           skipPush: true
+      - name: Verify the isolated FBP editor preview when present
+        shell: bash
+        run: |
+          set -euo pipefail
+          if jq -e '.nodes["phenix-ai-nvim"].inputs["phenix-ai-fbp"] != null' flake.lock >/dev/null; then
+            python3 tools/verify_flake_inputs.py
+            nix build -L --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-review-frontend'
+          fi
       - name: Verify authenticated default and isolated managed/Basic compatibility presets
         shell: bash
         run: |

@@ -54,6 +54,24 @@ class LockInputVerificationTest(unittest.TestCase):
         )
         self.assertTrue(all(HASH in line for line in verified))
 
+    def test_verifies_the_transitive_preview_input_by_its_actual_edge(self):
+        lock = fixture()
+        nodes = lock["nodes"]
+        nodes["phenix-ai-nvim"]["inputs"] = {"phenix-ai-fbp": "review-runtime"}
+        nodes["review-runtime"] = copy.deepcopy(nodes["phenix-ai"])
+        nodes["review-runtime"]["locked"]["rev"] = "b" * 40
+        prefetched = []
+
+        def fetch(url):
+            prefetched.append(url)
+            return HASH
+
+        self.assertEqual(len(verify(lock, fetch)), 3)
+        self.assertEqual(prefetched[-1], "github:matthis-k/phenix-ai/" + "b" * 40)
+        nodes["review-runtime"]["locked"]["repo"] = "phenix-ai.nvim"
+        with self.assertRaisesRegex(ValueError, "review-runtime: unexpected source"):
+            verify(lock, fetch)
+
     def test_rejects_stale_hash_without_trusting_cached_store(self):
         seen = []
 
