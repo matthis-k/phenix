@@ -168,3 +168,26 @@ prompt as a deterministic test. You can reload a known session ID from the
 same project. This preview is not an authenticated-cutover candidate:
 interactive Auth, provider/model switching, and model-backed inference are
 not part of this package.
+
+### Real FBP editor
+
+The `nvim-nix-fbp` candidate uses the real provider launcher and an isolated
+Neovim app name. Configure an exact provider binding before opening it:
+
+```sh
+export PHENIX_FBP_PROVIDER=ovhcloud-anonymous
+export PHENIX_FBP_CONNECTION=api
+export PHENIX_FBP_PROTOCOL=chat-completions
+export PHENIX_FBP_MODEL=Olala-v1.0-mini-7A1B
+export PHENIX_FBP_CREDENTIAL=anonymous
+export PHENIX_FBP_STATE="$HOME/.local/state/phenix/fbp-ovhcloud"
+nix run .#nvim-nix-fbp
+```
+
+Open `:Phenix new` and send a prompt. For OpenRouter choose `openrouter`,
+a compatible model and `env:OPENROUTER_API_KEY` as the credential source;
+export the key separately. Keep a distinct private session root for each
+binding. The launcher grants no local tools and has no mock fallback.
+In-editor login, provider/model switching, and other missing FBP ACP
+management contracts are not provided by this candidate. The existing
+default is not switched until those contracts and product gates are ready.
