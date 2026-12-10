@@ -1,0 +1,20 @@
+local runtime = require("phenix_nvim.runtime")
+assert(vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-managed%-acp$"))
+assert(vim.fn.exists(":Phenix") == 2, "missing editor command")
+assert(vim.env.OPENROUTER_API_KEY == nil and vim.env.PHENIX_FBP_CREDENTIAL == nil)
+local done, methods, problem = false, nil, nil
+runtime.list_authentication_methods(function(value, err)
+  methods, problem, done = value, err, true
+end)
+assert(vim.wait(30000, function() return done end, 20), "managed ACP operation timed out")
+assert(methods and not problem, vim.inspect(problem))
+assert(#methods.methods == 1)
+local method = methods.methods[1]
+assert(method.provider_id == "openrouter" and method.can_import == true)
+assert(method.can_bind_environment == false and method.authenticated == false)
+local root = vim.fs.joinpath(vim.env.XDG_STATE_HOME, "phenix", "fbp-managed")
+assert(table.concat(vim.fn.readfile(vim.fs.joinpath(root, ".accounts", "openrouter.api.uuid")), "")
+  == method.profile_id)
+runtime.disconnect()
+print("Managed FBP distribution: environment-free native account discovery passed")

@@ -46,3 +46,4 @@ jobs:
           python3 tools/verify_flake_inputs.py
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-review-frontend'
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-real-frontend'
+          nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-managed-frontend'

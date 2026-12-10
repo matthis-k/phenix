@@ -34,6 +34,9 @@
       hasFbpRealClient =
         builtins.hasAttr "phenix-ai-nvim-fbp" inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimFbp = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp;
+      hasFbpManagedClient =
+        builtins.hasAttr "phenix-ai-nvim-fbp-managed" inputs.phenix-ai-nvim.packages.${system};
+      phenixAiNvimFbpManaged = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp-managed;
       neovim = inputs.neovim-nightly.packages.${system}.default;
 
       editorRuntimeFiles = lib.fileset.unions [
@@ -141,6 +144,9 @@
           }
           // lib.optionalAttrs (binaryName == "nvim-nix-fbp") {
             NVIM_APPNAME = "phenix-nvim-fbp";
+          }
+          // lib.optionalAttrs (binaryName == "nvim-nix-fbp-managed") {
+            NVIM_APPNAME = "phenix-nvim-fbp-managed";
           };
           settings = {
             config_directory = toString editorConfigSource;
@@ -225,6 +231,7 @@
       nvimNixP1Auth = mkNeovim phenixAiNvimP1Auth "nvim-nix-p1-auth";
       nvimNixFbpReview = mkNeovim phenixAiNvimFbpReview "nvim-nix-fbp-review";
       nvimNixFbp = mkNeovim phenixAiNvimFbp "nvim-nix-fbp";
+      nvimNixFbpManaged = mkNeovim phenixAiNvimFbpManaged "nvim-nix-fbp-managed";
       livePrompt = pkgs.writeShellApplication {
         name = "phenix-p1-live-prompt";
         text = ''
@@ -275,6 +282,9 @@
       }
       // lib.optionalAttrs hasFbpRealClient {
         nvim-nix-fbp = nvimNixFbp;
+      }
+      // lib.optionalAttrs hasFbpManagedClient {
+        nvim-nix-fbp-managed = nvimNixFbpManaged;
       };
       # The pinned source itself decides whether the optional client exists;
       # the distribution adds no second provider, credential or auth state.
@@ -332,6 +342,22 @@
             cd "$TMPDIR/project"
             ${nvimNixFbp}/bin/nvim-nix-fbp --headless \
               "+lua local ok, err = xpcall(function() dofile('${../tests/distribution_fbp_real.lua}') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              '+qa!'
+            touch "$out"
+          '';
+        }
+        // lib.optionalAttrs hasFbpManagedClient {
+          fbp-managed-frontend = pkgs.runCommand "phenix-nvim-fbp-managed-frontend" { } ''
+            export HOME="$TMPDIR/home"
+            export XDG_STATE_HOME="$TMPDIR/state"
+            export XDG_CACHE_HOME="$TMPDIR/cache"
+            export XDG_CONFIG_HOME="$TMPDIR/config"
+            export XDG_DATA_HOME="$TMPDIR/data"
+            unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
+            mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMPDIR/project"
+            cd "$TMPDIR/project"
+            ${nvimNixFbpManaged}/bin/nvim-nix-fbp-managed --headless \
+              "+lua local ok, err = xpcall(function() dofile('${../tests/distribution_fbp_managed.lua}') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
               '+qa!'
             touch "$out"
           '';

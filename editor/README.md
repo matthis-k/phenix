@@ -191,3 +191,15 @@ binding. The launcher grants no local tools and has no mock fallback.
 In-editor login, provider/model switching, and other missing FBP ACP
 management contracts are not provided by this candidate. The existing
 default is not switched until those contracts and product gates are ready.
+
+
+### Managed FBP editor (candidate)
+
+`nix run .#nvim-nix-fbp-managed` starts the managed FBP client without
+provider/model/credential environment variables. Use `:Phenix auth` to
+enter an OpenRouter API key, then start a conversation and submit a prompt
+to select a verified account and model. This requires a running, unlocked
+Secret Service. Account UUID metadata is stored under the standard XDG
+state directory; the key remains in Secret Service. No mock fallback,
+implicit provider routing or plaintext secret fallback. Managed session
+resume and OAuth remain pending; this package does not change the default.
