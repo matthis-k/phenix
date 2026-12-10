@@ -20,9 +20,18 @@ INPUTS = {
 
 def verify(lock: dict, prefetch_hash: Callable[[str], str]) -> list[str]:
     verified = []
-    for node, repository in INPUTS.items():
+    nodes = lock["nodes"]
+    inputs = dict(INPUTS)
+    # The preview runtime is transitive through the installed client.
+    # Inspect the actual edge instead of assuming Nix's lock node name.
+    preview = nodes.get("phenix-ai-nvim", {}).get("inputs", {}).get("phenix-ai-fbp")
+    if preview is not None:
+        if not isinstance(preview, str):
+            raise ValueError("phenix-ai-fbp: expected its own locked source")
+        inputs[preview] = "phenix-ai"
+    for node, repository in inputs.items():
         try:
-            source = lock["nodes"][node]["locked"]
+            source = nodes[node]["locked"]
             owner = source["owner"]
             repo = source["repo"]
             rev = source["rev"]

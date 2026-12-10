@@ -1,0 +1,48 @@
+name: FBP distribution candidate
+on:
+  pull_request:
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'modules/package.nix'
+      - 'tests/distribution_fbp*.lua'
+      - '.github/workflows/fbp-candidate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fbp-distribution-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve-lock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+      - name: Resolve exact client and runtime lock
+        run: |
+          nix flake lock
+          printf 'FBP_LOCK_JSON=%s\n' "$(jq -c . flake.lock)"
+  installed:
+    needs: resolve-lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+      - name: Verify the exact FBP runtime/client pair
+        run: |
+          nix flake lock
+          python3 tools/verify_flake_inputs.py
+          nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-review-frontend'
+          nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-real-frontend'
