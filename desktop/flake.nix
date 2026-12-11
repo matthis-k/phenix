@@ -22,7 +22,7 @@
     home-manager.follows = "phenix-pins/home-manager";
 
     hyprland = {
-      url = "github:hyprwm/Hyprland";
+      url = "github:hyprwm/Hyprland/v0.57.2";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
