@@ -142,6 +142,7 @@ ShellRoot {
                     placeholderText: root.echoResponse ? qsTr("Response") : qsTr("Password")
                     Accessible.name: placeholderText
                     echoMode: root.echoResponse ? TextInput.Normal : TextInput.Password
+                    passwordMaskDelay: 0
                     color: "#e5e8f4"
                     placeholderTextColor: "#b8bed2"
                     padding: 12

@@ -71,6 +71,19 @@ change any account credentials or authentication policy. The stock NixOS
 Hyprlock module provides its dedicated PAM service. A locked-password account
 with no other working authenticator must leave this disabled.
 
+To try the Phenix screen instead, also set:
+
+```nix
+phenix.de.hyprland.screenLock.backend = "phenix";
+```
+
+This runs the pinned Quickshell in a separate user service. It uses
+Wayland's compositor-enforced session lock, not a window over the desktop.
+It prompts for PAM authentication only after the compositor confirms the
+lock. Only successful authentication can unlock it; a crashed locker leaves
+the compositor locked. The backend uses its own NixOS PAM service,
+`phenix-lock`, with blank passwords disabled. Try it in a VM first.
+
 In a test session, verify manual locking, unlocking, and suspend/resume. Use
 `nix run .#phenix-desktop-session-smoke -- --lock` to test the same shell lock
 path and observe the transition back to unlocked after authenticating

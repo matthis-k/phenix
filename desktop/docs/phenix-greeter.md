@@ -27,3 +27,18 @@ phenix.de.hyprland.displayManager.backend = "phenix";
 The default remains SDDM. The prototype does not silently convert auto-login
 or unlock a password-locked account. Keep a working fallback generation and
 verify the account's authentication before switching this on outside the VM.
+
+For the independent lock screen test, run `nix build .#phenix-lock-vm`.
+It runs the exact Quickshell lock UI with Sway's Wayland session-lock protocol
+and NixOS PAM. It verifies a wrong password, a correct password, and input
+remaining blocked after the locker process is killed. The tested guest is
+disposable; do not reproduce the crash check on a machine you are using.
+
+The opt-in NixOS locker choice is separate from the greeter:
+
+```nix
+phenix.de.hyprland.screenLock = {
+  enable = true;
+  backend = "phenix";
+};
+```
