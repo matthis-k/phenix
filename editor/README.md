@@ -223,3 +223,30 @@ from earlier previews. Old unbound chats cannot be resumed.
 
 The managed editor has a separate app name. The default editor is unchanged.
 This candidate has no local tool grants or ChatGPT OAuth.
+
+### P2 Advanced FBP editor
+
+On x86_64 Linux, launch Advanced from the directory you want the model to
+work with.
+
+```sh
+nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-advanced
+```
+
+Open `:Phenix new`, ask the model to read a specific file, then run
+`:Phenix send`. Choose a tool-capable model. The same key-free and
+OpenRouter account choices are available as in managed chat. Tool calling
+depends on the model.
+
+Review the provider, root and relative path. Choose **Allow once** to send
+one listing or file to the provider and store it in plaintext chat history.
+Enter defaults to **Deny**. The model can search earlier messages in this
+chat. It receives the latest 12 completed turns and reviewed interruptions.
+Advanced allows up to eight tool calls per turn and grants no writes or
+shell commands.
+
+Use `:Phenix capabilities` to check the harness and `:Phenix usage` to
+see tool counts and the last token report. A question mark means the
+provider omitted a count. Managed and Advanced use separate Neovim app
+names and session lists. Close one before starting the other because they
+share the account store and launcher lock.

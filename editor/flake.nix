@@ -18,7 +18,7 @@
     # Retain the existing runtime until FBP restores the ACP package contract.
     phenix-ai.url = "github:matthis-k/phenix-ai/ead8fb49bb58180e2c0d109d984376eaf11580c5";
     phenix-ai-nvim = {
-      url = "github:matthis-k/phenix-ai.nvim/c1b5841d63a1c9d5ecfdd02d629f02cbb43aa96b";
+      url = "github:matthis-k/phenix-ai.nvim/49b29b7e45a43a6c3ddb9ef74b704b7c122278a4";
       inputs.phenix-ai.follows = "phenix-ai";
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";

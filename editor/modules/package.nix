@@ -38,6 +38,10 @@
         builtins.hasAttr "phenix-ai-nvim-fbp-managed"
           inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimFbpManaged = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp-managed;
+      hasFbpAdvancedClient =
+        builtins.hasAttr "phenix-ai-nvim-fbp-advanced"
+          inputs.phenix-ai-nvim.packages.${system};
+      phenixAiNvimFbpAdvanced = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp-advanced;
       neovim = inputs.neovim-nightly.packages.${system}.default;
 
       editorRuntimeFiles = lib.fileset.unions [
@@ -148,6 +152,9 @@
           }
           // lib.optionalAttrs (binaryName == "nvim-nix-fbp-managed") {
             NVIM_APPNAME = "phenix-nvim-fbp-managed";
+          }
+          // lib.optionalAttrs (binaryName == "nvim-nix-fbp-advanced") {
+            NVIM_APPNAME = "phenix-nvim-fbp-advanced";
           };
           settings = {
             config_directory = toString editorConfigSource;
@@ -233,6 +240,23 @@
       nvimNixFbpReview = mkNeovim phenixAiNvimFbpReview "nvim-nix-fbp-review";
       nvimNixFbp = mkNeovim phenixAiNvimFbp "nvim-nix-fbp";
       nvimNixFbpManaged = mkNeovim phenixAiNvimFbpManaged "nvim-nix-fbp-managed";
+      nvimNixFbpAdvanced = mkNeovim phenixAiNvimFbpAdvanced "nvim-nix-fbp-advanced";
+      managedCheck =
+        profile: editor:
+        pkgs.runCommand "phenix-nvim-fbp-${profile}-frontend" { } ''
+          export HOME="$TMPDIR/home"
+          export XDG_STATE_HOME="$TMPDIR/state"
+          export XDG_CACHE_HOME="$TMPDIR/cache"
+          export XDG_CONFIG_HOME="$TMPDIR/config"
+          export XDG_DATA_HOME="$TMPDIR/data"
+          unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
+          mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMPDIR/project"
+          cd "$TMPDIR/project"
+          ${editor}/bin/nvim-nix-fbp-${profile} --headless \
+            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-${profile}'); dofile('${../tests/distribution_fbp_managed.lua}') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            '+qa!'
+          touch "$out"
+        '';
       livePrompt = pkgs.writeShellApplication {
         name = "phenix-p1-live-prompt";
         text = ''
@@ -248,12 +272,19 @@
       };
     in
     {
-      apps = lib.optionalAttrs hasFbpManagedClient {
-        nvim-nix-fbp-managed = {
-          type = "app";
-          program = "${nvimNixFbpManaged}/bin/nvim-nix-fbp-managed";
+      apps =
+        lib.optionalAttrs hasFbpManagedClient {
+          nvim-nix-fbp-managed = {
+            type = "app";
+            program = "${nvimNixFbpManaged}/bin/nvim-nix-fbp-managed";
+          };
+        }
+        // lib.optionalAttrs hasFbpAdvancedClient {
+          nvim-nix-fbp-advanced = {
+            type = "app";
+            program = "${nvimNixFbpAdvanced}/bin/nvim-nix-fbp-advanced";
+          };
         };
-      };
       packages = {
         default = nvimNix;
         nvim-nix = nvimNix;
@@ -292,6 +323,9 @@
       }
       // lib.optionalAttrs hasFbpManagedClient {
         nvim-nix-fbp-managed = nvimNixFbpManaged;
+      }
+      // lib.optionalAttrs hasFbpAdvancedClient {
+        nvim-nix-fbp-advanced = nvimNixFbpAdvanced;
       };
       # The pinned source itself decides whether the optional client exists;
       # the distribution adds no second provider, credential or auth state.
@@ -354,20 +388,10 @@
           '';
         }
         // lib.optionalAttrs hasFbpManagedClient {
-          fbp-managed-frontend = pkgs.runCommand "phenix-nvim-fbp-managed-frontend" { } ''
-            export HOME="$TMPDIR/home"
-            export XDG_STATE_HOME="$TMPDIR/state"
-            export XDG_CACHE_HOME="$TMPDIR/cache"
-            export XDG_CONFIG_HOME="$TMPDIR/config"
-            export XDG_DATA_HOME="$TMPDIR/data"
-            unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
-            mkdir -p "$HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMPDIR/project"
-            cd "$TMPDIR/project"
-            ${nvimNixFbpManaged}/bin/nvim-nix-fbp-managed --headless \
-              "+lua local ok, err = xpcall(function() dofile('${../tests/distribution_fbp_managed.lua}') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
-              '+qa!'
-            touch "$out"
-          '';
+          fbp-managed-frontend = managedCheck "managed" nvimNixFbpManaged;
+        }
+        // lib.optionalAttrs hasFbpAdvancedClient {
+          fbp-advanced-frontend = managedCheck "advanced" nvimNixFbpAdvanced;
         }
         // lib.optionalAttrs hasP1AuthClient {
           # This client is required by nvim-nix itself, so this check cannot
