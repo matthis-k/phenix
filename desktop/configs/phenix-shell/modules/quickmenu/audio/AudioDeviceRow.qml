@@ -18,10 +18,11 @@ Item {
 
     AudioDeviceCard {
         id: deviceCard
+        objectName: root.entry.default && !root.isInput ? "primaryAudioOutputCard" : ""
         anchors.fill: parent
         title: root.entry.name
         iconName: root.entry.iconName
-        iconColor: root.entry.iconColor
+        iconColor: root.entry.default && !root.isInput ? AudioService.outputIconColor : root.entry.iconColor
         valueText: `${root.entry.volume}%`
         from: 0
         to: 100

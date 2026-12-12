@@ -101,12 +101,29 @@ ShellRoot {
                         Qt.exit(1);
                         return;
                     }
+                    const connected = root.named(item, "connectedNetworkRow");
+                    const available = root.named(item, "availableNetworkRow");
+                    if (connected && available
+                            && (connected.active || connected.backgroundColor !== available.backgroundColor
+                                || connected.status === available.status)) {
+                        console.error("Connected Wi-Fi must share the normal row surface and retain its status label");
+                        Qt.exit(1);
+                        return;
+                    }
                     console.log("NETWORK_PASS distinct Wi-Fi and networking controls");
                 }
                 if (root.tabs[index] === "audio" && AudioService.defaultSink) {
                     const output = root.named(item, "audioOutputSection");
                     const mute = output ? root.named(output, "audioDeviceMute") : null;
                     const shouldBeMuted = root.audioPhase === 1;
+                    const card = output ? root.named(output, "primaryAudioOutputCard") : null;
+                    const expectedColor = String(shouldBeMuted ? Config.styling.critical : Config.colors.blue);
+                    if (!card || String(card.accentColor) !== expectedColor || String(card.iconColor) !== expectedColor
+                            || String(AudioService.outputIconColor) !== expectedColor || card.sliderEnabled === shouldBeMuted) {
+                        console.error("Audio device and status bar must share the active/muted accent");
+                        Qt.exit(1);
+                        return;
+                    }
                     const expected = shouldBeMuted ? "Unmute " : "Mute ";
                     if (!mute || !mute.enabled || mute.width < 40 || mute.height < 40
                             || !mute.accessibleName.startsWith(expected)

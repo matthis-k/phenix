@@ -86,7 +86,9 @@ Singleton {
         if (root.outputVolume < 67) return "audio-volume-medium-symbolic";
         return "audio-volume-high-symbolic";
     }
-    readonly property color outputIconColor: outputMuted ? Config.styling.critical : (outputVolume === 0 ? Config.styling.warning : Config.styling.text0)
+    readonly property color outputIconColor: !defaultSink?.audio ? Config.styling.text1
+        : outputMuted ? Config.styling.critical
+        : outputVolume === 0 ? Config.styling.warning : Config.colors.blue
     readonly property string inputIconName: {
         if (!defaultSource) return "audio-input-microphone-symbolic";
         if (root.inputMuted) return "microphone-sensitivity-muted-symbolic";

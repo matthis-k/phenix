@@ -36,9 +36,6 @@ ColumnLayout {
         DashboardListRow {
             Layout.fillWidth: true
             visible: NetworkService.hasWiredConnection
-            active: true
-            accentColor: Config.colors.blue
-            fillOpacity: 0.28
             iconName: "network-wired-symbolic"
             iconColor: Config.colors.blue
             title: NetworkService.wiredDeviceName || qsTr("Wired connection")

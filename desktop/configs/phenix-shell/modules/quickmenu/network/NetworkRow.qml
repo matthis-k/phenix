@@ -121,13 +121,7 @@ Item {
         DashboardListRow {
             id: header
             minimumRowHeight: rowRoot.rowHeight
-            active: rowRoot.hasNetwork && rowRoot.network.connected
-            accentColor: rowRoot.hasNetwork && rowRoot.network.connected
-                ? Config.colors.blue
-                : Config.styling.activeIndicator
-            fillOpacity: rowRoot.hasNetwork && rowRoot.network.connected
-                ? 0.28
-                : Config.behaviour.hoverBgOpacity
+            objectName: rowRoot.network?.connected ? "connectedNetworkRow" : "availableNetworkRow"
             iconName: NetworkService.wifiIconName(rowRoot.network)
             iconColor: rowRoot.hasNetwork && rowRoot.network.connected
                 ? Config.styling.good
