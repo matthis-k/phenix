@@ -13,6 +13,7 @@ pkgs.testers.runNixOSTest {
     let
       desktop = pkgs.writeShellScript "lock-vm-desktop" ''
         printf '\nPhenix desktop fixture\n'
+        ${pkgs.coreutils}/bin/touch "$XDG_RUNTIME_DIR/lock-vm-desktop-ready"
         while IFS= read -r line; do
           if [[ "$line" == uncovered ]]; then
             ${pkgs.coreutils}/bin/touch "$HOME/uncovered"
@@ -88,7 +89,7 @@ pkgs.testers.runNixOSTest {
 
     machine.start()
     machine.wait_for_unit("greetd.service")
-    machine.wait_for_text("Phenix desktop fixture", timeout=120)
+    machine.wait_for_file("/run/user/1000/lock-vm-desktop-ready", timeout=60)
     # Send the lock request through Sway so the test controls when the
     # compositor executes it and retains diagnostics if the surface fails.
     def request_lock():
@@ -98,12 +99,14 @@ pkgs.testers.runNixOSTest {
             "runuser -u demo -- swaymsg -s \"$socket\" exec /run/current-system/sw/bin/lock-vm-request"
         )
         try:
-            machine.wait_for_text("Session locked", timeout=60)
+            # The locker only starts PAM after the compositor confirms the lock.
+            machine.wait_until_succeeds(
+                "grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log", timeout=45
+            )
         finally:
             print(machine.execute("cat /run/user/1000/lock-vm.log")[1])
 
     request_lock()
-    machine.wait_until_succeeds("grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log", timeout=45)
     machine.wait_for_text("Playing fixture", timeout=60)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
@@ -124,7 +127,9 @@ pkgs.testers.runNixOSTest {
         rgb = header[3]
         return len(set(zip(rgb[0::3], rgb[1::3], rgb[2::3]))) >= 32
 
-    machine.wait_for_text("Keyboard: US", timeout=60)
+    machine.wait_until_succeeds(
+        "test -s /run/user/1000/phenix-lock/background.png", timeout=30
+    )
     retry(lambda _: contains_art(artwork("phenix-lock-screen")), 30)
     blurred = artwork("phenix-lock-screen")
     assert contains_art(blurred), "Processed blurred wallpaper did not load"
@@ -137,8 +142,8 @@ pkgs.testers.runNixOSTest {
         "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2", timeout=45
     )
     machine.send_chars("phenixvm\n")
-    machine.wait_for_text("Phenix desktop fixture", timeout=60)
 
+    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
     # Positive control: the desktop sees input when actually unlocked.
     machine.send_chars("uncovered\n")
     machine.wait_for_file("/home/demo/uncovered", timeout=45)
@@ -150,8 +155,10 @@ pkgs.testers.runNixOSTest {
         "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3", timeout=45
     )
     machine.send_chars("phenixvm\n")
-    machine.wait_for_text("Phenix desktop fixture", timeout=60)
     machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
+    machine.send_chars("uncovered\n")
+    machine.wait_for_file("/home/demo/uncovered", timeout=45)
+    machine.succeed("rm /home/demo/uncovered")
     # Change deployment configuration only while actually unlocked.
     machine.succeed(f"kill -TERM {locker_pid}")
     machine.wait_until_succeeds(f"! kill -0 {locker_pid}", timeout=45)
