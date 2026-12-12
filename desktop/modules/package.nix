@@ -26,8 +26,9 @@
       # Backport the Nixpkgs 0.3.2 update without moving the shared Qt stack.
       # Use the same derivation for the installed shell and its development environment.
       quickshell = pkgs.quickshell.overrideAttrs (
-        finalAttrs: _: {
+        finalAttrs: previousAttrs: {
           version = "0.3.2";
+          patches = (previousAttrs.patches or [ ]) ++ [ ./patches/quickshell-notification-action-token.patch ];
           src = pkgs.fetchFromGitea {
             domain = "git.outfoxxed.me";
             owner = "quickshell";
@@ -37,6 +38,22 @@
           };
         }
       );
+
+      waylandActivation = pkgs.stdenv.mkDerivation {
+        pname = "phenix-wayland-activation";
+        version = "1.0";
+        src = ../tools/wayland-activation;
+        nativeBuildInputs = [
+          pkgs.cmake
+          pkgs.ninja
+        ];
+        buildInputs = [
+          pkgs.kdePackages.qtbase
+          pkgs.kdePackages.qtdeclarative
+          pkgs.kdePackages.kwindowsystem
+        ];
+        dontWrapQtApps = true;
+      };
 
       desktopLaunch = pkgs.stdenv.mkDerivation {
         name = "phenix-desktop-launch";
@@ -149,6 +166,10 @@
             quickshell_args+=(--verbose)
           fi
 
+          export PHENIX_WAYLAND_ACTIVATION=1
+          export QML_IMPORT_PATH="${waylandActivation}/share/phenix-qml''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+          export QT_PLUGIN_PATH="${pkgs.kdePackages.kwindowsystem}/${pkgs.kdePackages.qtbase.qtPluginPrefix}''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+
           exec ${pkgs.lib.getExe quickshell} -p "$config_dir" "''${quickshell_args[@]}" "$@"
         '';
       };
@@ -203,6 +224,7 @@
       packages = {
         phenix-hyprland = configuredHyprland;
         phenix-shell = phenixShell;
+        phenix-wayland-activation = waylandActivation;
         inherit kitty quickshell;
         wayland-utils = waylandUtils;
         inherit (pkgs) fish starship;
