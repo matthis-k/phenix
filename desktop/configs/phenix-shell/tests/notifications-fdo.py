@@ -17,22 +17,52 @@ async def main():
     assert "body-markup" not in capabilities, capabilities
     server, _vendor, _version, spec = await notifications.call_get_server_information()
     assert server and spec
-    closed = asyncio.get_running_loop().create_future()
+    close_events = {}
+
+    def closed(id):
+        return close_events.setdefault(id, asyncio.get_running_loop().create_future())
 
     def on_closed(notification, reason):
-        if not closed.done():
-            closed.set_result((notification, reason))
+        event = closed(notification)
+        if not event.done():
+            event.set_result(reason)
 
     notifications.on_notification_closed(on_closed)
-    args = ["Phenix protocol fixture", 0, "", "Test", "body", ["default", "Open"], {"urgency": Variant("y", 1)}, 0]
-    notification = await notifications.call_notify(*args)
+
+    async def notify(title, timeout=0, hints=None, replaces=0):
+        return await notifications.call_notify(
+            "Phenix protocol fixture", replaces, "", title, "body",
+            ["default", "Open"], hints or {"urgency": Variant("y", 1)}, timeout,
+        )
+
+    notification = await notify("Test")
     assert notification > 0
-    args[1] = notification
-    args[3] = "Replacement"
-    assert await notifications.call_notify(*args) == notification
+    assert await notify("Replacement", replaces=notification) == notification
     await notifications.call_close_notification(notification)
-    assert await asyncio.wait_for(closed, 5) == (notification, 3)
-    print("FreeDesktop Notifications: capabilities, notification ID, replacement, and client-close signal passed")
+    assert await asyncio.wait_for(closed(notification), 5) == 3
+
+    persistent = await notify("Do not expire")
+    transient = await notify("Transient default", -1, {"transient": Variant("b", True)})
+    critical = await notify("Critical default", -1, {"urgency": Variant("y", 2)})
+    expiring = await notify("Explicit expiry", 200)
+    assert await asyncio.wait_for(closed(expiring), 5) == 1
+
+    restartable = await notify("Identical replacement", 2000)
+    await asyncio.sleep(1.0)
+    assert await notify("Identical replacement", 2000, replaces=restartable) == restartable
+    await asyncio.sleep(1.2)
+    assert not closed(restartable).done(), "The original deadline survived replacement"
+    assert await asyncio.wait_for(closed(restartable), 5) == 1
+
+    extended = await notify("Switch to indefinite", 1000)
+    assert await notify("Switch to indefinite", 0, replaces=extended) == extended
+    assert await asyncio.wait_for(closed(transient), 8) == 1
+    for id in (persistent, critical, extended):
+        assert not closed(id).done(), f"Notification {id} expired unexpectedly"
+        await notifications.call_close_notification(id)
+        assert await asyncio.wait_for(closed(id), 5) == 3
+
+    print("FreeDesktop Notifications: capabilities, replacement, expiry, transient default, and close reasons passed")
 
 
 if __name__ == "__main__":

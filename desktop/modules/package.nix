@@ -26,8 +26,9 @@
       # Backport the Nixpkgs 0.3.2 update without moving the shared Qt stack.
       # Use the same derivation for the installed shell and its development environment.
       quickshell = pkgs.quickshell.overrideAttrs (
-        finalAttrs: _: {
+        finalAttrs: previousAttrs: {
           version = "0.3.2";
+          patches = (previousAttrs.patches or [ ]) ++ [ ./patches/quickshell-notification-expiry.patch ];
           src = pkgs.fetchFromGitea {
             domain = "git.outfoxxed.me";
             owner = "quickshell";
