@@ -161,7 +161,8 @@ PanelWindow {
                 height: page?.height || 0,
                 contentHeight: page?.implicitHeight || 0,
                 mediaPlayerCount: page?.mediaPlayerCount || 0,
-                activeMediaTitle: page?.activePlayer?.trackTitle || ""
+                activeMediaTitle: page?.activePlayer?.trackTitle || "",
+                sessionActions: page?.sessionActionLayout?.() || []
             });
         }
         return { width: panelCard.width, height: panelCard.height, pages: pages };

@@ -3,6 +3,7 @@ import QtQuick
 ActionButton {
     id: root
 
+    property bool requiresConfirmation: true
     property bool confirming: false
     property int confirmTimeoutMs: 1600
     property string confirmationDescription: qsTr("Activate again to confirm. Press Escape to cancel.")
@@ -22,7 +23,7 @@ ActionButton {
     }
 
     onClicked: {
-        if (confirming) {
+        if (!requiresConfirmation || confirming) {
             confirming = false;
             confirmed();
             return;

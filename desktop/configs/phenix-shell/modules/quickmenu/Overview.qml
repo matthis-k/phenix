@@ -431,7 +431,12 @@ DashboardPage {
         }
     }
 
+    function sessionActionLayout() {
+        return sessionActions.actionLayout();
+    }
+
     SessionActionsGrid {
+        id: sessionActions
         Layout.fillWidth: true
     }
 }

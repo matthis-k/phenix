@@ -9,6 +9,16 @@ ColumnLayout {
     Accessible.role: Accessible.Grouping
     Accessible.name: qsTr("Session")
 
+    function actionLayout() {
+        return actions.children.filter(item => item.operation !== undefined).map(item => ({
+            operation: item.operation,
+            visible: item.visible,
+            width: item.width,
+            height: item.height,
+            confirmation: item.requiresConfirmation
+        }));
+    }
+
     component SessionAction: ConfirmActionButton {
         id: control
 
@@ -41,7 +51,17 @@ ColumnLayout {
     }
 
     SemanticRow {
+        id: actions
         Layout.fillWidth: true
+
+        SessionAction {
+            operation: "lock"
+            optionColor: Config.styling.info
+            iconName: "system-lock-screen-symbolic"
+            fallbackIconName: "object-locked-symbolic"
+            text: qsTr("Lock Session")
+            requiresConfirmation: false
+        }
 
         SessionAction {
             Layout.fillWidth: true
