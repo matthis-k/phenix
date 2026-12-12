@@ -148,8 +148,13 @@ Item {
             if (mark.visible) {
                 verify(mark.x >= strip.unit);
                 verify(mark.x + mark.width <= opened.width - strip.unit);
-                compare(mark.y, data.style === "terminal" ? 0 : 31);
-                compare(pixels.pixel(Math.round(opened.x + opened.width / 2), mark.y), "#a6e3a1");
+                const terminal = data.style === "terminal";
+                const innerWidth = opened.width - 2 * strip.unit;
+                compare(mark.width, terminal ? innerWidth : Math.min(32, innerWidth));
+                compare(mark.height, terminal ? 2 : 3);
+                compare(mark.y, terminal ? 0 : 30);
+                for (let dy = 0; dy < mark.height; ++dy)
+                    compare(pixels.pixel(Math.round(opened.x + opened.width / 2), mark.y + dy), "#a6e3a1");
             }
         }
     }

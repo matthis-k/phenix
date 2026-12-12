@@ -39,9 +39,9 @@ Item {
         objectName: "statusCellIndicator"
         visible: root.open && root.indicatorStyle !== "cell"
         color: root.accent
-        height: 2
+        height: root.terminal ? 2 : 3
         anchors.horizontalCenter: parent.horizontalCenter
-        width: Math.max(0, root.terminal ? root.width - root.inset * 2 : Math.min(20, root.width - root.inset * 2))
+        width: Math.max(0, root.terminal ? root.width - root.inset * 2 : Math.min(32, root.width - root.inset * 2))
         y: root.terminal ? 0 : parent.height - height - root.inset
     }
 
