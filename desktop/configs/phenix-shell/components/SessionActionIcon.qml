@@ -50,6 +50,8 @@ Item {
             PathSvg {
                 path: {
                     switch (glyph.iconName) {
+                    case "system-lock-screen-symbolic":
+                        return "M6 9 V6 A4 4 0 0 1 14 6 V9 M5 9 H15 Q16 9 16 10 V16 Q16 17 15 17 H5 Q4 17 4 16 V10 Q4 9 5 9 Z M10 12 V14";
                     case "system-shutdown-symbolic":
                         return "M10 2 L10 10 M6 4 A7 7 0 1 0 14 4";
                     case "system-reboot-symbolic":
