@@ -34,9 +34,14 @@ pkgs.testers.runNixOSTest {
         exec ${pkgs.foot}/bin/foot --font=monospace:size=18 ${desktop}
         bindsym F8 exec ${lock}
       '';
-      swaySession = pkgs.writeShellScript "lock-vm-session" ''
+      mprisPython = pkgs.python3.withPackages (ps: [ ps.dbus-next ]);
+      swayWithMedia = pkgs.writeShellScript "lock-vm-sway-with-media" ''
+        ${mprisPython}/bin/python3 ${../../phenix-shell/tests/mpris-fixture.py} > "$XDG_RUNTIME_DIR/lock-vm-mpris.log" 2>&1 &
         export WLR_RENDERER=pixman
         exec ${pkgs.sway}/bin/sway -c ${swayConfig}
+      '';
+      swaySession = pkgs.writeShellScript "lock-vm-session" ''
+        exec ${pkgs.dbus}/bin/dbus-run-session -- ${swayWithMedia}
       '';
     in
     {
@@ -87,7 +92,13 @@ pkgs.testers.runNixOSTest {
 
     request_lock()
     machine.wait_for_text("Password", timeout=60)
+    machine.wait_for_text("Playing fixture", timeout=60)
     machine.screenshot("phenix-lock-screen")
+    machine.send_key("alt-b")
+    machine.wait_for_text("Blur wallpaper", timeout=60)
+    machine.screenshot("phenix-lock-wallpaper-mpris")
+    machine.send_key("alt-b")
+    machine.wait_for_text("Show wallpaper", timeout=60)
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")

@@ -19,15 +19,33 @@
           exec ${python}/bin/python3 ${../configs/phenix-greeter/sessions.py} "$@"
         '';
       };
-      authConfig =
-        application: shellFile:
-        pkgs.runCommand "phenix-${application}-config" { } ''
-          mkdir -p "$out/${application}/theme"
-          cp ${shellFile} "$out/${application}/shell.qml"
-          cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/${application}/theme/PhenixTheme.qml"
+      fingerprint = pkgs.writeShellApplication {
+        name = "phenix-greeter-fingerprint";
+        runtimeEnv.GI_TYPELIB_PATH = typelibPath;
+        text = ''
+          exec ${python}/bin/python3 ${../configs/phenix-greeter/fingerprint.py}
         '';
-      greeterConfig = authConfig "phenix-greeter" ../configs/phenix-greeter/shell.qml;
-      lockConfig = authConfig "lock" ../configs/lock/shell.qml;
+      };
+      sharedControls = ../configs/phenix-shell/components;
+      greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
+        mkdir -p "$out/phenix-greeter/theme" "$out/phenix-greeter/assets"
+        cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
+        cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
+        cp ${sharedControls}/Plain{Button,ComboBox,TextField}.qml "$out/phenix-greeter/theme/"
+        cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
+        sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
+          -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
+          ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} > "$out/phenix-greeter/assets/rising.svg"
+      '';
+      lockConfig = pkgs.runCommand "phenix-lock-config" { } ''
+        mkdir -p "$out/lock/theme" "$out/lock/assets"
+        cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
+        cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
+        cp ${sharedControls}/Plain{Button,TextField}.qml "$out/lock/theme/"
+        cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
+        cp ${../configs/lock/assets/rising-phenix-blurred.jpg} "$out/lock/assets/"
+        cp -r ${../configs/phenix-shell/media} "$out/lock/media"
+      '';
       greeter = pkgs.writeShellApplication {
         name = "phenix-greeter";
         text = ''
@@ -38,6 +56,7 @@
           export PHENIX_GREETER_SESSION="$1"
           export PHENIX_GREETER_SESSION_DIR="''${2:-}"
           export PHENIX_GREETER_DEFAULT_ID="''${3:-}"
+          export PHENIX_GREETER_FINGERPRINT_HELPER="${pkgs.lib.getExe fingerprint}"
           export PHENIX_GREETER_ACCOUNTS_HELPER="${pkgs.lib.getExe accounts}"
           export PHENIX_GREETER_SESSION_HELPER="${pkgs.lib.getExe sessions}"
           exec ${pkgs.lib.getExe quickshell} -p "${greeterConfig}/phenix-greeter"
@@ -47,9 +66,9 @@
     {
       packages = {
         phenix-greeter = greeter;
-        phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix { inherit pkgs greeter; };
         phenix-lock-config = lockConfig;
         phenix-lock-vm = import ../configs/lock/tests/vm.nix { inherit pkgs quickshell lockConfig; };
+        phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix { inherit pkgs greeter; };
       };
     };
 }

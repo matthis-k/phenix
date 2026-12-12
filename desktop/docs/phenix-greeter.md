@@ -52,6 +52,33 @@ Keys include `radius`, `density`, `controlHeight`, and the Catppuccin colour
 names (for example `base`, `text`, and `blue`). The shell may still use its
 per-user palette; the pre-login greeter never reads a user's home directory.
 
+The fullscreen greeter keeps the artwork in its own area. All inputs are in
+the right sidebar: date and time, account, authentication, and a compact
+desktop session picker. **Other user…** accepts a typed username without
+revealing hidden users. `Ctrl+U` focuses manual entry and `Ctrl+S` focuses
+the session picker. The action and input controls use the same component
+source as Shell; the auth processes only receive the small packaged subset.
+## Optional fingerprint sign-in
+
+```nix
+services.fprintd.enable = true; # Enable the reader on a compatible machine.
+phenix.de.hyprland.displayManager = {
+  backend = "phenix";
+  fingerprint.enable = true;
+};
+```
+
+This is disabled by default, even with fprintd installed. The fingerprint icon
+means a supported reader responded; it does not disclose whether the selected
+user has an enrolled finger. Set up enrollment separately through fprintd.
+The icon starts the same greetd/PAM conversation as Continue. When the user
+has an enrolled finger and a reader is present, PAM tries one scan with an
+eight-second scan window. If a reader or enrollment is missing, or the scan
+fails or times out, the normal password prompt follows. Greetd exposes just one
+PAM conversation, so a password cannot be checked during the scan. Verify
+password login before opting in, and keep a working fallback generation.
+The lock screen's authentication is configured separately.
+
 For the independent lock screen test, run `nix build .#phenix-lock-vm`.
 It runs the exact Quickshell lock UI with Sway's Wayland session-lock protocol
 and NixOS PAM. It verifies a wrong password, a correct password, and input
@@ -66,3 +93,10 @@ phenix.de.hyprland.screenLock = {
   backend = "phenix";
 };
 ```
+
+The Phenix locker starts with a preblurred, low-resolution derivative of the
+Rising wallpaper. **Show wallpaper** (or `Alt+B`) switches to the opaque
+original, with no view of the desktop in either mode.
+`phenix.de.hyprland.screenLock.background = "wallpaper";` starts with the
+original instead. The locker uses the Shell MPRIS player selection and
+transport actions, but does not open the media app from the lock screen.

@@ -41,6 +41,15 @@ in
       description = "Locker implementation. The opt-in Phenix locker uses Quickshell and a dedicated PAM service.";
     };
 
+    background = lib.mkOption {
+      type = lib.types.enum [
+        "blurred"
+        "wallpaper"
+      ];
+      default = "blurred";
+      description = "Initial Phenix lock wallpaper mode. It never uses pixels from the desktop.";
+    };
+
     configFile = lib.mkOption {
       type = lib.types.path;
       default = ../../../configs/hypr/hyprlock.conf;
@@ -79,7 +88,10 @@ in
           # Reload asks the existing process to lock. It does not reload QML
           # or replace a process that may still own the compositor lock.
           ExecReload = "${phenixLocker} ipc call phenixLock request";
-          Environment = "QT_QPA_PLATFORM=wayland";
+          Environment = [
+            "QT_QPA_PLATFORM=wayland"
+            "PHENIX_LOCK_BACKGROUND=${lock.background}"
+          ];
           UMask = "0077";
           LimitCORE = 0;
         };

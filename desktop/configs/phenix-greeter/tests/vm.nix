@@ -50,6 +50,7 @@ pkgs.testers.runNixOSTest {
       virtualisation.memorySize = 2048;
 
       users.users.demo = {
+        description = "Demo Reviewer";
         isNormalUser = true;
         password = "phenixvm";
       };
@@ -67,16 +68,19 @@ pkgs.testers.runNixOSTest {
     try:
         machine.wait_for_text("Sign in", timeout=120)
         machine.wait_for_text("Default desktop", timeout=75)
+        machine.wait_for_text("Demo Reviewer", timeout=75)
     except Exception:
         print(machine.succeed("journalctl -u greetd.service -n 100 --no-pager"))
         raise
     machine.screenshot("phenix-greeter")
 
+    machine.send_key("ctrl-u")
+    machine.wait_for_text("Username", timeout=60)
     machine.send_chars("demo")
-    machine.send_key("tab")
+    machine.send_key("ctrl-s")
     machine.send_key("down")
     machine.wait_for_text("Review desktop", timeout=75)
-    machine.send_key("shift-tab")
+    machine.send_key("ctrl-u")
     machine.send_key("ret")
     machine.wait_for_text("Password", timeout=75)
     machine.screenshot("phenix-greeter-password")

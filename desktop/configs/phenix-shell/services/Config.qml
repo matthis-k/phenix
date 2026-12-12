@@ -13,6 +13,19 @@ Singleton {
 
     PhenixTheme { id: sharedTheme }
 
+    readonly property QtObject controlTheme: QtObject {
+        readonly property int unit: root.spacing.unit
+        readonly property int radius: root.controlMetrics.outerRadius
+        readonly property int controlHeight: root.controlMetrics.hitHeight
+        readonly property color text: root.styling.text0
+        readonly property color subtext1: root.styling.text2
+        readonly property color blue: root.styling.primaryAccent
+        readonly property color crust: root.styling.textOnAccent
+        readonly property color base: root.styling.bg2
+        readonly property color surface0: root.styling.bg3
+        readonly property color surface1: root.styling.bg4
+    }
+
     function colorWithOpacity(colorValue, alpha) {
         const hex = (colorValue && colorValue.toString) ? colorValue.toString() : "#000000";
         if (!hex || hex[0] !== "#")
