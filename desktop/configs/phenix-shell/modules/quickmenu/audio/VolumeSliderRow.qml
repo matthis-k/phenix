@@ -22,6 +22,9 @@ Item {
     AudioLevelSlider {
         anchors.fill: parent
         iconName: root.entry ? root.entry.iconName : "audio-volume-muted-symbolic"
+        iconAccessibleName: root.isInput
+            ? (root.entry?.muted ? qsTr("Unmute input") : qsTr("Mute input"))
+            : (root.entry?.muted ? qsTr("Unmute output") : qsTr("Mute output"))
         iconColor: root.entry && root.entry.muted ? Config.styling.critical : Config.styling.text0
         valueText: `${root.volume}%`
         from: 0

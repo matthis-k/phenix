@@ -410,74 +410,21 @@ ShellRoot {
                                 Layout.fillHeight: true
                             }
 
-                            Rectangle {
+                            Media.MediaPlayerCard {
                                 id: media
-                                readonly property var player: Media.PrimaryMprisPlayer.primary
                                 Layout.fillWidth: true
                                 Layout.leftMargin: pane.inset
                                 Layout.rightMargin: pane.inset
-                                Layout.preferredHeight: mediaContent.implicitHeight + 4 * theme.unit
+                                Layout.preferredHeight: theme.controlHeight + theme.unit * 6
                                 visible: sessionLock.secure && !!player?.trackTitle
-                                radius: theme.radius
-                                color: theme.base
-                                border.color: theme.surface2
-
-                                function metadata(value: string): string {
-                                    return value.slice(0, 256).replace(/[\r\n\t]+/g, " ");
-                                }
-
-                                ColumnLayout {
-                                    id: mediaContent
-                                    anchors.fill: parent
-                                    anchors.margins: 2 * theme.unit
-                                    spacing: theme.unit
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        color: theme.text
-                                        textFormat: Text.PlainText
-                                        text: media.visible ? media.metadata(media.player?.trackTitle ?? "") : ""
-                                        elide: Text.ElideRight
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        visible: text.length > 0
-                                        color: theme.subtext1
-                                        textFormat: Text.PlainText
-                                        text: media.visible ? media.metadata(media.player?.trackArtist ?? "") : ""
-                                        elide: Text.ElideRight
-                                    }
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: theme.unit
-
-                                        ShellStyle.PlainButton {
-                                            theme: root.shellTheme
-                                            Layout.fillWidth: true
-                                            enabled: !!media.player?.canGoPrevious
-                                            text: qsTr("Previous")
-                                            onClicked: Media.PrimaryMprisPlayer.previous()
-                                        }
-
-                                        ShellStyle.PlainButton {
-                                            theme: root.shellTheme
-                                            Layout.fillWidth: true
-                                            enabled: !!media.player?.canTogglePlaying
-                                            text: media.player?.isPlaying ? qsTr("Pause") : qsTr("Play")
-                                            onClicked: Media.PrimaryMprisPlayer.playPause()
-                                        }
-
-                                        ShellStyle.PlainButton {
-                                            theme: root.shellTheme
-                                            Layout.fillWidth: true
-                                            enabled: !!media.player?.canGoNext
-                                            text: qsTr("Next")
-                                            onClicked: Media.PrimaryMprisPlayer.next()
-                                        }
-                                    }
-                                }
+                                compact: true
+                                monitoring: visible
+                                allowDetails: false
+                                allowRaise: false
+                                allowArtwork: false
+                                metadataLimit: 256
+                                localIconDirectory: Qt.resolvedUrl("media/icons/").toString()
+                                player: Media.PrimaryMprisPlayer.primary
                             }
 
                             ColumnLayout {

@@ -27,6 +27,7 @@
         '';
       };
       sharedControls = ../configs/phenix-shell/components;
+      sharedAnimations = ../configs/phenix-shell/animations;
       greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
         mkdir -p "$out/phenix-greeter/theme" "$out/phenix-greeter/assets"
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
@@ -45,12 +46,27 @@
         '';
       };
       lockConfig = pkgs.runCommand "phenix-lock-config" { } ''
-        mkdir -p "$out/lock/theme" "$out/lock/assets"
+        mkdir -p "$out/lock/theme" "$out/lock/assets" "$out/lock/components" "$out/lock/animations"
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
         cp ${sharedControls}/{PlainButton,PlainTextField,SessionActionIcon,LockSessionIconButton}.qml "$out/lock/theme/"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
-        cp -r ${../configs/phenix-shell/media} "$out/lock/media"
+        mkdir -p "$out/lock/media/icons"
+        cp -r ${../configs/phenix-shell/media}/. "$out/lock/media/"
+        for icon in audio-x-generic go-jump list-add list-remove media-playback-pause \
+          media-playback-start media-playback-stop media-playlist-repeat-song media-playlist-repeat \
+          media-playlist-shuffle media-skip-backward media-skip-forward view-more; do
+          asset="$(find ${pkgs.adwaita-icon-theme}/share/icons/Adwaita/symbolic \
+            -name "$icon-symbolic.svg" -print -quit)"
+          test -n "$asset"
+          cp -L "$asset" "$out/lock/media/icons/$icon-symbolic.svg"
+        done
+        cp -r ${../configs/lock/services} "$out/lock/services"
+        cp ${sharedControls}/{ActionButton,DashboardIconButton,Icon,StyledSlider,InteractiveButton,ActiveIndicator,ShellTooltip,ShellTooltipBubble,ShellTooltipLayer}.qml "$out/lock/components/"
+        if [[ -f ${sharedControls}/TooltipPlacement.js ]]; then
+          cp ${sharedControls}/TooltipPlacement.js "$out/lock/components/"
+        fi
+        cp ${sharedAnimations}/{StateColorBehavior,ColorBehavior,ScaleBehavior,NumberBehavior}.qml "$out/lock/animations/"
       '';
       greeter = pkgs.writeShellApplication {
         name = "phenix-greeter";

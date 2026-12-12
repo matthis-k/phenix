@@ -11,9 +11,11 @@ ActionButton {
     implicitWidth: Config.controlMetrics.hitHeight
     implicitHeight: Config.controlMetrics.hitHeight
     opacity: enabled ? 1 : 0.55
+    toolTipText: root.accessibleName
 
     contentItem: Icon {
         anchors.centerIn: parent
+        source: root.iconSource.toString() !== "" ? root.iconSource : undefined
         iconName: root.iconName
         fallbackIconName: root.fallbackIconName
         color: root.iconColor

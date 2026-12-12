@@ -24,6 +24,8 @@ pkgs.testers.runNixOSTest {
         exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
         export QT_QPA_PLATFORM=wayland
         export QT_QUICK_BACKEND=software
+        export QS_ICON_THEME=Adwaita
+        export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
         export XKB_DEFAULT_LAYOUT=us
         export PHENIX_LOCK_BACKGROUND="$(cat "$XDG_RUNTIME_DIR/lock-vm-mode" 2>/dev/null || echo blurred)"
         export PHENIX_LOCK_BLURRED_FILE="$XDG_RUNTIME_DIR/phenix-lock/background.png"
@@ -101,7 +103,7 @@ pkgs.testers.runNixOSTest {
             print(machine.execute("cat /run/user/1000/lock-vm.log")[1])
 
     request_lock()
-    machine.wait_until_succeeds("grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log")
+    machine.wait_until_succeeds("grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log", timeout=45)
     machine.wait_for_text("Playing fixture", timeout=60)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
@@ -132,27 +134,27 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_text("Authentication failed", timeout=30)
     machine.send_key("ret")
     machine.wait_until_succeeds(
-        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2"
+        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2", timeout=45
     )
     machine.send_chars("phenixvm\n")
     machine.wait_for_text("Phenix desktop fixture", timeout=60)
 
     # Positive control: the desktop sees input when actually unlocked.
     machine.send_chars("uncovered\n")
-    machine.wait_for_file("/home/demo/uncovered")
+    machine.wait_for_file("/home/demo/uncovered", timeout=45)
     machine.succeed("rm /home/demo/uncovered")
 
     request_lock()
     assert machine.succeed("cat /run/user/1000/lock-vm.pid").strip() == locker_pid
     machine.wait_until_succeeds(
-        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3"
+        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3", timeout=45
     )
     machine.send_chars("phenixvm\n")
     machine.wait_for_text("Phenix desktop fixture", timeout=60)
-    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png")
+    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
     # Change deployment configuration only while actually unlocked.
     machine.succeed(f"kill -TERM {locker_pid}")
-    machine.wait_until_succeeds(f"! kill -0 {locker_pid}")
+    machine.wait_until_succeeds(f"! kill -0 {locker_pid}", timeout=45)
     machine.succeed("printf %s wallpaper >/run/user/1000/lock-vm-mode")
     request_lock()
     retry(lambda _: contains_art(artwork("phenix-lock-wallpaper-mpris")), 30)

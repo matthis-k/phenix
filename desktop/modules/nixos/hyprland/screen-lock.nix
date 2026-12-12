@@ -95,6 +95,8 @@ in
           ExecReload = "${phenixLocker} ipc call phenixLock request";
           Environment = [
             "QT_QPA_PLATFORM=wayland"
+            "QS_ICON_THEME=Adwaita"
+            "XDG_DATA_DIRS=${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
             "PHENIX_LOCK_BACKGROUND=${lock.background}"
             "PHENIX_LOCK_CAPTURE_HELPER=${lib.getExe phenix-lock-background}"
             "PHENIX_LOCK_BLURRED_FILE=%t/phenix-lock/background.png"

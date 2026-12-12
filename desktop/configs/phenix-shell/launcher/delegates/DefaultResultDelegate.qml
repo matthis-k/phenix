@@ -204,6 +204,7 @@ Rectangle {
                     Layout.fillWidth: true
 
                     Text {
+                        id: resultTitle
                         text: root.calculatorPreview
                             ? root.buildCalculatorPreview(root.result.title, root.result.metadata.closingCount || 0)
                             : root.result.kind === "calculator-result"
@@ -216,6 +217,11 @@ Rectangle {
                         elide: Text.ElideRight
                         maximumLineCount: 1
                         Layout.fillWidth: true
+
+                        Launcher.ClippedTextTooltip {
+                            label: resultTitle
+                            plainText: root.result.title || ""
+                        }
                     }
 
                     Text {
