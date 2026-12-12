@@ -10,6 +10,7 @@ Item {
     property color iconColor: Config.styling.text0
     property bool showIcon: true
     property string valueText: ""
+    property string iconAccessibleName: ""
     property real from: 0
     property real to: 100
     property real value: 0
@@ -44,6 +45,8 @@ Item {
                 visible: root.showIcon
                 enabled: root.enabled
                 highlightThickness: 0
+                accessibleName: root.iconAccessibleName
+                toolTipText: root.iconAccessibleName
                 onClicked: root.iconClicked()
             }
         }

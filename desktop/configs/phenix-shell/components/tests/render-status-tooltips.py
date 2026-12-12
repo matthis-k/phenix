@@ -49,6 +49,30 @@ def run(args):
         network = config / "services/NetworkService.qml"
         network.write_text(replace(network.read_text(), "        monitor.start();",
             "        // Fixture drives connection observations."))
+        battery = config / "services/PowerService.qml"
+        battery.write_text(replace(battery.read_text(), "readonly property var battery: ({ isLaptopBattery: true, percentage: 0.76, timeToEmpty: 16920, iconName: 'battery-level-80-symbolic' })",
+            """readonly property var battery: QtObject {
+        readonly property bool isLaptopBattery: true
+        readonly property real percentage: 0.62
+        readonly property int state: UPowerDeviceState.Charging
+        readonly property int timeToFull: 3300
+        readonly property string iconName: "battery-good-charging-symbolic"
+    }"""))
+        stats = config / "services/Stats.qml"
+        data = stats.read_text()
+        # Stable percentages: never replace test fixture values by host readings.
+        data = replace(data, "property bool cpuSampleReady: _hasCpuDelta", "property bool cpuSampleReady: true")
+        data = replace(data, "property bool memorySampleReady: memoryTotalMiB > 0", "property bool memorySampleReady: true")
+        data = replace(data, "property real cpuPercent: 0", "property real cpuPercent: 38")
+        data = replace(data, "property real memoryPercent: 0", "property real memoryPercent: 71")
+        data = replace(data, "cpuPercent = Math.max(0, Math.min(100, ((totalDelta - idleDelta) / totalDelta) * 100));",
+                       "cpuPercent = 38;")
+        data = replace(data, "memoryPercent = (usedKiB / totalKiB) * 100;",
+                       "memoryPercent = 71;")
+        stats.write_text(data)
+        nordqml = config / "services/NordVPN.qml"
+        nordqml.write_text(replace(nordqml.read_text(), "onStreamFinished: root.parseStatus(text)",
+                                  "onStreamFinished: { /* Replay injects VPN state. */ }"))
         nord = app_bin / "nordvpn"
         nord.write_text("#!/bin/sh\nexit 0\n")
         nord.chmod(0o755)

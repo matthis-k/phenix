@@ -1,5 +1,5 @@
 import QtQuick
-import Quickshell
+import qs.components
 import qs.services
 
 StatusIcon {
@@ -13,5 +13,16 @@ StatusIcon {
         : (AudioService.outputMuted ? qsTr("Muted · %1%").arg(AudioService.outputVolume)
             : qsTr("Volume: %1%").arg(AudioService.outputVolume))
             + "\n" + AudioService.outputDeviceName
+    toolTipContent: AudioService.defaultSink && !AudioService.outputMuted ? volumeSummary : null
+    Component {
+        id: volumeSummary
+        TooltipGauge {
+            objectName: "audioTooltipContent"
+            percent: AudioService.outputVolume
+            label: qsTr("Volume · %1").arg(AudioService.outputDeviceName)
+            accent: AudioService.outputVolume > 100 ? Config.styling.warning : Config.colors.blue
+        }
+    }
+
     tabName: "audio"
 }

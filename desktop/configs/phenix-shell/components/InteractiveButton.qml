@@ -12,6 +12,8 @@ Button {
     property string accessibleDescription: ""
     property string toolTipText: ""
     property string toolTipTitle: ""
+    // Decorative body; retain equivalent short text in toolTipText for assistive tech.
+    property Component toolTipContent
     property color toolTipAccent: Config.styling.text0
     property bool toolTipAbovePanel: false
     property int toolTipDelay: 500
@@ -39,7 +41,13 @@ Button {
 
     Accessible.role: Accessible.Button
     Accessible.name: root.accessibleName || root.text
-    Accessible.description: root.accessibleDescription
+    Accessible.description: {
+        const description = root.accessibleDescription;
+        const tip = root.toolTipText;
+        const name = root.accessibleName || root.text;
+        if (!tip || tip === name || tip === description) return description;
+        return description ? description + "\n" + tip : tip;
+    }
 
     function hideToolTip() {
         toolTipDelayTimer.stop();
@@ -84,6 +92,7 @@ Button {
         target: root
         title: root.toolTipTitle
         detail: root.toolTipText
+        contentComponent: root.toolTipContent
         accent: root.toolTipAccent
         gap: root.toolTipOffset
         abovePanel: root.toolTipAbovePanel
