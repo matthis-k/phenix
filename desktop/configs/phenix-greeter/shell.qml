@@ -2,14 +2,60 @@ import QtQuick
 import QtQuick.Controls.Basic as Controls
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Greetd
 
 ShellRoot {
     id: root
 
-    // A single, absolute session command comes from the Nix configuration.
-    // The greeter never executes a command entered by the person signing in.
     readonly property string sessionCommand: Quickshell.env("PHENIX_GREETER_SESSION")
+    readonly property string sessionHelper: Quickshell.env("PHENIX_GREETER_SESSION_HELPER")
+    readonly property string sessionDirectory: Quickshell.env("PHENIX_GREETER_SESSION_DIR")
+    readonly property string defaultSession: Quickshell.env("PHENIX_GREETER_DEFAULT_ID")
+    readonly property string accountsHelper: Quickshell.env("PHENIX_GREETER_ACCOUNTS_HELPER")
+    readonly property string keyboardLayout: Quickshell.env("XKB_DEFAULT_LAYOUT") || "us"
+    readonly property string keyboardVariant: Quickshell.env("XKB_DEFAULT_VARIANT")
+    readonly property string locale: Quickshell.env("LC_ALL") || Quickshell.env("LC_MESSAGES") || Quickshell.env("LANG") || Qt.locale().name
+    readonly property var hiddenUsers: root.loadList(Quickshell.env("PHENIX_GREETER_HIDDEN_USERS"))
+    property var installedSessions: []
+    property var accounts: []
+
+    function loadList(output) {
+        try {
+            const values = JSON.parse(output);
+            return Array.isArray(values) ? values : [];
+        } catch (_error) {
+            return [];
+        }
+    }
+
+    SystemClock {
+        id: clock
+        precision: SystemClock.Minutes
+    }
+
+    Process {
+        running: root.sessionDirectory !== "" && root.sessionHelper !== ""
+        command: [root.sessionHelper, "list", root.sessionDirectory]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const catalog = root.loadList(text);
+                const preferred = catalog.findIndex(entry => entry.id === root.defaultSession);
+                root.installedSessions = preferred > 0
+                    ? [catalog[preferred], ...catalog.slice(0, preferred), ...catalog.slice(preferred + 1)]
+                    : catalog;
+            }
+        }
+    }
+
+    Process {
+        running: root.accountsHelper !== ""
+        command: [root.accountsHelper]
+        stdout: StdioCollector {
+            onStreamFinished: root.accounts = root.loadList(text).filter(entry => !root.hiddenUsers.includes(entry.username))
+        }
+    }
+
     readonly property bool startingUser: Greetd.state === GreetdState.Inactive
     property bool responseRequired: false
     property bool echoResponse: false
@@ -82,7 +128,14 @@ ShellRoot {
             challenge.clear();
             root.responseRequired = false;
             root.notice = qsTr("Starting session…");
-            Greetd.launch([root.sessionCommand], [
+            const selected = root.installedSessions[desktopSession.currentIndex];
+            const args = selected && selected.id !== root.defaultSession
+                ? [root.sessionHelper, "launch", root.sessionDirectory, selected.id]
+                : [root.sessionCommand];
+            Greetd.launch(args, selected && selected.id !== root.defaultSession ? [
+                "XDG_SESSION_TYPE=wayland",
+                "XDG_SESSION_DESKTOP=" + selected.id
+            ] : [
                 "XDG_SESSION_TYPE=wayland",
                 "XDG_SESSION_DESKTOP=Hyprland",
                 "XDG_CURRENT_DESKTOP=Hyprland"
@@ -112,6 +165,30 @@ ShellRoot {
                 anchors.margins: 32
                 spacing: 16
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+
+                    Text {
+                        text: clock.date.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
+                        color: "#e5e8f4"
+                        font.pixelSize: 24
+                    }
+
+                    Item {
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        text: qsTr("Keyboard: %1").arg(root.keyboardLayout.toUpperCase()
+                            + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : ""))
+                            + "\n" + qsTr("Locale: %1").arg(root.locale)
+                        horizontalAlignment: Text.AlignRight
+                        color: "#bcc5dc"
+                        font.pixelSize: 12
+                    }
+                }
+
                 Text {
                     text: qsTr("Phenix")
                     color: "#b9d1ff"
@@ -123,6 +200,59 @@ ShellRoot {
                     text: qsTr("Sign in")
                     color: "#e5e8f4"
                     font.pixelSize: 20
+                }
+
+                Controls.ComboBox {
+                    id: account
+                    Layout.fillWidth: true
+                    visible: root.startingUser && root.accounts.length > 0
+                    implicitHeight: 40
+                    Accessible.name: qsTr("Choose an account")
+                    model: root.accounts
+                    textRole: "displayName"
+                    currentIndex: root.accounts.findIndex(entry => entry.username === username.text)
+                    displayText: currentIndex < 0 ? qsTr("Choose an account") : currentText
+                    onActivated: index => {
+                        username.text = root.accounts[index].username;
+                        username.forceActiveFocus();
+                    }
+                    delegate: Controls.ItemDelegate {
+                        required property int index
+                        width: account.width
+                        height: 48
+                        highlighted: account.highlightedIndex === index
+                        Accessible.name: root.accounts[index]?.displayName ?? ""
+                        contentItem: RowLayout {
+                            spacing: 12
+                            Rectangle {
+                                Layout.preferredHeight: 28
+                                Layout.preferredWidth: 28
+                                radius: 14
+                                color: "#3d4055"
+                                Text {
+                                    anchors.centerIn: parent
+                                    visible: avatar.status !== Image.Ready
+                                    text: (root.accounts[index]?.displayName ?? "?").slice(0, 1).toUpperCase()
+                                    color: "#e5e8f4"
+                                }
+                                Image {
+                                    id: avatar
+                                    anchors.fill: parent
+                                    source: root.accounts[index]?.avatar ?? ""
+                                    sourceSize.width: 56
+                                    sourceSize.height: 56
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.accounts[index]?.displayName ?? ""
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
                 }
 
                 Controls.TextField {
@@ -145,6 +275,18 @@ ShellRoot {
                         color: "#171824"
                         border.color: username.activeFocus ? "#b9d1ff" : "#50556e"
                     }
+                }
+
+                Controls.ComboBox {
+                    id: desktopSession
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    visible: root.installedSessions.length > 0
+                    enabled: root.startingUser
+                    model: root.installedSessions
+                    textRole: "name"
+                    Accessible.name: qsTr("Desktop session")
+                    displayText: qsTr("Session: %1").arg(currentText)
                 }
 
                 Controls.TextField {
