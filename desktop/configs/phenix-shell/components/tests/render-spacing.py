@@ -142,7 +142,7 @@ def main():
         tmp = Path(tmp)
         config = tmp / "qs"
         shutil.copytree(args.source, config, ignore=shutil.ignore_patterns("tests"))
-        style = config / "services/Config.qml"
+        style = config / "services/PhenixTheme.qml"
         content = style.read_text()
         for value, declaration in ((f'"{args.density}"' if args.density else None, 'density: "standard"'),
                                    (args.corner_radius, "radius: 12"),

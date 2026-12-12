@@ -1,0 +1,83 @@
+# Phenix greeter prototype
+
+Phenix provides the Quickshell UI; **greetd** handles login and opens the
+authenticated session. **Cage** runs only the greeter before login. The default
+session uses **UWSM** to start Hyprland. The greeter does not
+read account credentials or let a user type a launch command.
+
+Start with the disposable VM:
+
+```sh
+nix build .#phenix-greeter-vm
+```
+
+The test drives a real graphical greetd session: it captures the form, sends
+a wrong password and checks no session starts, then chooses a non-default desktop and signs in with the VM-only
+account and verifies the launched session runs as that user. The screenshots
+are in the result. The authenticated VM fixture is deliberately smaller than
+a real Hyprland desktop: it proves the greetd handoff, not hardware compatibility.
+
+To test on a machine that has a working login method, select the greeter
+from a test NixOS configuration:
+
+```nix
+phenix.de.hyprland.displayManager.backend = "phenix";
+```
+
+The default remains SDDM. The prototype does not silently convert auto-login
+or unlock a password-locked account. Keep a working fallback generation and
+verify the account's authentication before switching this on outside the VM.
+
+## Sign-in choices
+
+- The account picker reads local account metadata from the system
+  AccountsService. Avatars are optional and hidden users are omitted from the
+  picker. You can always type a username, even if it is not in the list.
+- The clock uses local time and the greeter shows its locale and XKB keyboard
+  layout. The greeter uses the first NixOS XKB layout and variant; this does not
+  set the keyboard layout inside the session you start.
+- The session picker lists installed Wayland sessions registered in
+  `services.displayManager.sessionPackages`; the default remains Hyprland
+  (UWSM). X11 sessions are not offered by this Wayland greeter. A picker choice
+  is a session ID, not an arbitrary command. Sign-in still uses greetd/PAM.
+- This is not the lock screen. None of these choices start or alter a session
+  when unlocking an existing desktop.
+
+## Appearance
+
+The shell and greeter load the same `PhenixTheme.qml`. Both can read the
+machine-wide preset at `/etc/xdg/phenix/theme.json`, which can be declared
+with NixOS `environment.etc."xdg/phenix/theme.json".text = builtins.toJSON { … };`.
+Keys include `radius`, `density`, `controlHeight`, and the Catppuccin colour
+names (for example `base`, `text`, and `blue`). The shell may still use its
+per-user palette; the pre-login greeter never reads a user's home directory.
+
+The fullscreen greeter keeps the artwork in its own area. All inputs are in
+the right sidebar: date and time, account, authentication, and a compact
+desktop session picker. Both dropdowns filter as you type without committing
+suggestions. An unmatched username is used as typed without revealing
+hidden users. Custom desktop sessions must be registered in Nix; the greeter
+does not run text typed as a command. `Alt+U` and `Alt+S` select the current
+username and desktop text for editing. The action and input controls use the same component
+source as Shell; the auth processes only receive the small packaged subset.
+## Optional fingerprint sign-in
+
+```nix
+services.fprintd.enable = true; # Enable the reader on a compatible machine.
+phenix.de.hyprland.displayManager = {
+  backend = "phenix";
+  fingerprint.enable = true;
+};
+```
+
+This is disabled by default, even with fprintd installed. The fingerprint icon
+means a supported reader responded; it does not disclose whether the selected
+user has an enrolled finger. Set up enrollment separately through fprintd.
+The icon appears inside the empty password field and starts the same greetd/PAM
+conversation as Continue. When the user
+has an enrolled finger and a reader is present, PAM tries one scan with an
+eight-second scan window. If a reader or enrollment is missing, or the scan
+fails or times out, the normal password prompt follows. Greetd exposes just one
+PAM conversation, so a password cannot be checked during the scan. Verify
+password login before opting in, and keep a working fallback generation.
+The lock screen's authentication is configured separately.

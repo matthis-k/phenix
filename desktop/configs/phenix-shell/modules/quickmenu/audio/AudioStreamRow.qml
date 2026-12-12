@@ -112,8 +112,9 @@ Item {
                 font.pixelSize: 12
             }
 
-            ComboBox {
+            PlainComboBox {
                 id: outputSelector
+                theme: Config.controlTheme
                 Layout.fillWidth: true
                 Layout.preferredHeight: root.actionHeight
                 implicitHeight: root.actionHeight

@@ -69,6 +69,7 @@
         ./modules/wrappers/hyprland.nix
         ./modules/outputs.nix
         ./modules/package.nix
+        ./modules/greeter.nix
         ./modules/development.nix
       ];
       flake.flakeModules.default = import ./modules/overlay.nix;

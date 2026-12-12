@@ -1,0 +1,107 @@
+{
+  pkgs,
+  greeter,
+}:
+pkgs.testers.runNixOSTest {
+  name = "phenix-greeter";
+  enableOCR = true;
+
+  nodes.machine =
+    { pkgs, ... }:
+    let
+      fixtureSession = pkgs.writeShellScript "greeter-fixture-session" ''
+        ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-session-user"
+        exec ${pkgs.coreutils}/bin/sleep infinity
+      '';
+      reviewSession = pkgs.writeShellScript "greeter-review-session" ''
+        ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-session-user"
+        printf '%s\n' "$XDG_SESSION_DESKTOP" > "$HOME/phenix-session-desktop"
+        exec ${pkgs.coreutils}/bin/sleep infinity
+      '';
+      makeEntry = name: contents: {
+        inherit name;
+        path = pkgs.writeText name contents;
+      };
+      catalog = pkgs.linkFarm "greeter-vm-sessions" [
+        (makeEntry "default.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=Default desktop
+          Exec=${fixtureSession}
+        '')
+        (makeEntry "review.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=Review desktop
+          Exec=${reviewSession}
+        '')
+        (makeEntry "not-installed.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=Unavailable desktop
+          TryExec=/does-not-exist
+          Exec=${fixtureSession}
+        '')
+      ];
+    in
+    {
+      fonts.packages = [ pkgs.dejavu_fonts ];
+      virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+      virtualisation.memorySize = 2048;
+
+      users.users.demo = {
+        description = "Demo Reviewer";
+        isNormalUser = true;
+        password = "phenixvm";
+      };
+
+      services.accounts-daemon.enable = true;
+      systemd.services.greetd.environment.XKB_DEFAULT_LAYOUT = "us";
+      services.greetd = {
+        enable = true;
+        settings.default_session.command = "${pkgs.cage}/bin/cage -- ${greeter}/bin/phenix-greeter ${fixtureSession} ${catalog} default";
+      };
+    };
+
+  testScript = ''
+    machine.wait_for_unit("greetd.service")
+    try:
+        machine.wait_for_text("Sign in", timeout=120)
+        machine.wait_for_text("Default desktop", timeout=75)
+        machine.wait_for_text("Demo Reviewer", timeout=75)
+    except Exception:
+        print(machine.succeed("journalctl -u greetd.service -n 100 --no-pager"))
+        raise
+    machine.screenshot("phenix-greeter")
+
+    # Let the compositor deliver focus before typing into each field.
+    # This still exercises real keyboard events and actual session handoff.
+    machine.send_key("alt-s")
+    machine.sleep(1)
+    machine.send_chars("rev")
+    machine.wait_for_text("Review desktop", timeout=75)
+    machine.screenshot("phenix-greeter-autocomplete")
+    machine.send_key("down")
+    machine.sleep(1)
+    machine.send_key("ret")
+    machine.sleep(1)
+    machine.send_key("alt-u")
+    machine.sleep(1)
+    machine.send_chars("demo")
+    machine.sleep(1)
+    machine.send_key("ret")
+    machine.wait_for_text("Password", timeout=75)
+    machine.screenshot("phenix-greeter-password")
+
+    machine.send_chars("wrong\n")
+    machine.wait_for_text("Sign.in failed", timeout=75)
+    machine.fail("test -e /home/demo/phenix-session-user")
+
+    machine.send_key("ret")
+    machine.wait_for_text("Password", timeout=75)
+    machine.send_chars("phenixvm\n")
+    machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
+    machine.succeed("grep -qx review /home/demo/phenix-session-desktop")
+    machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")
+  '';
+}

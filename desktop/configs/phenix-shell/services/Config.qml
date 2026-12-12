@@ -11,6 +11,21 @@ Singleton {
     readonly property var prof: Profiler.scope("service.config", { category: "service" })
     id: root
 
+    PhenixTheme { id: sharedTheme }
+
+    readonly property QtObject controlTheme: QtObject {
+        readonly property int unit: root.spacing.unit
+        readonly property int radius: root.controlMetrics.outerRadius
+        readonly property int controlHeight: root.controlMetrics.hitHeight
+        readonly property color text: root.styling.text0
+        readonly property color subtext1: root.styling.text2
+        readonly property color blue: root.styling.primaryAccent
+        readonly property color crust: root.styling.textOnAccent
+        readonly property color base: root.styling.bg2
+        readonly property color surface0: root.styling.bg3
+        readonly property color surface1: root.styling.bg4
+    }
+
     function colorWithOpacity(colorValue, alpha) {
         const hex = (colorValue && colorValue.toString) ? colorValue.toString() : "#000000";
         if (!hex || hex[0] !== "#")
@@ -43,32 +58,32 @@ Singleton {
         onFileChanged: reload()
 
         JsonAdapter {
-            property string rosewater: "#f5e0dc"
-            property string flamingo: "#f2cdcd"
-            property string pink: "#f5c2e7"
-            property string mauve: "#cba6f7"
-            property string red: "#f38ba8"
-            property string maroon: "#eba0ac"
-            property string peach: "#fab387"
-            property string yellow: "#f9e2af"
-            property string green: "#a6e3a1"
-            property string teal: "#94e2d5"
-            property string sky: "#89dceb"
-            property string sapphire: "#74c7ec"
-            property string blue: "#89b4fa"
-            property string lavender: "#b4befe"
-            property string text: "#cdd6f4"
-            property string subtext1: "#bac2de"
-            property string subtext0: "#a6adc8"
-            property string overlay2: "#9399b2"
-            property string overlay1: "#7f849c"
-            property string overlay0: "#6c7086"
-            property string surface2: "#585b70"
-            property string surface1: "#45475a"
-            property string surface0: "#313244"
-            property string base: "#1e1e2e"
-            property string mantle: "#181825"
-            property string crust: "#11111b"
+            property string rosewater: sharedTheme.rosewater.toString()
+            property string flamingo: sharedTheme.flamingo.toString()
+            property string pink: sharedTheme.pink.toString()
+            property string mauve: sharedTheme.mauve.toString()
+            property string red: sharedTheme.red.toString()
+            property string maroon: sharedTheme.maroon.toString()
+            property string peach: sharedTheme.peach.toString()
+            property string yellow: sharedTheme.yellow.toString()
+            property string green: sharedTheme.green.toString()
+            property string teal: sharedTheme.teal.toString()
+            property string sky: sharedTheme.sky.toString()
+            property string sapphire: sharedTheme.sapphire.toString()
+            property string blue: sharedTheme.blue.toString()
+            property string lavender: sharedTheme.lavender.toString()
+            property string text: sharedTheme.text.toString()
+            property string subtext1: sharedTheme.subtext1.toString()
+            property string subtext0: sharedTheme.subtext0.toString()
+            property string overlay2: sharedTheme.overlay2.toString()
+            property string overlay1: sharedTheme.overlay1.toString()
+            property string overlay0: sharedTheme.overlay0.toString()
+            property string surface2: sharedTheme.surface2.toString()
+            property string surface1: sharedTheme.surface1.toString()
+            property string surface0: sharedTheme.surface0.toString()
+            property string base: sharedTheme.base.toString()
+            property string mantle: sharedTheme.mantle.toString()
+            property string crust: sharedTheme.crust.toString()
         }
     }
 
@@ -106,7 +121,7 @@ Singleton {
     }
 
     readonly property QtObject spacing: QtObject {
-        readonly property int unit: 4
+        readonly property int unit: sharedTheme.unit
         readonly property string density: styleState.density
         readonly property bool compact: density === "compact"
         readonly property bool roomy: density === "roomy"
@@ -154,33 +169,33 @@ Singleton {
         id: colorsObj
         reloadableId: "persistentColors"
 
-        property color rosewater: root.paletteColors.rosewater || "#f5e0dc"
-        property color flamingo: root.paletteColors.flamingo || "#f2cdcd"
-        property color pink: root.paletteColors.pink || "#f5c2e7"
-        property color mauve: root.paletteColors.mauve || "#cba6f7"
-        property color red: root.paletteColors.red || "#f38ba8"
-        property color maroon: root.paletteColors.maroon || "#eba0ac"
-        property color peach: root.paletteColors.peach || "#fab387"
-        property color yellow: root.paletteColors.yellow || "#f9e2af"
-        property color green: root.paletteColors.green || "#a6e3a1"
-        property color teal: root.paletteColors.teal || "#94e2d5"
-        property color sky: root.paletteColors.sky || "#89dceb"
-        property color sapphire: root.paletteColors.sapphire || "#74c7ec"
-        property color blue: root.paletteColors.blue || "#89b4fa"
-        property color lavender: root.paletteColors.lavender || "#b4befe"
+        property color rosewater: root.paletteColors.rosewater || sharedTheme.rosewater
+        property color flamingo: root.paletteColors.flamingo || sharedTheme.flamingo
+        property color pink: root.paletteColors.pink || sharedTheme.pink
+        property color mauve: root.paletteColors.mauve || sharedTheme.mauve
+        property color red: root.paletteColors.red || sharedTheme.red
+        property color maroon: root.paletteColors.maroon || sharedTheme.maroon
+        property color peach: root.paletteColors.peach || sharedTheme.peach
+        property color yellow: root.paletteColors.yellow || sharedTheme.yellow
+        property color green: root.paletteColors.green || sharedTheme.green
+        property color teal: root.paletteColors.teal || sharedTheme.teal
+        property color sky: root.paletteColors.sky || sharedTheme.sky
+        property color sapphire: root.paletteColors.sapphire || sharedTheme.sapphire
+        property color blue: root.paletteColors.blue || sharedTheme.blue
+        property color lavender: root.paletteColors.lavender || sharedTheme.lavender
 
-        property color text: root.paletteColors.text || "#cdd6f4"
-        property color subtext1: root.paletteColors.subtext1 || "#bac2de"
-        property color subtext0: root.paletteColors.subtext0 || "#a6adc8"
-        property color overlay2: root.paletteColors.overlay2 || "#9399b2"
-        property color overlay1: root.paletteColors.overlay1 || "#7f849c"
-        property color overlay0: root.paletteColors.overlay0 || "#6c7086"
-        property color surface2: root.paletteColors.surface2 || "#585b70"
-        property color surface1: root.paletteColors.surface1 || "#45475a"
-        property color surface0: root.paletteColors.surface0 || "#313244"
-        property color base: root.paletteColors.base || "#1e1e2e"
-        property color mantle: root.paletteColors.mantle || "#181825"
-        property color crust: root.paletteColors.crust || "#11111b"
+        property color text: root.paletteColors.text || sharedTheme.text
+        property color subtext1: root.paletteColors.subtext1 || sharedTheme.subtext1
+        property color subtext0: root.paletteColors.subtext0 || sharedTheme.subtext0
+        property color overlay2: root.paletteColors.overlay2 || sharedTheme.overlay2
+        property color overlay1: root.paletteColors.overlay1 || sharedTheme.overlay1
+        property color overlay0: root.paletteColors.overlay0 || sharedTheme.overlay0
+        property color surface2: root.paletteColors.surface2 || sharedTheme.surface2
+        property color surface1: root.paletteColors.surface1 || sharedTheme.surface1
+        property color surface0: root.paletteColors.surface0 || sharedTheme.surface0
+        property color base: root.paletteColors.base || sharedTheme.base
+        property color mantle: root.paletteColors.mantle || sharedTheme.mantle
+        property color crust: root.paletteColors.crust || sharedTheme.crust
     }
 
     PersistentProperties {
@@ -229,10 +244,10 @@ Singleton {
         property color textOnAccent: colorsObj.base
         property color info: colorsObj.teal
 
-        property string density: "standard"
-        property int controlHeight: 28
+        property string density: sharedTheme.density
+        property int controlHeight: sharedTheme.controlHeight
         property bool rounded: false
-        property int radius: 12
+        property int radius: sharedTheme.radius
         property int margin: radius
 
         property url wallpaper: Qt.resolvedUrl("../assets/frontal-phenix-wallpaper.svg")
