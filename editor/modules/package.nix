@@ -29,13 +29,14 @@
           inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimP1Auth = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-p1-auth;
       hasFbpReviewClient =
-        builtins.hasAttr "phenix-ai-nvim-fbp-review" inputs.phenix-ai-nvim.packages.${system};
+        builtins.hasAttr "phenix-ai-nvim-fbp-review"
+          inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimFbpReview = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp-review;
-      hasFbpRealClient =
-        builtins.hasAttr "phenix-ai-nvim-fbp" inputs.phenix-ai-nvim.packages.${system};
+      hasFbpRealClient = builtins.hasAttr "phenix-ai-nvim-fbp" inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimFbp = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp;
       hasFbpManagedClient =
-        builtins.hasAttr "phenix-ai-nvim-fbp-managed" inputs.phenix-ai-nvim.packages.${system};
+        builtins.hasAttr "phenix-ai-nvim-fbp-managed"
+          inputs.phenix-ai-nvim.packages.${system};
       phenixAiNvimFbpManaged = inputs.phenix-ai-nvim.packages.${system}.phenix-ai-nvim-fbp-managed;
       neovim = inputs.neovim-nightly.packages.${system}.default;
 
