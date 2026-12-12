@@ -12,6 +12,9 @@ DashboardPage {
 
 
     title: qsTr("Audio")
+    subtitle: !AudioService.defaultSink?.audio ? qsTr("No audio output")
+        : AudioService.outputMuted ? qsTr("%1 · Muted").arg(AudioService.outputDeviceName)
+        : qsTr("%1 · %2%").arg(AudioService.outputDeviceName).arg(AudioService.outputVolume)
     accentRole: "audio"
     scrollable: true
 
@@ -61,6 +64,31 @@ DashboardPage {
         return result;
     }
 
+    AudioDeviceSection {
+        id: outputSection
+        objectName: "audioOutputSection"
+        title: qsTr("Output")
+        deviceCount: outputObservation.allEntries.length
+        entries: outputSection.detailed
+            ? outputObservation.allEntries
+            : outputObservation.visibleEntries
+        isInput: false
+        emptyText: qsTr("No output devices found")
+        contentWidth: root.contentWidth
+    }
+
+    AudioDeviceSection {
+        id: inputSection
+        title: qsTr("Input")
+        deviceCount: inputObservation.allEntries.length
+        entries: inputSection.detailed
+            ? inputObservation.allEntries
+            : inputObservation.visibleEntries
+        isInput: true
+        emptyText: qsTr("No input devices found")
+        contentWidth: root.contentWidth
+    }
+
     DashboardSection {
         Layout.fillWidth: true
         title: qsTr("Media players")
@@ -76,28 +104,6 @@ DashboardPage {
                 monitoring: root.visible
             }
         }
-    }
-
-    AudioDeviceSection {
-        id: outputSection
-        title: outputSection.detailed ? qsTr("Output devices") : qsTr("Output")
-        entries: outputSection.detailed
-            ? outputObservation.allEntries
-            : outputObservation.visibleEntries
-        isInput: false
-        emptyText: qsTr("No output devices found")
-        contentWidth: root.contentWidth
-    }
-
-    AudioDeviceSection {
-        id: inputSection
-        title: inputSection.detailed ? qsTr("Input devices") : qsTr("Input")
-        entries: inputSection.detailed
-            ? inputObservation.allEntries
-            : inputObservation.visibleEntries
-        isInput: true
-        emptyText: qsTr("No input devices found")
-        contentWidth: root.contentWidth
     }
 
     DashboardSection {

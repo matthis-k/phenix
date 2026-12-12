@@ -106,7 +106,7 @@ DashboardSection {
         }
 
         Text {
-            visible: !deviceSnapshot.hasActiveItems
+            visible: !deviceSnapshot.hasActiveItems && root.emptyText !== ""
             text: root.emptyText
             color: Config.styling.text2
             font.pixelSize: 12

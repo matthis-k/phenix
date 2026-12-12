@@ -28,8 +28,17 @@ Item {
         value: root.entry.volume
         stepSize: 1
         iconEnabled: !!root.node
+        muted: root.entry.muted
+        defaultActionAvailable: !!root.node && !root.entry.default
+        onMakeDefaultRequested: {
+            if (root.isInput)
+                AudioService.setDefaultInput(root.entry.id);
+            else
+                AudioService.setDefaultOutput(root.entry.id);
+        }
         sliderEnabled: !!root.entry && !root.entry.muted
-        accentColor: root.entry.muted ? Config.styling.critical : Config.colors.blue
+        accentColor: root.entry.default && !root.isInput ? DashboardPresentation.accentFor("audio")
+            : root.entry.muted ? Config.styling.critical : Config.colors.blue
         showDefaultBadge: root.entry.default
         onIconClicked: AudioService.toggleMuteById(root.entry.id)
         onValueModified: value => AudioService.setVolumeById(root.entry.id, value)

@@ -20,7 +20,28 @@ DashboardPage {
         return true;
     }
 
-    title: vpnView ? qsTr("NordVPN") : qsTr("Networking")
+    title: vpnView ? qsTr("NordVPN") : qsTr("Network")
+    subtitle: {
+        if (vpnView)
+            return VpnService.statusText;
+        if (!NetworkService.networkingEnabled)
+            return qsTr("Networking is off");
+        if (NetworkService.connecting)
+            return NetworkService.currentOperationTarget
+                ? qsTr("Connecting to %1…").arg(NetworkService.currentOperationTarget)
+                : qsTr("Connecting…");
+        if (NetworkService.currentOperationLastError)
+            return qsTr("Last network action failed");
+        if (NetworkService.connected && NetworkService.connectivity === "portal")
+            return qsTr("Sign-in required");
+        if (NetworkService.connected && NetworkService.connectivity === "limited")
+            return qsTr("Limited connectivity");
+        if (NetworkService.hasWiredConnection)
+            return qsTr("Ethernet connected");
+        if (NetworkService.connectedSsid)
+            return NetworkService.connectedSsid;
+        return NetworkService.wifiAvailable ? qsTr("Not connected") : qsTr("Wi-Fi unavailable or off");
+    }
     accentRole: vpnView ? "vpn" : "wifi"
     fillHeight: !vpnView
     scrollable: vpnView && height > 0 && implicitHeight > height
@@ -32,11 +53,21 @@ DashboardPage {
 
     Component {
         id: networkingToggle
-        DashboardToggleSwitch {
-            Accessible.name: qsTr("Networking")
-            accentColor: root.accentColor
-            checked: NetworkService.networkingEnabled
-            onToggled: NetworkService.setNetworkingEnabled(checked)
+        SemanticRow {
+            gapOverride: Config.spacing.textPair
+            Text {
+                text: qsTr("Networking")
+                color: Config.styling.text1
+                font.pixelSize: 12
+                Layout.alignment: Qt.AlignVCenter
+            }
+            DashboardToggleSwitch {
+                objectName: "networkMasterToggle"
+                Accessible.name: qsTr("Networking")
+                accentColor: root.accentColor
+                checked: NetworkService.networkingEnabled
+                onToggled: NetworkService.setNetworkingEnabled(checked)
+            }
         }
     }
 
@@ -110,7 +141,7 @@ DashboardPage {
     }
 
     WifiSection {
-        visible: !root.vpnView
+        visible: !root.vpnView && (root.connectedNetworks.length > 0 || NetworkService.hasWiredConnection)
         Layout.fillWidth: true
         interactionState: interactionState
         connectedNetworks: root.connectedNetworks
@@ -137,7 +168,7 @@ DashboardPage {
             : VpnService.connected ? ([VpnService.city, VpnService.country].filter(Boolean).join(", ") || qsTr("Connected"))
             : VpnService.currentOperationLastError !== "" ? qsTr("Connection failed") : qsTr("Not connected")
         status: VpnService.connected && !VpnService.connecting && subtitle !== qsTr("Connected") ? qsTr("Connected") : ""
-        statusColor: DashboardPresentation.accentFor("wifi")
+        statusColor: DashboardPresentation.accentFor("vpn")
         iconName: VpnService.iconName
         iconColor: VpnService.iconColor
         titleSize: 13

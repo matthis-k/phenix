@@ -77,7 +77,7 @@ Item {
             enabled: root.enabled && root.valueText !== ""
             slider: slider
             displayText: root.valueText
-            ink: Config.styling.text2
+            ink: root.enabled ? Config.styling.text1 : Config.styling.text2
             fontSize: 11
             onValueEntered: value => root.valueModified(value)
         }

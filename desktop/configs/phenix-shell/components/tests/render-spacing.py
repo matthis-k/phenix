@@ -100,9 +100,14 @@ def add_preview_audio(config):
         }
     }"""))
 
-    audio.write_text(replace_once(audio.read_text(),
+    source = replace_once(audio.read_text(),
         "root.normalizer.outputDeviceEntries() : []",
-        "(defaultSink ? [root.normalizer.normalizeDevice(defaultSink, false)] : []) : []"))
+        "(defaultSink ? [root.normalizer.normalizeDevice(defaultSink, false)] : []) : []")
+    start = source.index("    function toggleMuteById(")
+    before, tail = source[:start], source[start:]
+    tail = tail.replace("const node = root.pipewireQuery.rawNodeById(id);",
+                        "const node = String(id) === String(root.defaultSink.id) ? root.defaultSink : null;", 1)
+    audio.write_text(before + tail)
 
 
 def add_preview_icons(config, icon_root):
@@ -114,14 +119,15 @@ def add_preview_icons(config, icon_root):
     if not candidates:
         raise ValueError(f"No SVG icons found under {icon_root}")
     icon = config / "components/Icon.qml"
-    icon.write_text(replace_once(icon.read_text(),
-        "    readonly property var iconPath: hasIconName ? Quickshell.iconPath(iconName, fallbackIconName) : undefined",
-        """    readonly property var previewIcons: (""" + json.dumps(candidates) + """)
+    source = icon.read_text()
+    start = source.index("    readonly property var iconPath:")
+    end = source.index("    readonly property var resolvedSource:", start)
+    names = """    readonly property var previewIcons: (""" + json.dumps(candidates) + """)
     readonly property var iconPath: hasIconName
-        ? (previewIcons[iconName] || previewIcons[iconName + "-symbolic"]
-            || previewIcons[fallbackIconName] || previewIcons[fallbackIconName + "-symbolic"]
-            || previewIcons["dialog-information-symbolic"])
-        : undefined"""))
+        ? (previewIcons[iconName] || previewIcons[fallbackIconName] || "")
+        : undefined
+"""
+    icon.write_text(source[:start] + names + source[end:])
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

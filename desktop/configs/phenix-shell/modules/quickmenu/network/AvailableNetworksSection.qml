@@ -32,14 +32,29 @@ DashboardSection {
     Layout.minimumHeight: 120
     Layout.preferredHeight: 120
     fillBodyHeight: true
-    title: qsTr("Available networks")
+    title: qsTr("Wi-Fi")
+    subtitle: !NetworkService.networkingEnabled ? qsTr("Networking is off")
+        : !NetworkService.wifiHardwareEnabled ? qsTr("Wi-Fi unavailable")
+        : !NetworkService.wifiEnabled ? qsTr("Wi-Fi is off")
+        : NetworkService.scanning ? qsTr("Scanning…") : ""
     headerAccessory: Component {
-        DashboardIconButton {
-            enabled: NetworkService.wifiEnabled
-            iconName: "view-refresh-symbolic"
-            fallbackIconName: "view-refresh-symbolic"
-            accessibleName: qsTr("Rescan Wi-Fi networks")
-            onClicked: NetworkService.rescan()
+        SemanticRow {
+            DashboardIconButton {
+                objectName: "wifiDiscoveryButton"
+                enabled: NetworkService.networkingEnabled && NetworkService.wifiAvailable && !NetworkService.busy
+                iconName: "view-refresh-symbolic"
+                fallbackIconName: "view-refresh-symbolic"
+                accessibleName: NetworkService.scanning ? qsTr("Scanning for Wi-Fi networks") : qsTr("Scan for Wi-Fi networks")
+                onClicked: NetworkService.rescan()
+            }
+            DashboardToggleSwitch {
+                objectName: "wifiRadioToggle"
+                enabled: NetworkService.networkingEnabled && NetworkService.wifiHardwareEnabled
+                checked: NetworkService.wifiEnabled
+                accentColor: DashboardPresentation.accentFor("wifi")
+                Accessible.name: qsTr("Wi-Fi")
+                onToggled: NetworkService.setWifiEnabled(checked)
+            }
         }
     }
 
@@ -51,7 +66,7 @@ DashboardSection {
         tabSwipeTarget: root.tabSwipeTarget
 
         Repeater {
-            model: root.networks
+            model: NetworkService.networkingEnabled && NetworkService.wifiAvailable ? root.networks : []
 
             delegate: NetworkRow {
                 required property var modelData
@@ -72,10 +87,9 @@ DashboardSection {
         }
 
         Text {
-            visible: root.networks.length === 0
-            text: NetworkService.scanning
-                ? qsTr("Scanning for Wi-Fi networks…")
-                : qsTr("No Wi-Fi networks found")
+            visible: NetworkService.networkingEnabled && NetworkService.wifiAvailable
+                && !NetworkService.scanning && root.networks.length === 0
+            text: qsTr("No Wi-Fi networks found")
             color: Config.styling.text2
             font.pixelSize: 12
         }

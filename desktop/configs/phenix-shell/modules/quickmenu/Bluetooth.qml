@@ -8,12 +8,22 @@ import "bluetooth"
 DashboardPage {
     id: root
 
-    title: "Bluetooth"
+    title: qsTr("Bluetooth")
+    subtitle: !BluetoothService.available ? qsTr("Bluetooth unavailable")
+        : BluetoothService.blocked ? qsTr("Bluetooth is blocked")
+        : !BluetoothService.enabled ? qsTr("Bluetooth is off")
+        : BluetoothService.scanning ? qsTr("Scanning…")
+        : BluetoothService.connectedCount > 0
+            ? qsTr("%n device(s) connected", "", BluetoothService.connectedCount)
+            : qsTr("No devices connected")
     accentRole: "bluetooth"
-    fillHeight: true
+    readonly property bool canDiscover: BluetoothService.available && BluetoothService.enabled && !BluetoothService.blocked
+    fillHeight: canDiscover
     headerAccessory: Component {
         DashboardToggleSwitch {
-            enabled: BluetoothService.available
+            objectName: "bluetoothRadioToggle"
+            enabled: BluetoothService.available && !BluetoothService.blocked
+            Accessible.name: qsTr("Bluetooth")
             accentColor: root.accentColor
             checked: BluetoothService.enabled
             onToggled: BluetoothService.setAdapterEnabled(checked)
@@ -44,7 +54,7 @@ DashboardPage {
 
     function ensureDiscovery() {
         if (root.visible
-                && BluetoothService.enabled
+                && root.canDiscover
                 && !BluetoothService.scanning
                 && BluetoothService.devices.length === 0)
             BluetoothService.scan(true);
@@ -70,7 +80,8 @@ DashboardPage {
     }
 
     BluetoothDeviceSection {
-        title: "Connected devices"
+        title: qsTr("Connected devices")
+        visible: root.connectedDevices.length > 0 && BluetoothService.enabled
         devices: root.connectedDevices
         interactionState: interactionState
         emptyText: "No connected Bluetooth devices"
@@ -87,16 +98,15 @@ DashboardPage {
     }
 
     BluetoothDeviceSection {
-        Layout.fillHeight: true
-        title: "Other devices"
-        devices: root.otherDevices
+        Layout.fillHeight: root.canDiscover
+        title: qsTr("Other devices")
+        devices: BluetoothService.enabled ? root.otherDevices : []
         interactionState: interactionState
-        emptyText: !BluetoothService.enabled
-            ? qsTr("Bluetooth is off")
-            : (BluetoothService.scanning
-                ? qsTr("Scanning for Bluetooth devices…")
-                : qsTr("No Bluetooth devices found"))
-        scroll: true
+        emptyText: !BluetoothService.available ? qsTr("Connect a Bluetooth adapter to scan.")
+            : BluetoothService.blocked ? qsTr("Unblock Bluetooth to scan.")
+            : !BluetoothService.enabled ? qsTr("Turn on Bluetooth to scan.")
+            : BluetoothService.scanning ? "" : qsTr("No Bluetooth devices found")
+        scroll: root.canDiscover
         tabSwipeTarget: root.tabSwipeTarget
         contentWidth: root.contentWidth
         itemSpacing: root.itemSpacing
@@ -112,8 +122,10 @@ DashboardPage {
             DashboardIconButton {
                 objectName: "bluetoothDiscoveryButton"
                 accessibleName: BluetoothService.scanning ? qsTr("Stop scanning") : qsTr("Scan for Bluetooth devices")
-                enabled: BluetoothService.available && BluetoothService.enabled
-                iconName: "view-refresh-symbolic"
+                enabled: root.canDiscover
+                active: BluetoothService.scanning
+                iconName: BluetoothService.scanning ? "process-stop-symbolic" : "view-refresh-symbolic"
+                iconColor: root.accentColor
                 fallbackIconName: "view-refresh-symbolic"
                 onClicked: BluetoothService.scan(!BluetoothService.scanning)
             }

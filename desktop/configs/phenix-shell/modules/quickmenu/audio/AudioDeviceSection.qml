@@ -12,7 +12,8 @@ DashboardSection {
     property string emptyText: qsTr("No devices found")
     property int contentWidth: 360
 
-    showDetailToggle: true
+    property int deviceCount: entries.length
+    showDetailToggle: deviceCount > 1
     Layout.fillWidth: true
 
     Repeater {

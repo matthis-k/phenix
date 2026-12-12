@@ -19,7 +19,10 @@ Rectangle {
     property bool showDefaultBadge: false
     property string defaultBadgeText: "Default"
     property bool iconEnabled: true
+    property bool muted: false
+    property bool defaultActionAvailable: false
 
+    signal makeDefaultRequested
     signal iconClicked
     signal valueModified(real value)
 
@@ -37,31 +40,8 @@ Rectangle {
         anchors.margins: Config.spacing.xs
         spacing: Config.spacing.xs
 
-        RowLayout {
+        SemanticRow {
             Layout.fillWidth: true
-            spacing: Config.spacing.xs
-
-            ActionButton {
-                Layout.preferredWidth: 18
-                Layout.minimumWidth: 18
-                Layout.maximumWidth: 18
-                Layout.preferredHeight: 18
-                Layout.alignment: Qt.AlignTop
-                implicitWidth: 18
-                implicitHeight: 18
-                enabled: root.iconEnabled
-                highlightThickness: 0
-                onClicked: root.iconClicked()
-
-                contentItem: Icon {
-                    iconName: root.iconName
-                    color: root.iconColor
-                    implicitSize: 18
-
-                    Animations.StateColorBehavior on color {
-                    }
-                }
-            }
 
             Text {
                 Layout.fillWidth: true
@@ -75,12 +55,28 @@ Rectangle {
             Text {
                 visible: root.showDefaultBadge
                 text: root.defaultBadgeText
-                color: Config.colors.blue
+                color: root.accentColor
                 font.pixelSize: 12
                 font.bold: true
+            }
 
-                Animations.RevealBehavior on opacity {
-                }
+            SmallButton {
+                visible: root.defaultActionAvailable
+                text: qsTr("Use")
+                accessibleName: qsTr("Use %1 as the default device").arg(root.title)
+                toolTipText: accessibleName
+                onClicked: root.makeDefaultRequested()
+            }
+
+            DashboardIconButton {
+                objectName: "audioDeviceMute"
+                enabled: root.iconEnabled
+                Layout.preferredWidth: Math.max(40, implicitWidth)
+                Layout.preferredHeight: Math.max(40, implicitHeight)
+                iconName: root.iconName
+                iconColor: root.iconColor
+                accessibleName: root.muted ? qsTr("Unmute %1").arg(root.title) : qsTr("Mute %1").arg(root.title)
+                onClicked: root.iconClicked()
             }
         }
 
