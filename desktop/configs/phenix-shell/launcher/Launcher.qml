@@ -808,8 +808,13 @@ PanelWindow {
         }
     }
 
+    function launchApplication(command, desktopId) {
+        DesktopActivation.launch(root.contentItem.Window.window, desktopId, command);
+    }
+
     Backends.DesktopAppsBackend {
         id: desktopBackend
+        launchApplication: root.launchApplication
         backendId: "desktop"
         maxResults: root.maxResultsPerBackend
         controller: controller
@@ -824,6 +829,7 @@ PanelWindow {
 
     Backends.DesktopActionsBackend {
         id: desktopActionsBackend
+        launchApplication: root.launchApplication
         shellScreenState: root.shellScreenState
         controller: controller
     }
@@ -843,12 +849,14 @@ PanelWindow {
 
     Backends.WebSearchBackend {
         id: webBackend
+        launchApplication: root.launchApplication
         backendId: "web"
         controller: controller
     }
 
     Backends.FilesBackend {
         id: filesBackend
+        launchApplication: root.launchApplication
         backendId: "files"
         controller: controller
     }
