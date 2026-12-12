@@ -32,7 +32,7 @@ jq -e --argjson count "$expected_players" '
         and (.panel.pages | any(.tab == "overview" and .contentHeight > 0
             and .height > 0 and .contentHeight <= .height + 1
             and .mediaPlayerCount >= $count
-            and (.sessionActions | map(.operation) == ["lock", "shutdown", "reboot", "hibernate", "logout"])
+            and (.sessionActions | map(.operation) == ["lock", "logout", "hibernate", "reboot", "shutdown"])
             and (.sessionActions | all(.visible and .width >= 44 and .height >= 44
                 and (.confirmation == (.operation != "lock"))))
             and ($count == 0 or .activeMediaTitle == "Playing fixture")))

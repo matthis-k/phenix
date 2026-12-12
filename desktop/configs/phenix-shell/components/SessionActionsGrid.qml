@@ -65,18 +65,10 @@ ColumnLayout {
 
         SessionAction {
             Layout.fillWidth: true
-            operation: "shutdown"
-            optionColor: Config.colors.red
-            iconName: "system-shutdown-symbolic"
-            text: qsTr("Shutdown")
-        }
-
-        SessionAction {
-            Layout.fillWidth: true
-            operation: "reboot"
-            optionColor: Config.colors.peach
-            iconName: "system-reboot-symbolic"
-            text: qsTr("Reboot")
+            operation: "logout"
+            optionColor: Config.colors.yellow
+            iconName: "system-log-out-symbolic"
+            text: qsTr("Logout")
         }
 
         SessionAction {
@@ -90,10 +82,18 @@ ColumnLayout {
 
         SessionAction {
             Layout.fillWidth: true
-            operation: "logout"
-            optionColor: Config.colors.yellow
-            iconName: "system-log-out-symbolic"
-            text: qsTr("Logout")
+            operation: "reboot"
+            optionColor: Config.colors.peach
+            iconName: "system-reboot-symbolic"
+            text: qsTr("Reboot")
+        }
+
+        SessionAction {
+            Layout.fillWidth: true
+            operation: "shutdown"
+            optionColor: Config.colors.red
+            iconName: "system-shutdown-symbolic"
+            text: qsTr("Shutdown")
         }
     }
 
