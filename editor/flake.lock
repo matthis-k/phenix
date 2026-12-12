@@ -303,17 +303,17 @@
         "phenix-ai-fbp": "phenix-ai-fbp"
       },
       "locked": {
-        "lastModified": 1797052961,
-        "narHash": "sha256-xBMxn359wv2/+AtB8hEfaJsJ5zcGQvpaEp7JOHmFQns=",
+        "lastModified": 1797074694,
+        "narHash": "sha256-yjGfWLEVqbdvR5yq25hWjdT2DjNhQEu7htmZEN3T2ng=",
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "39e423effb9d0f66314f1347fbb83b1b1d445f58",
+        "rev": "34d371097d6fd1f5d320119ba8afedd4459f6f5f",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-ai.nvim",
-        "rev": "39e423effb9d0f66314f1347fbb83b1b1d445f58",
+        "rev": "34d371097d6fd1f5d320119ba8afedd4459f6f5f",
         "type": "github"
       }
     },

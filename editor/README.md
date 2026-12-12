@@ -199,7 +199,7 @@ On x86_64 Linux, run `nix run .#nvim-nix-fbp-managed` from this checkout.
 To start in another project, use the flake URL in that directory.
 
 ```sh
-nix run github:matthis-k/phenix-nvim/feat/fbp-managed-auth#nvim-nix-fbp-managed
+nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-managed
 ```
 
 Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
@@ -208,7 +208,7 @@ run `:Phenix send`. Choose where to send the conversation.
 | Destination | Setup |
 | --- | --- |
 | OVHcloud, Olala | Choose the anonymous model. It is remote and rate limited. Send only non-sensitive text. |
-| OpenRouter | Unlock Secret Service. Run `:Phenix auth` and enter an API key in the masked prompt. Choose the verified account and a compatible model. Provider charges can apply. |
+| OpenRouter | Unlock Secret Service. Run `:Phenix auth`, select `openrouter`, choose `Enter API key` and use the masked prompt. When sending, choose the verified account and a compatible model. Provider charges can apply. |
 
 No provider environment variables are required. The selected provider
 receives your prompts and chat history. Cancel the picker to keep your draft.

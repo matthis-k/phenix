@@ -62,7 +62,10 @@ jobs:
             echo "::warning::Managed provider unavailable. No live pass recorded."
             echo "Inconclusive. Managed provider unavailable." >> "$GITHUB_STEP_SUMMARY"
           elif [ "$status" = 0 ]; then
-            echo "Passed. The managed distribution streamed a reply and reopened it." >> "$GITHUB_STEP_SUMMARY"
+            nix run --no-update-lock-file .#nvim-nix-fbp-managed -- --headless \
+              "+lua local ok, err = xpcall(function() dofile('tests/distribution_fbp_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              '+qa!'
+            echo "Passed. The managed distribution rendered a reply and reopened it in a second editor process." >> "$GITHUB_STEP_SUMMARY"
           else
             exit "$status"
           fi
