@@ -72,15 +72,29 @@ Singleton {
             notification.dismiss();
     }
 
-    function invokeDefaultAction(notification) {
+    function invokeAction(notification, action, nativeWindow) {
+        if (!notification || !action)
+            return;
+
+        if (typeof action.invokeWithActivationToken !== "function") {
+            action.invoke();
+            return;
+        }
+
+        DesktopActivation.request(nativeWindow, notification.desktopEntry || "", token => {
+            if (action)
+                action.invokeWithActivationToken(token);
+        });
+    }
+
+    function invokeDefaultAction(notification, nativeWindow) {
         if (!notification) {
             root.tracer.warn("invokeDefaultAction.nullNotification");
             return;
         }
 
         const action = notification.actions.find(item => item.identifier === "default");
-        if (action)
-            action.invoke();
+        root.invokeAction(notification, action, nativeWindow);
     }
 
     function urgencyColor(notification) {

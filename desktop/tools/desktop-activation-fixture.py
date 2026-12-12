@@ -12,13 +12,17 @@ class Application(ServiceInterface):
         super().__init__("org.freedesktop.Application")
         self.path = path
 
+    def record(self, method, data):
+        token = data.get("activation-token")
+        self.path.write_text(method + (":" + token.value if token else ""))
+
     @method()
     def Activate(self, platform_data: 'a{sv}'):
-        self.path.write_text("Activate")
+        self.record("Activate", platform_data)
 
     @method()
     def ActivateAction(self, action: 's', _args: 'av', platform_data: 'a{sv}'):
-        self.path.write_text("ActivateAction:" + action)
+        self.record("ActivateAction:" + action, platform_data)
 
 
 async def main():

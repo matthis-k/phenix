@@ -4,6 +4,43 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct { GAppLaunchContext parent; } PhenixLaunchContext;
+typedef struct { GAppLaunchContextClass parent_class; } PhenixLaunchContextClass;
+
+G_DEFINE_TYPE(PhenixLaunchContext, phenix_launch_context, G_TYPE_APP_LAUNCH_CONTEXT)
+
+static char *activation_token(GAppLaunchContext *context, GAppInfo *info, GList *files) {
+    (void)context;
+    (void)info;
+    (void)files;
+    const char *token = g_getenv("XDG_ACTIVATION_TOKEN");
+    return token && *token ? g_strdup(token) : NULL;
+}
+
+static void phenix_launch_context_class_init(PhenixLaunchContextClass *klass) {
+    // GIO transports this as the activation token in D-Bus platform data
+    // for StartupNotify entries, in addition to the spawned process context.
+    G_APP_LAUNCH_CONTEXT_CLASS(klass)->get_startup_notify_id = activation_token;
+}
+
+static void phenix_launch_context_init(PhenixLaunchContext *context) {
+    (void)context;
+}
+
+static GAppLaunchContext *new_launch_context(void) {
+    return g_object_new(phenix_launch_context_get_type(), NULL);
+}
+
+static int open_location(const char *location) {
+    g_autoptr(GFile) file = g_file_new_for_commandline_arg(location);
+    g_autofree char *uri = g_file_get_uri(file);
+    g_autoptr(GAppLaunchContext) context = new_launch_context();
+    g_autoptr(GError) error = NULL;
+    if (g_app_info_launch_default_for_uri(uri, context, &error)) return 0;
+    fprintf(stderr, "%s\n", error->message);
+    return 1;
+}
+
 static void member(JsonBuilder *json, const char *key, const char *value) {
     if (value && *value) {
         json_builder_set_member_name(json, key);
@@ -97,8 +134,9 @@ static int watch_applications(void) {
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--list") == 0) return print_applications();
     if (argc == 2 && strcmp(argv[1], "--watch") == 0) return watch_applications();
+    if (argc == 3 && strcmp(argv[1], "--open") == 0) return open_location(argv[2]);
     if (argc < 2 || argc > 3) {
-        fprintf(stderr, "usage: phenix-desktop-launch --list | --watch | DESKTOP_ID [ACTION]\n");
+        fprintf(stderr, "usage: phenix-desktop-launch --list | --watch | --open LOCATION | DESKTOP_ID [ACTION]\n");
         return 2;
     }
     g_autofree char *id = g_str_has_suffix(argv[1], ".desktop")
@@ -109,7 +147,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    g_autoptr(GAppLaunchContext) context = g_app_launch_context_new();
+    g_autoptr(GAppLaunchContext) context = new_launch_context();
     if (argc == 3) {
         const char *const *actions = g_desktop_app_info_list_actions(app);
         if (!g_strv_contains(actions, argv[2])) {

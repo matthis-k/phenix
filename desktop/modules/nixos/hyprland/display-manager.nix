@@ -48,7 +48,7 @@ in
           message = "Phenix fingerprint sign-in requires the default greetd PAM stack with password fallback.";
         }
         {
-          assertion = !hasLaterRequiredFactor;
+          assertion = !greeterPam.useDefaultRules || !hasLaterRequiredFactor;
           message = "Phenix fingerprint sign-in cannot skip a required factor in the greetd PAM stack.";
         }
       ];

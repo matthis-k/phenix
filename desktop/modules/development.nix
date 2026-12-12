@@ -179,6 +179,11 @@
                     python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
                   dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package"
+                  tray_preview="$(mktemp -d)"
+                  trap 'rm -rf "$tray_preview"' EXIT
+                  qs_package="$(nix build --no-link --print-out-paths .#quickshell)"
+                  python3 configs/phenix-shell/components/tests/render-tray.py "$tray_preview" \
+                    --quickshell "$qs_package/bin/quickshell"
                 '';
               };
 

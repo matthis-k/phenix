@@ -7,6 +7,9 @@ import "../logic/EvaluationProfiles.js" as EvalProfiles
 TreeBackendBase {
     id: root
 
+    // Injected by the visible launcher to acquire an activation token.
+    property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
+
     readonly property var tracer: Logger.scope("backend.desktopActions", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.desktopActions", { category: "backend" })
 
@@ -305,7 +308,7 @@ TreeBackendBase {
     }
 
     function launchTerminal(command) {
-        Quickshell.execDetached({ command: ["phenix-graphical-launch", "xdg-terminal-exec", "sh", "-lc", command] });
+        root.launchApplication(["phenix-graphical-launch", "xdg-terminal-exec", "sh", "-lc", command], "");
     }
 
     function launchTerminalPaused(title, command) {

@@ -74,6 +74,9 @@ pkgs.testers.runNixOSTest {
     };
 
   testScript = ''
+    import os
+    import subprocess
+
     machine.start()
     machine.wait_for_unit("greetd.service")
     machine.wait_for_text("Phenix desktop fixture", timeout=120)
@@ -93,12 +96,27 @@ pkgs.testers.runNixOSTest {
     request_lock()
     machine.wait_for_text("Password", timeout=60)
     machine.wait_for_text("Playing fixture", timeout=60)
-    machine.screenshot("phenix-lock-screen")
+    # Compare only the artwork. OCR of the small button is unreliable on
+    # a bright image, and the password form and media must not affect this check.
+    def artwork(name):
+        path = os.path.join(machine.out_dir, name + ".png")
+        machine.screenshot(path)
+        pnm = subprocess.check_output(["pngtopnm", path])
+        return subprocess.check_output(
+            ["pamcut", "-left=176", "-top=120", "-width=360", "-height=450"],
+            input=pnm,
+        )
+
+    blurred = artwork("phenix-lock-screen")
     machine.send_key("alt-b")
     machine.wait_for_text("Blur wallpaper", timeout=60)
-    machine.screenshot("phenix-lock-wallpaper-mpris")
+    original = artwork("phenix-lock-wallpaper-mpris")
+    assert original != blurred, "Wallpaper mode changed without changing the displayed artwork"
     machine.send_key("alt-b")
-    machine.wait_for_text("Show wallpaper", timeout=60)
+    retry(
+        lambda _: artwork("phenix-lock-reblurred") == blurred,
+        timeout=30,
+    )
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")
