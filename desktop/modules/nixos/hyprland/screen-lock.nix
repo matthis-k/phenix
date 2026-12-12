@@ -39,9 +39,7 @@ in
     programs.hyprlock.enable = true;
 
     systemd.user.services = {
-      hypridle.serviceConfig.ExecStart = lib.mkForce (
-        "${lib.getExe config.services.hypridle.package} --config ${idleConfig}"
-      );
+      hypridle.serviceConfig.ExecStart = lib.mkForce "${lib.getExe config.services.hypridle.package} --config ${idleConfig}";
 
       # Coalesce repeated lock requests. No unlock command is exposed here;
       # only the locker can finish authentication and unlock the compositor.
