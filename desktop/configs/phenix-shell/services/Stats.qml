@@ -711,7 +711,44 @@ Singleton {
             ? NetworkService.wiredDeviceName
             : NetworkService.wifiDeviceName;
         networkCollectorProcess.exec({
-            command: ["sh", "-c", "physical=$1; vpn=; if [ -n \"$physical\" ] && [ ! -d \"/sys/class/net/$physical\" ]; then physical=; fi; for path in /sys/class/net/*; do iface=${path##*/}; [ \"$iface\" = lo ] && continue; [ \"$(cat \"$path/operstate\" 2>/dev/null)\" = up ] || continue; case \"$iface\" in nordlynx|wg*|tun*|tap*|vpn*) [ -z \"$vpn\" ] && vpn=$iface ;; *) if [ -e \"$path/device\" ] && [ -z \"$physical\" ]; then physical=$iface; fi ;; esac; done; if [ -z \"$physical\" ]; then physical=$(awk -F: '$1 !~ /lo|nordlynx|wg[0-9]*|tun[0-9]*|tap[0-9]*|vpn/ {gsub(/ /, \"\", $1); print $1; exit}' /proc/net/dev); fi; sample() { kind=$1; iface=$2; if [ -n \"$iface\" ]; then set -- $(awk -F'[: ]+' -v iface=\"$iface\" '$1 == iface {print $3, $11}' /proc/net/dev); printf '%s %s %s %s\\n' \"$kind\" \"$iface\" \"${1:-0}\" \"${2:-0}\"; else printf '%s none 0 0\\n' \"$kind\"; fi; }; sample physical \"$physical\"; [ -n \"$vpn\" ] && sample vpn \"$vpn\"", "sh", preferredInterface]
+            command: ["sh", "-c", [
+                "physical=$1",
+                "vpn=",
+                "fallback=",
+                "if [ -n \"$physical\" ]; then",
+                "    if [ ! -r \"/sys/class/net/$physical/operstate\" ] || ! read -r state < \"/sys/class/net/$physical/operstate\"; then physical=;",
+                "    elif [ \"$state\" != up ] && [ \"$state\" != unknown ]; then physical=;",
+                "    fi",
+                "fi",
+                "for path in /sys/class/net/*; do",
+                "    [ -d \"$path\" ] || continue",
+                "    iface=${path##*/}",
+                "    [ \"$iface\" = lo ] && continue",
+                "    read -r state < \"$path/operstate\" || continue",
+                "    case \"$iface\" in",
+                "        nordlynx|wg*|tun*|tap*|vpn*)",
+                "            case \"$state\" in up|unknown) [ -n \"$vpn\" ] || vpn=$iface ;; esac ;;",
+                "        *)",
+                "            if [ \"$state\" = up ] && [ -z \"$physical\" ]; then",
+                "                if [ -e \"$path/device\" ]; then physical=$iface; elif [ -z \"$fallback\" ]; then fallback=$iface; fi",
+                "            fi ;;",
+                "    esac",
+                "done",
+                "physical=${physical:-${fallback:-}}",
+                "sample() {",
+                "    kind=$1",
+                "    iface=$2",
+                "    path=/sys/class/net/$iface/statistics",
+                "    if [ -n \"$iface\" ] && [ -r \"$path/rx_bytes\" ] && [ -r \"$path/tx_bytes\" ] &&",
+                "        read -r rx < \"$path/rx_bytes\" && read -r tx < \"$path/tx_bytes\"; then",
+                "        printf '%s %s %s %s\\n' \"$kind\" \"$iface\" \"$rx\" \"$tx\"",
+                "    else",
+                "        printf '%s none 0 0\\n' \"$kind\"",
+                "    fi",
+                "}",
+                "sample physical \"$physical\"",
+                "if [ -n \"$vpn\" ]; then sample vpn \"$vpn\"; fi"
+            ].join("\n"), "sh", preferredInterface]
         });
     }
 
