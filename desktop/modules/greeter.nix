@@ -19,6 +19,11 @@
           exec ${python}/bin/python3 ${../configs/phenix-greeter/sessions.py} "$@"
         '';
       };
+      greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
+        mkdir -p "$out/phenix-greeter" "$out/phenix-shell/services"
+        cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
+        cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-shell/services/PhenixTheme.qml"
+      '';
       greeter = pkgs.writeShellApplication {
         name = "phenix-greeter";
         text = ''
@@ -31,7 +36,7 @@
           export PHENIX_GREETER_DEFAULT_ID="''${3:-}"
           export PHENIX_GREETER_ACCOUNTS_HELPER="${pkgs.lib.getExe accounts}"
           export PHENIX_GREETER_SESSION_HELPER="${pkgs.lib.getExe sessions}"
-          exec ${pkgs.lib.getExe quickshell} -p ${../configs/phenix-greeter}
+          exec ${pkgs.lib.getExe quickshell} -p "${greeterConfig}/phenix-greeter"
         '';
       };
     in

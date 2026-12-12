@@ -4,9 +4,12 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Greetd
+import "../phenix-shell/services" as ShellStyle
 
 ShellRoot {
     id: root
+
+    ShellStyle.PhenixTheme { id: theme }
 
     readonly property string sessionCommand: Quickshell.env("PHENIX_GREETER_SESSION")
     readonly property string sessionHelper: Quickshell.env("PHENIX_GREETER_SESSION_HELPER")
@@ -147,31 +150,41 @@ ShellRoot {
         id: window
         title: qsTr("Phenix sign in")
         visible: true
-        color: "#171824"
+        color: theme.mantle
         implicitWidth: 1024
         implicitHeight: 640
 
-        Rectangle {
+        Controls.Control {
             anchors.centerIn: parent
             width: Math.min(420, parent.width - 48)
-            height: form.implicitHeight + 64
-            radius: 12
-            color: "#242636"
-            border.color: "#3d4055"
+            height: form.implicitHeight + theme.panelInset * 2
+            palette.window: theme.mantle
+            palette.base: theme.base
+            palette.button: theme.surface0
+            palette.buttonText: theme.text
+            palette.text: theme.text
+            palette.windowText: theme.text
+            palette.highlight: theme.blue
+            palette.highlightedText: theme.crust
+            background: Rectangle {
+                radius: theme.radius
+                color: theme.base
+                border.color: theme.surface1
+            }
 
             ColumnLayout {
                 id: form
                 anchors.fill: parent
-                anchors.margins: 32
-                spacing: 16
+                anchors.margins: theme.panelInset
+                spacing: theme.sectionGap
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: 12
+                    spacing: theme.unit * 3
 
                     Text {
                         text: clock.date.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
-                        color: "#e5e8f4"
+                        color: theme.text
                         font.pixelSize: 24
                     }
 
@@ -184,21 +197,21 @@ ShellRoot {
                             + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : ""))
                             + "\n" + qsTr("Locale: %1").arg(root.locale)
                         horizontalAlignment: Text.AlignRight
-                        color: "#bcc5dc"
+                        color: theme.subtext1
                         font.pixelSize: 12
                     }
                 }
 
                 Text {
                     text: qsTr("Phenix")
-                    color: "#b9d1ff"
+                    color: theme.blue
                     font.pixelSize: 28
                     font.weight: Font.DemiBold
                 }
 
                 Text {
                     text: qsTr("Sign in")
-                    color: "#e5e8f4"
+                    color: theme.text
                     font.pixelSize: 20
                 }
 
@@ -223,17 +236,17 @@ ShellRoot {
                         highlighted: account.highlightedIndex === index
                         Accessible.name: root.accounts[index]?.displayName ?? ""
                         contentItem: RowLayout {
-                            spacing: 12
+                            spacing: theme.unit * 3
                             Rectangle {
                                 Layout.preferredHeight: 28
                                 Layout.preferredWidth: 28
                                 radius: 14
-                                color: "#3d4055"
+                                color: theme.surface1
                                 Text {
                                     anchors.centerIn: parent
                                     visible: avatar.status !== Image.Ready
                                     text: (root.accounts[index]?.displayName ?? "?").slice(0, 1).toUpperCase()
-                                    color: "#e5e8f4"
+                                    color: theme.text
                                 }
                                 Image {
                                     id: avatar
@@ -263,17 +276,17 @@ ShellRoot {
                     Accessible.name: placeholderText
                     focus: true
                     enabled: root.startingUser && Greetd.available
-                    color: "#e5e8f4"
-                    placeholderTextColor: "#b8bed2"
-                    padding: 12
+                    color: theme.text
+                    placeholderTextColor: theme.subtext1
+                    padding: theme.unit * 3
                     maximumLength: 256
                     selectByMouse: true
                     inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                     onAccepted: root.submit()
                     background: Rectangle {
-                        radius: 8
-                        color: "#171824"
-                        border.color: username.activeFocus ? "#b9d1ff" : "#50556e"
+                        radius: Math.max(0, theme.radius - theme.unit)
+                        color: theme.mantle
+                        border.color: username.activeFocus ? theme.blue : theme.surface2
                     }
                 }
 
@@ -299,15 +312,15 @@ ShellRoot {
                     Accessible.name: placeholderText
                     echoMode: root.echoResponse ? TextInput.Normal : TextInput.Password
                     passwordMaskDelay: 0
-                    color: "#e5e8f4"
-                    placeholderTextColor: "#b8bed2"
-                    padding: 12
+                    color: theme.text
+                    placeholderTextColor: theme.subtext1
+                    padding: theme.unit * 3
                     inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhHiddenText | Qt.ImhSensitiveData
                     onAccepted: root.submit()
                     background: Rectangle {
-                        radius: 8
-                        color: "#171824"
-                        border.color: challenge.activeFocus ? "#b9d1ff" : "#50556e"
+                        radius: Math.max(0, theme.radius - theme.unit)
+                        color: theme.mantle
+                        border.color: challenge.activeFocus ? theme.blue : theme.surface2
                     }
                 }
 
@@ -317,7 +330,7 @@ ShellRoot {
                     visible: unavailable || root.notice !== ""
                     wrapMode: Text.Wrap
                     text: unavailable ? qsTr("Login service unavailable.") : root.notice
-                    color: unavailable || root.noticeIsError ? "#ffb5c6" : "#bcc5dc"
+                    color: unavailable || root.noticeIsError ? theme.red : theme.subtext1
                     font.pixelSize: 14
                 }
 
@@ -331,14 +344,14 @@ ShellRoot {
                     onClicked: root.submit()
                     contentItem: Text {
                         text: submit.text
-                        color: submit.enabled ? "#172137" : "#b8bed2"
+                        color: submit.enabled ? theme.crust : theme.subtext1
                         font.weight: Font.DemiBold
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
                     background: Rectangle {
-                        radius: 8
-                        color: submit.enabled ? "#b9d1ff" : "#3d4055"
+                        radius: Math.max(0, theme.radius - theme.unit)
+                        color: submit.enabled ? theme.blue : theme.surface1
                         border.color: submit.activeFocus ? "#ffffff" : "transparent"
                         border.width: 2
                     }

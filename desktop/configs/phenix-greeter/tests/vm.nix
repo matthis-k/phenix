@@ -18,12 +18,10 @@ pkgs.testers.runNixOSTest {
         printf '%s\n' "$XDG_SESSION_DESKTOP" > "$HOME/phenix-session-desktop"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
-      makeEntry =
-        name: contents:
-        {
-          inherit name;
-          path = pkgs.writeText name contents;
-        };
+      makeEntry = name: contents: {
+        inherit name;
+        path = pkgs.writeText name contents;
+      };
       catalog = pkgs.linkFarm "greeter-vm-sessions" [
         (makeEntry "default.desktop" ''
           [Desktop Entry]

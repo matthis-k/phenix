@@ -42,3 +42,12 @@ verify the account's authentication before switching this on outside the VM.
   is a session ID, not an arbitrary command. Sign-in still uses greetd/PAM.
 - This is not the lock screen. None of these choices start or alter a session
   when unlocking an existing desktop.
+
+## Appearance
+
+The shell and greeter load the same `PhenixTheme.qml`. Both can read the
+machine-wide preset at `/etc/xdg/phenix/theme.json`, which can be declared
+with NixOS `environment.etc."xdg/phenix/theme.json".text = builtins.toJSON { … };`.
+Keys include `radius`, `density`, `controlHeight`, and the Catppuccin colour
+names (for example `base`, `text`, and `blue`). The shell may still use its
+per-user palette; the pre-login greeter never reads a user's home directory.
