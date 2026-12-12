@@ -185,7 +185,8 @@ DashboardPage {
         required property string glyph
         property string fallbackGlyph: "dialog-warning-symbolic"
         property color glyphColor: Config.styling.text1
-        property bool sliderAvailable: true
+        property bool readingAvailable: true
+        readonly property bool sliderAvailable: readingAvailable && !muted
         property bool hasMuteControl: false
         property bool muteAvailable: false
         property bool commitOnRelease: false
@@ -274,8 +275,8 @@ DashboardPage {
                 Layout.preferredWidth: 36
                 enabled: level.sliderAvailable
                 slider: slider
-                displayText: level.sliderAvailable || level.muted ? qsTr("%1%").arg(Math.round(slider.value)) : "–"
-                ink: Config.styling.text1
+                displayText: level.readingAvailable ? qsTr("%1%").arg(Math.round(level.muted ? level.value : slider.value)) : "–"
+                ink: level.sliderAvailable ? Config.styling.text1 : Config.styling.text2
                 onValueEntered: value => level.valueModified(value)
             }
 
@@ -312,13 +313,12 @@ DashboardPage {
             label: qsTr("Volume")
             targetTab: "audio"
             glyph: AudioService.outputIconName
-            glyphColor: muted ? Config.styling.critical
-                : muteAvailable ? Config.styling.primaryAccent : Config.styling.text1
+            glyphColor: AudioService.outputIconColor
             value: AudioService.outputVolume
             muted: AudioService.outputMuted
-            sliderAvailable: !!AudioService.defaultSink && !muted
+            readingAvailable: !!AudioService.defaultSink?.audio
             hasMuteControl: true
-            muteAvailable: !!AudioService.defaultSink
+            muteAvailable: readingAvailable
             onValueModified: value => AudioService.setOutputVolume(value)
             onMuteRequested: AudioService.toggleOutputMute()
         }

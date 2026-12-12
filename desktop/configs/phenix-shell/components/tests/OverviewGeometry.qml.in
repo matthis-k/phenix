@@ -67,7 +67,7 @@ ShellRoot {
             const actionBottom = Math.max(...actions.map(a => a.mapToItem(overview, 0, a.height).y));
             if (!root.check(overview.height === c.height, "Unexpected height " + overview.height)) return;
             if (!root.check(overview.width === 392, "Unexpected width " + overview.width)) return;
-            if (!root.check(actions.length === 4 && detailLinks.length === 8 && toggles.length === 4, "Missing controls " + actions.length + "/" + detailLinks.length + "/" + toggles.length)) return;
+            if (!root.check(actions.length === 5 && detailLinks.length === 8 && toggles.length === 4, "Missing controls " + actions.length + "/" + detailLinks.length + "/" + toggles.length)) return;
             if (!root.check(overview.scrollable === c.scrollable, "Unexpected scroll=" + overview.scrollable + " implicitHeight=" + overview.implicitHeight)) return;
             if (!root.check(c.scrollable || actionBottom <= c.height, "Last session action clipped at " + actionBottom)) return;
             for (const link of detailLinks)
@@ -129,17 +129,27 @@ ShellRoot {
                         && Brightness.previewReleases[2] === 73, "Exact edit did not commit once through the brightness service")) return;
                 console.log("QUICK_SETTINGS_PASS Exact brightness entry commits once through the existing service");
                 const mute = root.walk(overview, i => i.objectName === "quickSettingsMute")[0];
-                if (mute && mute.enabled) {
+                const volumeValue = root.walk(overview, i => i.objectName === "quickSettingsValue:audio")[0];
+                if (!root.check(volumeValue && mute && mute.iconColor === AudioService.outputIconColor,
+                                "Volume icon must use the status bar's color")) return;
+                if (mute.enabled) {
                     const initialGlyph = mute.iconName;
+                    const initialPercent = AudioService.outputVolume + "%";
+                    if (!root.check(volumeValue.displayText === initialPercent && volumeValue.enabled
+                                    && volumeValue.ink === Config.styling.text1, "Unmuted percent must be readable and editable")) return;
                     input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
                     if (!root.check(AudioService.outputMuted && mute.iconName === "audio-volume-muted-symbolic"
                                     && mute.iconColor === Config.styling.critical
                                     && !volume.enabled && state.activeTab === "overview", "Leading mute button did not update state")) return;
+                    if (!root.check(volumeValue.displayText === initialPercent && !volumeValue.enabled
+                                    && volumeValue.ink === Config.styling.text2, "Muting must keep the same percentage, dimmed")) return;
                     input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
                     if (!root.check(!AudioService.outputMuted && mute.iconName === initialGlyph
-                                    && volume.enabled, "Unmute did not restore the volume glyph")) return;
-                    console.log("QUICK_SETTINGS_PASS Mute button updates the left glyph without leaving Quick Settings");
-                }
+                                    && volume.enabled && volumeValue.displayText === initialPercent
+                                    && volumeValue.ink === Config.styling.text1, "Unmute did not restore volume presentation")) return;
+                    console.log("QUICK_SETTINGS_PASS Muted volume preserves the percentage and matches the status icon color");
+                } else if (!root.check(volumeValue.displayText === "–" && !volumeValue.enabled,
+                                       "Only unavailable output should show a dash")) return;
                 const power = detailLinks.find(link => link.accessibleName === "Open Power details");
                 input.mouseClick(power, power.width / 2, power.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
                 if (!root.check(state.activeTab === "energy", "Power link did not navigate")) return;
