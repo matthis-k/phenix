@@ -80,7 +80,9 @@ phenix.de.hyprland.screenLock.backend = "phenix";
 This runs the pinned Quickshell in a separate user service. It uses
 Wayland's compositor-enforced session lock, not a window over the desktop.
 It prompts for PAM authentication only after the compositor confirms the
-lock. Only successful authentication can unlock it; a crashed locker leaves
+lock. Only successful authentication can unlock it. The locker stays running
+after a successful unlock so that the compositor can process the request,
+and only accepts lock requests over its local IPC. A crashed locker leaves
 the compositor locked. The backend uses its own NixOS PAM service,
 `phenix-lock`, with blank passwords disabled. Try it in a VM first.
 

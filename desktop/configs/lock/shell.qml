@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Pam
 import Quickshell.Wayland
 
@@ -11,13 +12,27 @@ ShellRoot {
     Component.onCompleted: Quickshell.watchFiles = false
 
     // There is no unlock IPC and there is no non-Wayland fallback.
-    property bool authenticated: false
+    property bool lockRequested: true
     property bool responding: false
     readonly property bool canRespond: pam.active && pam.responseRequired && !responding
     property string status: ""
 
+    // Keep the Wayland client alive after unlock so the compositor can
+    // process unlock_and_destroy. IPC permits locking only.
+    IpcHandler {
+        target: "phenixLock"
+
+        function request(): void {
+            if (root.lockRequested)
+                return;
+            root.lockRequested = true;
+            root.status = "";
+            sessionLock.locked = true;
+        }
+    }
+
     function begin(): void {
-        if (!sessionLock.secure || pam.active || root.authenticated)
+        if (!sessionLock.secure || pam.active || !root.lockRequested)
             return;
         root.status = "Starting authentication…";
         if (!pam.start())
@@ -51,9 +66,8 @@ ShellRoot {
         onCompleted: result => {
             root.responding = false;
             if (result === PamResult.Success && sessionLock.secure) {
-                root.authenticated = true;
+                root.lockRequested = false;
                 sessionLock.locked = false;
-                Qt.callLater(Qt.quit);
                 return;
             }
 
@@ -66,7 +80,7 @@ ShellRoot {
     // that could be mistaken for a lock on an unsupported compositor.
     Timer {
         interval: 10000
-        running: !sessionLock.secure && !root.authenticated
+        running: root.lockRequested && !sessionLock.secure
         onTriggered: Qt.exit(1)
     }
 

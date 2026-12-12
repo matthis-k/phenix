@@ -11,12 +11,14 @@ let
   usePhenix = lock.backend == "phenix";
   lockerService = if usePhenix then "phenix-lock" else "phenix-hyprlock";
   quickshell = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.quickshell;
+  phenixLocker = "${lib.getExe quickshell} -p ${../../../configs/lock}";
   loginctl = "${pkgs.systemd}/bin/loginctl";
   systemctl = "${pkgs.systemd}/bin/systemctl";
+  lockAction = if usePhenix then "reload-or-restart" else "start";
   setLockedHint = "${pkgs.systemd}/bin/busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b";
   idleConfig = pkgs.writeText "phenix-hypridle.conf" ''
     general {
-        lock_cmd = ${systemctl} --user start ${lockerService}.service
+        lock_cmd = ${systemctl} --user ${lockAction} ${lockerService}.service
         on_lock_cmd = ${setLockedHint} true
         on_unlock_cmd = ${setLockedHint} false
         before_sleep_cmd = ${loginctl} lock-session auto
@@ -69,11 +71,14 @@ in
           Type = "exec";
           ExecStart =
             if usePhenix then
-              "${lib.getExe quickshell} -p ${../../../configs/lock}"
+              phenixLocker
             else
               "${lib.getExe config.programs.hyprlock.package} --config ${lock.configFile}";
         }
         // lib.optionalAttrs usePhenix {
+          # Reload asks the existing process to lock. It does not reload QML
+          # or replace a process that may still own the compositor lock.
+          ExecReload = "${phenixLocker} ipc call phenixLock request";
           Environment = "QT_QPA_PLATFORM=wayland";
           UMask = "0077";
           LimitCORE = 0;

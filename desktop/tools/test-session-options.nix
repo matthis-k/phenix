@@ -49,4 +49,5 @@ assert phenixServices.phenix-lock.unitConfig.ConditionEnvironment == "WAYLAND_DI
 assert builtins.elem "graphical-session.target" phenixServices.phenix-lock.partOf;
 assert lib.hasPrefix "${lib.getExe flake.packages.${builtins.currentSystem}.quickshell} " phenixServices.phenix-lock.serviceConfig.ExecStart;
 assert lib.hasInfix " -p " phenixServices.phenix-lock.serviceConfig.ExecStart;
+assert lib.hasSuffix " ipc call phenixLock request" phenixServices.phenix-lock.serviceConfig.ExecReload;
 "Session NixOS options: locker off by default, opt-in Hyprlock and Phenix, UWSM, and both portal backends passed"

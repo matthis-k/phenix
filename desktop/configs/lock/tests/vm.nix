@@ -18,7 +18,11 @@ pkgs.testers.runNixOSTest {
         done
       '';
       lock = pkgs.writeShellScript "lock-vm-locker" ''
-        printf '%s\n' "$$" > "$XDG_RUNTIME_DIR/lock-vm.pid"
+        pidFile="$XDG_RUNTIME_DIR/lock-vm.pid"
+        if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
+          exec ${pkgs.lib.getExe quickshell} -p ${../.} ipc call phenixLock request
+        fi
+        printf '%s\n' "$$" > "$pidFile"
         exec ${pkgs.lib.getExe quickshell} -p ${../.}
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
@@ -61,6 +65,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_text("Session locked", timeout=40)
     machine.wait_for_text("Password", timeout=30)
     machine.screenshot("phenix-lock-screen")
+    locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")
     machine.wait_for_text("Authentication failed", timeout=30)
@@ -77,7 +82,8 @@ pkgs.testers.runNixOSTest {
 
     machine.send_key("F8")
     machine.wait_for_text("Session locked", timeout=30)
-    machine.succeed("kill -KILL $(cat /run/user/1000/lock-vm.pid)")
+    assert machine.succeed("cat /run/user/1000/lock-vm.pid").strip() == locker_pid
+    machine.succeed(f"kill -KILL {locker_pid}")
     machine.send_chars("uncovered\n")
     machine.sleep(2)
     machine.fail("test -e /home/demo/uncovered")
