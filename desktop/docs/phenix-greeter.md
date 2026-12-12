@@ -57,7 +57,7 @@ the right sidebar: date and time, account, authentication, and a compact
 desktop session picker. Both dropdowns filter as you type without committing
 suggestions. An unmatched username is used as typed without revealing
 hidden users. Custom desktop sessions must be registered in Nix; the greeter
-does not run text typed as a command. `Ctrl+U` and `Ctrl+S` select the current
+does not run text typed as a command. `Alt+U` and `Alt+S` select the current
 username and desktop text for editing. The action and input controls use the same component
 source as Shell; the auth processes only receive the small packaged subset.
 ## Optional fingerprint sign-in
@@ -97,9 +97,18 @@ phenix.de.hyprland.screenLock = {
 };
 ```
 
-The Phenix locker starts with a preblurred, low-resolution derivative of the
-Rising wallpaper. **Show wallpaper** (or `Alt+B`) switches to the opaque
-original, with no view of the desktop in either mode.
-`phenix.de.hyprland.screenLock.background = "wallpaper";` starts with the
-original instead. The locker uses the Shell MPRIS player selection and
-transport actions, but does not open the media app from the lock screen.
+### Lock background and power
+
+The lock screen uses the same sidebar layout as sign-in, without account or
+desktop session selectors. It shows the clock, keyboard layout, unlock field,
+and media from the current session. Power off, restart and hibernate are only
+offered when logind reports the action is available without an interactive
+authorization request. Each action needs confirmation and respects inhibitors.
+
+The default artwork is fully opaque. Set
+`phenix.de.hyprland.screenLock.background = "blurred";` in Nix to opt into the
+blurred desktop mode. This takes a bounded snapshot before a lock is requested,
+downscales it to at most 48×27 pixels and blurs/darkens it. Raw pixels travel
+only through a pipe, never to disk or to the lock UI. The small derivative is
+removed on unlock. Capture failure still locks the session with a solid opaque
+fallback. No background switch is exposed while locked.

@@ -16,26 +16,157 @@ ShellRoot {
         id: theme
     }
 
-    Component.onCompleted: Quickshell.watchFiles = false
+    Component.onCompleted: {
+        Quickshell.watchFiles = false;
+        startLock();
+    }
+
+    SystemClock {
+        id: clock
+        precision: SystemClock.Minutes
+    }
 
     // There is no unlock IPC and there is no non-Wayland fallback.
-    property bool lockRequested: true
+    property bool lockRequested: false
+    property bool lockIssued: false
+    property bool blurReady: false
     property bool responding: false
     readonly property bool canRespond: pam.active && pam.responseRequired && !responding
     property string status: ""
-    property bool showWallpaper: Quickshell.env("PHENIX_LOCK_BACKGROUND") === "wallpaper"
+    readonly property bool showWallpaper: Quickshell.env("PHENIX_LOCK_BACKGROUND") !== "blurred"
+    readonly property string captureHelper: Quickshell.env("PHENIX_LOCK_CAPTURE_HELPER")
+    readonly property string blurredFile: Quickshell.env("PHENIX_LOCK_BLURRED_FILE")
+    readonly property string runtimeDirectory: Quickshell.env("XDG_RUNTIME_DIR")
+    readonly property url artworkSource: {
+        if (showWallpaper)
+            return Qt.resolvedUrl("assets/rising-phenix.svg");
+        if (!blurReady)
+            return "";
+        const prefix = runtimeDirectory.replace(/\/+$/, "") + "/";
+        if (prefix === "/" || !prefix.startsWith("/") || !blurredFile.startsWith(prefix))
+            return "";
+        const parts = blurredFile.slice(1).split("/");
+        if (parts.some(part => part === "" || part === "." || part === ".." || !/^[a-zA-Z0-9._-]+$/.test(part)))
+            return "";
+        return "file:///" + parts.join("/");
+    }
+    readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || Quickshell.env("XKB_DEFAULT_LAYOUT").split(",")[0] || ""
+    readonly property string keyboardVariant: Quickshell.env("XKB_DEFAULT_VARIANT").split(",")[0] || ""
+    readonly property string busctl: Quickshell.env("PHENIX_LOCK_BUSCTL")
+    property string powerConfirmation: ""
+    property string powerStatus: ""
 
-    // Keep the Wayland client alive after unlock so the compositor can
-    // process unlock_and_destroy. IPC permits locking only.
+    function logindCall(method: string): list<string> {
+        return [busctl, "--system", "--allow-interactive-authorization=no", "call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method];
+    }
+
+    function choosePower(action: string): void {
+        if (sessionLock.secure && canPower(action) && !powerRequest.running) {
+            root.powerConfirmation = action;
+            root.powerStatus = "";
+        }
+    }
+
+    function canPower(action: string): bool {
+        return action === "PowerOff" ? shutdown.available : action === "Reboot" ? restart.available : action === "Hibernate" ? hibernate.available : false;
+    }
+
+    function confirmPower(): void {
+        const action = root.powerConfirmation;
+        root.powerConfirmation = "";
+        if (!sessionLock.secure || !canPower(action) || powerRequest.running)
+            return;
+        root.powerStatus = qsTr("Sending request…");
+        powerRequest.command = root.logindCall(action).concat(["b", "false"]);
+        powerRequest.running = true;
+    }
+
+    component PowerCapability: Process {
+        id: capability
+        required property string method
+        property bool available: false
+        command: root.logindCall("Can" + method)
+        stdout: StdioCollector {
+            onStreamFinished: capability.available = sessionLock.secure && text.trim() === 's "yes"'
+        }
+        onExited: (code, _status) => {
+            if (code !== 0)
+                available = false;
+        }
+    }
+
+    PowerCapability {
+        id: shutdown
+        method: "PowerOff"
+    }
+    PowerCapability {
+        id: restart
+        method: "Reboot"
+    }
+    PowerCapability {
+        id: hibernate
+        method: "Hibernate"
+    }
+
+    Process {
+        id: powerRequest
+        onExited: (code, _status) => {
+            root.powerStatus = code === 0 ? qsTr("Request sent") : qsTr("Request declined");
+        }
+    }
+
+    function startLock(): void {
+        if (lockRequested)
+            return;
+        lockRequested = true;
+        blurReady = false;
+        root.status = "";
+        if (!showWallpaper && captureHelper.startsWith("/") && !capture.running && !clearCapture.running) {
+            capture.running = true;
+            captureDeadline.start();
+        } else {
+            issueLock();
+        }
+    }
+
+    function issueLock(): void {
+        if (!lockRequested || lockIssued)
+            return;
+        lockIssued = true;
+        sessionLock.locked = true;
+    }
+
+    Process {
+        id: capture
+        command: [root.captureHelper, "capture"]
+        onExited: (code, _status) => {
+            if (!root.lockRequested || root.lockIssued)
+                return;
+            captureDeadline.stop();
+            root.blurReady = code === 0;
+            root.issueLock();
+        }
+    }
+
+    Timer {
+        id: captureDeadline
+        interval: 900
+        onTriggered: {
+            root.issueLock();
+            capture.running = false;
+        }
+    }
+
+    Process {
+        id: clearCapture
+        command: [root.captureHelper, "clear"]
+    }
+
+    // The persistent Wayland client accepts lock requests only.
     IpcHandler {
         target: "phenixLock"
-
         function request(): void {
-            if (root.lockRequested)
-                return;
-            root.lockRequested = true;
-            root.status = "";
-            sessionLock.locked = true;
+            root.startLock();
         }
     }
 
@@ -65,8 +196,7 @@ ShellRoot {
             if (responseRequired) {
                 // All responses are masked, even if a PAM module requests echo.
                 root.responding = false;
-                const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase()
-                    === qsTr("Password").toLocaleLowerCase();
+                const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase() === qsTr("Password").toLocaleLowerCase();
                 root.status = duplicate ? "" : message;
             } else if (message) {
                 root.status = message;
@@ -77,7 +207,11 @@ ShellRoot {
             root.responding = false;
             if (result === PamResult.Success && sessionLock.secure) {
                 root.lockRequested = false;
+                root.lockIssued = false;
+                root.blurReady = false;
                 sessionLock.locked = false;
+                if (!root.showWallpaper && root.captureHelper.startsWith("/"))
+                    clearCapture.running = true;
                 return;
             }
 
@@ -90,13 +224,12 @@ ShellRoot {
     // that could be mistaken for a lock on an unsupported compositor.
     Timer {
         interval: 10000
-        running: root.lockRequested && !sessionLock.secure
+        running: root.lockIssued && !sessionLock.secure
         onTriggered: Qt.exit(1)
     }
 
     WlSessionLock {
         id: sessionLock
-        locked: true
 
         surface: WlSessionLockSurface {
             color: theme.mantle
@@ -104,192 +237,321 @@ ShellRoot {
             Item {
                 anchors.fill: parent
 
-                // Both choices are immutable artwork. Never source the backdrop
-                // from the desktop, a screen capture, or compositor blur.
-                Image {
-                    anchors.fill: parent
-                    source: root.showWallpaper ? "assets/rising-phenix.svg" : "assets/rising-phenix-blurred.jpg"
-                    sourceSize: root.showWallpaper ? Qt.size(Math.min(3840, Math.max(320, width)), 0) : Qt.size(0, 0)
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                }
-
-                Shortcut {
-                    sequence: "Alt+B"
-                    enabled: sessionLock.secure
-                    onActivated: root.showWallpaper = !root.showWallpaper
-                }
-
-                ShellStyle.PlainButton {
-                    theme: root.shellTheme
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    anchors.margins: theme.sectionGap
-                    text: root.showWallpaper ? qsTr("Blur wallpaper") : qsTr("Show wallpaper")
-                    enabled: sessionLock.secure
-                    onClicked: root.showWallpaper = !root.showWallpaper
-                }
-
+                // The helper exposes only processed blur; raw pixels never reach QML.
                 Rectangle {
-                    anchors.fill: unlockForm
-                    anchors.margins: -theme.unit * 4
-                    radius: theme.radius
-                    color: theme.mantle
-                    border.color: theme.surface2
-                }
-
-                ColumnLayout {
-                    id: unlockForm
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(336, Math.max(0, parent.width - theme.unit * 12))
-                    // Give the centered Rising illustration room on wider displays.
-                    x: parent.width >= 880 ? parent.width - width - theme.panelInset : (parent.width - width) / 2
-                    spacing: theme.sectionGap
-
-                    Label {
-                        text: "Session locked"
-                        color: theme.text
-                        font.pixelSize: 24
-                    }
-
-                    ShellStyle.PlainTextField {
-                        id: password
-                        theme: root.shellTheme
-                        Layout.fillWidth: true
-                        Layout.minimumHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
-                        focus: true
-                        enabled: sessionLock.secure
-                        readOnly: !root.canRespond
-                        placeholderText: "Password"
-                        echoMode: TextInput.Password
-                        passwordMaskDelay: 0
-                        selectByMouse: false
-                        inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-
-                        onAccepted: {
-                            const response = text;
-                            clear();
-                            root.submit(response);
-                        }
-                        // The lock does not need clipboard or selection shortcuts.
-                        Keys.onPressed: event => {
-                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
-                                root.begin();
-                                event.accepted = true;
-                                return;
-                            }
-                            if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
-                                event.accepted = true;
-                            }
-                        }
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        visible: text.length > 0
-                        color: theme.subtext1
-                        wrapMode: Text.Wrap
-                        text: root.status
-                    }
-
-                    ShellStyle.PlainButton {
-                        theme: root.shellTheme
-                        Layout.fillWidth: true
-                        Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
-                        enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
-                        text: pam.active ? (root.canRespond ? "Unlock" : "Checking…") : "Authenticate"
-                        onClicked: {
-                            if (pam.active)
-                                password.accepted();
-                            else
-                                root.begin();
-                        }
-                    }
-
-                    Connections {
-                        target: pam
-                        function onPamMessage(): void {
-                            if (pam.responseRequired)
-                                password.forceActiveFocus();
-                        }
-                        function onResponseRequiredChanged(): void {
-                            if (!pam.responseRequired)
-                                password.clear();
-                        }
-                        function onCompleted(): void {
-                            password.clear();
-                            if (root.lockRequested)
-                                password.forceActiveFocus();
-                        }
-                    }
-                }
-
-                Rectangle {
-                    id: media
-                    readonly property var player: Media.PrimaryMprisPlayer.primary
                     anchors.left: parent.left
+                    anchors.right: sidebar.left
+                    anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    anchors.margins: theme.sectionGap
-                    width: Math.min(336, Math.max(0, parent.width - 2 * anchors.margins))
-                    height: mediaContent.implicitHeight + 4 * theme.unit
-                    visible: sessionLock.secure && parent.height >= 440 && !!player?.trackTitle
-                    radius: theme.radius
-                    color: theme.mantle
-                    border.color: theme.surface2
+                    color: theme.crust
+                    clip: true
 
-                    function metadata(value: string): string {
-                        return value.slice(0, 256).replace(/[\r\n\t]+/g, " ");
+                    Image {
+                        anchors.centerIn: parent
+                        width: parent.width
+                        // Keep the entire bird on unusually narrow displays.
+                        height: root.showWallpaper ? Math.min(parent.height, width / 0.63) : parent.height
+                        source: root.artworkSource
+                        cache: root.showWallpaper
+                        sourceSize.width: root.showWallpaper ? Math.min(3840, Math.ceil(Math.max(width, height * 16 / 9))) : 0
+                        fillMode: Image.PreserveAspectCrop
+                        asynchronous: true
+                        visible: width > 0
+                    }
+                }
+
+                Rectangle {
+                    id: sidebar
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: Math.min(parent.width, Math.max(360, Math.min(440, parent.width / 4)))
+                    color: theme.mantle
+
+                    Rectangle {
+                        width: 1
+                        height: parent.height
+                        color: theme.surface0
                     }
 
-                    ColumnLayout {
-                        id: mediaContent
+                    ScrollView {
+                        id: viewport
                         anchors.fill: parent
-                        anchors.margins: 2 * theme.unit
-                        spacing: theme.unit
+                        contentWidth: availableWidth
+                        contentHeight: pane.implicitHeight
+                        clip: true
 
-                        Label {
-                            Layout.fillWidth: true
-                            color: theme.text
-                            textFormat: Text.PlainText
-                            text: media.visible ? media.metadata(media.player?.trackTitle ?? "") : ""
-                            elide: Text.ElideRight
-                        }
+                        ColumnLayout {
+                            id: pane
+                            readonly property int inset: Math.min(theme.panelInset + theme.unit * 2, Math.floor(width / 8))
+                            width: viewport.availableWidth
+                            height: Math.max(viewport.availableHeight, implicitHeight)
+                            spacing: theme.unit * 3
 
-                        Label {
-                            Layout.fillWidth: true
-                            visible: text.length > 0
-                            color: theme.subtext1
-                            textFormat: Text.PlainText
-                            text: media.visible ? media.metadata(media.player?.trackArtist ?? "") : ""
-                            elide: Text.ElideRight
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: theme.unit
-
-                            ShellStyle.PlainButton {
-                                theme: root.shellTheme
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                enabled: !!media.player?.canGoPrevious
-                                text: qsTr("Previous")
-                                onClicked: Media.PrimaryMprisPlayer.previous()
+                                Layout.leftMargin: pane.inset
+                                Layout.rightMargin: pane.inset
+                                Layout.topMargin: Math.min(64, Math.max(theme.sectionGap, viewport.availableHeight * 0.082))
+                                spacing: 0
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: {
+                                        const locale = Qt.locale();
+                                        const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
+                                        return clock.date.toLocaleTimeString(locale, format);
+                                    }
+                                    color: theme.text
+                                    font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    text: clock.date.toLocaleDateString(Qt.locale(), "dddd, d MMMM")
+                                    color: theme.subtext1
+                                    font.pixelSize: 17
+                                }
                             }
 
-                            ShellStyle.PlainButton {
-                                theme: root.shellTheme
-                                Layout.fillWidth: true
-                                enabled: !!media.player?.canTogglePlaying
-                                text: media.player?.isPlaying ? qsTr("Pause") : qsTr("Play")
-                                onClicked: Media.PrimaryMprisPlayer.playPause()
+                            Item {
+                                Layout.fillHeight: true
                             }
 
-                            ShellStyle.PlainButton {
-                                theme: root.shellTheme
+                            ColumnLayout {
+                                id: unlockForm
                                 Layout.fillWidth: true
-                                enabled: !!media.player?.canGoNext
-                                text: qsTr("Next")
-                                onClicked: Media.PrimaryMprisPlayer.next()
+                                Layout.leftMargin: pane.inset
+                                Layout.rightMargin: pane.inset
+                                spacing: theme.unit * 3
+
+                                Label {
+                                    text: qsTr("Session locked")
+                                    color: theme.text
+                                    font.pixelSize: 25
+                                    font.weight: Font.DemiBold
+                                }
+
+                                ShellStyle.PlainTextField {
+                                    id: password
+                                    theme: root.shellTheme
+                                    Layout.fillWidth: true
+                                    Layout.minimumHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
+                                    focus: true
+                                    enabled: sessionLock.secure
+                                    readOnly: !root.canRespond
+                                    placeholderText: "Password"
+                                    echoMode: TextInput.Password
+                                    passwordMaskDelay: 0
+                                    selectByMouse: false
+                                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+
+                                    onAccepted: {
+                                        const response = text;
+                                        clear();
+                                        root.submit(response);
+                                    }
+                                    // The lock does not need clipboard or selection shortcuts.
+                                    Keys.onPressed: event => {
+                                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
+                                            root.begin();
+                                            event.accepted = true;
+                                            return;
+                                        }
+                                        if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
+                                            event.accepted = true;
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: text.length > 0
+                                    color: theme.subtext1
+                                    wrapMode: Text.Wrap
+                                    text: root.status
+                                }
+
+                                ShellStyle.PlainButton {
+                                    theme: root.shellTheme
+                                    Layout.fillWidth: true
+                                    Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
+                                    enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
+                                    text: pam.active ? (root.canRespond ? "Unlock" : "Checking…") : "Authenticate"
+                                    onClicked: {
+                                        if (pam.active)
+                                            password.accepted();
+                                        else
+                                            root.begin();
+                                    }
+                                }
+
+                                Connections {
+                                    target: pam
+                                    function onPamMessage(): void {
+                                        if (pam.responseRequired)
+                                            password.forceActiveFocus();
+                                    }
+                                    function onResponseRequiredChanged(): void {
+                                        if (!pam.responseRequired)
+                                            password.clear();
+                                    }
+                                    function onCompleted(): void {
+                                        password.clear();
+                                        if (root.lockRequested)
+                                            password.forceActiveFocus();
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillHeight: true
+                            }
+
+                            Rectangle {
+                                id: media
+                                readonly property var player: Media.PrimaryMprisPlayer.primary
+                                Layout.fillWidth: true
+                                Layout.leftMargin: pane.inset
+                                Layout.rightMargin: pane.inset
+                                Layout.preferredHeight: mediaContent.implicitHeight + 4 * theme.unit
+                                visible: sessionLock.secure && !!player?.trackTitle
+                                radius: theme.radius
+                                color: theme.base
+                                border.color: theme.surface2
+
+                                function metadata(value: string): string {
+                                    return value.slice(0, 256).replace(/[\r\n\t]+/g, " ");
+                                }
+
+                                ColumnLayout {
+                                    id: mediaContent
+                                    anchors.fill: parent
+                                    anchors.margins: 2 * theme.unit
+                                    spacing: theme.unit
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        color: theme.text
+                                        textFormat: Text.PlainText
+                                        text: media.visible ? media.metadata(media.player?.trackTitle ?? "") : ""
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: text.length > 0
+                                        color: theme.subtext1
+                                        textFormat: Text.PlainText
+                                        text: media.visible ? media.metadata(media.player?.trackArtist ?? "") : ""
+                                        elide: Text.ElideRight
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: theme.unit
+
+                                        ShellStyle.PlainButton {
+                                            theme: root.shellTheme
+                                            Layout.fillWidth: true
+                                            enabled: !!media.player?.canGoPrevious
+                                            text: qsTr("Previous")
+                                            onClicked: Media.PrimaryMprisPlayer.previous()
+                                        }
+
+                                        ShellStyle.PlainButton {
+                                            theme: root.shellTheme
+                                            Layout.fillWidth: true
+                                            enabled: !!media.player?.canTogglePlaying
+                                            text: media.player?.isPlaying ? qsTr("Pause") : qsTr("Play")
+                                            onClicked: Media.PrimaryMprisPlayer.playPause()
+                                        }
+
+                                        ShellStyle.PlainButton {
+                                            theme: root.shellTheme
+                                            Layout.fillWidth: true
+                                            enabled: !!media.player?.canGoNext
+                                            text: qsTr("Next")
+                                            onClicked: Media.PrimaryMprisPlayer.next()
+                                        }
+                                    }
+                                }
+                            }
+
+                            ColumnLayout {
+                                Layout.leftMargin: pane.inset
+                                Layout.rightMargin: pane.inset
+                                Layout.bottomMargin: pane.inset
+                                Layout.fillWidth: true
+                                spacing: theme.unit * 2
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    color: theme.subtext1
+                                    text: root.keyboardLayout ? qsTr("Keyboard: %1").arg(root.keyboardLayout.toUpperCase() + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : "")) : qsTr("Keyboard layout unavailable")
+                                    Accessible.description: qsTr("Configured keyboard layout")
+                                }
+
+                                GridLayout {
+                                    Layout.fillWidth: true
+                                    uniformCellWidths: true
+                                    columns: width < 285 ? 2 : 3
+                                    columnSpacing: theme.unit
+                                    rowSpacing: theme.unit
+                                    visible: root.powerConfirmation === ""
+                                    ShellStyle.PlainButton {
+                                        Layout.fillWidth: true
+                                        theme: root.shellTheme
+                                        visible: shutdown.available
+                                        text: qsTr("Shut down")
+                                        onClicked: root.choosePower("PowerOff")
+                                    }
+                                    ShellStyle.PlainButton {
+                                        Layout.fillWidth: true
+                                        theme: root.shellTheme
+                                        visible: restart.available
+                                        text: qsTr("Restart")
+                                        onClicked: root.choosePower("Reboot")
+                                    }
+                                    ShellStyle.PlainButton {
+                                        Layout.fillWidth: true
+                                        theme: root.shellTheme
+                                        visible: hibernate.available
+                                        text: qsTr("Hibernate")
+                                        onClicked: root.choosePower("Hibernate")
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: root.powerConfirmation !== "" || root.powerStatus !== ""
+                                    color: theme.subtext1
+                                    wrapMode: Text.Wrap
+                                    text: root.powerConfirmation === "PowerOff" ? qsTr("Shut down this computer?") : root.powerConfirmation === "Reboot" ? qsTr("Restart this computer?") : root.powerConfirmation === "Hibernate" ? qsTr("Hibernate this computer?") : root.powerStatus
+                                }
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    visible: root.powerConfirmation !== ""
+                                    spacing: theme.unit * 2
+                                    ShellStyle.PlainButton {
+                                        Layout.fillWidth: true
+                                        theme: root.shellTheme
+                                        text: qsTr("Cancel")
+                                        onClicked: {
+                                            root.powerConfirmation = "";
+                                            password.forceActiveFocus();
+                                        }
+                                    }
+                                    ShellStyle.PlainButton {
+                                        Layout.fillWidth: true
+                                        theme: root.shellTheme
+                                        text: qsTr("Confirm")
+                                        onClicked: root.confirmPower()
+                                    }
+                                }
                             }
                         }
                     }
@@ -298,8 +560,20 @@ ShellRoot {
         }
 
         onSecureChanged: {
-            if (secure)
+            root.powerConfirmation = "";
+            root.powerStatus = "";
+            if (secure) {
                 root.begin();
+                if (root.busctl.startsWith("/")) {
+                    shutdown.running = true;
+                    restart.running = true;
+                    hibernate.running = true;
+                }
+            } else {
+                shutdown.available = false;
+                restart.available = false;
+                hibernate.available = false;
+            }
         }
     }
 }

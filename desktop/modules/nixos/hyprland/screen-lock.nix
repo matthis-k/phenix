@@ -10,7 +10,12 @@ let
   lock = cfg.screenLock;
   usePhenix = lock.backend == "phenix";
   lockerService = if usePhenix then "phenix-lock" else "phenix-hyprlock";
-  inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system}) quickshell phenix-lock-config;
+  inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
+    quickshell
+    phenix-lock-config
+    phenix-lock-background
+    ;
+  keyboard = config.services.xserver.xkb;
   phenixLocker = "${lib.getExe quickshell} -p ${phenix-lock-config}/lock";
   loginctl = "${pkgs.systemd}/bin/loginctl";
   systemctl = "${pkgs.systemd}/bin/systemctl";
@@ -46,8 +51,8 @@ in
         "blurred"
         "wallpaper"
       ];
-      default = "blurred";
-      description = "Initial Phenix lock wallpaper mode. It never uses pixels from the desktop.";
+      default = "wallpaper";
+      description = "Opaque Rising wallpaper or an opt-in degraded pre-lock snapshot. Raw pixels are never stored.";
     };
 
     configFile = lib.mkOption {
@@ -91,6 +96,10 @@ in
           Environment = [
             "QT_QPA_PLATFORM=wayland"
             "PHENIX_LOCK_BACKGROUND=${lock.background}"
+            "PHENIX_LOCK_CAPTURE_HELPER=${lib.getExe phenix-lock-background}"
+            "PHENIX_LOCK_BLURRED_FILE=%t/phenix-lock/background.png"
+            "PHENIX_LOCK_KEYBOARD=${lib.head (lib.splitString "," keyboard.layout)}"
+            "PHENIX_LOCK_BUSCTL=${pkgs.systemd}/bin/busctl"
           ];
           UMask = "0077";
           LimitCORE = 0;

@@ -430,13 +430,15 @@ ShellRoot {
         }
 
         Shortcut {
-            sequence: "Ctrl+U"
+            sequences: ["Alt+U", "Ctrl+U"]
+            context: Qt.ApplicationShortcut
             enabled: root.startingUser
             onActivated: account.selectText()
         }
 
         Shortcut {
-            sequence: "Ctrl+S"
+            sequences: ["Alt+S", "Ctrl+S"]
+            context: Qt.ApplicationShortcut
             enabled: desktopSession.enabled && desktopSession.visible
             onActivated: desktopSession.selectText()
         }

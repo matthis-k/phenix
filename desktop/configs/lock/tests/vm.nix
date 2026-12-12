@@ -2,6 +2,7 @@
   pkgs,
   quickshell,
   lockConfig,
+  captureHelper,
 }:
 pkgs.testers.runNixOSTest {
   name = "phenix-lock-screen";
@@ -23,6 +24,13 @@ pkgs.testers.runNixOSTest {
         exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
         export QT_QPA_PLATFORM=wayland
         export QT_QUICK_BACKEND=software
+        export XKB_DEFAULT_LAYOUT=us
+        export PHENIX_LOCK_BACKGROUND="$(cat "$XDG_RUNTIME_DIR/lock-vm-mode" 2>/dev/null || echo blurred)"
+        export PHENIX_LOCK_BLURRED_FILE="$XDG_RUNTIME_DIR/phenix-lock/background.png"
+        export PHENIX_LOCK_CAPTURE_HELPER="${
+          if captureHelper == null then fixtureCapture else pkgs.lib.getExe captureHelper
+        }"
+        export PHENIX_LOCK_BUSCTL="${pkgs.systemd}/bin/busctl"
         if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
           exec ${pkgs.lib.getExe quickshell} -p ${lockConfig}/lock ipc call phenixLock request
         fi
@@ -30,8 +38,9 @@ pkgs.testers.runNixOSTest {
         exec ${pkgs.lib.getExe quickshell} --verbose -p ${lockConfig}/lock
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
-        output * bg #181824 solid_color
-        exec ${pkgs.foot}/bin/foot --font=monospace:size=18 ${desktop}
+        output * bg ${./desktop-fixture.png} fill
+        for_window [app_id="lock-vm-terminal"] floating enable, resize set width 600 px height 240 px, move position center
+        exec ${pkgs.foot}/bin/foot --app-id=lock-vm-terminal --font=monospace:size=18 ${desktop}
         bindsym F8 exec ${lock}
       '';
       mprisPython = pkgs.python3.withPackages (ps: [ ps.dbus-next ]);
@@ -94,7 +103,7 @@ pkgs.testers.runNixOSTest {
             print(machine.execute("cat /run/user/1000/lock-vm.log")[1])
 
     request_lock()
-    machine.wait_for_text("Password", timeout=60)
+    machine.wait_until_succeeds("grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log")
     machine.wait_for_text("Playing fixture", timeout=60)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
@@ -107,16 +116,18 @@ pkgs.testers.runNixOSTest {
             input=pnm,
         )
 
+    def contains_art(pixmap):
+        # pamcut retains the binary RGB PPM format. A flat compositor
+        # background or failed image decoder cannot pass this assertion.
+        header = pixmap.split(b"\n", 3)
+        assert header[0] == b"P6" and header[2] == b"255"
+        rgb = header[3]
+        return len(set(zip(rgb[0::3], rgb[1::3], rgb[2::3]))) >= 32
+
+    machine.wait_for_text("Keyboard: US", timeout=60)
+    retry(lambda _: contains_art(artwork("phenix-lock-screen")), 30)
     blurred = artwork("phenix-lock-screen")
-    machine.send_key("alt-b")
-    machine.wait_for_text("Blur wallpaper", timeout=60)
-    original = artwork("phenix-lock-wallpaper-mpris")
-    assert original != blurred, "Wallpaper mode changed without changing the displayed artwork"
-    machine.send_key("alt-b")
-    retry(
-        lambda _: artwork("phenix-lock-reblurred") == blurred,
-        30,
-    )
+    assert contains_art(blurred), "Processed blurred wallpaper did not load"
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")
@@ -135,6 +146,22 @@ pkgs.testers.runNixOSTest {
 
     request_lock()
     assert machine.succeed("cat /run/user/1000/lock-vm.pid").strip() == locker_pid
+    machine.wait_until_succeeds(
+        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3"
+    )
+    machine.send_chars("phenixvm\n")
+    machine.wait_for_text("Phenix desktop fixture", timeout=60)
+    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png")
+    # Change deployment configuration only while actually unlocked.
+    machine.succeed(f"kill -TERM {locker_pid}")
+    machine.wait_until_succeeds(f"! kill -0 {locker_pid}")
+    machine.succeed("printf %s wallpaper >/run/user/1000/lock-vm-mode")
+    request_lock()
+    retry(lambda _: contains_art(artwork("phenix-lock-wallpaper-mpris")), 30)
+    original = artwork("phenix-lock-wallpaper-mpris")
+    assert contains_art(original), "Opaque Rising wallpaper did not load"
+    assert original != blurred, "Configured wallpaper modes rendered the same"
+    locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
     machine.succeed(f"kill -KILL {locker_pid}")
     machine.send_chars("uncovered\n")
     machine.sleep(2)

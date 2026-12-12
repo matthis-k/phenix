@@ -37,13 +37,19 @@
           -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
           ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} > "$out/phenix-greeter/assets/rising.svg"
       '';
+      capturePython = pkgs.python3.withPackages (ps: [ ps.pillow ]);
+      captureHelper = pkgs.writeShellApplication {
+        name = "phenix-lock-background";
+        text = ''
+          exec ${capturePython}/bin/python3 ${../configs/lock/lock-background.py} ${pkgs.lib.getExe pkgs.grim} "$@"
+        '';
+      };
       lockConfig = pkgs.runCommand "phenix-lock-config" { } ''
         mkdir -p "$out/lock/theme" "$out/lock/assets"
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
         cp ${sharedControls}/Plain{Button,TextField}.qml "$out/lock/theme/"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
-        cp ${../configs/lock/assets/rising-phenix-blurred.jpg} "$out/lock/assets/"
         cp -r ${../configs/phenix-shell/media} "$out/lock/media"
       '';
       greeter = pkgs.writeShellApplication {
@@ -67,7 +73,15 @@
       packages = {
         phenix-greeter = greeter;
         phenix-lock-config = lockConfig;
-        phenix-lock-vm = import ../configs/lock/tests/vm.nix { inherit pkgs quickshell lockConfig; };
+        phenix-lock-background = captureHelper;
+        phenix-lock-vm = import ../configs/lock/tests/vm.nix {
+          inherit
+            pkgs
+            quickshell
+            lockConfig
+            captureHelper
+            ;
+        };
         phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix { inherit pkgs greeter; };
       };
     };

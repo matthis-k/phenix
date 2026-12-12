@@ -74,14 +74,21 @@ pkgs.testers.runNixOSTest {
         raise
     machine.screenshot("phenix-greeter")
 
-    machine.send_key("ctrl-u")
-    machine.send_chars("demo")
-    machine.send_key("ctrl-s")
+    # Let the compositor deliver focus before typing into each field.
+    # This still exercises real keyboard events and actual session handoff.
+    machine.send_key("alt-s")
+    machine.sleep(1)
     machine.send_chars("rev")
-    machine.send_key("down")
-    machine.send_key("ret")
     machine.wait_for_text("Review desktop", timeout=75)
-    machine.send_key("ctrl-u")
+    machine.screenshot("phenix-greeter-autocomplete")
+    machine.send_key("down")
+    machine.sleep(1)
+    machine.send_key("ret")
+    machine.sleep(1)
+    machine.send_key("alt-u")
+    machine.sleep(1)
+    machine.send_chars("demo")
+    machine.sleep(1)
     machine.send_key("ret")
     machine.wait_for_text("Password", timeout=75)
     machine.screenshot("phenix-greeter-password")

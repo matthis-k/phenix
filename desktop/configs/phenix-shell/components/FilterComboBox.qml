@@ -56,7 +56,7 @@ FocusScope {
 
     function selectText() {
         menu.close();
-        input.forceActiveFocus();
+        input.forceActiveFocus(Qt.ShortcutFocusReason);
         input.selectAll();
     }
 
@@ -95,6 +95,11 @@ FocusScope {
         leftPadding: avatar.visible ? 42 : theme.unit * 3
         rightPadding: arrow.width + theme.unit
         selectByMouse: true
+
+        onActiveFocusChanged: {
+            if (!activeFocus)
+                menu.close();
+        }
 
         onTextEdited: {
             control.edited = true;
@@ -196,6 +201,7 @@ FocusScope {
         height: Math.min(208, control.suggestions.length * 38 + 8)
         padding: 4
         focus: false
+        popupType: Controls.Popup.Item
         closePolicy: Controls.Popup.CloseOnEscape | Controls.Popup.CloseOnPressOutsideParent
         background: Rectangle {
             radius: Math.max(0, control.theme.radius - control.theme.unit)
@@ -212,6 +218,7 @@ FocusScope {
                 width: ListView.view.width
                 height: 38
                 highlighted: index === control.highlighted
+                focusPolicy: Qt.NoFocus
                 Accessible.name: String(modelData[control.labelRole])
                 background: Rectangle {
                     radius: Math.max(0, control.theme.radius - control.theme.unit)
