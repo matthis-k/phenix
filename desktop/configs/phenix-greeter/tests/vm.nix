@@ -1,6 +1,6 @@
 {
   pkgs,
-  greeter,
+  greeterModule,
 }:
 pkgs.testers.runNixOSTest {
   name = "phenix-greeter";
@@ -19,32 +19,41 @@ pkgs.testers.runNixOSTest {
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
       makeEntry = name: contents: {
-        inherit name;
+        name = "share/wayland-sessions/${name}";
         path = pkgs.writeText name contents;
       };
-      catalog = pkgs.linkFarm "greeter-vm-sessions" [
-        (makeEntry "default.desktop" ''
-          [Desktop Entry]
-          Type=Application
-          Name=Default desktop
-          Exec=${fixtureSession}
-        '')
-        (makeEntry "review.desktop" ''
-          [Desktop Entry]
-          Type=Application
-          Name=Review desktop
-          Exec=${reviewSession}
-        '')
-        (makeEntry "not-installed.desktop" ''
-          [Desktop Entry]
-          Type=Application
-          Name=Unavailable desktop
-          TryExec=/does-not-exist
-          Exec=${fixtureSession}
-        '')
-      ];
+      catalog =
+        (pkgs.linkFarm "greeter-vm-sessions" [
+          (makeEntry "default.desktop" ''
+            [Desktop Entry]
+            Type=Application
+            Name=Default desktop
+            Exec=${fixtureSession}
+          '')
+          (makeEntry "review.desktop" ''
+            [Desktop Entry]
+            Type=Application
+            Name=Review desktop
+            Exec=${reviewSession}
+          '')
+          (makeEntry "not-installed.desktop" ''
+            [Desktop Entry]
+            Type=Application
+            Name=Unavailable desktop
+            TryExec=/does-not-exist
+            Exec=${fixtureSession}
+          '')
+        ]).overrideAttrs
+          (_: {
+            passthru.providedSessions = [
+              "default"
+              "review"
+              "not-installed"
+            ];
+          });
     in
     {
+      imports = [ greeterModule ];
       fonts.packages = [ pkgs.dejavu_fonts ];
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
@@ -55,11 +64,11 @@ pkgs.testers.runNixOSTest {
         password = "phenixvm";
       };
 
-      services.accounts-daemon.enable = true;
-      systemd.services.greetd.environment.XKB_DEFAULT_LAYOUT = "us";
-      services.greetd = {
-        enable = true;
-        settings.default_session.command = "${pkgs.cage}/bin/cage -- ${greeter}/bin/phenix-greeter ${fixtureSession} ${catalog} default";
+      services.xserver.xkb.layout = "us";
+      services.displayManager = {
+        phenix.enable = true;
+        sessionPackages = [ catalog ];
+        defaultSession = "default";
       };
     };
 

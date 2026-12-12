@@ -9,6 +9,9 @@ on:
       - "modules/greeter.nix"
       - "modules/package.nix"
       - "modules/nixos/hyprland/display-manager.nix"
+      - "modules/nixos/hyprland/screen-lock.nix"
+      - "modules/nixos/phenix-*.nix"
+      - "modules/lib/lock-idle-config.nix"
       - "flake.lock"
   workflow_dispatch:
 

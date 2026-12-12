@@ -1,0 +1,119 @@
+let
+  flake = builtins.getFlake (toString ../.);
+  lib = flake.inputs.nixpkgs.lib;
+  eval =
+    modules:
+    (lib.nixosSystem {
+      system = builtins.currentSystem;
+      modules = [
+        (
+          { pkgs, ... }:
+          {
+            system.stateVersion = "26.05";
+            services.displayManager.sessionPackages = [
+              (
+                (pkgs.writeTextDir "share/wayland-sessions/fixture.desktop" ''
+                  [Desktop Entry]
+                  Type=Application
+                  Name=Fixture session
+                  Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
+                '').overrideAttrs
+                (_: {
+                  passthru.providedSessions = [ "fixture" ];
+                })
+              )
+            ];
+          }
+        )
+      ]
+      ++ modules;
+    }).config;
+  standalone = eval [
+    flake.nixosModules.phenixGreeter
+    flake.nixosModules.phenixLock
+    {
+      services.displayManager = {
+        phenix.enable = true;
+        defaultSession = "fixture";
+        hiddenUsers = [ "hidden-demo" ];
+      };
+      programs.phenix-lock = {
+        enable = true;
+        background = "blurred";
+      };
+    }
+  ];
+  defaults = eval [
+    flake.nixosModules.phenixGreeter
+    flake.nixosModules.phenixLock
+  ];
+  preset = eval [
+    flake.nixosModules.hyprland
+    {
+      phenix.de.hyprland = {
+        enable = true;
+        screenLock.enable = true;
+      };
+    }
+  ];
+  override = eval [
+    flake.nixosModules.hyprland
+    {
+      phenix.de.hyprland = {
+        enable = true;
+        screenLock.enable = true;
+      };
+      services.displayManager = {
+        phenix.enable = true;
+        defaultSession = "fixture";
+      };
+      programs.phenix-lock.enable = true;
+    }
+  ];
+  customIdle = eval [
+    flake.nixosModules.phenixLock
+    {
+      programs.phenix-lock.enable = true;
+      services.hypridle.enable = false;
+    }
+  ];
+  conflictingLogin = eval [
+    flake.nixosModules.phenixGreeter
+    {
+      services.displayManager.phenix.enable = true;
+      services.greetd.settings.initial_session = {
+        command = "/bin/false";
+        user = "demo";
+      };
+    }
+  ];
+  standaloneUnit = standalone.systemd.user.services.phenix-lock;
+in
+assert !defaults.services.greetd.enable;
+assert !defaults.programs.phenix-lock.enable;
+assert !(defaults.systemd.user.services ? phenix-lock);
+assert standalone.services.greetd.enable;
+assert standalone.services.displayManager.enable;
+assert !standalone.services.xserver.enable;
+assert !standalone.programs.hyprland.enable;
+assert lib.hasInfix "fixture" standalone.services.greetd.settings.default_session.command;
+assert builtins.elem "hidden-demo" (
+  builtins.fromJSON standalone.systemd.services.greetd.environment.PHENIX_GREETER_HIDDEN_USERS
+);
+assert !standalone.security.pam.services.greetd.allowNullPassword;
+assert !standalone.security.pam.services.phenix-lock.allowNullPassword;
+assert builtins.elem "PHENIX_LOCK_BACKGROUND=blurred" standaloneUnit.serviceConfig.Environment;
+assert standaloneUnit.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
+assert standalone.services.hypridle.enable;
+assert lib.hasInfix " --config " standalone.systemd.user.services.hypridle.serviceConfig.ExecStart;
+assert !customIdle.services.hypridle.enable && customIdle.systemd.user.services ? phenix-lock;
+assert preset.services.displayManager.sddm.enable && !preset.services.greetd.enable;
+assert preset.programs.hyprlock.enable && !(preset.systemd.user.services ? phenix-lock);
+assert override.services.greetd.enable && !override.services.displayManager.sddm.enable;
+assert override.services.displayManager.defaultSession == "fixture";
+assert override.programs.phenix-lock.enable && !override.programs.hyprlock.enable;
+assert !(override.systemd.user.services ? phenix-hyprlock);
+assert builtins.any (
+  check: !check.assertion && lib.hasInfix "initial_session" check.message
+) conflictingLogin.assertions;
+"Auth modules: standalone, opt-in defaults, main options, separate PAM, and Hyprland preset choices passed"

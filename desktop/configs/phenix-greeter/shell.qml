@@ -161,17 +161,10 @@ ShellRoot {
             root.responseRequired = false;
             root.notice = qsTr("Starting session…");
             const selected = desktopSession.matched;
-            const args = selected && selected.id !== root.defaultSession
+            const args = selected
                 ? [root.sessionHelper, "launch", root.sessionDirectory, selected.id]
                 : [root.sessionCommand];
-            Greetd.launch(args, selected && selected.id !== root.defaultSession ? [
-                "XDG_SESSION_TYPE=wayland",
-                "XDG_SESSION_DESKTOP=" + selected.id
-            ] : [
-                "XDG_SESSION_TYPE=wayland",
-                "XDG_SESSION_DESKTOP=Hyprland",
-                "XDG_CURRENT_DESKTOP=Hyprland"
-            ]);
+            Greetd.launch(args, ["XDG_SESSION_TYPE=wayland"]);
         }
     }
 

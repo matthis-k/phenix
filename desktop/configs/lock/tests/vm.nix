@@ -3,13 +3,14 @@
   quickshell,
   lockConfig,
   captureHelper,
+  lockModule,
 }:
 pkgs.testers.runNixOSTest {
   name = "phenix-lock-screen";
   enableOCR = true;
 
   nodes.machine =
-    { pkgs, ... }:
+    { config, pkgs, ... }:
     let
       desktop = pkgs.writeShellScript "lock-vm-desktop" ''
         printf '\nPhenix desktop fixture\n'
@@ -36,7 +37,7 @@ pkgs.testers.runNixOSTest {
           exec ${pkgs.lib.getExe quickshell} -p ${lockConfig}/lock ipc call phenixLock request
         fi
         printf '%s\n' "$$" > "$pidFile"
-        exec ${pkgs.lib.getExe quickshell} --verbose -p ${lockConfig}/lock
+        exec ${config.systemd.user.services.phenix-lock.serviceConfig.ExecStart} --verbose
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
         output * bg ${./desktop-fixture.png} fill
@@ -55,6 +56,10 @@ pkgs.testers.runNixOSTest {
       '';
     in
     {
+      imports = [ lockModule ];
+      programs.phenix-lock.enable = true;
+      # Replay explicitly requests the packaged locker from Sway.
+      services.hypridle.enable = false;
       fonts.packages = [ pkgs.dejavu_fonts ];
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
@@ -64,7 +69,6 @@ pkgs.testers.runNixOSTest {
         isNormalUser = true;
         password = "phenixvm";
       };
-      security.pam.services.phenix-lock.allowNullPassword = false;
 
       environment.systemPackages = [
         pkgs.sway

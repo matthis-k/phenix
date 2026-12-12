@@ -1,8 +1,8 @@
-# Phenix greeter prototype
+# Phenix Wayland login and lock
 
 Phenix provides the Quickshell UI; **greetd** handles login and opens the
-authenticated session. **Cage** runs only the greeter before login. The default
-session uses **UWSM** to start Hyprland. The greeter does not
+authenticated session. **Cage** runs only the greeter before login. The Phenix Hyprland preset defaults to **UWSM**. Other NixOS systems use their
+registered Wayland sessions. The greeter does not
 read account credentials or let a user type a launch command.
 
 Start with the disposable VM:
@@ -21,10 +21,15 @@ To test on a machine that has a working login method, select the greeter
 from a test NixOS configuration:
 
 ```nix
-phenix.de.hyprland.displayManager.backend = "phenix";
+services.displayManager.phenix.enable = true;
+# Optional: services.displayManager.defaultSession = "hyprland-uwsm";
 ```
 
-The default remains SDDM. The prototype does not silently convert auto-login
+The Phenix desktop preset still defaults to SDDM. Standalone setups can import
+`inputs.phenix.nixosModules.phenixGreeter` (or the same output from Phenix DE)
+and register a Wayland session with `services.displayManager.sessionPackages`.
+The `desktop` and `hyprland` outputs already import both auth modules.
+The greeter does not silently convert auto-login
 or unlock a password-locked account. Keep a working fallback generation and
 verify the account's authentication before switching this on outside the VM.
 
@@ -37,8 +42,9 @@ verify the account's authentication before switching this on outside the VM.
   layout. The greeter uses the first NixOS XKB layout and variant; this does not
   set the keyboard layout inside the session you start.
 - The session picker lists installed Wayland sessions registered in
-  `services.displayManager.sessionPackages`; the default remains Hyprland
-  (UWSM). X11 sessions are not offered by this Wayland greeter. A picker choice
+  `services.displayManager.sessionPackages`. The standard
+  `services.displayManager.defaultSession` sets the initial choice; if unset the
+  first available Wayland entry is used. X11 sessions are not offered by this Wayland greeter. A picker choice
   is a session ID, not an arbitrary command. Sign-in still uses greetd/PAM.
 - This is not the lock screen. None of these choices start or alter a session
   when unlocking an existing desktop.
@@ -64,8 +70,8 @@ source as Shell; the auth processes only receive the small packaged subset.
 
 ```nix
 services.fprintd.enable = true; # Enable the reader on a compatible machine.
-phenix.de.hyprland.displayManager = {
-  backend = "phenix";
+services.displayManager.phenix = {
+  enable = true;
   fingerprint.enable = true;
 };
 ```
@@ -91,11 +97,18 @@ disposable; do not reproduce the crash check on a machine you are using.
 The opt-in NixOS locker choice is separate from the greeter:
 
 ```nix
-phenix.de.hyprland.screenLock = {
-  enable = true;
-  backend = "phenix";
-};
+programs.phenix-lock.enable = true;
 ```
+
+On a standalone NixOS setup import `inputs.phenix.nixosModules.phenixLock`
+(or the same output from Phenix DE). This requires a Wayland compositor with
+session-lock support and uses the normal `services.hypridle` integration by
+default. Set `services.hypridle.enable = false` if you provide your own lock
+trigger. The locker can be requested with
+`systemctl --user reload-or-restart phenix-lock.service` in the graphical session.
+
+The existing Phenix Hyprland preset options remain working defaults. Direct
+`services.displayManager.phenix` and `programs.phenix-lock` settings take precedence.
 
 ### Lock background and power
 
@@ -106,7 +119,7 @@ offered when logind reports the action is available without an interactive
 authorization request. Each action needs confirmation and respects inhibitors.
 
 The default artwork is fully opaque. Set
-`phenix.de.hyprland.screenLock.background = "blurred";` in Nix to opt into the
+`programs.phenix-lock.background = "blurred";` in Nix to opt into the
 blurred desktop mode. This takes a bounded snapshot before a lock is requested,
 downscales it to at most 48×27 pixels and blurs/darkens it. Raw pixels travel
 only through a pipe, never to disk or to the lock UI. The small derivative is

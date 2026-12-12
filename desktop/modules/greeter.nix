@@ -1,3 +1,4 @@
+{ inputs, ... }:
 {
   perSystem =
     { config, pkgs, ... }:
@@ -88,6 +89,7 @@
     {
       packages = {
         phenix-greeter = greeter;
+        phenix-greeter-sessions = sessions;
         phenix-lock-config = lockConfig;
         phenix-lock-background = captureHelper;
         phenix-lock-vm = import ../configs/lock/tests/vm.nix {
@@ -97,8 +99,12 @@
             lockConfig
             captureHelper
             ;
+          lockModule = import ./nixos/phenix-lock.nix { inherit inputs; };
         };
-        phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix { inherit pkgs greeter; };
+        phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix {
+          inherit pkgs;
+          greeterModule = import ./nixos/phenix-greeter.nix { inherit inputs; };
+        };
       };
     };
 }

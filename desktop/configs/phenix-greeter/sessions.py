@@ -56,8 +56,9 @@ def main():
         print(json.dumps([{"id": key, "name": label} for key, label, _, _ in entries]))
         return
     if sys.argv[1] == "launch" and len(sys.argv) == 4:
+        requested = sys.argv[3]
         for key, _, argv, desktop in entries:
-            if key == sys.argv[3]:
+            if not requested or key == requested:
                 env = dict(os.environ, XDG_SESSION_DESKTOP=key)
                 if desktop:
                     env["XDG_CURRENT_DESKTOP"] = desktop
