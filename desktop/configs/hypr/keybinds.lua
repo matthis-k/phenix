@@ -13,7 +13,7 @@ local function bind(held, trigger, action, description, layer)
 end
 
 local binds = {
-    bind({ "super" }, "return", hl.dsp.exec_cmd("kitty"), "Terminal"),
+    bind({ "super" }, "return", hl.dsp.exec_cmd("phenix-graphical-launch xdg-terminal-exec"), "Terminal"),
     bind({ "super" }, "d", hl.dsp.exec_cmd("phenix-shell ipc call launcher toggle"), "App launcher"),
     bind({ "ctrl", "alt" }, "w", hl.dsp.exec_cmd("zen-beta"), "Browser"),
     bind({}, "Print", hl.dsp.exec_cmd("screen-shot region"), "Screenshot region"),
@@ -39,9 +39,9 @@ local binds = {
     bind({}, "XF86AudioMute", hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), "Mute audio"),
     bind({}, "XF86AudioLowerVolume", hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), "Lower volume"),
     bind({}, "XF86AudioRaiseVolume", hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), "Raise volume"),
-    bind({}, "XF86AudioPrev", hl.dsp.exec_cmd("playerctl previous"), "Previous media"),
-    bind({}, "XF86AudioPlay", hl.dsp.exec_cmd("playerctl play-pause"), "Play/pause media"),
-    bind({}, "XF86AudioNext", hl.dsp.exec_cmd("playerctl next"), "Next media"),
+    bind({}, "XF86AudioPrev", hl.dsp.exec_cmd("phenix-shell ipc call media previous || playerctl previous"), "Previous media"),
+    bind({}, "XF86AudioPlay", hl.dsp.exec_cmd("phenix-shell ipc call media playPause || playerctl play-pause"), "Play/pause media"),
+    bind({}, "XF86AudioNext", hl.dsp.exec_cmd("phenix-shell ipc call media next || playerctl next"), "Next media"),
     bind(
         {},
         "XF86KbdBrightnessDown",

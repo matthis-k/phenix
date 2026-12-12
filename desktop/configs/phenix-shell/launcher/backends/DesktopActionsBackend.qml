@@ -305,7 +305,7 @@ TreeBackendBase {
     }
 
     function launchTerminal(command) {
-        Quickshell.execDetached({ command: ["systemd-run", "--user", "--scope", "--collect", "--same-dir", "--", "setsid", "sh", "-lc", "exec \"${TERMINAL:-kitty}\" -e sh -lc \"$1\"", "launcher-terminal", command] });
+        Quickshell.execDetached({ command: ["phenix-graphical-launch", "xdg-terminal-exec", "sh", "-lc", command] });
     }
 
     function launchTerminalPaused(title, command) {

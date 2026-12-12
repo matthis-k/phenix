@@ -12,3 +12,4 @@ singleton BluetoothService 1.0 BluetoothService.qml
 singleton VpnService 1.0 VpnService.qml
 singleton NetworkService 1.0 NetworkService.qml
 singleton LauncherUsage 1.0 LauncherUsage.qml
+singleton DesktopApplications 1.0 DesktopApplications.qml

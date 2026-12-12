@@ -159,6 +159,7 @@
                 };
                 runtimeInputs = pkgs: [
                   pkgs.git
+                  pkgs.glib
                   pkgs.nix
                   pkgs.sway
                   pkgs.dbus
@@ -171,6 +172,9 @@
                   ${repositoryRoot}
                   nix run .#phenix-shell -- --check-runtime
                   shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
+                  bash tools/test-session-tools.sh
+                  PHENIX_TEST_DESKTOP_DBUS=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                    python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
                   dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package"
                 '';

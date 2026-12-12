@@ -1,39 +1,128 @@
 #include <gio/gdesktopappinfo.h>
+#include <json-glib/json-glib.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+static void member(JsonBuilder *json, const char *key, const char *value) {
+    if (value && *value) {
+        json_builder_set_member_name(json, key);
+        json_builder_add_string_value(json, value);
+    }
+}
+
+static void icon_member(JsonBuilder *json, GIcon *icon) {
+    if (G_IS_THEMED_ICON(icon)) {
+        const char *const *names = g_themed_icon_get_names(G_THEMED_ICON(icon));
+        if (names && names[0]) member(json, "icon", names[0]);
+    } else if (G_IS_FILE_ICON(icon)) {
+        g_autofree char *path = g_file_get_path(g_file_icon_get_file(G_FILE_ICON(icon)));
+        member(json, "icon", path);
+    }
+}
+
+static gint compare_app_ids(gconstpointer first, gconstpointer second) {
+    return g_strcmp0(g_app_info_get_id(G_APP_INFO(first)), g_app_info_get_id(G_APP_INFO(second)));
+}
+
+static int print_applications(void) {
+    g_autoptr(JsonBuilder) json = json_builder_new();
+    json_builder_begin_array(json);
+    GList *apps = g_list_sort(g_app_info_get_all(), compare_app_ids);
+    for (GList *link = apps; link; link = link->next) {
+        GAppInfo *app = G_APP_INFO(link->data);
+        if (!G_IS_DESKTOP_APP_INFO(app) || !g_app_info_should_show(app))
+            continue;
+        GDesktopAppInfo *entry = G_DESKTOP_APP_INFO(app);
+        const char *id = g_app_info_get_id(app);
+        const char *name = g_app_info_get_name(app);
+        if (!id || !name || !*name) continue;
+
+        json_builder_begin_object(json);
+        member(json, "id", id);
+        member(json, "name", name);
+        member(json, "genericName", g_desktop_app_info_get_generic_name(entry));
+        member(json, "comment", g_app_info_get_description(app));
+        icon_member(json, g_app_info_get_icon(app));
+
+        json_builder_set_member_name(json, "keywords");
+        json_builder_begin_array(json);
+        const char *const *keywords = g_desktop_app_info_get_keywords(entry);
+        for (; keywords && *keywords; ++keywords)
+            json_builder_add_string_value(json, *keywords);
+        json_builder_end_array(json);
+
+        json_builder_set_member_name(json, "actions");
+        json_builder_begin_array(json);
+        for (const char *const *action = g_desktop_app_info_list_actions(entry); *action; ++action) {
+            g_autofree char *action_name = g_desktop_app_info_get_action_name(entry, *action);
+            json_builder_begin_object(json);
+            member(json, "id", *action);
+            member(json, "name", action_name);
+            json_builder_end_object(json);
+        }
+        json_builder_end_array(json);
+        json_builder_end_object(json);
+    }
+    g_list_free_full(apps, g_object_unref);
+    json_builder_end_array(json);
+
+    g_autoptr(JsonNode) root = json_builder_get_root(json);
+    g_autofree char *line = json_to_string(root, FALSE);
+    return puts(line) == EOF || fflush(stdout) == EOF ? 1 : 0;
+}
+
+static gboolean refresh_catalog(gpointer pending) {
+    *(guint *)pending = 0;
+    if (print_applications() != 0) exit(1);
+    return G_SOURCE_REMOVE;
+}
+
+static void catalog_changed(GAppInfoMonitor *monitor, gpointer pending) {
+    (void)monitor;
+    guint *source = pending;
+    if (*source == 0) *source = g_timeout_add(100, refresh_catalog, pending);
+}
+
+static int watch_applications(void) {
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    g_autoptr(GAppInfoMonitor) monitor = g_app_info_monitor_get();
+    guint pending = 0;
+    g_signal_connect(monitor, "changed", G_CALLBACK(catalog_changed), &pending);
+    if (print_applications() != 0) return 1;
+    g_main_loop_run(loop);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--list") == 0) return print_applications();
+    if (argc == 2 && strcmp(argv[1], "--watch") == 0) return watch_applications();
     if (argc < 2 || argc > 3) {
-        fprintf(stderr, "usage: phenix-desktop-launch DESKTOP_ID [ACTION]\n");
+        fprintf(stderr, "usage: phenix-desktop-launch --list | --watch | DESKTOP_ID [ACTION]\n");
         return 2;
     }
-    gchar *id = g_str_has_suffix(argv[1], ".desktop")
+    g_autofree char *id = g_str_has_suffix(argv[1], ".desktop")
         ? g_strdup(argv[1]) : g_strconcat(argv[1], ".desktop", NULL);
-    GDesktopAppInfo *app = g_desktop_app_info_new(id);
-    g_free(id);
+    g_autoptr(GDesktopAppInfo) app = g_desktop_app_info_new(id);
     if (!app) {
         fprintf(stderr, "desktop entry not found: %s\n", argv[1]);
         return 1;
     }
-    GAppLaunchContext *context = g_app_launch_context_new();
-    int status = 0;
+
+    g_autoptr(GAppLaunchContext) context = g_app_launch_context_new();
     if (argc == 3) {
-        const gchar * const *actions = g_desktop_app_info_list_actions(app);
+        const char *const *actions = g_desktop_app_info_list_actions(app);
         if (!g_strv_contains(actions, argv[2])) {
             fprintf(stderr, "desktop action not found: %s\n", argv[2]);
-            status = 1;
-        } else {
-            g_desktop_app_info_launch_action(app, argv[2], context);
+            return 1;
         }
+        g_desktop_app_info_launch_action(app, argv[2], context);
     } else {
-        GError *error = NULL;
+        g_autoptr(GError) error = NULL;
         if (!g_app_info_launch(G_APP_INFO(app), NULL, context, &error)) {
             fprintf(stderr, "%s\n", error->message);
-            g_error_free(error);
-            status = 1;
+            return 1;
         }
     }
-    g_object_unref(context);
-    g_object_unref(app);
-    return status;
+    return 0;
 }

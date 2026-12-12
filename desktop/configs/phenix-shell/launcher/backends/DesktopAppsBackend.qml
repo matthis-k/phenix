@@ -58,24 +58,10 @@ ModelTreeBackendBase {
             DebugLogger.log(category, message, data);
     }
 
-    function skipEntry(entry) {
-        if (entry.noDisplay || !entry.name)
-            return true;
-        const cats = (entry.categories || []).map(c => c.toLowerCase());
-        if (cats.indexOf("consoleonly") >= 0 || cats.indexOf("screensaver") >= 0)
-            return true;
-        return false;
-    }
-
     function buildAppTree() {
-        const entries = TestMode.isActive ? root.fixtureApps : (DesktopEntries.applications.values || []);
-        tracer.debug("buildAppTree", function() { return { entryCount: entries ? entries.length : 0, testMode: TestMode.isActive }; });
-        const children = [];
-        for (const entry of entries) {
-            if (skipEntry(entry))
-                continue;
-            children.push(entryNode(entry));
-        }
+        const entries = TestMode.isActive ? root.fixtureApps : DesktopApplications.entries;
+        tracer.debug("buildAppTree", function() { return { entryCount: entries.length, testMode: TestMode.isActive }; });
+        const children = entries.map(entry => entryNode(entry));
         return [{
             id: "apps",
             title: qsTr("Applications"),
@@ -131,6 +117,7 @@ ModelTreeBackendBase {
         const base = {
             id: entry.id,
             title: entry.name,
+            aliases: entry.keywords || [],
             subtitle: entry.genericName || entry.comment || null,
             icon: entry.icon || "application-x-executable",
             action: { actionId: "open", entryId: entry.id },
@@ -155,7 +142,7 @@ ModelTreeBackendBase {
                     title: action.name || action.id,
                     subtitle: entry.name,
                     icon: action.icon || entry.icon || "application-x-executable",
-                    action: { entryId: entry.id, actionId: action.id }
+                    action: { entryId: entry.id, actionId: action.id, desktopActionId: action.id }
                 };
             });
         }
@@ -173,8 +160,7 @@ ModelTreeBackendBase {
         const metadata = result ? result.metadata || {} : {};
         const cmdAction = (action && action.payload) || (metadata.action && metadata.action.payload) || metadata.action || {};
         const entryId = metadata.desktopEntry || cmdAction.entryId;
-        const entry = entryId ? DesktopEntries.byId(entryId) : null;
-        if (!entry) {
+        if (!entryId) {
             root.debugLog("desktop-launch", "Desktop entry not found", {
                 resultId: result ? result.id : null,
                 entryId: entryId || null,
@@ -183,10 +169,9 @@ ModelTreeBackendBase {
             return;
         }
 
-        const actionId = cmdAction.actionId || (action ? action.id : null);
-        const command = ["systemd-run", "--user", "--scope", "--collect", "--",
-            "phenix-desktop-launch", entry.id];
-        if (actionId && actionId !== "open" && actionId !== "run")
+        const actionId = cmdAction.desktopActionId;
+        const command = ["phenix-graphical-launch", "phenix-desktop-launch", entryId];
+        if (actionId)
             command.push(actionId);
         Quickshell.execDetached({ command: command });
     }

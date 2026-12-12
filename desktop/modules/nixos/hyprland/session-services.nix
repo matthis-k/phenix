@@ -14,6 +14,7 @@ in
       hyprpolkitagent
       playerctl
       wireplumber
+      xdg-terminal-exec
     ];
 
     security.polkit.enable = true;
@@ -27,7 +28,8 @@ in
     systemd.user.services.hyprpolkitagent = {
       enable = true;
       description = "HyprPolkitAgent Service";
-      wantedBy = [ "default.target" ];
+      wantedBy = [ "graphical-session.target" ];
+      partOf = [ "graphical-session.target" ];
       serviceConfig = {
         Type = "simple";
         ExecStart = "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent";

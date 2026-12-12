@@ -321,10 +321,10 @@ ProcessBackendBase {
 
         const path = metadata.path || payload.path;
         if (!action || action.id === "open") {
-            Quickshell.execDetached({ command: ["xdg-open", path] });
+            Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", "--", path] });
         } else if (action.id === "open-folder") {
             const folder = path.slice(0, path.lastIndexOf("/")) || "/";
-            Quickshell.execDetached({ command: ["xdg-open", folder] });
+            Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", "--", folder] });
         } else if (action.id === "copy-path") {
             Quickshell.execDetached({ command: ["wl-copy", path] });
         }

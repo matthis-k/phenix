@@ -61,6 +61,7 @@ check_layout() {
 }
 
 check_layout
+python3 configs/phenix-shell/tests/notifications-fdo.py
 python3 configs/phenix-shell/tests/mpris-fixture.py >"$XDG_RUNTIME_DIR/mpris.log" 2>&1 &
 fixture_pid=$!
 for attempt in $(seq 1 40); do
@@ -75,3 +76,28 @@ for attempt in $(seq 1 40); do
 done
 export PHENIX_EXPECTED_PLAYERS=2
 check_layout
+
+media_status() {
+    gdbus call --session \
+        --dest org.mpris.MediaPlayer2.phenix_"$1" \
+        --object-path /org/mpris/MediaPlayer2 \
+        --method org.freedesktop.DBus.Properties.Get \
+        org.mpris.MediaPlayer2.Player PlaybackStatus
+}
+
+target="${PHENIX_SHELL_IPC_NAMESPACE:+${PHENIX_SHELL_IPC_NAMESPACE}.}media"
+if ! result="$("$shell" ipc call "$target" playPause 2>&1)" || [[ "$result" != true ]]; then
+    printf 'MPRIS IPC playPause failed: %s\n' "$result" >&2
+    cat "$XDG_RUNTIME_DIR/phenix.log" "$XDG_RUNTIME_DIR/mpris.log" >&2
+    exit 1
+fi
+for attempt in $(seq 1 40); do
+    if [[ "$(media_status playing)" == *Paused* ]]; then
+        break
+    fi
+    sleep 0.1
+done
+playing_status="$(media_status playing)"
+paused_status="$(media_status paused)"
+printf 'MPRIS states after hardware-key route: %s, %s\n' "$playing_status" "$paused_status"
+[[ "$playing_status" == *Paused* && "$paused_status" == *Paused* ]]
