@@ -122,7 +122,9 @@ pkgs.testers.runNixOSTest {
     machine.send_chars("wrong\n")
     machine.wait_for_text("Authentication failed", timeout=30)
     machine.send_key("ret")
-    machine.wait_for_text("Password:", timeout=60)
+    machine.wait_until_succeeds(
+        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2"
+    )
     machine.send_chars("phenixvm\n")
     machine.wait_for_text("Phenix desktop fixture", timeout=60)
 

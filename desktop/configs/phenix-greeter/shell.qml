@@ -23,9 +23,8 @@ ShellRoot {
     readonly property var hiddenUsers: root.loadList(Quickshell.env("PHENIX_GREETER_HIDDEN_USERS"))
     property var installedSessions: []
     property var accounts: []
-    readonly property var accountChoices: accounts.concat([{username: "", displayName: qsTr("Other user…"), avatar: ""}])
-    property bool manualEntry: accounts.length === 0
-    readonly property string selectedUsername: manualEntry ? username.text.trim() : accountChoices[account.currentIndex]?.username ?? ""
+    readonly property string selectedUsername: account.value
+    property bool retryFingerprint: false
     property bool fingerprintAvailable: false
     readonly property string fingerprintHelper: Quickshell.env("PHENIX_GREETER_FINGERPRINT_HELPER")
 
@@ -86,6 +85,11 @@ ShellRoot {
             const user = selectedUsername;
             if (!user)
                 return;
+            if (desktopSession.custom) {
+                notice = qsTr("Choose an installed session, or register your custom session in Nix.");
+                noticeIsError = true;
+                return;
+            }
             notice = "";
             noticeIsError = false;
             Greetd.createSession(user);
@@ -103,7 +107,10 @@ ShellRoot {
         target: Greetd
 
         function onAuthMessage(message, error, responseRequired, echoResponse) {
-            root.notice = message;
+            const normalPassword = !error && responseRequired && !echoResponse
+                && String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase()
+                    === qsTr("Password").toLocaleLowerCase();
+            root.notice = normalPassword ? "" : message;
             root.noticeIsError = error;
             root.echoResponse = echoResponse;
             root.responseRequired = responseRequired;
@@ -137,15 +144,23 @@ ShellRoot {
         }
 
         function onStateChanged() {
-            if (Greetd.state === GreetdState.Inactive)
-                Qt.callLater(() => root.manualEntry ? username.forceActiveFocus() : account.forceActiveFocus());
+            if (Greetd.state === GreetdState.Inactive) {
+                Qt.callLater(() => {
+                    if (root.retryFingerprint) {
+                        root.retryFingerprint = false;
+                        root.submit();
+                    } else {
+                        account.forceActiveFocus();
+                    }
+                });
+            }
         }
 
         function onReadyToLaunch() {
             challenge.clear();
             root.responseRequired = false;
             root.notice = qsTr("Starting session…");
-            const selected = root.installedSessions[desktopSession.currentIndex];
+            const selected = desktopSession.matched;
             const args = selected && selected.id !== root.defaultSession
                 ? [root.sessionHelper, "launch", root.sessionDirectory, selected.id]
                 : [root.sessionCommand];
@@ -260,110 +275,58 @@ ShellRoot {
                             font.weight: Font.DemiBold
                         }
 
-                        RowLayout {
+                        ShellStyle.FilterComboBox {
+                            id: account
+                            theme: root.themeTokens
                             Layout.fillWidth: true
-                            spacing: theme.unit * 2
+                            enabled: root.startingUser
+                            focus: true
+                            implicitHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
+                            choices: root.accounts
+                            idRole: "username"
+                            labelRole: "displayName"
+                            placeholderText: qsTr("Username")
+                            showAvatars: true
+                            onAccepted: root.submit()
+                        }
 
-                            ShellStyle.PlainComboBox {
-                                id: account
-                                theme: root.themeTokens
-                                Layout.fillWidth: true
-                                enabled: root.startingUser
-                                implicitHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
-                                Accessible.name: qsTr("User account")
-                                model: root.accountChoices
-                                textRole: "displayName"
-                                displayText: root.manualEntry ? qsTr("Other user…") : currentText
-                                focus: true
-                                leftPadding: currentIndex >= 0 && !root.manualEntry ? 42 : theme.unit * 3
-                                onActivated: index => {
-                                    root.manualEntry = !root.accountChoices[index]?.username;
-                                    if (root.manualEntry)
-                                        Qt.callLater(() => username.forceActiveFocus());
-                                }
+                        ShellStyle.PlainTextField {
+                            id: challenge
+                            theme: root.themeTokens
+                            Layout.fillWidth: true
+                            visible: root.responseRequired || (root.fingerprintAvailable && root.selectedUsername !== "")
+                            readOnly: !root.responseRequired
+                            placeholderText: root.responseRequired && root.echoResponse ? qsTr("Response") : qsTr("Password")
+                            echoMode: root.responseRequired && root.echoResponse ? TextInput.Normal : TextInput.Password
+                            passwordMaskDelay: 0
+                            rightPadding: fingerprint.visible ? fingerprint.width + theme.unit : theme.unit * 3
+                            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhHiddenText | Qt.ImhSensitiveData
+                            onAccepted: root.submit()
 
-                                Rectangle {
-                                    anchors.left: parent.left
-                                    anchors.leftMargin: theme.unit * 2
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    visible: account.currentIndex >= 0 && !root.manualEntry
-                                    width: 26
-                                    height: 26
-                                    radius: 13
-                                    color: theme.surface0
-
-                                    Text {
-                                        anchors.centerIn: parent
-                                        visible: selectedAvatar.status !== Image.Ready
-                                        text: (root.accountChoices[account.currentIndex]?.displayName ?? "?").slice(0, 1).toUpperCase()
-                                        color: theme.blue
-                                        font.weight: Font.DemiBold
-                                    }
-
-                                    Image {
-                                        id: selectedAvatar
-                                        anchors.fill: parent
-                                        source: root.accountChoices[account.currentIndex]?.avatar ?? ""
-                                        sourceSize.width: 52
-                                        sourceSize.height: 52
-                                        fillMode: Image.PreserveAspectFit
-                                        asynchronous: true
-                                    }
-                                }
-
-                                delegate: Controls.ItemDelegate {
-                                    required property int index
-                                    width: account.width
-                                    height: 42
-                                    highlighted: account.highlightedIndex === index
-                                    Accessible.name: root.accountChoices[index]?.displayName ?? ""
-                                    contentItem: RowLayout {
-                                        spacing: theme.unit * 2
-
-                                        Rectangle {
-                                            visible: !!root.accountChoices[index]?.username
-                                            Layout.preferredHeight: 28
-                                            Layout.preferredWidth: 28
-                                            radius: 14
-                                            color: theme.surface0
-                                            Text {
-                                                anchors.centerIn: parent
-                                                visible: avatar.status !== Image.Ready
-                                                text: (root.accountChoices[index]?.displayName ?? "?").slice(0, 1).toUpperCase()
-                                                color: theme.blue
-                                            }
-                                            Image {
-                                                id: avatar
-                                                anchors.fill: parent
-                                                source: root.accountChoices[index]?.avatar ?? ""
-                                                sourceSize.width: 56
-                                                sourceSize.height: 56
-                                                fillMode: Image.PreserveAspectFit
-                                                asynchronous: true
-                                            }
-                                        }
-
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: root.accountChoices[index]?.displayName ?? ""
-                                            textFormat: Text.PlainText
-                                            color: theme.text
-                                            elide: Text.ElideRight
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Hooked to the actual PAM capability probe in the greeter package.
-                            ShellStyle.PlainButton {
+                            Controls.ToolButton {
                                 id: fingerprint
-                                theme: root.themeTokens
-                                visible: root.fingerprintAvailable
-                                enabled: root.startingUser && root.selectedUsername !== ""
-                                Layout.preferredWidth: implicitHeight
-                                Accessible.name: qsTr("Start fingerprint sign-in")
-                                onClicked: root.submit()
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 44
+                                height: challenge.height
+                                visible: root.fingerprintAvailable && challenge.text.length === 0
+                                    && !(root.responseRequired && root.echoResponse)
+                                enabled: root.startingUser || root.responseRequired
+                                Accessible.name: qsTr("Use fingerprint")
+                                onClicked: {
+                                    if (root.startingUser) {
+                                        root.submit();
+                                    } else if (root.responseRequired) {
+                                        root.retryFingerprint = true;
+                                        root.responseRequired = false;
+                                        Greetd.cancelSession();
+                                    }
+                                }
 
+                                background: Rectangle {
+                                    color: fingerprint.activeFocus || fingerprint.hovered ? theme.surface0 : "transparent"
+                                    radius: Math.max(0, theme.radius - theme.unit)
+                                }
                                 contentItem: Item {
                                     Image {
                                         anchors.centerIn: parent
@@ -373,32 +336,6 @@ ShellRoot {
                                     }
                                 }
                             }
-                        }
-
-                        ShellStyle.PlainTextField {
-                            id: username
-                            theme: root.themeTokens
-                            Layout.fillWidth: true
-                            visible: root.manualEntry
-                            enabled: root.startingUser && Greetd.available
-                            placeholderText: qsTr("Username")
-                            maximumLength: 256
-                            selectByMouse: true
-                            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-                            onAccepted: root.submit()
-                        }
-
-                        ShellStyle.PlainTextField {
-                            id: challenge
-                            theme: root.themeTokens
-                            Layout.fillWidth: true
-                            visible: root.responseRequired
-                            enabled: visible
-                            placeholderText: root.echoResponse ? qsTr("Response") : qsTr("Password")
-                            echoMode: root.echoResponse ? TextInput.Normal : TextInput.Password
-                            passwordMaskDelay: 0
-                            inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhHiddenText | Qt.ImhSensitiveData
-                            onAccepted: root.submit()
                         }
 
                         Text {
@@ -438,12 +375,7 @@ ShellRoot {
                             }
                         }
 
-                        Keys.onReturnPressed: event => {
-                            if (submit.enabled && account.activeFocus && !account.popup.opened) {
-                                root.submit();
-                                event.accepted = true;
-                            }
-                        }
+
                     }
 
                     ColumnLayout {
@@ -474,15 +406,15 @@ ShellRoot {
                                 elide: Text.ElideRight
                             }
 
-                            ShellStyle.PlainComboBox {
+                            ShellStyle.FilterComboBox {
                                 id: desktopSession
                                 theme: root.themeTokens
                                 Layout.preferredWidth: sidebar.width * 0.49
                                 visible: root.installedSessions.length > 0
                                 enabled: root.startingUser
-                                model: root.installedSessions
-                                textRole: "name"
-                                font.pixelSize: 13
+                                choices: root.installedSessions
+                                placeholderText: qsTr("Desktop session")
+                                openAbove: true
                                 Accessible.name: qsTr("Desktop session")
                             }
                         }
@@ -500,17 +432,13 @@ ShellRoot {
         Shortcut {
             sequence: "Ctrl+U"
             enabled: root.startingUser
-            onActivated: {
-                root.manualEntry = true;
-                account.currentIndex = root.accountChoices.length - 1;
-                Qt.callLater(() => username.forceActiveFocus());
-            }
+            onActivated: account.selectText()
         }
 
         Shortcut {
             sequence: "Ctrl+S"
             enabled: desktopSession.enabled && desktopSession.visible
-            onActivated: desktopSession.forceActiveFocus()
+            onActivated: desktopSession.selectText()
         }
     }
 }

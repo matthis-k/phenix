@@ -65,7 +65,9 @@ ShellRoot {
             if (responseRequired) {
                 // All responses are masked, even if a PAM module requests echo.
                 root.responding = false;
-                root.status = message || "Enter your password";
+                const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase()
+                    === qsTr("Password").toLocaleLowerCase();
+                root.status = duplicate ? "" : message;
             } else if (message) {
                 root.status = message;
             }

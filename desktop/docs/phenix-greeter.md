@@ -54,9 +54,11 @@ per-user palette; the pre-login greeter never reads a user's home directory.
 
 The fullscreen greeter keeps the artwork in its own area. All inputs are in
 the right sidebar: date and time, account, authentication, and a compact
-desktop session picker. **Other user…** accepts a typed username without
-revealing hidden users. `Ctrl+U` focuses manual entry and `Ctrl+S` focuses
-the session picker. The action and input controls use the same component
+desktop session picker. Both dropdowns filter as you type without committing
+suggestions. An unmatched username is used as typed without revealing
+hidden users. Custom desktop sessions must be registered in Nix; the greeter
+does not run text typed as a command. `Ctrl+U` and `Ctrl+S` select the current
+username and desktop text for editing. The action and input controls use the same component
 source as Shell; the auth processes only receive the small packaged subset.
 ## Optional fingerprint sign-in
 
@@ -71,7 +73,8 @@ phenix.de.hyprland.displayManager = {
 This is disabled by default, even with fprintd installed. The fingerprint icon
 means a supported reader responded; it does not disclose whether the selected
 user has an enrolled finger. Set up enrollment separately through fprintd.
-The icon starts the same greetd/PAM conversation as Continue. When the user
+The icon appears inside the empty password field and starts the same greetd/PAM
+conversation as Continue. When the user
 has an enrolled finger and a reader is present, PAM tries one scan with an
 eight-second scan window. If a reader or enrollment is missing, or the scan
 fails or times out, the normal password prompt follows. Greetd exposes just one

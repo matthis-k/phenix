@@ -31,7 +31,7 @@
         mkdir -p "$out/phenix-greeter/theme" "$out/phenix-greeter/assets"
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
-        cp ${sharedControls}/Plain{Button,ComboBox,TextField}.qml "$out/phenix-greeter/theme/"
+        cp ${sharedControls}/{FilterComboBox,PlainButton,PlainTextField}.qml "$out/phenix-greeter/theme/"
         cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
         sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
           -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
