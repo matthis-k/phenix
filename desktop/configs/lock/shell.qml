@@ -50,8 +50,8 @@ ShellRoot {
             return "";
         return "file:///" + parts.join("/");
     }
-    readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || Quickshell.env("XKB_DEFAULT_LAYOUT").split(",")[0] || ""
-    readonly property string keyboardVariant: Quickshell.env("XKB_DEFAULT_VARIANT").split(",")[0] || ""
+    readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || (Quickshell.env("XKB_DEFAULT_LAYOUT") || "").split(",")[0] || ""
+    readonly property string keyboardVariant: (Quickshell.env("XKB_DEFAULT_VARIANT") || "").split(",")[0] || ""
     readonly property string busctl: Quickshell.env("PHENIX_LOCK_BUSCTL")
     property string powerConfirmation: ""
     property string powerStatus: ""

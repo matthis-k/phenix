@@ -93,6 +93,9 @@ pkgs.testers.runNixOSTest {
     # Send the lock request through Sway so the test controls when the
     # compositor executes it and retains diagnostics if the surface fails.
     def request_lock():
+        challenge_count = int(
+            machine.succeed("grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log 2>/dev/null || true").strip() or "0"
+        )
         machine.succeed(
             "socket=$(find /run/user/1000 -name 'sway-ipc*.sock' -print -quit); "
             "test -n \"$socket\"; "
@@ -101,7 +104,8 @@ pkgs.testers.runNixOSTest {
         try:
             # The locker only starts PAM after the compositor confirms the lock.
             machine.wait_until_succeeds(
-                "grep -q 'responseRequired: 1' /run/user/1000/lock-vm.log", timeout=45
+                f"test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log 2>/dev/null || true)\" -gt {challenge_count}",
+                timeout=45,
             )
         finally:
             print(machine.execute("cat /run/user/1000/lock-vm.log")[1])
