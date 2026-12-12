@@ -21,10 +21,14 @@ static void icon_member(JsonBuilder *json, GIcon *icon) {
     }
 }
 
+static gint compare_app_ids(gconstpointer first, gconstpointer second) {
+    return g_strcmp0(g_app_info_get_id(G_APP_INFO(first)), g_app_info_get_id(G_APP_INFO(second)));
+}
+
 static int print_applications(void) {
     g_autoptr(JsonBuilder) json = json_builder_new();
     json_builder_begin_array(json);
-    GList *apps = g_app_info_get_all();
+    GList *apps = g_list_sort(g_app_info_get_all(), compare_app_ids);
     for (GList *link = apps; link; link = link->next) {
         GAppInfo *app = G_APP_INFO(link->data);
         if (!G_IS_DESKTOP_APP_INFO(app) || !g_app_info_should_show(app))
