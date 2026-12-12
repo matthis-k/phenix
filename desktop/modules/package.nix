@@ -28,7 +28,9 @@
       quickshell = pkgs.quickshell.overrideAttrs (
         finalAttrs: previousAttrs: {
           version = "0.3.2";
-          patches = (previousAttrs.patches or [ ]) ++ [ ./patches/quickshell-notification-action-token.patch ];
+          patches = (previousAttrs.patches or [ ]) ++ [
+            ./patches/quickshell-notification-action-token.patch
+          ];
           src = pkgs.fetchFromGitea {
             domain = "git.outfoxxed.me";
             owner = "quickshell";
