@@ -388,12 +388,17 @@ ShellRoot {
         click("trayApp:syncthing", Qt.RightButton);
         if (!named("trayMenu:Devices")) return fail("Native context click did not open the exported menu");
         tray.closeMenu();
-        click("trayApp:vpn");
-        if (!named("trayMenu:Disconnect") || activationCount !== 1)
-            return fail("A menu-only item incorrectly received Activate");
-        console.log("TRAY_DESIGN_PASS optional native click and wheel actions");
-        console.log("TRAY_DESIGN_DONE");
-        Qt.quit();
+        // The unregister test intentionally removed this item. Register it
+        // again before exercising ItemIsMenu in the native profile.
+        scene.Window.window.fixtureTrayItems = [syncthing, vpn, updater];
+        Qt.callLater(() => {
+            click("trayApp:vpn");
+            if (!named("trayMenu:Disconnect") || activationCount !== 1)
+                return fail("A menu-only item incorrectly received Activate");
+            console.log("TRAY_DESIGN_PASS optional native click and wheel actions");
+            console.log("TRAY_DESIGN_DONE");
+            Qt.quit();
+        });
     }
 
     Timer {
