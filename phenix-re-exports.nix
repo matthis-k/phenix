@@ -23,6 +23,8 @@
 
       desktop = inputs.phenix-de.nixosModules.default;
       hyprland = inputs.phenix-de.nixosModules.hyprland;
+      phenixGreeter = inputs.phenix-de.nixosModules.phenixGreeter;
+      phenixLock = inputs.phenix-de.nixosModules.phenixLock;
       hyprlandCache = inputs.phenix-de.nixosModules.hyprlandCache;
       stylix = inputs.phenix-de.nixosModules.stylix;
       fish = inputs.phenix-de.nixosModules.fish;
