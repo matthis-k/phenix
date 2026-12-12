@@ -96,10 +96,21 @@ class MediaPlayer(ServiceInterface):
     def CanGoPrevious(self) -> 'b':
         return True
 
+    def change_status(self, status):
+        self.status = status
+        self.emit_properties_changed({"PlaybackStatus": self.status})
+
+    @method()
+    def Play(self):
+        self.change_status("Playing")
+
+    @method()
+    def Pause(self):
+        self.change_status("Paused")
+
     @method()
     def PlayPause(self):
-        self.status = "Paused" if self.status == "Playing" else "Playing"
-        self.emit_properties_changed({"PlaybackStatus": self.status})
+        self.change_status("Paused" if self.status == "Playing" else "Playing")
 
     @method()
     def Next(self):
