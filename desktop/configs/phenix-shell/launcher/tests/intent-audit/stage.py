@@ -30,11 +30,6 @@ def module(name, components):
 module("Quickshell", {
     "Singleton": (False, "QtObject {}"),
     "Quickshell": (True, 'QtObject { function env(key) { return ""; } }'),
-    "DesktopEntries": (True, '''QtObject { property var applications: ({values:[
-        {id:"firefox.desktop",name:"Firefox",actions:[{id:"private-window",name:"New Private Window"},{id:"new-window",name:"New Window"}]},
-        {id:"files.desktop",name:"Files",actions:[{id:"new-window",name:"New Window"}]},
-        {id:"web-browser.desktop",name:"Web Browser"}, {id:"terminal.desktop",name:"Terminal"}
-    ]}) }'''),
 })
 module("Quickshell.Io", {
     "Process": (False, "QtObject { property var stdout; property bool running; signal exited(int code, int status) }"),
@@ -42,6 +37,11 @@ module("Quickshell.Io", {
     "StdioCollector": (False, "QtObject { property bool waitForEnd; property string text; signal streamFinished() }"),
 })
 module("qs.services", {
+    "DesktopApplications": (True, '''QtObject { property var entries: [
+        {id:"firefox.desktop",name:"Firefox",actions:[{id:"private-window",name:"New Private Window"},{id:"new-window",name:"New Window"}]},
+        {id:"files.desktop",name:"Files",actions:[{id:"new-window",name:"New Window"}]},
+        {id:"web-browser.desktop",name:"Web Browser"}, {id:"terminal.desktop",name:"Terminal"}
+    ] }'''),
     "TestMode": (True, "QtObject { property bool isActive: false; function fixturePath(kind) { return ''; } function loadFixtureSync(path) { return []; } }"),
     "LauncherUsage": (True, "QtObject { function metricsFor(node) { return {count:0,lastUsedDaysAgo:9999}; } }"),
     "NetworkService": (True, 'QtObject { property bool wifiAvailable: true; property bool wifiEnabled: true; property bool wifiHardwareEnabled:true; property string connectedSsid; property bool hasWiredConnection; property var connectedNetwork; property string iconName:"network-wireless"; property var networks:[]; property bool scanning; property bool busy }'),

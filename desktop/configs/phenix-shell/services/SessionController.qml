@@ -15,14 +15,13 @@ Singleton {
     property bool busy: false
     property string pendingOperation: ""
     property string lastError: ""
-    property string _stderr: ""
 
     signal operationFinished(string operation, bool success, string message)
 
     function commandFor(operation) {
         switch (String(operation || "")) {
         case "lock":
-            return ["loginctl", "lock-session"];
+            return ["phenix-lock-session"];
         case "logout":
             return ["uwsm", "stop"];
         case "shutdown":
@@ -48,7 +47,6 @@ Singleton {
 
         root.pendingOperation = normalized;
         root.lastError = "";
-        root._stderr = "";
         root.busy = true;
         root.tracer.info("execute", function() { return { operation: normalized }; });
 
@@ -74,15 +72,15 @@ Singleton {
 
         stderr: StdioCollector {
             waitForEnd: true
-            onStreamFinished: root._stderr = String(text || "").trim()
+            id: errorOutput
         }
 
-        function onExited(exitCode) {
+        onExited: exitCode => {
             const operation = root.pendingOperation;
             const success = exitCode === 0;
             const message = success
                 ? ""
-                : (root._stderr || qsTr("%1 failed with exit code %2").arg(operation).arg(exitCode));
+                : (errorOutput.text.trim() || qsTr("%1 failed with exit code %2").arg(operation).arg(exitCode));
 
             root.busy = false;
             root.pendingOperation = "";

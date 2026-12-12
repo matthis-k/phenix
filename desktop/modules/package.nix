@@ -41,11 +41,29 @@
       desktopLaunch = pkgs.stdenv.mkDerivation {
         name = "phenix-desktop-launch";
         nativeBuildInputs = [ pkgs.pkg-config ];
-        buildInputs = [ pkgs.glib ];
+        buildInputs = [
+          pkgs.glib
+          pkgs.json-glib
+        ];
         buildCommand = ''
           mkdir -p "$out/bin"
-          cc -Wall -Wextra -Werror ${../tools/desktop-launch.c} -o "$out/bin/phenix-desktop-launch" $(pkg-config --cflags --libs gio-unix-2.0)
+          cc -Wall -Wextra -Werror ${../tools/desktop-launch.c} -o "$out/bin/phenix-desktop-launch" $(pkg-config --cflags --libs gio-unix-2.0 json-glib-1.0)
         '';
+      };
+
+      graphicalLaunch = pkgs.writeShellApplication {
+        name = "phenix-graphical-launch";
+        runtimeInputs = [ pkgs.uwsm ];
+        text = builtins.readFile ../tools/graphical-launch.sh;
+      };
+
+      lockSession = pkgs.writeShellApplication {
+        name = "phenix-lock-session";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.systemd
+        ];
+        text = builtins.readFile ../tools/lock-session.sh;
       };
 
       shellRuntimeInputs =
@@ -55,6 +73,7 @@
           coreutils
           fd
           gawk
+          glib
           gnugrep
           gnused
           iproute2
@@ -68,6 +87,8 @@
         ++ [
           quickshell
           desktopLaunch
+          graphicalLaunch
+          lockSession
           pkgs.xdg-terminal-exec
         ]
         ++ waylandTools.packages;
@@ -79,6 +100,7 @@
         "cat"
         "df"
         "fd"
+        "gio"
         "grimblast"
         "head"
         "ip"
@@ -87,6 +109,8 @@
         "nmcli"
         "notify-send"
         "phenix-desktop-launch"
+        "phenix-graphical-launch"
+        "phenix-lock-session"
         "printf"
         "quickshell"
         "read-image"
@@ -99,6 +123,7 @@
         "wl-copy"
         "wl-paste"
         "xdg-open"
+        "xdg-terminal-exec"
       ];
 
       phenixShellRunner = pkgs.writeShellApplication {
@@ -130,7 +155,12 @@
 
       phenixShell = pkgs.symlinkJoin {
         name = "phenix-shell";
-        paths = [ phenixShellRunner ];
+        paths = [
+          phenixShellRunner
+          desktopLaunch
+          graphicalLaunch
+          lockSession
+        ];
         postBuild = ''
           mkdir -p "$out/share/applications"
           ln -s \

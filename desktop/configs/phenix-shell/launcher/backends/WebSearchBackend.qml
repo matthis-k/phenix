@@ -58,7 +58,8 @@ LauncherBackendBase {
         if (!searchQuery)
             return;
 
-        tracer.debug("activate.search", function() { return { query: searchQuery, browser: Quickshell.env("BROWSER") || "xdg-open" }; });
-        Quickshell.execDetached({ command: [Quickshell.env("BROWSER") || "xdg-open", searchQuery] });
+        // Open a URI using the system association, not raw text in a chosen browser binary.
+        const url = "https://duckduckgo.com/?q=" + encodeURIComponent(searchQuery);
+        Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", url] });
     }
 }
