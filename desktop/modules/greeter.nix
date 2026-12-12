@@ -48,7 +48,7 @@
         mkdir -p "$out/lock/theme" "$out/lock/assets"
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
-        cp ${sharedControls}/Plain{Button,TextField}.qml "$out/lock/theme/"
+        cp ${sharedControls}/{PlainButton,PlainTextField,SessionActionIcon,LockSessionIconButton}.qml "$out/lock/theme/"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
         cp -r ${../configs/phenix-shell/media} "$out/lock/media"
       '';

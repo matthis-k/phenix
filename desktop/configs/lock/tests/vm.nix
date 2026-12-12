@@ -27,9 +27,7 @@ pkgs.testers.runNixOSTest {
         export XKB_DEFAULT_LAYOUT=us
         export PHENIX_LOCK_BACKGROUND="$(cat "$XDG_RUNTIME_DIR/lock-vm-mode" 2>/dev/null || echo blurred)"
         export PHENIX_LOCK_BLURRED_FILE="$XDG_RUNTIME_DIR/phenix-lock/background.png"
-        export PHENIX_LOCK_CAPTURE_HELPER="${
-          if captureHelper == null then fixtureCapture else pkgs.lib.getExe captureHelper
-        }"
+        export PHENIX_LOCK_CAPTURE_HELPER="${pkgs.lib.getExe captureHelper}"
         export PHENIX_LOCK_BUSCTL="${pkgs.systemd}/bin/busctl"
         if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
           exec ${pkgs.lib.getExe quickshell} -p ${lockConfig}/lock ipc call phenixLock request

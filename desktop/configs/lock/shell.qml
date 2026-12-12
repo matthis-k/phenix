@@ -494,31 +494,40 @@ ShellRoot {
                                     Accessible.description: qsTr("Configured keyboard layout")
                                 }
 
-                                GridLayout {
+                                RowLayout {
                                     Layout.fillWidth: true
-                                    uniformCellWidths: true
-                                    columns: width < 285 ? 2 : 3
-                                    columnSpacing: theme.unit
-                                    rowSpacing: theme.unit
-                                    visible: root.powerConfirmation === ""
-                                    ShellStyle.PlainButton {
+                                    spacing: theme.unit * 2
+                                    visible: root.powerConfirmation === "" && (shutdown.available || restart.available || hibernate.available)
+                                    Accessible.role: Accessible.Grouping
+                                    Accessible.name: qsTr("Session")
+                                    ShellStyle.LockSessionIconButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
                                         theme: root.shellTheme
                                         visible: shutdown.available
-                                        text: qsTr("Shut down")
+                                        iconName: "system-shutdown-symbolic"
+                                        accent: theme.red
+                                        text: qsTr("Shutdown")
                                         onClicked: root.choosePower("PowerOff")
                                     }
-                                    ShellStyle.PlainButton {
+                                    ShellStyle.LockSessionIconButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
                                         theme: root.shellTheme
                                         visible: restart.available
+                                        iconName: "system-reboot-symbolic"
+                                        accent: theme.peach
                                         text: qsTr("Restart")
                                         onClicked: root.choosePower("Reboot")
                                     }
-                                    ShellStyle.PlainButton {
+                                    ShellStyle.LockSessionIconButton {
                                         Layout.fillWidth: true
+                                        Layout.preferredWidth: 1
                                         theme: root.shellTheme
                                         visible: hibernate.available
+                                        iconName: "system-suspend-hibernate-symbolic"
+                                        fallbackIconName: "weather-clear-night-symbolic"
+                                        accent: theme.sapphire
                                         text: qsTr("Hibernate")
                                         onClicked: root.choosePower("Hibernate")
                                     }
