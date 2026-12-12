@@ -32,12 +32,11 @@ ColumnLayout {
         toolTipText: control.working ? qsTr("Working…") : control.accessibleName
         onConfirmed: SessionController.execute(control.operation)
 
-        contentItem: Icon {
+        contentItem: SessionActionIcon {
             iconName: control.working ? "view-refresh-symbolic"
                 : control.confirming ? "emblem-ok-symbolic" : control.iconName
             fallbackIconName: control.confirming ? "object-select-symbolic" : control.fallbackIconName
-            color: control.optionColor
-            implicitSize: 20
+            tint: control.optionColor
         }
     }
 

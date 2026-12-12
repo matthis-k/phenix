@@ -81,3 +81,34 @@ fails or times out, the normal password prompt follows. Greetd exposes just one
 PAM conversation, so a password cannot be checked during the scan. Verify
 password login before opting in, and keep a working fallback generation.
 The lock screen's authentication is configured separately.
+
+For the independent lock screen test, run `nix build .#phenix-lock-vm`.
+It runs the exact Quickshell lock UI with Sway's Wayland session-lock protocol
+and NixOS PAM. It verifies a wrong password, a correct password, and input
+remaining blocked after the locker process is killed. The tested guest is
+disposable; do not reproduce the crash check on a machine you are using.
+
+The opt-in NixOS locker choice is separate from the greeter:
+
+```nix
+phenix.de.hyprland.screenLock = {
+  enable = true;
+  backend = "phenix";
+};
+```
+
+### Lock background and power
+
+The lock screen uses the same sidebar layout as sign-in, without account or
+desktop session selectors. It shows the clock, keyboard layout, unlock field,
+and media from the current session. Power off, restart and hibernate are only
+offered when logind reports the action is available without an interactive
+authorization request. Each action needs confirmation and respects inhibitors.
+
+The default artwork is fully opaque. Set
+`phenix.de.hyprland.screenLock.background = "blurred";` in Nix to opt into the
+blurred desktop mode. This takes a bounded snapshot before a lock is requested,
+downscales it to at most 48×27 pixels and blurs/darkens it. Raw pixels travel
+only through a pipe, never to disk or to the lock UI. The small derivative is
+removed on unlock. Capture failure still locks the session with a solid opaque
+fallback. No background switch is exposed while locked.

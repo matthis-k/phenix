@@ -15,6 +15,7 @@ ActionButton {
 
     contentItem: Icon {
         anchors.centerIn: parent
+        source: root.iconSource.toString() !== "" ? root.iconSource : undefined
         iconName: root.iconName
         fallbackIconName: root.fallbackIconName
         color: root.iconColor

@@ -1,0 +1,2 @@
+singleton PrimaryMprisPlayer 1.0 PrimaryMprisPlayer.qml
+MediaPlayerCard 1.0 MediaPlayerCard.qml

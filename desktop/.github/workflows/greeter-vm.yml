@@ -1,10 +1,11 @@
-name: Greeter VM
+name: Graphical authentication VM
 
 on:
   pull_request:
     paths:
       - ".github/workflows/greeter-vm.yml"
       - "configs/phenix-greeter/**"
+      - "configs/lock/**"
       - "modules/greeter.nix"
       - "modules/package.nix"
       - "modules/nixos/hyprland/display-manager.nix"
@@ -19,7 +20,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  greeter-vm:
+  graphical-auth-vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [greeter, lock]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -34,10 +39,10 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
-      - name: Boot the greeter VM and exercise greetd
-        run: nix build .#phenix-greeter-vm --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+      - name: Boot the graphical VM and exercise authentication
+        run: nix build .#phenix-${{ matrix.component }}-vm --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: phenix-greeter-vm-screenshots
+          name: phenix-${{ matrix.component }}-vm-screenshots
           path: ${{ runner.temp }}/greeter-vm/*.png
           if-no-files-found: error

@@ -2,7 +2,7 @@ let
   flake = builtins.getFlake (toString ../.);
   lib = flake.inputs.nixpkgs.lib;
   eval =
-    enable:
+    enable: backend:
     (lib.nixosSystem {
       system = builtins.currentSystem;
       modules = [
@@ -11,20 +11,27 @@ let
           phenix.de.hyprland = {
             enable = true;
             displayManager.enable = false;
-            screenLock.enable = enable;
+            screenLock = {
+              inherit enable backend;
+            };
           };
           system.stateVersion = "26.05";
         }
       ];
     }).config;
-  default = eval false;
-  optedIn = eval true;
+  default = eval false "hyprlock";
+  optedIn = eval true "hyprlock";
+  phenix = eval true "phenix";
+  disabledPhenix = eval false "phenix";
+  phenixServices = phenix.systemd.user.services;
   services = optedIn.systemd.user.services;
   portals = builtins.map (pkg: pkg.pname or pkg.name) optedIn.xdg.portal.extraPortals;
 in
 assert !default.programs.hyprlock.enable;
 assert !default.services.hypridle.enable;
 assert !(default.systemd.user.services ? phenix-hyprlock);
+assert !(disabledPhenix.systemd.user.services ? phenix-lock);
+assert !(disabledPhenix.security.pam.services ? phenix-lock);
 assert optedIn.programs.hyprlock.enable;
 assert optedIn.services.hypridle.enable;
 assert optedIn.programs.hyprland.withUWSM;
@@ -34,4 +41,16 @@ assert builtins.elem "xdg-desktop-portal-hyprland" portals;
 assert builtins.elem "graphical-session.target" services.phenix-hyprlock.partOf;
 assert lib.hasInfix " --config " services.hypridle.serviceConfig.ExecStart;
 assert lib.hasInfix " --config " services.phenix-hyprlock.serviceConfig.ExecStart;
-"Session NixOS options: locker off by default, opt-in Hyprlock/Hypridle, UWSM, and both portal backends passed"
+assert !phenix.programs.hyprlock.enable;
+assert phenix.services.hypridle.enable;
+assert !(phenixServices ? phenix-hyprlock);
+assert !phenix.security.pam.services.phenix-lock.allowNullPassword;
+assert phenixServices.phenix-lock.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
+assert builtins.elem "graphical-session.target" phenixServices.phenix-lock.partOf;
+assert lib.hasPrefix "${
+  lib.getExe flake.packages.${builtins.currentSystem}.quickshell
+} " phenixServices.phenix-lock.serviceConfig.ExecStart;
+assert lib.hasInfix " -p " phenixServices.phenix-lock.serviceConfig.ExecStart;
+assert lib.hasSuffix " ipc call phenixLock request"
+  phenixServices.phenix-lock.serviceConfig.ExecReload;
+"Session NixOS options: locker off by default, opt-in Hyprlock and Phenix, UWSM, and both portal backends passed"
