@@ -36,7 +36,9 @@ ActionButton {
     verticalPadding: Config.spacing.rowInset
     implicitHeight: Math.max(minimumRowHeight, rowContent.implicitHeight + verticalPadding * 2)
     highlightSide: ActiveIndicator.Side.Left
-    highlightAnimationMode: ActiveIndicator.AnimationMode.GrowAlong
+    roundedHighlight: true
+    // Fade the full-size fill without distorting its rounded corners.
+    highlightAnimationMode: ActiveIndicator.AnimationMode.None
     highlightThickness: Config.spacing.xxs
 
     contentItem: Item {

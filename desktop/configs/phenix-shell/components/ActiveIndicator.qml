@@ -27,6 +27,8 @@ Item {
 
     property real duration: Config.motion.medium
     property real bgOpacity: 0.3
+    property real backgroundRadius: 0
+    property real markerInset: 0
     property color color: Config.styling.activeIndicator
 
     readonly property bool horizontal: side === ActiveIndicator.Side.Top || side === ActiveIndicator.Side.Bottom
@@ -68,6 +70,7 @@ Item {
             anchors.fill: parent
             color: root.color
             opacity: root.bgOpacity
+            radius: root.backgroundRadius
         }
     }
 
@@ -101,15 +104,17 @@ Item {
             id: indicator
             color: root.color
 
-            anchors {
-                top: side === ActiveIndicator.Side.Top ? parent.top : undefined
-                right: side === ActiveIndicator.Side.Right ? parent.right : undefined
-                bottom: side === ActiveIndicator.Side.Bottom ? parent.bottom : undefined
-                left: side === ActiveIndicator.Side.Left ? parent.left : undefined
-            }
-
-            implicitHeight: root.horizontal ? root.thickness : parent.height
-            implicitWidth: root.vertical ? root.thickness : parent.width
+            readonly property real alongInset: root.markerInset > 0
+                ? Math.min(Math.max(root.markerInset, root.backgroundRadius),
+                    (root.horizontal ? parent.width : parent.height) / 2)
+                : 0
+            x: root.horizontal ? alongInset
+                : root.side === ActiveIndicator.Side.Left ? root.markerInset : parent.width - width - root.markerInset
+            y: root.vertical ? alongInset
+                : root.side === ActiveIndicator.Side.Top ? root.markerInset : parent.height - height - root.markerInset
+            width: root.vertical ? root.thickness : Math.max(0, parent.width - 2 * alongInset)
+            height: root.horizontal ? root.thickness : Math.max(0, parent.height - 2 * alongInset)
+            radius: root.markerInset > 0 ? root.thickness / 2 : 0
         }
     }
 }

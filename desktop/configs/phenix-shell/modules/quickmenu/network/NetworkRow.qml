@@ -122,6 +122,9 @@ Item {
             id: header
             minimumRowHeight: rowRoot.rowHeight
             objectName: rowRoot.network?.connected ? "connectedNetworkRow" : "availableNetworkRow"
+            active: !!rowRoot.network?.connected
+            accentColor: active ? Config.colors.blue : Config.styling.activeIndicator
+            fillOpacity: active ? 0.12 : Config.behaviour.hoverBgOpacity
             iconName: NetworkService.wifiIconName(rowRoot.network)
             iconColor: rowRoot.hasNetwork && rowRoot.network.connected
                 ? Config.styling.good

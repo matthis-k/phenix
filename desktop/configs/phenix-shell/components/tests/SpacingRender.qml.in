@@ -104,9 +104,10 @@ ShellRoot {
                     const connected = root.named(item, "connectedNetworkRow");
                     const available = root.named(item, "availableNetworkRow");
                     if (connected && available
-                            && (connected.active || connected.backgroundColor !== available.backgroundColor
+                            && (!connected.active || available.active || !connected.roundedHighlight || !available.roundedHighlight
+                                || connected.backgroundColor !== available.backgroundColor
                                 || connected.status === available.status)) {
-                        console.error("Connected Wi-Fi must share the normal row surface and retain its status label");
+                        console.error("Connected Wi-Fi must share the rounded surface and retain its active indicator");
                         Qt.exit(1);
                         return;
                     }

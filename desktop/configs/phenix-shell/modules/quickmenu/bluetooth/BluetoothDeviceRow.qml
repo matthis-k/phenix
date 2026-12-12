@@ -68,7 +68,7 @@ Item {
                 ? Config.colors.blue
                 : Config.styling.bluetooth
             fillOpacity: root.hasDevice && root.device.connected
-                ? 0.28
+                ? 0.12
                 : Config.behaviour.hoverBgOpacity
             iconName: root.hasDevice ? root.device.icon : "bluetooth-symbolic"
             fallbackIconName: "bluetooth-symbolic"

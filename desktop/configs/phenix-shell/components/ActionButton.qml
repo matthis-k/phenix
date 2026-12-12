@@ -21,6 +21,7 @@ InteractiveButton {
     property real highlightThickness: (highlightSide === ActiveIndicator.Side.Top || highlightSide === ActiveIndicator.Side.Bottom)
         ? height * 0.1
         : width * 0.1
+    property bool roundedHighlight: false
     property real fillOpacity: Config.behaviour.hoverBgOpacity
 
     padding: 0
@@ -54,6 +55,8 @@ InteractiveButton {
             thickness: control.highlightThickness
             color: control.accentColor
             bgOpacity: control.fillOpacity
+            backgroundRadius: control.roundedHighlight ? Config.styling.shapeRadius : 0
+            markerInset: control.roundedHighlight ? Config.spacing.xxs : 0
             bgActive: control.down
                 || (control.fillOnHover && control.hovered)
                 || control.visualFocus
