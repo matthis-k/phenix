@@ -63,5 +63,5 @@ StatusIcon {
 
     tabName: "wifi"
     overlayIconName: VpnService.available ? "network-vpn-symbolic" : ""
-    overlayIconColor: VpnService.connected ? Config.styling.good : Config.styling.critical
+    overlayIconColor: DashboardPresentation.accentFor("vpn")
 }

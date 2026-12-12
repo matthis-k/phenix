@@ -8,6 +8,7 @@ DashboardPage {
     id: root
 
     title: qsTr("Notifications")
+    accentRole: "notifications"
     subtitle: NotificationCenter.doNotDisturbEnabled
         ? qsTr("Toasts paused")
         : qsTr("Toasts enabled")
@@ -24,6 +25,7 @@ DashboardPage {
 
             DashboardToggleSwitch {
                 Accessible.name: qsTr("Do Not Disturb")
+                accentColor: root.accentColor
                 checked: NotificationCenter.doNotDisturbEnabled
                 onToggled: NotificationCenter.setDoNotDisturb(checked)
             }
@@ -38,9 +40,7 @@ DashboardPage {
             iconName: NotificationCenter.hasCritical ? "dialog-warning-symbolic"
                 : NotificationCenter.doNotDisturbEnabled
                     ? "notifications-disabled-symbolic" : "notifications-symbolic"
-            iconColor: NotificationCenter.hasCritical ? Config.styling.critical
-                : NotificationCenter.doNotDisturbEnabled ? Config.colors.mauve
-                : NotificationCenter.count > 0 ? Config.colors.yellow : Config.styling.text1
+            iconColor: root.accentColor
             labelColor: iconColor
             label: qsTr("Current notifications")
             value: String(NotificationCenter.count)

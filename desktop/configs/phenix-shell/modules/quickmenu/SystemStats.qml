@@ -11,6 +11,7 @@ DashboardPage {
     id: root
 
     title: qsTr("System stats")
+    accentRole: "stats"
     scrollable: true
 
     readonly property var cpuCoreColors: [

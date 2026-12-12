@@ -8,6 +8,7 @@ ColumnLayout {
     property string title: ""
     property string subtitle: ""
     property Component accessory: null
+    property color dividerColor: Config.styling.bg3
     property bool showDivider: title !== "" || subtitle !== "" || accessory !== null
 
     spacing: Config.spacing.sectionContent
@@ -59,6 +60,6 @@ ColumnLayout {
         visible: root.showDivider
         Layout.fillWidth: true
         implicitHeight: 1
-        color: Config.styling.bg3
+        color: root.dividerColor
     }
 }

@@ -10,6 +10,7 @@ DashboardPage {
     id: root
 
     title: qsTr("Power & Display")
+    accentRole: "energy"
     scrollable: true
 
     DashboardSection {

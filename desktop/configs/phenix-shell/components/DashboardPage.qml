@@ -8,6 +8,8 @@ FocusScope {
 
     property string title: ""
     property string subtitle: ""
+    property string accentRole: ""
+    readonly property color accentColor: DashboardPresentation.accentFor(accentRole)
     property Component headerAccessory: null
     property var tabSwipeTarget: null
     property var modeController: null
@@ -165,6 +167,8 @@ FocusScope {
                         || root.showModeSwitch
                     title: root.title
                     subtitle: root.subtitle
+                    dividerColor: root.accentRole === "" ? Config.styling.bg3
+                        : Config.colorWithOpacity(root.accentColor, 0.44)
                     accessory: root.headerAccessory !== null || root.showModeSwitch ? composedHeaderAccessory : null
                 }
 

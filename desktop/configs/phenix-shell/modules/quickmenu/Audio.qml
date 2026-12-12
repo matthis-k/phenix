@@ -12,6 +12,7 @@ DashboardPage {
 
 
     title: qsTr("Audio")
+    accentRole: "audio"
     scrollable: true
 
     property string expandedStreamKey: ""

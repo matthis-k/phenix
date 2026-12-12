@@ -14,6 +14,7 @@ DashboardPage {
 
 
     title: qsTr("Quick Settings")
+    accentRole: "overview"
     // Normal dashboards fit without scrolling. Still let keyboard and pointer users
     // reach every action if the viewport is unusually short or text needs more room.
     scrollable: dashboardHeight > 0 && implicitHeight > dashboardHeight
@@ -118,7 +119,7 @@ DashboardPage {
                 visible: link.showChevron
                 iconName: "go-next-symbolic"
                 fallbackIconName: "go-next-symbolic"
-                color: link.hovered || link.visualFocus ? Config.styling.primaryAccent : Config.styling.text1
+                color: link.hovered || link.visualFocus ? link.glyphColor : Config.styling.text1
                 implicitSize: 12
                 Layout.preferredWidth: 12
                 Layout.preferredHeight: 12
@@ -136,6 +137,7 @@ DashboardPage {
 
     component ToggleTile: Tile {
         id: tile
+        objectName: "quickSettingsAccent:" + colorRole
 
         required property string label
         required property string targetTab
@@ -143,7 +145,8 @@ DashboardPage {
         property string fallbackGlyph: "dialog-warning-symbolic"
         property string status: ""
         property string switchLabel: label
-        property color glyphColor: Config.styling.text1
+        property string colorRole: targetTab
+        readonly property color glyphColor: DashboardPresentation.accentFor(colorRole)
         property bool checked: false
         property bool switchAvailable: true
         signal toggleRequested(bool checked)
@@ -184,7 +187,8 @@ DashboardPage {
         required property string targetTab
         required property string glyph
         property string fallbackGlyph: "dialog-warning-symbolic"
-        property color glyphColor: Config.styling.text1
+        property string colorRole: targetTab
+        readonly property color glyphColor: DashboardPresentation.accentFor(colorRole)
         property bool readingAvailable: true
         readonly property bool sliderAvailable: readingAvailable && !muted
         property bool hasMuteControl: false
@@ -246,7 +250,7 @@ DashboardPage {
                 from: 0
                 to: 100
                 stepSize: 1
-                accentColor: level.muted ? Config.styling.critical : Config.styling.primaryAccent
+                accentColor: level.glyphColor
 
                 Binding {
                     target: slider
@@ -286,13 +290,15 @@ DashboardPage {
 
     component StatusTile: Tile {
         id: statusTile
+        objectName: "quickSettingsAccent:" + colorRole
 
         required property string label
         required property string targetTab
         required property string glyph
         property string fallbackGlyph: "dialog-warning-symbolic"
         required property string status
-        property color glyphColor: Config.styling.text1
+        property string colorRole: targetTab
+        readonly property color glyphColor: DashboardPresentation.accentFor(colorRole)
 
         DetailLink {
             anchors.fill: parent
@@ -313,7 +319,6 @@ DashboardPage {
             label: qsTr("Volume")
             targetTab: "audio"
             glyph: AudioService.outputIconName
-            glyphColor: AudioService.outputIconColor
             value: AudioService.outputVolume
             muted: AudioService.outputMuted
             readingAvailable: !!AudioService.defaultSink?.audio
@@ -340,7 +345,7 @@ DashboardPage {
             targetTab: "energy"
             glyph: Brightness.iconName
             fallbackGlyph: "display-brightness-symbolic"
-            glyphColor: Brightness.percent > 0 ? Config.colors.yellow : Config.styling.text1
+            colorRole: "brightness"
             value: Brightness.percent
             commitOnRelease: true
             onValueModified: value => Brightness.setPercent(value)
@@ -358,8 +363,6 @@ DashboardPage {
             label: qsTr("Wi-Fi")
             targetTab: "wifi"
             glyph: NetworkService.wifiEnabled ? "network-wireless-symbolic" : "network-wireless-offline-symbolic"
-            glyphColor: NetworkService.connected ? Config.styling.good
-                : NetworkService.wifiEnabled ? Config.styling.warning : Config.styling.text1
             status: root.connectionSummary
             checked: NetworkService.wifiEnabled
             switchAvailable: NetworkService.wifiHardwareEnabled
@@ -370,7 +373,7 @@ DashboardPage {
             label: qsTr("VPN")
             targetTab: "wifi"
             glyph: VpnService.iconName
-            glyphColor: VpnService.iconColor
+            colorRole: "vpn"
             status: root.vpnSummary
             switchAvailable: VpnService.available && (VpnService.managed || !VpnService.connecting)
             checked: VpnService.requested
@@ -381,7 +384,6 @@ DashboardPage {
             label: qsTr("Bluetooth")
             targetTab: "bluetooth"
             glyph: BluetoothService.enabled ? "bluetooth-symbolic" : "bluetooth-disabled-symbolic"
-            glyphColor: BluetoothService.enabled ? Config.styling.bluetooth : Config.styling.text1
             status: root.bluetoothSummary
             checked: BluetoothService.enabled
             switchAvailable: BluetoothService.available
@@ -394,9 +396,6 @@ DashboardPage {
             targetTab: "notifications"
             glyph: NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic"
             fallbackGlyph: "preferences-system-notifications-symbolic"
-            glyphColor: NotificationCenter.hasCritical ? Config.styling.critical
-                : NotificationCenter.doNotDisturbEnabled ? Config.colors.mauve
-                : NotificationCenter.count > 0 ? Config.colors.lavender : Config.styling.text1
             status: qsTr("%1 unread").arg(NotificationCenter.count)
             checked: NotificationCenter.doNotDisturbEnabled
             onToggleRequested: checked => NotificationCenter.setDoNotDisturb(checked)
@@ -415,7 +414,6 @@ DashboardPage {
             targetTab: "energy"
             glyph: PowerService.iconName
             fallbackGlyph: "battery-symbolic"
-            glyphColor: PowerService.hasBattery ? PowerService.iconColor : Config.styling.text1
             status: PowerService.hasBattery
                 ? qsTr("%1% · %2").arg(PowerService.batteryPercent).arg(PowerService.profileLabel(PowerService.profile))
                 : PowerService.profileLabel(PowerService.profile)
@@ -426,7 +424,6 @@ DashboardPage {
             targetTab: "stats"
             glyph: Stats.iconName
             fallbackGlyph: "preferences-system-symbolic"
-            glyphColor: Stats.state === "normal" ? Config.styling.primaryAccent : Stats.iconColor
             status: Stats.statusText
         }
     }

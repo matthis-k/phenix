@@ -9,10 +9,12 @@ DashboardPage {
     id: root
 
     title: "Bluetooth"
+    accentRole: "bluetooth"
     fillHeight: true
     headerAccessory: Component {
         DashboardToggleSwitch {
             enabled: BluetoothService.available
+            accentColor: root.accentColor
             checked: BluetoothService.enabled
             onToggled: BluetoothService.setAdapterEnabled(checked)
         }

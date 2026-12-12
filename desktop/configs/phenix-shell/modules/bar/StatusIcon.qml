@@ -18,7 +18,7 @@ InteractiveButton {
     property string hoverStatus: ""
     property string iconName: "dialog-warning"
     property string fallbackIconName: "dialog-warning"
-    property color iconColor: Config.styling.text0
+    property color iconColor: DashboardPresentation.accentFor(tabName)
     property string badgeText: ""
     property color badgeColor: Config.styling.primaryAccent
     property alias smooth: statusIcon.smooth
@@ -68,7 +68,7 @@ InteractiveButton {
         trailingEdge: root.trailingEdge
         stripRadius: root.stripRadius
         inset: Config.spacing.unit
-        accent: Config.styling.activeIndicator
+        accent: root.iconColor
         focusColor: Config.styling.primaryAccent
         hoverFill: Config.styling.bg4
         pressFill: Config.styling.bg5

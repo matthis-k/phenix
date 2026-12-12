@@ -9,7 +9,6 @@ StatusIcon {
 
     label: qsTr("Battery and Power")
     iconName: PowerService.iconName
-    iconColor: PowerService.iconColor
     readonly property string chargeState: PowerService.charging
         ? PowerService.formatDuration(PowerService.timeToFull, qsTr("Full in ")) || qsTr("Charging")
         : PowerService.onBattery

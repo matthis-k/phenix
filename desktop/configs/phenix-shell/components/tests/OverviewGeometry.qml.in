@@ -86,6 +86,14 @@ ShellRoot {
             if (!root.check(volume.bodyThickness >= 18 && brightness.bodyThickness === volume.bodyThickness,
                             "Aligned rails must use the same thick track")) return;
             if (root.step === 0) {
+                for (const role of ["wifi", "vpn", "bluetooth", "notifications", "energy", "stats"]) {
+                    const tile = root.walk(overview, i => i.objectName === "quickSettingsAccent:" + role)[0];
+                    if (!root.check(tile && tile.glyphColor === DashboardPresentation.accentFor(role),
+                                    "Overview accent does not match " + role)) return;
+                }
+                if (!root.check(overview.accentColor === DashboardPresentation.accentFor("overview"),
+                                "Overview header accent must match its status icon")) return;
+                console.log("QUICK_SETTINGS_PASS Shared accent palette across Overview controls");
                 const shutdown = actions.find(a => a.operation === "shutdown");
                 input.mouseClick(shutdown, shutdown.width / 2, shutdown.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
                 if (!root.check(shutdown.confirming && shutdown.accessibleName === "Confirm Shutdown",

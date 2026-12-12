@@ -7,7 +7,6 @@ StatusIcon {
 
     label: qsTr("Audio")
     iconName: AudioService.outputIconName
-    iconColor: AudioService.outputIconColor
 
     hoverStatus: !AudioService.defaultSink ? qsTr("No output device")
         : (AudioService.outputMuted ? qsTr("Muted · %1%").arg(AudioService.outputVolume)

@@ -4,7 +4,6 @@ StatusIcon {
     id: root
     label: qsTr("Bluetooth")
     iconName: BluetoothService.iconName
-    iconColor: BluetoothService.iconColor
     hoverStatus: {
         switch (BluetoothService.state) {
         case "unavailable": return qsTr("No Bluetooth adapter");

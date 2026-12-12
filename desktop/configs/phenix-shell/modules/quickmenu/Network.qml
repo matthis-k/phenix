@@ -21,6 +21,7 @@ DashboardPage {
     }
 
     title: vpnView ? qsTr("NordVPN") : qsTr("Networking")
+    accentRole: vpnView ? "vpn" : "wifi"
     fillHeight: !vpnView
     scrollable: vpnView && height > 0 && implicitHeight > height
     headerAccessory: Component {
@@ -33,6 +34,7 @@ DashboardPage {
         id: networkingToggle
         DashboardToggleSwitch {
             Accessible.name: qsTr("Networking")
+            accentColor: root.accentColor
             checked: NetworkService.networkingEnabled
             onToggled: NetworkService.setNetworkingEnabled(checked)
         }
@@ -135,7 +137,7 @@ DashboardPage {
             : VpnService.connected ? ([VpnService.city, VpnService.country].filter(Boolean).join(", ") || qsTr("Connected"))
             : VpnService.currentOperationLastError !== "" ? qsTr("Connection failed") : qsTr("Not connected")
         status: VpnService.connected && !VpnService.connecting && subtitle !== qsTr("Connected") ? qsTr("Connected") : ""
-        statusColor: Config.styling.good
+        statusColor: DashboardPresentation.accentFor("wifi")
         iconName: VpnService.iconName
         iconColor: VpnService.iconColor
         titleSize: 13
