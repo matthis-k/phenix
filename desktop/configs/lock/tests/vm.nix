@@ -60,6 +60,8 @@ pkgs.testers.runNixOSTest {
     };
 
   testScript = ''
+    machine.start()
+    machine.wait_for_unit("greetd.service")
     machine.wait_for_text("Phenix desktop fixture", timeout=120)
     machine.send_key("F8")
     machine.wait_for_text("Session locked", timeout=40)

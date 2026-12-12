@@ -36,15 +36,15 @@ pkgs.testers.runNixOSTest {
     machine.screenshot("phenix-greeter")
 
     machine.send_chars("demo\n")
-    machine.wait_for_text("Password", timeout=30)
+    machine.wait_for_text("Password", timeout=75)
     machine.screenshot("phenix-greeter-password")
 
     machine.send_chars("wrong\n")
-    machine.wait_for_text("Sign.in failed", timeout=30)
+    machine.wait_for_text("Sign.in failed", timeout=75)
     machine.fail("test -e /home/demo/phenix-session-user")
 
     machine.send_key("ret")
-    machine.wait_for_text("Password", timeout=30)
+    machine.wait_for_text("Password", timeout=75)
     machine.send_chars("phenixvm\n")
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")

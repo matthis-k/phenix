@@ -49,19 +49,33 @@ ShellRoot {
                 challenge.forceActiveFocus();
         }
 
-        function onAuthFailure(_message) {
+        function resetRetry() {
             challenge.clear();
             root.responseRequired = false;
             root.notice = qsTr("Sign-in failed. Try again.");
             root.noticeIsError = true;
-            username.forceActiveFocus();
+        }
+
+        function onAuthFailure(_message) {
+            resetRetry();
         }
 
         function onError(_message) {
-            challenge.clear();
-            root.responseRequired = false;
-            root.notice = qsTr("The login service could not complete the request.");
-            root.noticeIsError = true;
+            // Some greetd/PAM errors arrive through the generic error signal.
+            // Keep a useful retry state without exposing raw PAM diagnostics.
+            if (Greetd.state === GreetdState.Launching) {
+                challenge.clear();
+                root.responseRequired = false;
+                root.notice = qsTr("Could not start the session.");
+                root.noticeIsError = true;
+            } else {
+                resetRetry();
+            }
+        }
+
+        function onStateChanged() {
+            if (Greetd.state === GreetdState.Inactive)
+                Qt.callLater(() => username.forceActiveFocus());
         }
 
         function onReadyToLaunch() {
