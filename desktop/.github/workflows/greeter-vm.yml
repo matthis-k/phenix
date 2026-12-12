@@ -1,0 +1,43 @@
+name: Greeter VM
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/greeter-vm.yml"
+      - "configs/phenix-greeter/**"
+      - "modules/greeter.nix"
+      - "modules/package.nix"
+      - "modules/nixos/hyprland/display-manager.nix"
+      - "flake.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: greeter-vm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  greeter-vm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            max-jobs = auto
+      - name: Enable KVM for this disposable runner
+        run: |
+          test -c /dev/kvm
+          sudo chmod 0666 /dev/kvm
+      - name: Boot the greeter VM and exercise greetd
+        run: nix build .#phenix-greeter-vm --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: phenix-greeter-vm-screenshots
+          path: ${{ runner.temp }}/greeter-vm/*.png
+          if-no-files-found: error

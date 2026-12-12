@@ -67,7 +67,16 @@ in
     displayManager.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Whether to enable SDDM and select the Hyprland UWSM session.";
+      description = "Whether to enable a display manager for the Hyprland UWSM session.";
+    };
+
+    displayManager.backend = lib.mkOption {
+      type = lib.types.enum [
+        "sddm"
+        "phenix"
+      ];
+      default = "sddm";
+      description = "Use SDDM or the opt-in Phenix greeter backed by greetd.";
     };
   };
 }
