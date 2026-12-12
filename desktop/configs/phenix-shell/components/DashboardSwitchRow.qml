@@ -18,7 +18,7 @@ Item {
     signal navigationRequested
 
     implicitWidth: row.implicitWidth
-    implicitHeight: Math.max(44, row.implicitHeight + Config.spacing.xs * 2)
+    implicitHeight: Math.max(Config.controlMetrics.hitHeight, row.implicitHeight) + Config.spacing.rowInset * 2
     activeFocusOnTab: enabled
 
     Accessible.role: Accessible.CheckBox
@@ -42,7 +42,7 @@ Item {
         color: labelMouse.containsMouse && root.enabled ? Config.styling.bg4 : Config.styling.bg3
         border.color: root.activeFocus ? Config.styling.primaryAccent : "transparent"
         border.width: root.activeFocus ? 1 : 0
-        radius: Config.styling.radius
+        radius: Config.styling.shapeRadius
 
         Animations.StateColorBehavior on color {
         }
@@ -55,8 +55,8 @@ Item {
         id: row
 
         anchors.fill: parent
-        anchors.margins: Config.spacing.xs
-        spacing: Config.spacing.sm
+        anchors.margins: Config.spacing.rowInset
+        spacing: Config.spacing.rowContentGap
 
         Item {
             id: labelArea
@@ -70,7 +70,7 @@ Item {
                 id: labelContent
 
                 anchors.fill: parent
-                spacing: Config.spacing.sm
+                spacing: Config.spacing.rowContentGap
 
                 Icon {
                     visible: root.iconName !== ""
@@ -80,8 +80,8 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                 }
 
-                ColumnLayout {
-                    spacing: 2
+                SemanticColumn {
+                    group: SemanticColumn.TextPair
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
 
@@ -123,7 +123,7 @@ Item {
             id: trailingControls
 
             Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-            spacing: Config.spacing.xs
+            spacing: Config.spacing.inlineGap
 
             DashboardToggleSwitch {
                 checked: root.checked

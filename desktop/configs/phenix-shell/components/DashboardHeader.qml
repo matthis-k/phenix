@@ -21,10 +21,9 @@ ColumnLayout {
     spacing: 0
     Accessible.description: root.subtitle
 
-    RowLayout {
+    SemanticRow {
         visible: root.title !== "" || root.iconName !== ""
         Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         Icon {
             visible: root.iconName !== ""

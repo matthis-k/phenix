@@ -5,9 +5,11 @@ import qs.components
 
 ActionButton {
     id: root
+    objectName: tabName !== "" ? "barStatus:" + tabName : ""
     property var screenState
     property string tabName: ""
     property string label: ""
+    property string hoverStatus: ""
     property string iconName: "dialog-warning"
     property string fallbackIconName: "dialog-warning"
     property color iconColor: Config.styling.text0
@@ -28,7 +30,14 @@ ActionButton {
     implicitHeight: parent ? parent.height : 24
 
     accessibleName: root.label || root.tabName
-    accessibleDescription: root.label === "" ? "" : qsTr("Open %1").arg(root.label)
+    accessibleDescription: root.hoverStatus || (root.label === "" ? "" : qsTr("Open %1").arg(root.label))
+
+    toolTipAbovePanel: true
+    toolTipTitle: root.hoverStatus !== "" ? root.label : ""
+    toolTipText: root.hoverStatus || root.label
+    toolTipAccent: root.iconColor
+    toolTipDelay: 420
+    toolTipTimeout: 0
 
     active: screenState ? screenState.isIndicatorActive(tabName) : false
     scaleIcon: true

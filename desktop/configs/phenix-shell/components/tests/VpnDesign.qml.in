@@ -1,0 +1,272 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import qs.services
+import "modules/background" as Background
+import "modules/bar" as Bar
+import "modules/quickmenu" as Dashboard
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var names: ["01-summary", "02-map-default", "03-search-open", "04-results", "05-no-results",
+        "06-clear-to-map", "07-city-list", "08-city-connecting", "09-city-error", "10-back-to-region",
+        "11-country-connecting", "12-connected", "13-groups", "14-confirm-dedicated-switch",
+        "15-group-connecting", "16-group-settled", "17-city-load-error"]
+    property int step: 0
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: "wifi"
+        property string dashboardPhase: "open"
+        readonly property bool dashboardOpen: true
+        readonly property bool barExpandedForDashboard: true
+        readonly property int dashboardTransitionMs: Config.motion.medium
+        function openDashboard(tab) { activeTab = tab; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+        function toggleDashboard(tab) { activeTab = tab; }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    Desktop.Window {
+        width: 1920
+        height: 1080
+        visible: true
+        color: Config.styling.bg0
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Background.Window { id: backdrop; anchors.fill: parent }
+            Dashboard.Window { id: dashboard; anchors.fill: parent; anchors.topMargin: 37; z: 2; shellScreenState: state }
+
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 37
+                z: 3
+                Bar.Bar { screenState: state }
+            }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, matches) {
+        if (matches(node))
+            return node;
+        for (const child of node.children || []) {
+            const found = walk(child, matches);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function named(name) {
+        return walk(dashboard, item => item.visible && item.objectName === name);
+    }
+
+    function fail(reason) {
+        console.error("VPN_DESIGN_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function click(item, point, button = Qt.LeftButton) {
+        if (!item || !item.visible) { fail("Click target missing at step " + step); return; }
+        input.mouseClick(item, point?.x ?? item.width / 2, point?.y ?? item.height / 2, button, Qt.NoModifier, 5);
+    }
+
+    function check() {
+        if (!backdrop.wallpaperReady)
+            return "Wallpaper unavailable";
+        if (step === 0 && (named("vpnOpenDetails")?.subtitle !== "Not connected" || named("vpnSearch")
+            || named("vpnPrimaryAction")))
+            return "Networking should have only a VPN summary";
+        const map = named("vpnCountryMap");
+        const search = named("vpnSearch");
+        if (step === 1 && (!map || !named("vpnOpenSearch") || search || named("vpnOpenDetails")))
+            return "Dedicated view did not default to the map";
+        if (step === 2 && (!map || search?.text !== "" || !search?.activeFocus || named("vpnDestination:country-Germany")))
+            return "Opening empty search should keep the map";
+        if (step === 3 && (search?.text !== "switz" || !named("vpnCities:country-Switzerland")
+            || VpnService.busy || map || named("vpnDestination:country-Germany")))
+            return "Typing did not replace the map with matching results and a Cities action";
+        if (step === 4 && (map || named("vpnDestination:country-Switzerland") || !named("vpnNoResults")))
+            return "A nonempty query with no matches should show an empty state";
+        if (step === 5 && (!map || search?.text !== "" || named("vpnDestination:country-Germany")))
+            return "Clearing the search did not restore the map";
+        if (step === 6 && (!map || !named("vpnBackToMap") || search
+            || !named("vpnDestination:city-Berlin") || !named("vpnDestination:city-Frankfurt am Main") || VpnService.busy))
+            return "Right-click did not zoom into Germany and list cities without connecting";
+        if (step === 6) {
+            const berlin = map.cityPosition("Berlin");
+            const frankfurt = map.cityPosition("Frankfurt am Main");
+            const munich = map.cityPosition("Munich");
+            if (!berlin || !frankfurt || !munich || berlin.x <= frankfurt.x || berlin.y >= munich.y
+                || map.cityLabels.length !== 3 || map.cityPosition("Eschborn") || map.cityPosition("Hamburg")
+                || !named("vpnDestination:city-Eschborn"))
+                return "City pins did not follow provider availability and real locations";
+        }
+        if (step === 7 && (!VpnService.connecting || VpnService.currentOperationTarget !== "Berlin, Germany"
+            || NordVPN.observedArguments.join("|") !== "Germany|Berlin"))
+            return "City click did not submit the exact country and city" + ": " + [VpnService.connecting, VpnService.currentOperationTarget, NordVPN.observedArguments.join("|")];
+        if (step === 8 && (named("vpnError")?.text !== "Connection timed out" || named("vpnPrimaryAction")?.text !== "Retry"
+            || named("vpnLocation")?.text !== "Berlin, Germany"))
+            return "Failure did not preserve the exact city";
+        if (step === 9 && (!map || named("vpnBackToMap") || map.cityPosition("Berlin")))
+            return "Closing city view did not restore the region-only map";
+        if (step === 10 && (!VpnService.connecting || NordVPN.observedArguments.join("|") !== "Germany"))
+            return "Plain left-click did not connect directly to Germany";
+        if (step === 11 && (!map || named("vpnLocation")?.text !== "Berlin, Germany"))
+            return "Connected status is missing";
+        if (step === 12 && (map || !named("vpnDestination:group-Dedicated_IP")
+            || !named("vpnDestination:group-P2P") || !named("vpnDestination:group-Double_VPN")))
+            return "Groups did not replace the map with advertised groups";
+        if (step === 13 && (VpnService.busy || named("vpnPrimaryAction")?.text !== "Switch"
+            || named("vpnLocation")?.text !== "Dedicated IP → P2P"))
+            return "Dedicated IP was switched away without confirmation";
+        if (step === 14 && (NordVPN.observedArguments.join("|") !== "P2P" || !NordVPN.busy))
+            return "Confirmed group switch did not use the exact group";
+        if (step === 15 && (!named("vpnGroups") || NordVPN.busy))
+            return "Group completion did not restore the picker";
+        if (step === 16 && (!named("vpnFastestInCountry") || !named("vpnCityLoadState")
+            || named("vpnCityLoadState").text !== "Couldn't load cities" || NordVPN.busy))
+            return "City lookup failure did not leave the country option available: " +
+                [!!named("vpnFastestInCountry"), named("vpnCityLoadState")?.text, NordVPN.busy];
+        return "";
+    }
+
+    function advance() {
+        switch (step) {
+        case 1:
+            click(named("vpnOpenDetails"));
+            break;
+        case 2:
+            click(named("vpnOpenSearch"));
+            break;
+        case 3:
+            for (const key of "SWITZ")
+                input.keyClick(key.charCodeAt(0), Qt.NoModifier, 5);
+            break;
+        case 4:
+            input.keyClick(Qt.Key_Z, Qt.NoModifier, 5);
+            break;
+        case 5:
+            for (let i = 0; i < 6; i++)
+                input.keyClick(Qt.Key_Backspace, Qt.NoModifier, 5);
+            break;
+        case 6:
+            input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+            click(walk(dashboard, item => item.visible && item.text === "Europe" && typeof item.clicked === "function"));
+            const map = named("vpnCountryMap");
+            click(map, map?.project(9.68, 50.96), Qt.RightButton);
+            break;
+        case 7:
+            const cityMap = named("vpnCountryMap");
+            click(cityMap, Qt.point(2, 2));
+            if (VpnService.busy)
+                return fail("A blank point in the zoomed map started a VPN connection");
+            click(cityMap, cityMap?.cityPosition("Berlin"));
+            // An overlapping status poll can still see the old state.
+            NordVPN.parseStatus("Status: Disconnected");
+            break;
+        case 8:
+            NordVPN.finishOperation(false, "Connection timed out");
+            break;
+        case 9:
+            click(named("vpnPrimaryAction"));
+            if (NordVPN.observedArguments.join("|") !== "Germany|Berlin")
+                return fail("Retry changed city target");
+            console.log("VPN_DESIGN_PASS retry preserves exact city");
+            NordVPN.finishOperation(false, "Connection timed out");
+            click(named("vpnBackToMap"));
+            break;
+        case 10:
+            const countryMap = named("vpnCountryMap");
+            click(countryMap, countryMap?.project(9.68, 50.96));
+            break;
+        case 11:
+            NordVPN.parseStatus("Status: Connected\nCountry: Germany\nCity: Berlin\nHostname: de123.nordvpn.com");
+            NordVPN.finishOperation(true, "");
+            break;
+        case 12:
+            click(named("vpnGroups"));
+            break;
+        case 13:
+            NordVPN.dedicatedHostname = NordVPN.hostname;
+            click(named("vpnDestination:group-P2P"));
+            break;
+        case 14:
+            click(named("vpnPrimaryAction"));
+            break;
+        case 15:
+            NordVPN.dedicatedHostname = "";
+            NordVPN.finishOperation(true, "");
+            break;
+        case 16:
+            click(named("vpnOpenSearch"));
+            for (const key of "SWITZ")
+                input.keyClick(key.charCodeAt(0), Qt.NoModifier, 5);
+            Qt.callLater(() => click(named("vpnCities:country-Switzerland")));
+            break;
+        }
+        capture.restart();
+    }
+
+    Timer {
+        id: capture
+        interval: 600
+        onTriggered: {
+            const error = root.check();
+            if (error !== "") return root.fail(error);
+            const name = root.names[root.step];
+            if (!scene.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + name + ".png"))
+                    return root.fail("Could not save " + name);
+                console.log("VPN_DESIGN_PASS", name);
+                root.step++;
+                if (root.step === root.names.length) {
+                    root.click(root.named("vpnBack"));
+                    if (!root.named("vpnOpenDetails") || root.named("vpnSearch"))
+                        return root.fail("Back did not return to Networking");
+                    console.log("VPN_DESIGN_PASS back to Networking summary");
+                    root.click(root.named("vpnOpenDetails"));
+                    input.keyClick(Qt.Key_S, Qt.NoModifier, 5);
+                    if (root.named("vpnSearch")?.text !== "s")
+                        return root.fail("Type-to-search did not retain the first keystroke");
+                    input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+                    if (!root.named("vpnCountryMap") || root.named("vpnSearch"))
+                        return root.fail("Escape did not close search and keep the dedicated view");
+                    console.log("VPN_DESIGN_PASS direct typing and two-stage Escape");
+                    input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+                    if (!root.named("vpnOpenDetails") || !dashboard.visible)
+                        return root.fail("Escape did not leave the dedicated VPN view");
+                    console.log("VPN_DESIGN_PASS Escape closes only VPN view");
+                    Qt.quit();
+                } else root.advance();
+            }, Qt.size(1920, 1080)))
+                root.fail("Could not capture screen");
+        }
+    }
+
+    Component.onCompleted: {
+        NetworkService.wifiEnabled = true;
+        NetworkService.wifiHardwareEnabled = true;
+        NetworkService.connectedSsid = "Studio";
+        NetworkService.connectivity = "full";
+        NetworkService.rNetworks = [
+            { ssid: "Studio", security: "WPA2", connected: true, strength: 87, bssid: "02:00:00:00:00:01" },
+            { ssid: "Workshop", security: "WPA2", connected: false, strength: 73, bssid: "02:00:00:00:00:02" },
+            { ssid: "Guest", security: "--", connected: false, strength: 57, bssid: "02:00:00:00:00:03" }
+        ];
+        NordVPN.available = true;
+        DashboardPresentation.setMode("overview");
+        capture.start();
+    }
+}

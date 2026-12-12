@@ -1,6 +1,7 @@
 import QtQml
 import qs.services
 import "../../logic/EvaluationProfiles.js" as EvalProfiles
+import "../../logic/WifiConnectQuery.js" as WifiQuery
 
 QtObject {
     id: root
@@ -21,6 +22,8 @@ QtObject {
                 aliases: ["net", "network", "networking"],
                 evaluationProfile: EvalProfiles.groupProfile()
             },
+            replaceQuery: "networking ",
+            action: { replaceQuery: "networking " },
             template: "flat-action-group",
             behavior: { filterChildren: true },
             children: [wifiNode(), vpnNode(), bluetoothNode()]
@@ -32,8 +35,11 @@ QtObject {
             id: "wifi",
             display: {
                 title: qsTr("Wi-Fi"),
-                icon: "network-wireless-symbolic",
-                iconColor: NetworkService.wifiEnabled ? Config.styling.primaryAccent : Config.styling.text1
+                icon: !NetworkService.wifiEnabled
+                    ? "network-wireless-offline-symbolic"
+                    : "network-wireless-symbolic",
+                iconColor: NetworkService.connected ? Config.styling.good
+                    : (NetworkService.wifiEnabled ? Config.styling.warning : Config.styling.text1)
             },
             match: { aliases: ["wifi", "wi-fi"] },
             template: "switch",
@@ -41,14 +47,14 @@ QtObject {
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,
                     { service: "network", op: "toggleWifi" },
-                    ["toggle", "switch"], null),
+                    WifiQuery.actionAliases("toggle"), null),
                 on: switchAction("on", qsTr("Turn on"), true,
                     { service: "network", op: "setWifiEnabled", enabled: true },
-                    ["on", "enable", "start"],
+                    WifiQuery.actionAliases("on"),
                     { title: qsTr("Turn Wi-Fi on"), subtitle: qsTr("Enable wireless networking"), icon: "network-wireless-symbolic" }),
                 off: switchAction("off", qsTr("Turn off"), false,
                     { service: "network", op: "setWifiEnabled", enabled: false },
-                    ["off", "disable", "stop"],
+                    WifiQuery.actionAliases("off"),
                     { title: qsTr("Turn Wi-Fi off"), subtitle: qsTr("Disable wireless networking"), icon: "network-wireless-offline-symbolic" })
             }
         };
@@ -61,14 +67,14 @@ QtObject {
                 title: qsTr("VPN"),
                 subtitle: VpnService.connected && VpnService.country ? VpnService.country : "",
                 icon: "network-vpn-symbolic",
-                iconColor: VpnService.connected || VpnService.connecting ? Config.styling.good : Config.styling.warning
+                iconColor: VpnService.iconColor
             },
             match: {
                 aliases: ["vpn", "connect to"],
                 evaluationProfile: EvalProfiles.switchProfile()
             },
             template: "switch",
-            switchState: VpnService.connected || VpnService.connecting,
+            switchState: VpnService.requested ?? (VpnService.connected || VpnService.connecting),
             behavior: {
                 filterChildren: true,
                 depthPenalty: 1,

@@ -8,8 +8,6 @@ DashboardIconButton {
     readonly property bool detailed: mode === "detailed"
     signal modeRequested(string mode)
 
-    implicitWidth: 28
-    implicitHeight: 28
     iconName: root.detailed ? "list-remove-symbolic" : "list-add-symbolic"
     fallbackIconName: root.detailed ? "zoom-out-symbolic" : "zoom-in-symbolic"
     iconColor: root.detailed

@@ -289,7 +289,7 @@ Singleton {
     function buildActivation(node, ctx) {
         if (!node) return null;
 
-        var activation = ActivationGate.resolveActivation(node, ctx, ctx && ctx.query && ctx.query.raw || "");
+        var activation = ActivationGate.resolveActivation(node, ctx, ctx && ctx.directive && ctx.directive.raw || ctx && ctx.query && ctx.query.raw || "");
         var riskLevel = activation.riskLevel || "none";
 
         return {

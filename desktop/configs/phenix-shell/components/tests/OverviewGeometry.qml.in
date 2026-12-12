@@ -1,0 +1,154 @@
+//@ pragma UseQApplication
+import QtQuick
+import Quickshell
+import QtTest
+import qs.services
+import "modules/quickmenu" as Dashboard
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var cases: [
+        {height: 1080, scrollable: false, mode: "overview"},
+        {height: 1080, scrollable: false, mode: "detailed"},
+        {height: 768, scrollable: false, mode: "overview"},
+        {height: 480, scrollable: false, mode: "overview"},
+        {height: 360, scrollable: true, mode: "overview"}
+    ]
+    property int step: 0
+    TestEvent { id: input }
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: "overview"
+        property string dashboardPhase: "open"
+        property bool dashboardOpen: true
+        function openDashboard(tab) { activeTab = tab; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+    }
+
+    Dashboard.Window {
+        id: dashboard
+        shellScreenState: state
+    }
+
+    function walk(node, matches) {
+        let found = matches(node) ? [node] : [];
+        for (const child of node.children || [])
+            found = found.concat(walk(child, matches));
+        return found;
+    }
+
+    function check(ok, error) {
+        if (!ok) {
+            console.error("QUICK_SETTINGS_FAIL", error);
+            Qt.exit(1);
+        }
+        return ok;
+    }
+
+    function stage() {
+        dashboard.height = cases[step].height;
+        DashboardPresentation.setMode(cases[step].mode);
+        settle.restart();
+    }
+
+    Timer {
+        id: settle
+        interval: 800
+        onTriggered: {
+            const c = root.cases[root.step];
+            const overview = root.walk(dashboard.contentItem, i => i.title === "Quick Settings" && typeof i.openDetails === "function")[0];
+            if (!root.check(overview, "Overview is available")) return;
+            const actions = root.walk(overview, i => i.confirming !== undefined && i.operation !== undefined);
+            const detailLinks = root.walk(overview, i => i.accessibleName && /^Open .* details$/.test(i.accessibleName));
+            const toggles = root.walk(overview, i => i.objectName?.startsWith("quickSettingsSwitch:"));
+            const actionBottom = Math.max(...actions.map(a => a.mapToItem(overview, 0, a.height).y));
+            if (!root.check(overview.height === c.height, "Unexpected height " + overview.height)) return;
+            if (!root.check(overview.width === 392, "Unexpected width " + overview.width)) return;
+            if (!root.check(actions.length === 4 && detailLinks.length === 8 && toggles.length === 4, "Missing controls " + actions.length + "/" + detailLinks.length + "/" + toggles.length)) return;
+            if (!root.check(overview.scrollable === c.scrollable, "Unexpected scroll=" + overview.scrollable + " implicitHeight=" + overview.implicitHeight)) return;
+            if (!root.check(c.scrollable || actionBottom <= c.height, "Last session action clipped at " + actionBottom)) return;
+            for (const link of detailLinks)
+                if (!root.check(link.width > 0 && link.height >= 28 && link.focusPolicy !== Qt.NoFocus, "Hidden or unfocusable detail link")) return;
+            const volume = root.walk(overview, i => i.objectName === "quickSettingsSlider:audio")[0];
+            const brightness = root.walk(overview, i => i.objectName === "quickSettingsSlider:energy")[0];
+            if (!root.check(volume && brightness
+                            && volume.mapToItem(overview, 0, 0).x === brightness.mapToItem(overview, 0, 0).x
+                            && volume.width === brightness.width, "Volume and brightness rails differ")) return;
+            if (!root.check(toggles.every(t => Math.abs(t.trackHeight - volume.bodyThickness) < 0.1
+                && t.height === volume.height), "Slider and switch metric mismatch")) return;
+            const xs = actions.map(a => a.mapToItem(overview, 0, 0).x);
+            const ys = actions.map(a => a.mapToItem(overview, 0, 0).y);
+            if (!root.check(xs.every((x, i) => i === 0 || x > xs[i - 1])
+                            && ys.every(y => y === ys[0]), "Session actions do not form one row")) return;
+            if (!root.check(volume.bodyThickness >= 18 && brightness.bodyThickness === volume.bodyThickness,
+                            "Aligned rails must use the same thick track")) return;
+            if (root.step === 0) {
+                const shutdown = actions.find(a => a.operation === "shutdown");
+                input.mouseClick(shutdown, shutdown.width / 2, shutdown.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(shutdown.confirming && shutdown.accessibleName === "Confirm Shutdown",
+                                "Session icon must arm confirmation on the first click")) return;
+                input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+                if (!root.check(!shutdown.confirming && state.dashboardPhase === "open",
+                                "Escape must cancel without leaving Quick Settings")) return;
+                console.log("QUICK_SETTINGS_PASS Session icons use one row and preserve confirmation");
+            }
+            console.log("QUICK_SETTINGS_PASS", c.height, c.mode, "scrollable=" + overview.scrollable, "lastActionBottom=" + actionBottom, "minPageHeight=" + overview.implicitHeight);
+            const size = Qt.size(1920, c.height);
+            if (!dashboard.contentItem.grabToImage(result => {
+                if (!root.check(result.saveToFile(root.out + "/overview-" + c.height + "-" + c.mode + ".png"), "Screenshot failed")) return;
+                root.step++;
+                if (root.step < root.cases.length) {
+                    root.stage();
+                    return;
+                }
+                const slider = root.walk(overview, i => i.objectName === "quickSettingsSlider:energy").find(i => i.enabled);
+                if (!root.check(slider, "Brightness slider available")) return;
+                const y = slider.height / 2;
+                input.mousePress(slider, slider.width * 0.6, y, Qt.LeftButton, Qt.NoModifier, 5);
+                input.mouseMove(slider, slider.width * 0.75, y, 5, Qt.LeftButton, Qt.NoModifier);
+                input.mouseMove(slider, slider.width * 0.80, y, 5, Qt.LeftButton, Qt.NoModifier);
+                if (!root.check(slider.pressed && Brightness.previewReleases.length === 0, "Drag launched brightness process before release or press missed slider")) return;
+                const dragValue = slider.value;
+                input.mouseRelease(slider, slider.width * 0.80, y, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(Brightness.previewReleases.length === 1 && Brightness.previewReleases[0] === dragValue, "Wrong release brightness value")) return;
+                slider.forceActiveFocus();
+                input.keyClick(Qt.Key_Left, Qt.NoModifier, 5);
+                if (!root.check(Brightness.previewReleases.length === 2, "Keyboard adjustment not committed immediately")) return;
+                console.log("QUICK_SETTINGS_PASS Brightness drag commits once; unpressed adjustment applies immediately");
+                const entry = root.walk(overview, i => i.objectName === "quickSettingsValue:energy")[0];
+                if (!root.check(entry && entry.enabled, "Brightness exact-value entry unavailable")) return;
+                input.mouseClick(entry, entry.width / 2, entry.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                const editor = root.walk(entry, i => i.objectName === "exactSliderValue")[0];
+                if (!root.check(entry.editing && editor.activeFocus, "Exact-value field did not open")) return;
+                editor.text = "73";
+                input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
+                if (!root.check(!entry.editing && Brightness.previewReleases.length === 3
+                        && Brightness.previewReleases[2] === 73, "Exact edit did not commit once through the brightness service")) return;
+                console.log("QUICK_SETTINGS_PASS Exact brightness entry commits once through the existing service");
+                const mute = root.walk(overview, i => i.objectName === "quickSettingsMute")[0];
+                if (mute && mute.enabled) {
+                    const initialGlyph = mute.iconName;
+                    input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (!root.check(AudioService.outputMuted && mute.iconName === "audio-volume-muted-symbolic"
+                                    && mute.iconColor === Config.styling.critical
+                                    && !volume.enabled && state.activeTab === "overview", "Leading mute button did not update state")) return;
+                    input.mouseClick(mute, mute.width / 2, mute.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (!root.check(!AudioService.outputMuted && mute.iconName === initialGlyph
+                                    && volume.enabled, "Unmute did not restore the volume glyph")) return;
+                    console.log("QUICK_SETTINGS_PASS Mute button updates the left glyph without leaving Quick Settings");
+                }
+                const power = detailLinks.find(link => link.accessibleName === "Open Power details");
+                input.mouseClick(power, power.width / 2, power.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                if (!root.check(state.activeTab === "energy", "Power link did not navigate")) return;
+                console.log("QUICK_SETTINGS_PASS Power opens Energy");
+                Qt.quit();
+            }, size))
+                Qt.exit(1);
+        }
+    }
+
+    Component.onCompleted: stage()
+}

@@ -1,0 +1,151 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import qs.services
+import "modules/bar" as Bar
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_TOOLTIP_OUT")
+    property int step: 0
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: ""
+        readonly property bool barExpandedForDashboard: false
+        readonly property int dashboardTransitionMs: 0
+        function toggleDashboard(tab) { activeTab = tab; }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    Desktop.Window {
+        id: window
+        width: 900
+        height: 300
+        visible: true
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Rectangle {
+                anchors.fill: parent
+                gradient: Gradient {
+                    GradientStop { position: 0; color: Config.styling.bg1 }
+                    GradientStop { position: 1; color: Config.styling.bg0 }
+                }
+            }
+
+            Item {
+                id: topBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 37
+                Bar.Bar { screenState: state }
+            }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, name) {
+        if (node.visible && node.objectName === name) return node;
+        for (const child of node.children || []) {
+            const found = walk(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function move(name) {
+        const point = walk(scene, "barStatus:" + name);
+        if (!point) return fail("Missing bar status: " + name);
+        input.mouseMove(point, point.width / 2, point.height / 2, 0, Qt.NoButton, Qt.NoModifier);
+    }
+
+    function fail(reason) {
+        console.error("TOOLTIP_REPLAY_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function tip() {
+        return walk(scene.Overlay.overlay, "shellTooltipBubble");
+    }
+
+    function check(title, detail, name, next) {
+        const actual = tip();
+        if (!actual || actual.title !== title || actual.detail !== detail || actual.height < 30 ||
+                actual.mapToItem(scene, actual.width, 0).x > scene.width - 7 ||
+                actual.mapToItem(scene, 0, 0).y < topBar.height)
+            return fail("Wrong tooltip content or placement: " + name + " / " + JSON.stringify(actual?.detail));
+        window.contentItem.grabToImage(result => {
+            if (!result.saveToFile(out + "/" + name + ".png")) return fail("Can't save " + name);
+            console.log("TOOLTIP_REPLAY_PASS", name);
+            next();
+        });
+    }
+
+    Timer {
+        id: hoverDelay
+        interval: 520
+        onTriggered: {
+            switch (root.step++) {
+            case 0:
+                root.move("wifi");
+                if (root.tip()) return root.fail("Tooltip appeared without a hover delay");
+                restart();
+                break;
+            case 1:
+                root.check("Network", "Wi-Fi: Studio", "01-wifi", () => { root.move("bluetooth"); restart(); });
+                break;
+            case 2:
+                root.check("Bluetooth", "Bluetooth disabled", "02-bluetooth", () => { root.move("audio"); restart(); });
+                break;
+            case 3:
+                root.check("Audio", "Volume: 65%\nSpeakers", "03-volume", () => {
+                    AudioService.defaultSink.audio.volume = 0.81;
+                    Qt.callLater(() => root.check("Audio", "Volume: 81%\nSpeakers", "04-live-volume", () => {
+                        BluetoothService.adapter.devices.values = [{ address: "02:00:00:00:00:01", deviceName: "Studio headphones", connected: true }];
+                        BluetoothService.adapter.enabled = true;
+                        root.move("bluetooth");
+                        restart();
+                    }));
+                });
+                break;
+            case 4:
+                root.check("Bluetooth", "Connected: Studio headphones", "05-bluetooth-connected", () => {
+                    root.move("overview");
+                    restart();
+                });
+                break;
+            case 5:
+                root.check("Quick Settings", "Open quick settings", "06-right-edge", () => {
+                    const icon = root.walk(scene, "barStatus:overview");
+                    input.mouseClick(icon, icon.width / 2, icon.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (state.activeTab !== "overview" || root.tip())
+                        return root.fail("Tooltip intercepted click or remained visible after press");
+                    input.mouseMove(scene, 300, 240, 0, Qt.NoButton, Qt.NoModifier);
+                    restart();
+                });
+                break;
+            default:
+                if (root.tip()) return root.fail("Tooltip remained after pointer exit");
+                console.log("TOOLTIP_REPLAY_DONE");
+                Qt.quit();
+            }
+        }
+    }
+
+    Component.onCompleted: {
+        NetworkService.wifiEnabled = true;
+        NetworkService.wifiHardwareEnabled = true;
+        NetworkService.connectivity = "full";
+        NetworkService.connectedSsid = "Studio";
+        NetworkService.rNetworks = [{ ssid: "Studio", security: "WPA2", connected: true, strength: 87 }];
+        hoverDelay.start();
+    }
+}

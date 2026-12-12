@@ -53,7 +53,7 @@ ColumnLayout {
 
     component SummaryBlock: ColumnLayout {
         Layout.fillWidth: true
-        spacing: Config.spacing.xxs
+        spacing: Config.spacing.textPair
 
         RowLayout {
             Layout.fillWidth: true
@@ -118,7 +118,7 @@ ColumnLayout {
 
         property bool iconsOnly: false
 
-        spacing: Config.spacing.xxs
+        spacing: Config.spacing.textPair
 
         Repeater {
             model: PowerService.profiles

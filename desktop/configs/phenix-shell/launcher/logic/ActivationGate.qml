@@ -28,17 +28,9 @@ Singleton {
     }
 
     function _hasExplicitPrefix(queryText, ctx) {
-        if (ctx) {
-            if (ctx.directive && ctx.directive.active)
-                return ctx.directive.prefix === ":";
-            if (ctx.route && ctx.route.combine === "exclusive") {
-                var eps = ctx.route.endpoints || [];
-                return eps.length > 0 && eps[0].prefix === ":";
-            }
-            if (ctx.lastDirective && ctx.lastDirective.active)
-                return ctx.lastDirective.prefix === ":";
-        }
-        return !!(queryText && queryText.length > 1 && queryText.indexOf(":") >= 0);
+        var directive = ctx && (ctx.directive || ctx.lastDirective);
+        return !!(directive && directive.active && directive.prefix === ":"
+            && directive.raw === queryText);
     }
 
     function _resolveActivation(node, ctx, queryText, confirmationSatisfied) {

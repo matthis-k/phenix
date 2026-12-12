@@ -38,6 +38,16 @@
         }
       );
 
+      desktopLaunch = pkgs.stdenv.mkDerivation {
+        name = "phenix-desktop-launch";
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.glib ];
+        buildCommand = ''
+          mkdir -p "$out/bin"
+          cc -Wall -Wextra -Werror ${../tools/desktop-launch.c} -o "$out/bin/phenix-desktop-launch" $(pkg-config --cflags --libs gio-unix-2.0)
+        '';
+      };
+
       shellRuntimeInputs =
         (with pkgs; [
           bash
@@ -55,7 +65,11 @@
           wl-clipboard
           xdg-utils
         ])
-        ++ [ quickshell ]
+        ++ [
+          quickshell
+          desktopLaunch
+          pkgs.xdg-terminal-exec
+        ]
         ++ waylandTools.packages;
 
       shellRuntimeCommands = [
@@ -72,6 +86,7 @@
         "mkdir"
         "nmcli"
         "notify-send"
+        "phenix-desktop-launch"
         "printf"
         "quickshell"
         "read-image"

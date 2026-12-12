@@ -10,9 +10,27 @@ import "network"
 DashboardPage {
     id: root
 
-    title: qsTr("Networking")
-    fillHeight: true
+    property bool vpnView: false
+
+    function closeLocalView() {
+        if (!vpnView)
+            return false;
+        if (!vpnSection.dismissPickerLayer())
+            vpnView = false;
+        return true;
+    }
+
+    title: vpnView ? qsTr("NordVPN") : qsTr("Networking")
+    fillHeight: !vpnView
+    scrollable: vpnView && height > 0 && implicitHeight > height
     headerAccessory: Component {
+        Loader {
+            sourceComponent: root.vpnView ? backButton : networkingToggle
+        }
+    }
+
+    Component {
+        id: networkingToggle
         DashboardToggleSwitch {
             Accessible.name: qsTr("Networking")
             checked: NetworkService.networkingEnabled
@@ -20,17 +38,46 @@ DashboardPage {
         }
     }
 
+    Component {
+        id: backButton
+        SmallButton {
+            objectName: "vpnBack"
+            text: qsTr("Back")
+            accessibleName: qsTr("Back to Networking")
+            onClicked: root.vpnView = false
+        }
+    }
+
     readonly property int contentWidth: width > 0 ? width : 320
-    readonly property int itemSpacing: 3
+    readonly property int itemSpacing: Config.spacing.itemStack
     readonly property int rowHeight: 36
     readonly property int iconSlotWidth: 28
     readonly property int iconSize: 20
     readonly property int itemIconSize: 22
     readonly property int itemTextSize: 16
     readonly property int itemSubtextSize: 12
-    readonly property int iconTextGap: 10
-    readonly property int horizontalPadding: 8
-    readonly property int verticalPadding: 4
+    readonly property int iconTextGap: Config.spacing.inlineGap
+    readonly property int horizontalPadding: Config.spacing.rowInset
+    readonly property int wifiRowVerticalPadding: 0
+
+    property var shellScreenState: null
+    readonly property string pendingWifiNetworkId: shellScreenState?.pendingWifiNetworkId ?? ""
+
+    function consumeWifiTarget() {
+        const id = pendingWifiNetworkId;
+        if (!id)
+            return;
+        shellScreenState.pendingWifiNetworkId = "";
+        const target = NetworkService.networks.find(item => item.id === id && !item.connected);
+        if (!target)
+            return;
+        interactionState.lockInteractionFor(target, true);
+        interactionState.interactiveShowPasswordInput = NetworkService.securityNeedsPsk(target.security);
+        Qt.callLater(availableNetworks.revealFirstNetwork);
+    }
+
+    onPendingWifiNetworkIdChanged: Qt.callLater(consumeWifiTarget)
+    Component.onCompleted: Qt.callLater(consumeWifiTarget)
 
     NetworkInteractionState {
         id: interactionState
@@ -61,6 +108,7 @@ DashboardPage {
     }
 
     WifiSection {
+        visible: !root.vpnView
         Layout.fillWidth: true
         interactionState: interactionState
         connectedNetworks: root.connectedNetworks
@@ -73,44 +121,55 @@ DashboardPage {
         itemSubtextSize: root.itemSubtextSize
         iconTextGap: root.iconTextGap
         horizontalPadding: root.horizontalPadding
-        verticalPadding: root.verticalPadding
+        verticalPadding: root.wifiRowVerticalPadding
+    }
+
+    DashboardListRow {
+        objectName: "vpnOpenDetails"
+        visible: !root.vpnView && (VpnService.available || VpnService.connected || VpnService.connecting)
+        title: qsTr("NordVPN")
+        subtitle: VpnService.connecting
+            ? (VpnService.currentOperationTarget && VpnService.currentOperationTarget !== "fastest"
+                ? qsTr("Connecting to %1…").arg(VpnService.currentOperationTarget.replace(/_/g, " "))
+                : qsTr("Connecting…"))
+            : VpnService.connected ? ([VpnService.city, VpnService.country].filter(Boolean).join(", ") || qsTr("Connected"))
+            : VpnService.currentOperationLastError !== "" ? qsTr("Connection failed") : qsTr("Not connected")
+        status: VpnService.connected && !VpnService.connecting && subtitle !== qsTr("Connected") ? qsTr("Connected") : ""
+        statusColor: Config.styling.good
+        iconName: VpnService.iconName
+        iconColor: VpnService.iconColor
+        titleSize: 13
+        subtitleSize: 12
+        minimumRowHeight: 44
+        backgroundColor: Config.styling.bg1
+        accessibleName: qsTr("Open VPN settings")
+        accessibleDescription: [status, subtitle].filter(Boolean).join(" · ")
+        accessory: Component {
+            Icon {
+                iconName: "go-next-symbolic"
+                implicitSize: 14
+                color: Config.styling.text1
+            }
+        }
+        onClicked: root.vpnView = true
     }
 
     DashboardSection {
-        id: vpnDetails
+        visible: root.vpnView
         Layout.fillWidth: true
-        title: qsTr("NordVPN")
-        visible: VpnService.available || VpnService.connected || VpnService.connecting
-        showDetailToggle: true
-        summary: Component {
-            Text {
-                width: Math.min(implicitWidth, 220)
-                text: VpnService.connected
-                    ? `${VpnService.country} • ${VpnService.server}`
-                    : VpnService.statusText
-                color: VpnService.connected ? Config.styling.good : Config.styling.text1
-                font.pixelSize: 12
-                elide: Text.ElideRight
-            }
-        }
 
         VpnSection {
+            id: vpnSection
             Layout.fillWidth: true
-            visible: true
-            detailed: vpnDetails.detailed
+            pickerOpen: root.vpnView
+            detailed: DashboardPresentation.detailed
             tabSwipeTarget: root.tabSwipeTarget
-            itemSpacing: root.itemSpacing
-            rowHeight: root.rowHeight
-            itemIconSize: root.itemIconSize
-            itemTextSize: root.itemTextSize
-            itemSubtextSize: root.itemSubtextSize
-            iconTextGap: root.iconTextGap
-            horizontalPadding: root.horizontalPadding
-            verticalPadding: root.verticalPadding
         }
     }
 
     AvailableNetworksSection {
+        id: availableNetworks
+        visible: !root.vpnView
         Layout.fillWidth: true
         Layout.fillHeight: true
         interactionState: interactionState
@@ -124,7 +183,7 @@ DashboardPage {
         itemSubtextSize: root.itemSubtextSize
         iconTextGap: root.iconTextGap
         horizontalPadding: root.horizontalPadding
-        verticalPadding: root.verticalPadding
+        verticalPadding: root.wifiRowVerticalPadding
         tabSwipeTarget: root.tabSwipeTarget
     }
 }

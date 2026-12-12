@@ -12,6 +12,7 @@ ActionButton {
     property string subtitle: ""
     property string status: ""
     property color iconColor: Config.styling.text0
+    property bool tintIconSource: false
     property color titleColor: Config.styling.text0
     property color subtitleColor: Config.styling.text2
     property color statusColor: Config.styling.text1
@@ -21,18 +22,18 @@ ActionButton {
     property int titleSize: 16
     property int subtitleSize: 12
     property int statusSize: 12
-    property int contentSpacing: Config.spacing.sm
-    property int textSpacing: 0
+    property int contentSpacing: -1
+    property int textSpacing: -1
     property int minimumRowHeight: 36
     property int iconAlignment: Qt.AlignVCenter
     property int statusAlignment: Qt.AlignVCenter
-    readonly property bool hasIcon: iconName !== ""
+    readonly property bool hasIcon: iconName !== "" || String(iconSource) !== ""
     readonly property bool hasStatus: status !== ""
     readonly property bool hasAccessory: accessory !== null
 
     Layout.fillWidth: true
-    horizontalPadding: Config.spacing.xs
-    verticalPadding: Config.spacing.xs
+    horizontalPadding: Config.spacing.rowInset
+    verticalPadding: Config.spacing.rowInset
     implicitHeight: Math.max(minimumRowHeight, rowContent.implicitHeight + verticalPadding * 2)
     highlightSide: ActiveIndicator.Side.Left
     highlightAnimationMode: ActiveIndicator.AnimationMode.GrowAlong
@@ -42,7 +43,8 @@ ActionButton {
         implicitWidth: rowContent.implicitWidth + root.horizontalPadding * 2
         implicitHeight: root.implicitHeight
 
-        RowLayout {
+        SemanticRow {
+            group: SemanticRow.LabelAndAction
             id: rowContent
             anchors {
                 fill: parent
@@ -51,7 +53,7 @@ ActionButton {
                 topMargin: root.verticalPadding
                 bottomMargin: root.verticalPadding
             }
-            spacing: root.contentSpacing
+            gapOverride: root.contentSpacing
 
             Item {
                 visible: root.hasIcon
@@ -67,8 +69,9 @@ ActionButton {
 
                     sourceComponent: Icon {
                         iconName: root.iconName
+                        source: String(root.iconSource) === "" ? undefined : root.iconSource
                         fallbackIconName: root.fallbackIconName
-                        color: root.iconColor
+                        color: String(root.iconSource) === "" || root.tintIconSource ? root.iconColor : null
                         implicitSize: root.iconSize
 
                         Animations.StateColorBehavior on color {
@@ -77,14 +80,16 @@ ActionButton {
                 }
             }
 
-            ColumnLayout {
+            SemanticColumn {
+                group: SemanticColumn.TextPair
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
-                spacing: root.textSpacing
+                gapOverride: root.textSpacing
 
                 Text {
                     Layout.fillWidth: true
                     text: root.title
+                    textFormat: Text.PlainText
                     color: root.titleColor
                     font.bold: true
                     font.pixelSize: root.titleSize
@@ -98,6 +103,7 @@ ActionButton {
                     Layout.fillWidth: true
                     visible: text !== ""
                     text: root.subtitle
+                    textFormat: Text.PlainText
                     color: root.subtitleColor
                     font.pixelSize: root.subtitleSize
                     elide: Text.ElideRight
@@ -110,7 +116,9 @@ ActionButton {
             Text {
                 visible: root.hasStatus
                 Layout.alignment: root.statusAlignment
+                horizontalAlignment: Text.AlignRight
                 text: root.status
+                textFormat: Text.PlainText
                 color: root.statusColor
                 font.pixelSize: root.statusSize
                 font.bold: true
@@ -121,6 +129,7 @@ ActionButton {
 
             Loader {
                 active: root.hasAccessory
+                visible: active
                 sourceComponent: root.accessory
                 Layout.preferredWidth: item ? item.implicitWidth : 0
                 Layout.preferredHeight: item ? item.implicitHeight : 0

@@ -288,7 +288,9 @@ QtObject {
 
         clearRecentlyRemoved(row.key);
 
-        visualModel.setProperty(index, "payload", row.payload);
+        // Use the same JS object conversion as insert()/append(). setProperty()
+        // crosses a QVariant boundary and tries to assign a map to a list role.
+        visualModel.set(index, { payload: row.payload });
         visualModel.setProperty(index, "previousRank", current.rank);
         visualModel.setProperty(index, "rank", rank);
         visualModel.setProperty(index, "targetRank", rank);

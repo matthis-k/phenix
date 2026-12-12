@@ -25,10 +25,9 @@ Item {
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
 
-    RowLayout {
+    SemanticRow {
         id: row
         anchors.fill: parent
-        spacing: Config.spacing.sm
 
         Icon {
             visible: root.showIcon
@@ -68,15 +67,16 @@ Item {
             onMoved: root.valueModified(value)
         }
 
-        Text {
+        SliderValueEntry {
             Layout.preferredWidth: root.valueTextWidth
             Layout.minimumWidth: root.valueTextWidth
             Layout.maximumWidth: root.valueTextWidth
-            horizontalAlignment: Text.AlignRight
-            text: root.valueText
-            color: Config.styling.text2
-            font.pixelSize: 11
-            font.bold: true
+            enabled: root.enabled && root.valueText !== ""
+            slider: slider
+            displayText: root.valueText
+            ink: Config.styling.text2
+            fontSize: 11
+            onValueEntered: value => root.valueModified(value)
         }
     }
 }

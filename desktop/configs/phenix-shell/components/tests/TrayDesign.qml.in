@@ -1,0 +1,420 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import Quickshell.Services.SystemTray as Sni
+import qs.services
+import "modules/background" as Background
+import "modules/bar" as Bar
+
+ShellRoot {
+    id: root
+
+    component FakeEntry: QtObject {
+        property string text
+        property string icon: ""
+        property bool enabled: true
+        property bool isSeparator: false
+        property int buttonType: QsMenuButtonType.None
+        property int checkState: Qt.Unchecked
+        property list<QtObject> entries: []
+        readonly property bool hasChildren: entries.length !== 0
+        signal triggered
+    }
+
+    component FakeApp: QtObject {
+        required property string appId
+        readonly property string id: appId
+        required property string title
+        property string tooltipTitle: title
+        property string tooltipDescription
+        property string icon
+        property int status: Sni.Status.Active
+        property bool onlyMenu
+        property var menu
+        readonly property bool hasMenu: !!menu
+        signal activated
+        signal secondaryActivated
+        signal scrolled(int delta, bool horizontal)
+        function activate() { activated(); }
+        function secondaryActivate() { secondaryActivated(); }
+        function scroll(delta, horizontal) { scrolled(delta, horizontal); }
+    }
+
+    FakeApp {
+        id: syncthing
+        appId: "syncthing"
+        title: "Syncthing"
+        tooltipDescription: "One device needs attention"
+        icon: Quickshell.iconPath("folder-sync-symbolic")
+        status: Sni.Status.NeedsAttention
+        onActivated: root.activationCount++
+        onSecondaryActivated: root.secondaryActivationCount++
+
+        menu: FakeEntry {
+            entries: [
+                FakeEntry { text: "Open web interface"; icon: Quickshell.iconPath("web-browser-symbolic"); onTriggered: root.triggerCount++ },
+                FakeEntry {
+                    text: "Devices"
+                    entries: [
+                        FakeEntry { text: "Laptop"; enabled: false },
+                        FakeEntry {
+                            text: "Workstation"
+                            entries: [
+                                FakeEntry { text: "Pause synchronization"; onTriggered: root.triggerCount++ },
+                                FakeEntry {
+                                    text: "Synchronize on metered networks"
+                                    buttonType: QsMenuButtonType.CheckBox; checkState: Qt.Checked
+                                    onTriggered: root.triggerCount++
+                                },
+                                FakeEntry {
+                                    text: "Connection preference"; enabled: false
+                                    buttonType: QsMenuButtonType.RadioButton; checkState: Qt.Checked
+                                }
+                            ]
+                        }
+                    ]
+                },
+                FakeEntry {
+                    text: "Folders"
+                    entries: [FakeEntry { text: "Projects" }]
+                },
+                FakeEntry { isSeparator: true },
+                FakeEntry { text: "Paused"; buttonType: QsMenuButtonType.CheckBox; onTriggered: root.triggerCount++ },
+                FakeEntry {
+                    text: "Automatic discovery"; buttonType: QsMenuButtonType.RadioButton; checkState: Qt.Checked
+                    onTriggered: root.triggerCount++
+                },
+                FakeEntry { text: "View transfer log"; enabled: false; onTriggered: root.triggerCount++ },
+                FakeEntry { text: "Quit Syncthing" }
+            ]
+        }
+    }
+
+    FakeApp {
+        id: vpn
+        appId: "vpn"
+        title: "VPN helper"
+        tooltipDescription: "Connected"
+        icon: Quickshell.iconPath("network-vpn-symbolic")
+        onlyMenu: true
+        menu: FakeEntry { entries: [FakeEntry { text: "Disconnect" }] }
+    }
+
+    FakeApp {
+        id: updater
+        appId: "updates"
+        title: "System updates"
+        icon: Quickshell.iconPath("software-update-available-symbolic")
+        status: Sni.Status.Passive
+        onActivated: root.activationCount++
+        onSecondaryActivated: root.secondaryActivationCount++
+    }
+
+    readonly property string edge: Quickshell.env("PHENIX_TRAY_EDGE")
+    readonly property int expectedDirection: edge === "right" ? -1 : 1
+    property int originalMenuX: -1
+    property int wideCapacity: 0
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var names: ["01-collapsed", "02-inline-icons", "03-no-menu-click", "04-app-menu", "05-device-cascade",
+        "06-nested-cascade", "07-sibling-cascade", "08-reopen-devices", "09-reopen-nested",
+        "10-narrow-stacked", "11-narrow-back", "12-closed-after-action", "13-other-app-menu", "14-drag-collapse",
+        "15-drag-right-while-closed", "16-drag-expand", "17-drag-left-while-open", "18-short-drag", "19-tap-close", "20-partial-reveal", "21-release-open", "22-reset", "23-touch-expand", "24-touch-collapse", "25-open-for-action-checks"]
+    property point dragStart
+    property int step: 0
+    property int triggerCount: 0
+    property int activationCount: 0
+    property int secondaryActivationCount: 0
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: ""
+        property string dashboardPhase: "closed"
+        readonly property bool dashboardOpen: dashboardPhase !== "closed"
+        readonly property bool barExpandedForDashboard: dashboardOpen
+        readonly property int dashboardTransitionMs: Config.motion.medium
+        function closeDashboard() { dashboardPhase = "closed"; }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    Desktop.Window {
+        width: 1920
+        height: 1080
+        visible: true
+        property var fixtureTrayItems: [syncthing, vpn, updater]
+        property int fixtureMaxWidth: root.step === 9 || root.step === 10 ? 300 : width
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Background.Window { id: backdrop; anchors.fill: parent }
+
+            Item {
+                height: 37
+                width: parent.width
+                z: 2
+                Bar.Bar {
+                    screenState: state
+                    visible: root.edge === "center"
+                }
+                Bar.TrayIndicator {
+                    visible: root.edge !== "center"
+                    screenState: state
+                    width: implicitWidth
+                    height: parent.height
+                    x: root.edge === "left" ? 54 : parent.width - width - 54
+                }
+            }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, matches) {
+        if (matches(node)) return node;
+        for (const child of node.children || []) {
+            const found = walk(child, matches);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function named(name) {
+        return walk(scene.Window.window.contentItem, item => item.visible && item.objectName === name);
+    }
+
+    function fail(reason) {
+        console.error("TRAY_DESIGN_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function click(name, button = Qt.LeftButton) {
+        const item = named(name);
+        if (!item) { fail("Missing click target " + name); return; }
+        input.mouseClick(item, item.width / 2, item.height / 2, button, Qt.NoModifier, 5);
+    }
+
+    function beginGripDrag(dx, dy = 0) {
+        const grip = named("systemTrayToggle");
+        dragStart = grip.mapToItem(scene, grip.width / 2, grip.height / 2);
+        input.mousePress(scene, dragStart.x, dragStart.y, Qt.LeftButton, Qt.NoModifier, 5);
+        for (let i = 1; i <= 5; ++i)
+            input.mouseMove(scene, dragStart.x + dx * i / 5, dragStart.y + dy * i / 5,
+                12, Qt.LeftButton, Qt.NoModifier);
+    }
+
+    function endGripDrag(dx, dy = 0) {
+        input.mouseRelease(scene, dragStart.x + dx, dragStart.y + dy, Qt.LeftButton, Qt.NoModifier, 5);
+    }
+
+    function dragGrip(dx, dy = 0) {
+        beginGripDrag(dx, dy);
+        endGripDrag(dx, dy);
+    }
+
+    function touchGrip(dx) {
+        const grip = named("systemTrayToggle");
+        const start = grip.mapToItem(scene, grip.width / 2, grip.height / 2);
+        const touch = input.touchEvent(scene);
+        touch.press(0, scene, start.x, start.y).commit();
+        for (let i = 1; i <= 5; ++i)
+            touch.move(0, scene, start.x + dx * i / 5, start.y).commit();
+        touch.release(0, scene, start.x + dx, start.y).commit();
+    }
+
+    function hover(name) {
+        const item = named(name);
+        if (!item) { fail("Missing hover target " + name); return; }
+        input.mouseMove(item, item.width / 2, item.height / 2, 5, Qt.NoButton, Qt.NoModifier);
+    }
+
+    function advance() {
+        switch (step) {
+        case 1: click("systemTrayToggle"); break;
+        case 2:
+            click("trayApp:updates");
+            click("trayApp:updates", Qt.RightButton);
+            click("trayApp:updates", Qt.MiddleButton);
+            break;
+        case 3: click("trayApp:syncthing"); break;
+        case 4: click("trayMenu:Devices"); break;
+        case 5: click("trayMenu:Workstation"); break;
+        case 6:
+            if (!named("trayMenu:Folders")) click("trayBack:2");
+            Qt.callLater(() => hover("trayMenu:Folders"));
+            break;
+        case 7: click("trayMenu:Devices"); break;
+        case 8: click("trayMenu:Workstation"); break;
+        case 9: break;
+        case 10: input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5); break;
+        case 11:
+            input.keyClick(Qt.Key_Right, Qt.NoModifier, 5);
+            Qt.callLater(() => input.keyClick(Qt.Key_Return, Qt.NoModifier, 5));
+            break;
+        case 12: click("trayApp:vpn"); break;
+        case 13:
+            // Verify drag on the grip independently of the mocked popup grab.
+            input.keyClick(Qt.Key_Escape, Qt.NoModifier, 5);
+            dragGrip(52);
+            break;
+        case 14: dragGrip(52); break;
+        case 15: dragGrip(-52); break;
+        case 16: dragGrip(-52); break;
+        case 17: dragGrip(12); break;
+        case 18: click("systemTrayToggle"); break;
+        case 19: beginGripDrag(-48); break;
+        case 20:
+            endGripDrag(-48);
+            input.mouseMove(scene, 400, 200, 5, Qt.NoButton, Qt.NoModifier);
+            break;
+        case 21: click("systemTrayToggle"); break;
+        case 22: touchGrip(-48); break;
+        case 23: touchGrip(48); break;
+        case 24: click("systemTrayToggle"); break;
+        }
+        capture.restart();
+    }
+
+    function check() {
+        const panel = named("trayPanel");
+        if (!named("systemTrayToggle")) return "Tray affordance missing";
+        if (step === 3) wideCapacity = panel?.capacity ?? 0;
+        const expectedColumns = [0, 0, 0, 1, 2, wideCapacity >= 3 ? 3 : 2, 2, 2,
+            wideCapacity >= 3 ? 3 : 2, 1, 1, 0, 1][step] ?? 0;
+        if ((panel?.visibleCount || 0) !== expectedColumns)
+            return "Expected " + expectedColumns + " menu columns; found " + (panel?.visibleCount || 0);
+        const app = named("trayApp:syncthing");
+        const shouldExpand = (step > 0 && step < 13) || (step >= 15 && step <= 17) || step === 19 || step === 20 || step === 22 || step === 24;
+        if (!!app !== shouldExpand)
+            return "Tray icons did not follow inline expansion";
+        if (app && (app.mapToItem(null, 0, 0).y < 0 || app.mapToItem(null, 0, 0).y + app.height > 37))
+            return "Tray app moved outside the bar";
+        if (activationCount || secondaryActivationCount)
+            return "Click unexpectedly activated an app";
+        if (panel) {
+            const position = panel.mapToItem(null, 0, 0);
+            if (position.x < 0 || position.x + panel.width > scene.width
+                || position.y < 0 || position.y + panel.height > scene.height)
+                return "Tray UI extends beyond the window";
+            if (step === 3) originalMenuX = named("trayTitle:0")?.mapToItem(null, 0, 0).x ?? -1;
+            if (step >= 4 && step <= 8) {
+                const first = named("trayTitle:0")?.mapToItem(null, 0, 0).x;
+                const second = named("trayTitle:1")?.mapToItem(null, 0, 0).x;
+                if (first !== undefined) {
+                    if (first !== originalMenuX) return "Root column moved when the submenu opened";
+                    if (Math.sign(second - first) !== (edge === "center" ? 1 : expectedDirection))
+                        return "Submenu expanded to the wrong side";
+                }
+                if ((step === 5 || step === 8)
+                    && Math.sign(named("trayTitle:2").mapToItem(null, 0, 0).x - second) !== panel.direction)
+                    return "Deeper submenu changed direction";
+                const row = named("trayMenu:Devices") || named("trayMenu:Workstation");
+                const chevron = walk(row, item => item.objectName === "traySubmenuChevron");
+                if (chevron?.iconName !== "go-next-symbolic") return "Submenu chevron did not point right";
+            }
+        }
+        const tray = named("inlineTray");
+        const surface = named("traySurface");
+        const grip = named("trayDragGrip");
+        const toggle = named("systemTrayToggle");
+        const gripOrigin = grip?.mapToItem(tray, 0, 0);
+        if (!surface || Math.abs(surface.width - tray.width) > 0.5
+            || Math.abs(surface.height - tray.height) > 0.5)
+            return "Bar background did not extend with the reveal";
+        if (!gripOrigin || Math.abs(gripOrigin.x) > 0.5
+            || Math.abs(gripOrigin.y + grip.height / 2 - toggle.height / 2) > 0.5)
+            return "Grip is not aligned with the outer edge: " + gripOrigin;
+        if (!!named("trayStatusSeparator") !== shouldExpand)
+            return "Section separator should appear with the revealed tray only";
+        if (step === 19 && (!tray.dragInProgress || tray.expanded || Math.abs(tray.reveal - 48) > 1))
+            return "Background did not follow press-and-drag before release; width=" + tray.reveal;
+        if (step === 20 && (tray.dragInProgress || tray.reveal !== tray.maximumReveal))
+            return "Release did not snap the tray to full width";
+        const statusRow = named("statusIconGroup");
+        if (statusRow) {
+            const gap = statusRow.mapToItem(null, 0, 0).x - tray.mapToItem(null, tray.width, 0).x;
+            if (Math.abs(gap) > 0.5)
+                return "Tray separated from the status background; gap=" + gap;
+        }
+        if (step === 3 && (!named("trayMenu:Open web interface") || named("trayMenu:View transfer log")?.enabled))
+            return "App actions missing or disabled state lost";
+        if (step === 4 && (!named("trayMenu:Devices") || !named("trayMenu:Workstation")))
+            return "Child column did not keep its parent";
+        if (step === 5 && (!named("trayMenu:Synchronize on metered networks")?.menuCheckable
+            || named("trayMenu:Synchronize on metered networks")?.status !== "✓"))
+            return "Deep submenu checkbox missing";
+        if (step === 6 && (!named("trayMenu:Projects") || named("trayMenu:Pause synchronization")))
+            return "Hovering a sibling did not replace only the downstream branch";
+        if (step === 9 && (named("trayMenu:Devices") || !named("trayMenu:Pause synchronization")))
+            return "Narrow fallback did not keep the active submenu";
+        if (step === 10 && (!named("trayMenu:Workstation")?.activeFocus || named("trayMenu:Pause synchronization")))
+            return "Escape did not navigate back one level";
+        if (step === 11 && triggerCount !== 1)
+            return "Deep action did not fire exactly once";
+        if (step === 12 && (!named("trayMenu:Disconnect") || named("trayMenu:Devices")))
+            return "Clicking another icon did not open only its own menu";
+        return "";
+    }
+
+    function checkKeyboardActions() {
+        input.keyClick(Qt.Key_Down, Qt.NoModifier, 5);
+        if (!named("trayMenu:Open web interface")?.activeFocus)
+            return fail("Down from the menu header did not focus the first action; focus is " + scene.Window.window.activeFocusItem?.objectName);
+        input.keyClick(Qt.Key_End, Qt.NoModifier, 5);
+        input.keyClick(Qt.Key_Up, Qt.NoModifier, 5);
+        if (!named("trayMenu:Automatic discovery")?.activeFocus)
+            return fail("Keyboard navigation did not skip the disabled action");
+        input.keyClick(Qt.Key_Home, Qt.NoModifier, 5);
+        input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
+        if (triggerCount !== 4 || named("trayPanel"))
+            return fail("Keyboard did not dispatch the ordinary action once and close");
+        console.log("TRAY_DESIGN_PASS standard, disabled, checkbox and radio actions");
+        console.log("TRAY_DESIGN_DONE");
+        Qt.quit();
+    }
+
+    Timer {
+        id: capture
+        interval: 450
+        onTriggered: {
+            const error = root.check();
+            if (error !== "") return root.fail(error);
+            const name = root.names[root.step];
+            if (!scene.Window.window.contentItem.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + name + ".png")) return root.fail("Could not save " + name);
+                console.log("TRAY_DESIGN_PASS", name);
+                if (++root.step === root.names.length) {
+                    Qt.callLater(() => {
+                        root.click("trayApp:vpn", Qt.RightButton);
+                        if (!root.named("trayMenu:Disconnect")) return root.fail("Right-click failed to open exported menu");
+                        scene.Window.window.fixtureTrayItems = [syncthing, updater];
+                        if (root.named("trayMenu:Disconnect") || root.named("trayPanel"))
+                            return root.fail("Unregistered app left stale actions visible");
+                        console.log("TRAY_DESIGN_PASS removed app closes its menu");
+                        root.click("trayApp:syncthing");
+                        if (root.named("trayMenu:Paused")?.status !== ""
+                            || root.named("trayMenu:Automatic discovery")?.status !== "●")
+                            return root.fail("Initial checkbox/radio states are incorrect");
+                        root.click("trayMenu:View transfer log");
+                        if (root.triggerCount !== 1 || !root.named("trayPanel"))
+                            return root.fail("Disabled action dispatched or closed the menu");
+                        root.click("trayMenu:Paused");
+                        if (root.triggerCount !== 2 || root.named("trayPanel"))
+                            return root.fail("Checkbox did not dispatch exactly once and close");
+                        root.click("trayApp:syncthing");
+                        root.click("trayMenu:Automatic discovery");
+                        if (root.triggerCount !== 3 || root.named("trayPanel"))
+                            return root.fail("Radio option did not dispatch exactly once and close");
+                        root.click("trayApp:syncthing");
+                        Qt.callLater(() => root.checkKeyboardActions());
+                    });
+                } else root.advance();
+            }, Qt.size(1920, 1080))) root.fail("Could not render " + name);
+        }
+    }
+
+    Component.onCompleted: capture.start()
+}

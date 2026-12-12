@@ -10,16 +10,22 @@ DashboardSection {
     property QtObject interactionState: null
     property var networks: []
     property int contentWidth: 320
-    property int itemSpacing: 3
+    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: 10
-    property int horizontalPadding: 8
-    property int verticalPadding: 4
+    property int iconTextGap: Config.spacing.rowContentGap
+    property int horizontalPadding: Config.spacing.rowInset
+    property int verticalPadding: Config.spacing.itemStack
     property var tabSwipeTarget: null
+
+    function revealFirstNetwork() {
+        const flickable = networkScroll.contentItem;
+        if (flickable)
+            flickable.contentY = flickable.originY;
+    }
 
     Layout.fillWidth: true
     Layout.fillHeight: true
@@ -38,6 +44,7 @@ DashboardSection {
     }
 
     DashboardScrollArea {
+        id: networkScroll
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentSpacing: root.itemSpacing

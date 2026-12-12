@@ -59,9 +59,9 @@ Item {
                 implicitSize: root.itemIconSize
             }
 
-            ColumnLayout {
+            SemanticColumn {
                 Layout.fillWidth: true
-                spacing: 0
+                group: SemanticColumn.TextPair
 
                 Text {
                     Layout.fillWidth: true
@@ -219,7 +219,7 @@ Item {
 
                     background: Rectangle {
                         color: Config.styling.bg2
-                        radius: Config.styling.radius
+                        radius: Config.styling.shapeRadius
                         border.width: 1
                         border.color: Config.styling.bg5
                     }
@@ -227,7 +227,7 @@ Item {
 
                 background: Rectangle {
                     color: Config.styling.bg3
-                    radius: Config.styling.radius
+                    radius: Config.styling.shapeRadius
                     border.width: 1
                     border.color: Config.styling.bg5
                 }

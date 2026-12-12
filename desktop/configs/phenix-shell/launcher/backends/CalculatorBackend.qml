@@ -24,19 +24,27 @@ LauncherBackendBase {
     ]
 
     function looksLikeMath(expression) {
-        const text = expression.trim().toLowerCase();
+        const text = normalizeExpression(expression);
         if (!text)
             return false;
 
-        if (/^(sqrt|sin|cos|tan|abs|floor|ceil|round)\s*\(/.test(text))
+        if (/^\(+\s*$/.test(text))
+            return true;
+
+        if (/(?:^|[+\-*/%^()])\s*(sqrt|sin|cos|tan|abs|floor|ceil|round)\s*\(/.test(text))
             return true;
 
         return /\d/.test(text) && /[+\-*/%^()]/.test(text) && /^[0-9+\-*/%^().,\s]+$/.test(text);
     }
 
+    function normalizeExpression(expression) {
+        return expression.replace(/,/g, ".").replace(/×/g, "*").replace(/÷/g, "/")
+            .replace(/−/g, "-").trim().toLowerCase();
+    }
+
     function tokenize(expression) {
         const tokens = [];
-        const text = expression.replace(/,/g, ".").trim().toLowerCase();
+        const text = normalizeExpression(expression);
         let index = 0;
 
         while (index < text.length) {
@@ -80,93 +88,135 @@ LauncherBackendBase {
         return tokens;
     }
 
-    function parseExpression(tokens) {
+    function parseExpression(tokens, allowIncomplete) {
         let index = 0;
-
-        function peek() {
-            return tokens[index] || null;
+        function take(type) {
+            if (tokens[index]?.type !== type)
+                return false;
+            index++;
+            return true;
         }
 
-        function consume(type) {
-            const token = peek();
-            if (!token || token.type !== type)
-                return null;
-            index += 1;
-            return token;
+        function group(name) {
+            const child = additive();
+            const closed = take(")");
+            if (!closed && (!allowIncomplete || index < tokens.length))
+                throw new Error("Expected closing parenthesis");
+            return { kind: "group", name: name, child: child, closed: closed };
         }
 
-        function parsePrimary() {
-            const token = peek();
+        function primary() {
+            const token = tokens[index];
+            if (allowIncomplete && (!token || token.type === ")"))
+                return { kind: "hole" };
             if (!token)
                 throw new Error("Unexpected end");
-
-            if (consume("+"))
-                return parsePrimary();
-            if (consume("-"))
-                return -parsePrimary();
-
-            if (token.type === "number") {
-                index += 1;
-                return token.value;
+            if (take("number"))
+                return { kind: "number", value: token.value };
+            if (take("name")) {
+                if (!/^(sqrt|sin|cos|tan|abs|floor|ceil|round)$/.test(token.value) || !take("("))
+                    throw new Error("Expected supported function call");
+                return group(token.value);
             }
-
-            if (token.type === "name") {
-                index += 1;
-                const name = token.value;
-                if (!consume("("))
-                    throw new Error("Expected function call");
-                const argument = parseAdditive();
-                if (!consume(")"))
-                    throw new Error("Expected closing parenthesis");
-                return applyFunction(name, argument);
-            }
-
-            if (consume("(")) {
-                const value = parseAdditive();
-                if (!consume(")"))
-                    throw new Error("Expected closing parenthesis");
-                return value;
-            }
-
+            if (take("("))
+                return group("");
             throw new Error("Unexpected token");
         }
 
-        function parsePower() {
-            let value = parsePrimary();
-            while (consume("^") || consume("%")) {
-                const op = tokens[index - 1].type;
-                const right = parsePrimary();
-                value = op === "^" ? Math.pow(value, right) : value % right;
+        function chain(parseOperand, operators) {
+            let left = parseOperand();
+            while (tokens[index] && operators.includes(tokens[index].type)) {
+                const op = tokens[index++].type;
+                left = { kind: "binary", op: op, left: left, right: parseOperand() };
             }
-            return value;
+            return left;
         }
 
-        function parseMultiplicative() {
-            let value = parsePower();
-            while (consume("*") || consume("/")) {
-                const op = tokens[index - 1].type;
-                const right = parsePower();
-                value = op === "*" ? value * right : value / right;
-            }
-            return value;
+        function power() {
+            const left = primary();
+            return take("^") ? { kind: "binary", op: "^", left: left, right: unary() } : left;
         }
 
-        function parseAdditive() {
-            let value = parseMultiplicative();
-            while (consume("+") || consume("-")) {
-                const op = tokens[index - 1].type;
-                const right = parseMultiplicative();
-                value = op === "+" ? value + right : value - right;
-            }
-            return value;
+        function unary() {
+            const token = tokens[index];
+            if (take("+") || take("-"))
+                return { kind: "unary", op: token.type, child: unary() };
+            return power();
         }
 
-        const value = parseAdditive();
+        function multiplicative() { return chain(unary, ["*", "/", "%"]); }
+        function additive() { return chain(multiplicative, ["+", "-"]); }
+
+        const ast = additive();
         if (index !== tokens.length)
             throw new Error("Unexpected trailing token");
-        if (!isFinite(value))
-            throw new Error("Invalid result");
-        return value;
+        return ast;
+    }
+
+    // Fold children before the parent. Open groups and missing operands stay
+    // incomplete even when a sibling or their contents can be calculated.
+    function reduce(ast) {
+        function folded(value) {
+            if (!isFinite(value))
+                throw new Error("Invalid result");
+            return { kind: "number", value: value };
+        }
+        switch (ast.kind) {
+        case "hole":
+        case "number":
+            return ast;
+        case "group": {
+            const child = reduce(ast.child);
+            if (ast.closed && child.kind === "number")
+                return ast.name ? folded(applyFunction(ast.name, child.value)) : child;
+            return Object.assign({}, ast, { child: child });
+        }
+        case "unary": {
+            const child = reduce(ast.child);
+            return child.kind === "number"
+                ? folded(ast.op === "-" ? -child.value : child.value)
+                : Object.assign({}, ast, { child: child });
+        }
+        case "binary": {
+            const left = reduce(ast.left);
+            const right = reduce(ast.right);
+            return left.kind === "number" && right.kind === "number"
+                ? folded(binaryValue(ast.op, left.value, right.value))
+                : Object.assign({}, ast, { left: left, right: right });
+        }
+        }
+        throw new Error("Unknown expression node");
+    }
+
+    function binaryValue(op, left, right) {
+        switch (op) {
+        case "+": return left + right;
+        case "-": return left - right;
+        case "*": return left * right;
+        case "/": return left / right;
+        case "%": return left % right;
+        case "^": return Math.pow(left, right);
+        }
+        throw new Error("Unknown operator");
+    }
+
+    function display(ast) {
+        switch (ast.kind) {
+        case "hole": return "…";
+        case "number": return formatResult(ast.value);
+        case "group":
+            return ast.name + "(" + display(ast.child) + ")";
+        case "unary": return (ast.op === "-" ? "−" : ast.op) + display(ast.child);
+        case "binary": {
+            const symbols = { "*": "×", "/": "÷", "-": "−" };
+            const left = display(ast.left);
+            const wrapNegative = ["^", "*", "/"].includes(ast.op)
+                && ast.left.kind === "number" && ast.left.value < 0;
+            return (wrapNegative ? "(" + left + ")" : left)
+                + " " + (symbols[ast.op] || ast.op) + " " + display(ast.right);
+        }
+        }
+        return "";
     }
 
     function applyFunction(name, argument) {
@@ -183,39 +233,70 @@ LauncherBackendBase {
         }
     }
 
-    function evaluate(expression) {
+    function evaluate(expression, allowIncomplete) {
         tracer.trace("evaluate", function() { return { expression: expression }; });
-        return parseExpression(tokenize(expression));
+        const value = reduce(parseExpression(tokenize(expression), allowIncomplete));
+        if (value.kind === "number")
+            return value.value;
+        const text = display(value);
+        return { text: text, closingCount: missingClosers(value), hasHole: text.includes("…") };
+    }
+
+    function missingClosers(ast) {
+        switch (ast.kind) {
+        case "group": return Number(!ast.closed) + missingClosers(ast.child);
+        case "unary": return missingClosers(ast.child);
+        case "binary": return missingClosers(ast.left) + missingClosers(ast.right);
+        default: return 0;
+        }
     }
 
     function formatResult(value) {
-        const rounded = Math.round(value * 10000000000) / 10000000000;
-        return rounded.toString();
+        return Number(value.toPrecision(14)).toString();
+    }
+
+    function rootNode(query, context) {
+        return root.backendRootDto(resultNodes(query, context), {
+            behavior: { requestBoundResults: true, providerDiscovery: true }
+        });
     }
 
     function resultNodes(query, context) {
         const expression = query ? query.raw.trim() : "";
         tracer.debug("resultNodes", function() { return { expression: expression, looksLikeMath: expression ? looksLikeMath(expression) : false }; });
         const children = [];
-        if (expression && looksLikeMath(expression)) {
+        const explicitlyScoped = context && context.directive && context.directive.active
+            && (context.directive.backendIds || []).includes(root.backendId);
+        if (expression && expression.length <= 512 && (explicitlyScoped || looksLikeMath(expression))) {
             try {
-                const output = formatResult(evaluate(expression));
+                const evaluated = evaluate(expression, true);
+                const complete = typeof evaluated === "number";
+                const output = complete ? formatResult(evaluated) : undefined;
+                const terms = (query.tokens || []).map(token => token.normalized).filter(Boolean);
                 children.push(root.node({
-                    id: "calculator:result:" + expression,
-                    kind: "calculator-result",
-                    label: output,
+                    id: complete ? "calculator:result:" + expression : "calculator:preview",
+                    kind: complete ? "calculator-result" : "status",
+                    label: complete ? output : evaluated.text,
+                    subtitle: complete ? "" : evaluated.hasHole
+                        ? qsTr("Add the missing value")
+                        : qsTr("Close the parentheses"),
+                    behavior: { selectable: complete },
                     keywords: [expression],
+                    aliases: terms,
                     icon: root.helpIcon,
-                    actionList: [
+                    actionList: complete ? [
                         root.action("copy", qsTr("Copy result"), { expression: expression, result: output, actionId: "copy" }),
                         root.action("copy-expression", qsTr("Copy expression"), { expression: expression, result: output, actionId: "copy-expression" })
-                    ],
+                    ] : [],
                     evaluationProfile: EvalProfiles.calculatorProfile(),
-                    semanticTerms: [{ triggers: [expression], matches: [expression], field: "semantic", score: 1, weight: 1.4 }],
-                    meta: { expression: expression, result: output }
+                    meta: Object.assign({
+                        computedFor: query.raw,
+                        discovery: { request: context?.directive?.raw ?? query.raw, score: 0.99 }
+                    }, complete
+                        ? { expression: expression, result: output } : { calculatorPreview: true, closingCount: evaluated.closingCount })
                 }));
             } catch (error) {
-                console.warn("Calculator evaluation failed:", error);
+                // Invalid input is ordinary during editing; do not emit log spam.
             }
         }
         return children;

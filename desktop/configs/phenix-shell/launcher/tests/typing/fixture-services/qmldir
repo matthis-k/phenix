@@ -1,0 +1,14 @@
+module qs.services
+singleton Logger 1.0 Logger.qml
+singleton Profiler 1.0 Profiler.qml
+singleton Config 1.0 Config.qml
+singleton TestMode 1.0 TestMode.qml
+singleton PowerService 1.0 PowerService.qml
+singleton AudioService 1.0 AudioService.qml
+singleton Brightness 1.0 Brightness.qml
+singleton SessionController 1.0 SessionController.qml
+singleton NotificationCenter 1.0 NotificationCenter.qml
+singleton BluetoothService 1.0 BluetoothService.qml
+singleton VpnService 1.0 VpnService.qml
+singleton NetworkService 1.0 NetworkService.qml
+singleton LauncherUsage 1.0 LauncherUsage.qml

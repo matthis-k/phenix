@@ -132,7 +132,7 @@ QtObject {
             display: {
                 title: qsTr("Brightness"),
                 subtitle: Brightness.available ? qsTr("Screen brightness") : qsTr("Backlight unavailable"),
-                icon: Brightness.iconName,
+                icon: "display-brightness-symbolic",
                 iconColor: Brightness.available ? Config.styling.primaryAccent : Config.styling.text2
             },
             match: {
@@ -146,7 +146,7 @@ QtObject {
                 display: {
                     title: qsTr("Brightness"),
                     subtitle: Brightness.available ? (Brightness.percent + "%") : qsTr("Unavailable"),
-                    icon: Brightness.iconName,
+                    icon: "display-brightness-symbolic",
                     iconColor: Brightness.available ? Config.styling.primaryAccent : Config.styling.text2
                 },
                 match: {

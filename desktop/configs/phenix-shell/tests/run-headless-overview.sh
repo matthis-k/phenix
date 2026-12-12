@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Real layer-shell layout under a software-rendered 1920x1080 Wayland output.
+set -euo pipefail
+
+shell="$1/bin/phenix-shell"
+export PHENIX_SHELL_BIN="$shell"
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_LIBINPUT_NO_DEVICES=1
+export WLR_RENDERER=pixman WLR_RENDERER_ALLOW_SOFTWARE=1
+export QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software
+export XDG_CURRENT_DESKTOP=sway PHENIX_SHELL_TEST_MODE=1
+unset WAYLAND_DISPLAY DISPLAY SWAYSOCK
+sway_pid=
+shell_pid=
+fixture_pid=
+cleanup() {
+    [[ -z "$fixture_pid" ]] || kill "$fixture_pid" 2>/dev/null || true
+    [[ -z "$shell_pid" ]] || kill "$shell_pid" 2>/dev/null || true
+    [[ -z "$sway_pid" ]] || kill "$sway_pid" 2>/dev/null || true
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+cat > "$XDG_RUNTIME_DIR/sway.conf" <<'EOF'
+output HEADLESS-1 mode 1920x1080 scale 1
+EOF
+sway -c "$XDG_RUNTIME_DIR/sway.conf" >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
+sway_pid=$!
+for attempt in $(seq 1 80); do
+    for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
+        if [[ -S "$socket" ]]; then
+            export WAYLAND_DISPLAY="${socket##*/}"
+            break 2
+        fi
+    done
+    sleep 0.25
+done
+if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+    cat "$XDG_RUNTIME_DIR/sway.log"
+    exit 1
+fi
+
+"$shell" >"$XDG_RUNTIME_DIR/phenix.log" 2>&1 &
+shell_pid=$!
+for attempt in $(seq 1 80); do
+    if timeout 3 "$shell" ipc call dashboard layout >/dev/null 2>&1; then
+        break
+    fi
+    if ! kill -0 "$shell_pid" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/phenix.log"
+        exit 1
+    fi
+    sleep 0.25
+done
+check_layout() {
+    if ! bash configs/phenix-shell/tests/check-overview-1080.sh; then
+        cat "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/phenix.log"
+        exit 1
+    fi
+}
+
+check_layout
+python3 configs/phenix-shell/tests/mpris-fixture.py >"$XDG_RUNTIME_DIR/mpris.log" 2>&1 &
+fixture_pid=$!
+for attempt in $(seq 1 40); do
+    if grep -qx ready "$XDG_RUNTIME_DIR/mpris.log"; then
+        break
+    fi
+    if ! kill -0 "$fixture_pid" 2>/dev/null; then
+        cat "$XDG_RUNTIME_DIR/mpris.log"
+        exit 1
+    fi
+    sleep 0.25
+done
+export PHENIX_EXPECTED_PLAYERS=2
+check_layout

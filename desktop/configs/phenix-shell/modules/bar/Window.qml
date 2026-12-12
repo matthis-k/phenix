@@ -6,6 +6,7 @@ import qs.utils
 PanelWindow {
     id: root
     property var shellScreenState
+    readonly property real rightStatusWidth: barContent.rightStatusWidth
 
     anchors {
         top: true
@@ -19,6 +20,7 @@ PanelWindow {
             WlrLayershell.layer = WlrLayer.Top;
     }
     Bar {
+        id: barContent
         screenState: root.shellScreenState
     }
 }

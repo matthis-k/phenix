@@ -8,8 +8,9 @@ ActionButton {
     property string fallbackIconName: iconName
     property color iconColor: Config.styling.text0
 
-    implicitWidth: 28
-    implicitHeight: 28
+    implicitWidth: Config.controlMetrics.hitHeight
+    implicitHeight: Config.controlMetrics.hitHeight
+    opacity: enabled ? 1 : 0.55
 
     contentItem: Icon {
         anchors.centerIn: parent

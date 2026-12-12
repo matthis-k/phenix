@@ -84,6 +84,9 @@ fi
 assert_jq "?" '[.rows[] | select(.title == "Applications" and .metadata.replaceQuery == "@app " and .recipes.activate == [["edit-query", {"mode":"replace", "from":"metadata.replaceQuery"}]])] | length == 1' 'Applications backend help row should edit query only'
 assert_jq "@apps" '(.rows | length) >= 0 and (.query == "@apps" or .directive.prefix == "@apps")' '@apps browse query should be accepted by pipeline'
 assert_jq "= 1+2" '(.rows[0].title | test("3|= 1\\+2|1\\+2")) and (.rows[0].placement == "standalone" or .rows[0].kind == "calculator-result")' 'calculator result should remain standalone'
+assert_jq "= (1 + 5) ×" '.rows[0] | .title == "6" and .subtitle == "6 × …" and .kind == "status" and .executable == false' 'incomplete calculator expression should preview without executing'
+assert_jq "= 2 + 3 *" '.rows[0] | .subtitle == "2 + 3 × …" and .kind == "status" and .executable == false' 'preview should not fold across the pending higher-precedence operation'
+assert_jq "= (1 + 5) × 4" '.rows[0] | .title == "24" and .kind == "calculator-result" and .executable == true' 'completed expression should activate Copy result'
 assert_jq "shutdown" '.rows[0].title == "Shut Down" and .rows[0].semantics.activation.requiresConfirm == true and .rows[0].executable == false' 'shutdown should be risk-gated'
 assert_jq ": shutdown" '.rows[0].title == "Shut Down" and .rows[0].semantics.activation.requiresConfirm == true and .rows[0].executable == false' ': shutdown should be risk-gated'
 

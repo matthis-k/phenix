@@ -1,0 +1,364 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import Quickshell.Services.Mpris
+import qs.services
+import "modules/background" as Background
+import "modules/bar" as Bar
+import "modules/quickmenu" as Dashboard
+import "launcher" as Launcher
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    property int step: 0
+    property int attempt: 0
+    property var samples
+    property var plan: []
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: ""
+        property string dashboardPhase: "closed"
+        readonly property bool dashboardOpen: dashboardPhase !== "closed"
+        readonly property bool barExpandedForDashboard: dashboardOpen
+        readonly property int dashboardTransitionMs: Config.motion.medium
+        function openDashboard(tab) { activeTab = tab; dashboardPhase = "open"; }
+        function closeDashboard() { dashboardPhase = "closed"; activeTab = ""; }
+        function toggleDashboard(tab) { if (isIndicatorActive(tab)) closeDashboard(); else openDashboard(tab); }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    component DemoPlayer: QtObject {
+        property bool isPlaying: true
+        property string trackTitle: "A Walk"
+        property string trackArtist: "Tycho"
+        property string identity: "Demo player"
+        property url trackArtUrl: Qt.resolvedUrl("media-art.svg")
+        property bool canControl: true
+        readonly property int playbackState: isPlaying ? MprisPlaybackState.Playing : MprisPlaybackState.Paused
+        property bool canGoPrevious: canControl
+        property bool canGoNext: canControl
+        property bool canTogglePlaying: canControl
+        property bool shuffleSupported: canControl
+        property bool shuffle: false
+        property bool loopSupported: canControl
+        property int loopState: MprisLoopState.None
+        property bool canSeek: canControl
+        property bool positionSupported: true
+        property bool lengthSupported: true
+        property bool volumeSupported: false
+        property real volume: 0.65
+        property real rate: 1
+        property real minRate: 1
+        property real maxRate: 1
+        property int uniqueId: 1
+        property real position: 72
+        property real length: 315
+        function next() {}
+        function previous() {}
+        function togglePlaying() { isPlaying = !isPlaying; }
+    }
+
+    DemoPlayer { id: studio; volumeSupported: true; minRate: 0.75; maxRate: 1.5 }
+    DemoPlayer { id: radio; trackTitle: "Live session"; trackArtist: "Community Radio"; trackArtUrl: ""; lengthSupported: false; canSeek: false; shuffleSupported: false; loopSupported: false }
+    DemoPlayer { id: second; isPlaying: false; canControl: false; trackTitle: "Evening broadcast"; trackArtist: "Community Radio"; trackArtUrl: ""; position: 28; length: 180 }
+
+    Desktop.Window {
+        id: screen
+        width: 1920
+        height: 1080
+        visible: true
+        color: Config.styling.bg0
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Background.Window { id: desktopWallpaper; anchors.fill: parent }
+            Dashboard.Window { id: dashboard; anchors.fill: parent; anchors.topMargin: 37; z: 2; shellScreenState: state }
+
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 37
+                z: 3
+                Bar.Bar { screenState: state }
+            }
+        }
+    }
+
+    Launcher.Launcher {
+        id: launcher
+        shellScreenState: state
+
+        Background.Window { id: launcherWallpaper; anchors.fill: parent; z: -30 }
+        Item {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 37
+            z: -20
+            Bar.Bar { screenState: state }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, matches) {
+        if (matches(node))
+            return node;
+        for (const child of node.children || []) {
+            const found = walk(child, matches);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function network(wifi, vpn) {
+        const wireless = wifi === "connected" || wifi === "limited" || wifi === "portal";
+        const wired = wifi === "wired";
+        NetworkService.wifiHardwareEnabled = wifi !== "unavailable";
+        NetworkService.wifiEnabled = wifi !== "off" && wifi !== "unavailable";
+        NetworkService.networkingEnabled = true;
+        NetworkService.connectedSsid = wireless ? "Studio" : "";
+        NetworkService.connectedAddress = wireless ? "192.0.2.10" : "";
+        NetworkService.connectivity = wifi === "portal" ? "portal" : wifi === "limited" ? "limited"
+            : wireless || wired ? "full" : "none";
+        NetworkService.wifiDeviceName = wifi === "unavailable" ? "" : "wlan0";
+        NetworkService.hasWiredConnection = wired;
+        NetworkService.wiredDeviceName = wired ? "enp3s0" : "";
+        NetworkService.wiredAddress = wired ? "192.0.2.22" : "";
+        NetworkService.rNetworks = NetworkService.wifiEnabled ? [
+            { ssid: "Studio", bssid: "02:00:00:00:00:01", strength: 87, security: "WPA2", connected: wireless, freq: 5180 },
+            { ssid: "Workshop", bssid: "02:00:00:00:00:02", strength: 73, security: "WPA2", connected: false, freq: 5200 },
+            { ssid: "Guest", bssid: "02:00:00:00:00:03", strength: 57, security: "--", connected: false, freq: 2437 }
+        ] : [];
+        NetworkService.currentOperationKind = wifi === "scanning" ? "scan" : wifi === "connecting" || wifi === "error" ? "connect" : "";
+        NetworkService.currentOperationTarget = wifi === "connecting" || wifi === "error" ? "Workshop" : "";
+        NetworkService.currentOperationRunning = wifi === "connecting" || wifi === "scanning";
+        NetworkService.currentOperationLastError = wifi === "error" ? "Authentication failed" : "";
+
+        NordVPN.available = vpn !== "unavailable";
+        NordVPN.connected = vpn === "connected";
+        NordVPN.status = vpn === "connected" ? "Connected" : vpn === "connecting" ? "Connecting" : "Disconnected";
+        NordVPN.currentOperationKind = vpn === "connecting" || vpn === "error" ? "connect" : "";
+        NordVPN.currentOperationTarget = "Germany";
+        NordVPN.currentOperationRunning = vpn === "connecting";
+        NordVPN.currentOperationLastError = vpn === "error" ? "Connection timed out" : "";
+        NordVPN.country = vpn === "connected" ? "Germany" : "";
+        NordVPN.city = vpn === "connected" ? "Berlin" : "";
+        NordVPN.server = vpn === "connected" ? "de123" : "";
+        NordVPN.technology = "NordLynx";
+        NordVPN.protocol = "UDP";
+    }
+
+    function makePlan() {
+        let p = [{ group: "Desktop", name: "idle", tab: "" }];
+        for (const tab of DashboardPresentation.tabOrder) {
+            for (const mode of ["overview", "detailed"]) {
+                p.push({ group: "Tabs", name: tab + "-" + mode, tab, mode, wifi: "connected", vpn: "connected",
+                    media: "playing", notices: "mixed" });
+            }
+        }
+        // Full product of the core Overview variables. Extra edge states follow separately.
+        for (const media of ["none", "playing", "paused"]) {
+            for (const notices of ["none", "low", "normal", "critical", "mixed"]) {
+                for (const dnd of [false, true])
+                    p.push({ group: "Overview matrix", name: media + "-" + notices + (dnd ? "-dnd" : "-toasts"),
+                        tab: "overview", media, notices, dnd });
+            }
+        }
+        for (const media of ["none", "paused", "live", "read-only", "multiple", "repeat-track", "shuffled"]) {
+            for (const tab of ["overview", "audio"])
+                p.push({ group: "Media", name: tab + "-" + media, tab, media });
+        }
+        for (const notices of ["none", "low", "normal", "critical", "mixed", "long", "actions", "overflow"]) {
+            for (const dnd of (["none", "mixed"].includes(notices) ? [false, true] : [false]))
+                p.push({ group: "Notifications", name: notices + (dnd ? "-dnd" : ""), tab: "notifications", notices, dnd });
+        }
+        for (const wifi of ["off", "disconnected", "scanning", "connecting", "connected", "limited", "portal", "error", "wired", "unavailable"])
+            p.push({ group: "Network", name: "wifi-" + wifi, tab: "wifi", wifi, vpn: "off" });
+        p.push({ group: "Network", name: "wifi-password-required", tab: "wifi", wifi: "connected",
+            vpn: "off", drill: "password" });
+        for (const vpn of ["unavailable", "off", "connecting", "connected", "error"])
+            p.push({ group: "Network", name: "vpn-" + vpn, tab: "wifi", wifi: "connected", vpn });
+        for (const [wifi, vpn] of [["connecting", "off"], ["off", "off"], ["connected", "connected"], ["connected", "connecting"], ["portal", "off"]])
+            p.push({ group: "Network", name: "overview-wifi-" + wifi + "-vpn-" + vpn, tab: "overview", wifi, vpn, media: "playing" });
+        const sequences = [
+            ["math", "(1+5)*6", ["Backspace", "6"]],
+            ["math-nested", "(2*7+)+(1-7)*", []],
+            ["math-division", "8/0", ["Backspace", "2"]],
+            ["firefox", "firefox", ["Ctrl+L"]],
+            ["firefox-action", "firefox new window", ["Backspace", "w"]],
+            ["chromium", "chromium", ["Ctrl+L"]],
+            ["vpn", "vpn connect", []],
+            ["vpn-destination", "vpn germany", []],
+            ["wifi", "wifi connect", []],
+            ["wifi-off", "wifi off", []],
+            ["wifi-ssid", "wifi workshop", []]
+        ];
+        p.push({ group: "Launcher", name: "launcher-empty", launcher: true, reset: true, query: "" });
+        for (const [name, text, suffix] of sequences) {
+            let query = "";
+            [...text, ...suffix].forEach((key, index) => {
+                if (key === "Backspace")
+                    query = query.slice(0, -1);
+                else if (key !== "Ctrl+L")
+                    query += key;
+                p.push({ group: "Launcher", name: name + "-" + String(index + 1).padStart(2, "0"),
+                    launcher: true, reset: index === 0, key, query });
+            });
+        }
+        return p;
+    }
+
+    function notificationSet(value) {
+        if (value === "mixed") return samples;
+        if (value === "low") return [samples[0]];
+        if (value === "normal") return [samples[1]];
+        if (value === "critical") return [samples[2]];
+        if (value === "long") return [Object.assign({}, samples[1], {body: "There are updates for the development environment. The full report includes package versions, change notes, and the next possible restart window. Save your work before restarting."})];
+        if (value === "actions") return [Object.assign({}, samples[1], {
+            actions: [{identifier: "default", text: "Open"}, {identifier: "later", text: "Remind me later"}]
+        })];
+        if (value === "overflow") return Array.from({length: 105}, (_, i) =>
+            Object.assign({}, samples[i % 3], {id: 100 + i, summary: samples[i % 3].summary + " " + (i + 1)}));
+        return [];
+    }
+
+    function setMedia(value) {
+        studio.isPlaying = value !== "paused";
+        studio.shuffle = value === "shuffled";
+        studio.loopState = value === "repeat-track" ? MprisLoopState.Track : MprisLoopState.None;
+        MediaPlayback.players = value === "none" ? [] : value === "live" ? [radio] : value === "read-only" ? [second]
+            : value === "multiple" ? [second, studio] : [studio];
+    }
+
+    function keyCode(key) {
+        if (key === "Backspace") return Qt.Key_Backspace;
+        if (key === "Ctrl+L") return Qt.Key_L;
+        return key.toUpperCase().charCodeAt(0);
+    }
+
+    function typeKey(key) {
+        input.keyClick(keyCode(key), key === "Ctrl+L" ? Qt.ControlModifier : Qt.NoModifier, 5);
+    }
+
+    function fail(reason) {
+        console.error("ATLAS_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    function present() {
+        if (step === plan.length) {
+            console.log("ATLAS_FRAME " + JSON.stringify({complete: true, frames: plan.length}));
+            Qt.quit();
+            return;
+        }
+        const entry = plan[step];
+        attempt = 0;
+        if (entry.launcher) {
+            if (!launcher.visible) {
+                network("connected", "off");
+                setMedia("playing");
+                NotificationCenter.notifications = samples;
+                NotificationCenter.toastsEnabled = true;
+                state.closeDashboard();
+                screen.visible = false;
+                launcher.open();
+                launcher.requestActivate();
+            }
+            if (entry.reset) {
+                launcher.clearLauncherQuery();
+                keyDelay.restart();
+            } else {
+                if (entry.key)
+                    typeKey(entry.key);
+                capture.restart();
+            }
+            return;
+        }
+        network(entry.wifi || "connected", entry.vpn || "unavailable");
+        NotificationCenter.notifications = notificationSet(entry.notices || "none");
+        NotificationCenter.toastsEnabled = !entry.dnd;
+        setMedia(entry.media || "none");
+        DashboardPresentation.setMode(entry.mode || "overview");
+        if (entry.tab) state.openDashboard(entry.tab); else state.closeDashboard();
+        capture.restart();
+    }
+
+    Timer {
+        id: keyDelay
+        interval: 190
+        onTriggered: {
+            const entry = root.plan[root.step];
+            if (entry.key)
+                root.typeKey(entry.key);
+            capture.restart();
+        }
+    }
+
+    Timer {
+        id: capture
+        interval: root.plan[root.step]?.launcher ? 450 : 340
+        onTriggered: {
+            const entry = root.plan[root.step];
+            if (!(entry.launcher ? launcherWallpaper.wallpaperReady : desktopWallpaper.wallpaperReady))
+                return root.fail("Wallpaper failed to load");
+            let evidence;
+            if (entry.launcher) {
+                const state = launcher.interactionState(true);
+                if (state.modelBusy || state.inputText !== entry.query || !state.revealed) {
+                    if (root.attempt++ < 8) { restart(); return; }
+                    return root.fail(entry.name + " did not settle: " + JSON.stringify(state));
+                }
+                evidence = {query: state.query, inputText: state.inputText, expandedKeys: state.expandedKeys,
+                    rows: state.rows.slice(0, 10).map(row => ({title: row.title, subtitle: row.subtitle,
+                        backend: row.backend, executable: row.executable, depth: row.depth}))};
+            } else {
+                if (state.activeTab !== entry.tab || dashboard.visible !== !!entry.tab)
+                    return root.fail("Wrong dashboard state for " + entry.name);
+                if (entry.drill === "password") {
+                    const row = root.walk(dashboard, i => i.visible && i.network?.ssid === "Workshop"
+                        && typeof i.attemptConnect === "function");
+                    if (!row)
+                        return root.fail("Secured network row missing");
+                    if (root.attempt++ === 0) { row.attemptConnect(); restart(); return; }
+                    if (!row.showPasswordInput || !row.errorText)
+                        return root.fail("Secured network did not prompt for a credential");
+                }
+                evidence = {media: MediaPlayback.players.length, primary: MediaPlayback.primary?.trackTitle || "",
+                    notifications: NotificationCenter.count, critical: NotificationCenter.criticalCount,
+                    wifi: NetworkService.state, wifiOperation: NetworkService.operation, vpn: VpnService.state, vpnOperation: VpnService.operation, dnd: NotificationCenter.doNotDisturbEnabled};
+            }
+            const number = String(root.step + 1).padStart(3, "0");
+            const filename = number + "-" + entry.name + ".png";
+            const item = entry.launcher ? launcher.contentItem : scene;
+            if (!item.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + filename))
+                    return root.fail("Could not save " + filename);
+                console.log("ATLAS_FRAME " + JSON.stringify(Object.assign({file: filename}, entry, {observed: evidence})));
+                if (entry.drill === "password") {
+                    const row = root.walk(dashboard, i => i.network?.ssid === "Workshop"
+                        && typeof i.attemptConnect === "function");
+                    row?.interactionState?.unlockInteraction();
+                }
+                root.step++;
+                root.present();
+            }, Qt.size(1920, 1080)))
+                root.fail("Could not capture screen");
+        }
+    }
+
+    Component.onCompleted: {
+        samples = NotificationCenter.notifications;
+        plan = makePlan();
+        present();
+    }
+}

@@ -54,6 +54,7 @@ Singleton {
         if (subjectIndexes.length === 0)
             return actionOnlyProjection(ev, "explicit action intent remains on the parent slot");
 
+        var subjectPhrase = subjectIndexes.map(function(index) { return passed[index].normalized; }).join(" ");
         var candidates = [];
         for (var ci = 0; ci < (ev.children || []).length; ci += 1) {
             var child = ev.children[ci];
@@ -80,6 +81,9 @@ Singleton {
                 ev: child,
                 coverage: coverage,
                 covered: covered,
+                exactPhrase: [child.node.label].concat(child.node.aliases || []).some(function(value) {
+                    return Tokenize.normalizeText(value) === subjectPhrase;
+                }),
                 score: score
             });
         }
@@ -87,6 +91,8 @@ Singleton {
         candidates.sort(function(a, b) {
             if (Math.abs(b.coverage - a.coverage) > 0.0001)
                 return b.coverage - a.coverage;
+            if (a.exactPhrase !== b.exactPhrase)
+                return a.exactPhrase ? -1 : 1;
             if (Math.abs(b.score - a.score) > 0.0001)
                 return b.score - a.score;
             return String(a.ev.node.label || a.ev.node.id || "").localeCompare(String(b.ev.node.label || b.ev.node.id || ""));
@@ -96,6 +102,18 @@ Singleton {
             return rejectedProjection(ev, config, passed, "no single child covered the subject intent");
 
         var best = candidates[0];
+        var ambiguous = candidates.filter(function(candidate) {
+            return candidate.coverage === best.coverage && candidate.exactPhrase === best.exactPhrase
+                && best.score - candidate.score <= 0.02;
+        });
+        if (ambiguous.length > 1) {
+            return {
+                configured: true, active: false, ambiguous: true,
+                childIds: ambiguous.map(function(candidate) { return candidate.ev.node.id; }),
+                proxyScore: best.score,
+                reason: "multiple equally supported child intents; retain a filtered group"
+            };
+        }
         var proxyScore = Math.max(Number(ev.ownScore || 0), best.score);
         tracer.trace("subjectSelected", function() {
             return {

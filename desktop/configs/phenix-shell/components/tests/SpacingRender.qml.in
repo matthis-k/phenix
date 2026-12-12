@@ -1,0 +1,134 @@
+//@ pragma UseQApplication
+import QtQuick
+import Quickshell
+import Quickshell.Services.Notifications
+import qs.services
+import "modules/quickmenu" as Dashboard
+import "launcher" as Launcher
+
+ShellRoot {
+    id: root
+
+    property int step: 0
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var tabs: DashboardPresentation.tabOrder
+    readonly property int pageCaptures: tabs.length * 2
+
+    readonly property var launcherCases: [
+        {query: "wifi", file: "07-launcher-wifi.png"},
+        {query: "(1+5)*4", file: "08-launcher-math.png"},
+        {query: "brightness ", file: "09-launcher-brightness.png"},
+        {query: "power", file: "10-launcher-power.png"},
+        {query: "volume ", file: "11-launcher-volume.png"}
+    ]
+
+    function named(node, name) {
+        if (node.visible && node.objectName === name) return node;
+        for (const child of node.children || []) {
+            const found = named(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function findFeed(node) {
+        if (typeof node.notificationKey === "function" && node.orderedNotifications)
+            return node;
+        for (const child of node.children || []) {
+            const feed = findFeed(child);
+            if (feed)
+                return feed;
+        }
+        return null;
+    }
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: root.tabs[0]
+        property string dashboardPhase: "open"
+        property bool dashboardOpen: dashboardPhase === "open"
+        function openDashboard(tab) { activeTab = tab; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+    }
+
+    Dashboard.Window {
+        id: dashboard
+        shellScreenState: state
+    }
+
+    Launcher.Launcher {
+        id: launcher
+        backendSet: "all"
+        shellScreenState: state
+    }
+
+    function present() {
+        if (step < pageCaptures) {
+            DashboardPresentation.setMode(step % 2 === 0 ? "overview" : "detailed");
+            state.openDashboard(tabs[Math.floor(step / 2)]);
+        } else {
+            if (step === pageCaptures) {
+                state.closeDashboard();
+                launcher.open("");
+            }
+            launcher.setLauncherQuery(launcherCases[step - pageCaptures].query);
+        }
+        settle.restart();
+    }
+
+    Timer {
+        id: settle
+        interval: 600
+        onTriggered: {
+            let item, size, name;
+            if (root.step < root.pageCaptures) {
+                const index = Math.floor(root.step / 2);
+                item = dashboard.contentItem;
+                size = Qt.size(1920, 1080);
+                name = ("0" + index) + "-" + root.tabs[index] + "-" + DashboardPresentation.mode + ".png";
+                if (root.tabs[index] === "bluetooth") {
+                    const scan = root.named(item, "bluetoothDiscoveryButton");
+                    if (!scan || scan.enabled || scan.opacity >= 1) {
+                        console.error("Disabled Bluetooth discovery looks actionable");
+                        Qt.exit(1);
+                        return;
+                    }
+                    console.log("BLUETOOTH_PASS unavailable discovery is visibly disabled");
+                }
+                if (root.tabs[index] === "notifications") {
+                    const feed = root.findFeed(item);
+                    const levels = feed ? feed.orderedNotifications.map(n => n.urgency) : [];
+                    if (levels.length !== 3 || levels[0] !== NotificationUrgency.Critical
+                            || levels[1] !== NotificationUrgency.Normal || levels[2] !== NotificationUrgency.Low) {
+                        console.error("Expected critical, then normal, then low in notification fixture");
+                        Qt.exit(1);
+                        return;
+                    }
+                    console.log("NOTIFICATION_PASS Critical first; normal and low remain visible");
+                }
+            } else {
+                item = launcher.contentItem;
+                size = Qt.size(1920, 1080);
+                name = root.launcherCases[root.step - root.pageCaptures].file;
+                console.log("SPACING_LAUNCHER", JSON.stringify(launcher.interactionState(false)));
+            }
+            if (!item.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + name)) {
+                    console.error("Could not save " + name);
+                    Qt.exit(1);
+                    return;
+                }
+                console.log("SPACING_CAPTURE " + name);
+                root.step++;
+                if (root.step >= root.pageCaptures + root.launcherCases.length)
+                    Qt.quit();
+                else
+                    root.present();
+            }, size))
+                Qt.exit(1);
+        }
+    }
+
+    Component.onCompleted: present()
+}

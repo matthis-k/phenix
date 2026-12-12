@@ -33,6 +33,8 @@ QtObject {
                 aliases: ["ss", "screenshot"],
                 evaluationProfile: EvalProfiles.groupProfile({ evidence: ["field-match", "semantic"] })
             },
+            replaceQuery: "screenshot ",
+            action: { replaceQuery: "screenshot " },
             template: "flat-action-group",
             behavior: { filterChildren: true },
             children: [

@@ -28,8 +28,8 @@ Rectangle {
         || headerAccessory !== null
         || collapsible
         || showDetailToggle
-    property int sectionPadding: Config.spacing.xs
-    property int contentSpacing: Config.spacing.xs
+    property int sectionPadding: Config.spacing.sectionInset
+    property int contentSpacing: -1
     property bool fillBodyHeight: false
 
     readonly property bool globalDetailed: DashboardPresentation.detailed
@@ -41,7 +41,7 @@ Rectangle {
     readonly property real bodyHeight: bodyClip.implicitHeight
     readonly property bool showingBody: bodyHeight > 0
     readonly property int separatorHeight: showHeader && showingBody ? 1 : 0
-    readonly property int bodyTopGap: showHeader && showingBody ? Config.spacing.xs : 0
+    readonly property int bodyTopGap: showHeader && showingBody ? Config.spacing.sectionContent : 0
     default property alias content: body.data
 
     function toggleLocalDetails() {
@@ -51,7 +51,7 @@ Rectangle {
     }
 
     color: Config.styling.bg1
-    radius: Config.styling.radius
+    radius: Config.styling.shapeRadius
     clip: true
     Layout.fillWidth: true
     implicitWidth: Math.max(header.implicitWidth, body.implicitWidth) + sectionPadding * 2
@@ -122,6 +122,7 @@ Rectangle {
 
             Loader {
                 active: root.summary !== null
+                visible: active
                 sourceComponent: root.summary
                 Layout.preferredWidth: item ? item.implicitWidth : 0
                 Layout.maximumWidth: Math.max(root.width - 136, 0)
@@ -131,6 +132,7 @@ Rectangle {
 
             Loader {
                 active: root.headerAccessory !== null
+                visible: active
                 sourceComponent: root.headerAccessory
                 Layout.preferredWidth: item ? item.implicitWidth : 0
                 Layout.preferredHeight: item ? item.implicitHeight : 0

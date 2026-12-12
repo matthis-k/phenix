@@ -18,10 +18,9 @@ Item {
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
 
-    RowLayout {
+    SemanticRow {
         id: row
         anchors.fill: parent
-        spacing: Config.spacing.xs
 
         DashboardHeader {
             Layout.fillWidth: true
@@ -39,6 +38,7 @@ Item {
         Loader {
             id: accessoryLoader
             active: root.accessory !== null
+            visible: active
             sourceComponent: root.accessory
             Layout.preferredWidth: item ? item.implicitWidth : 0
             Layout.preferredHeight: item ? item.implicitHeight : 0

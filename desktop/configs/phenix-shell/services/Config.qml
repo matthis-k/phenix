@@ -107,6 +107,9 @@ Singleton {
 
     readonly property QtObject spacing: QtObject {
         readonly property int unit: 4
+        readonly property string density: styleState.density
+        readonly property bool compact: density === "compact"
+        readonly property bool roomy: density === "roomy"
         readonly property int xxs: unit        // 4px - tight inline
         readonly property int xs: unit * 2     // 8px - default padding
         readonly property int sm: unit * 3     // 12px - medium component gap
@@ -115,6 +118,36 @@ Singleton {
         readonly property int xl: unit * 8     // 32px - panel margin
         readonly property int xxl: unit * 12   // 48px - page-level gap
         readonly property int xxxl: unit * 16  // 64px - layout boundary
+
+        // Choose by relationship: paired text < inline controls < sections.
+        readonly property int textPair: xxs
+        readonly property int inlineGap: compact ? xxs : roomy ? sm : xs
+        readonly property int rowInset: inlineGap
+        readonly property int rowContentGap: inlineGap + unit
+        readonly property int itemStack: xxs
+        readonly property int sectionInset: inlineGap
+        readonly property int sectionContent: inlineGap
+        readonly property int sectionGap: compact ? sm : roomy ? lg : md
+        readonly property int panelInset: sectionGap
+        readonly property int launcherInset: rowContentGap
+        readonly property int statusGroup: xxs
+    }
+
+    // Geometry shared by native controls. The hit box is larger than
+    // the painted track, so a change in shape does not shrink the target.
+    readonly property QtObject controlMetrics: QtObject {
+        readonly property int hitHeight: Math.max(24, Math.min(36, 4 * Math.round(styleState.controlHeight / 4)))
+        readonly property real padding: 0
+        readonly property real trackHeight: hitHeight - spacing.unit * 2
+        readonly property real trackGap: spacing.unit
+        readonly property real markerWidth: spacing.unit
+        readonly property real outerRadius: 4 * Math.round(Math.max(0, styleState.radius) / 4)
+        readonly property real innerRadius: outerRadius / 3
+        readonly property real markerRadius: outerRadius / 4
+        readonly property int switchWidth: Math.min(56, hitHeight * 2)
+        readonly property real thumbInset: spacing.unit / 2
+        readonly property real thinTrackHeight: spacing.unit
+        readonly property real thinTrackRadius: Math.min(outerRadius, thinTrackHeight / 2)
     }
 
     PersistentProperties {
@@ -196,11 +229,13 @@ Singleton {
         property color textOnAccent: colorsObj.base
         property color info: colorsObj.teal
 
+        property string density: "standard"
+        property int controlHeight: 28
         property bool rounded: false
-        property int radius: 8 * rounded
+        property int radius: 12
         property int margin: radius
 
-        property url wallpaper: Qt.resolvedUrl("../assets/wallpaper.jpg")
+        property url wallpaper: Qt.resolvedUrl("../assets/frontal-phenix-wallpaper.svg")
 
         property double statusIconScaler: 0.55
     }
@@ -331,7 +366,10 @@ Singleton {
         property color info: styleState.info
 
         property bool rounded: styleState.rounded
-        property int radius: styleState.radius
+        property alias radius: styleState.radius
+        readonly property int shapeRadius: root.controlMetrics.outerRadius
+        property alias density: styleState.density
+        property alias controlHeight: styleState.controlHeight
         property int margin: styleState.margin
 
         property double statusIconScaler: styleState.statusIconScaler

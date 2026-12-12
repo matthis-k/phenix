@@ -15,8 +15,8 @@ FocusScope {
     property bool showModeSwitch: false
     property bool scrollable: false
     property bool fillHeight: false
-    property int pagePadding: Config.spacing.md
-    property int sectionSpacing: Config.spacing.md
+    property int pagePadding: Config.spacing.panelInset
+    property int sectionSpacing: -1
 
     readonly property bool globalDetailed: globalPresentationMode === "detailed"
     readonly property bool detailed: globalDetailed
@@ -146,14 +146,15 @@ FocusScope {
                 ? Math.max(column.implicitHeight + root.pagePadding * 2, flick.height)
                 : flick.height
 
-            ColumnLayout {
+            SemanticColumn {
                 id: column
+                group: SemanticColumn.Sections
+                gapOverride: root.sectionSpacing
 
                 anchors {
                     fill: parent
                     margins: root.pagePadding
                 }
-                spacing: root.sectionSpacing
 
                 DashboardPageHeader {
                     id: header
@@ -164,15 +165,16 @@ FocusScope {
                         || root.showModeSwitch
                     title: root.title
                     subtitle: root.subtitle
-                    accessory: composedHeaderAccessory
+                    accessory: root.headerAccessory !== null || root.showModeSwitch ? composedHeaderAccessory : null
                 }
 
-                ColumnLayout {
+                SemanticColumn {
                     id: body
+                    group: SemanticColumn.Sections
                     Layout.fillWidth: true
                     Layout.fillHeight: root.fillHeight
                     Layout.alignment: Qt.AlignTop
-                    spacing: root.sectionSpacing
+                    gapOverride: root.sectionSpacing
                 }
 
                 Item {
@@ -186,11 +188,11 @@ FocusScope {
     Component {
         id: composedHeaderAccessory
 
-        RowLayout {
-            spacing: Config.spacing.xs
+        SemanticRow {
 
             Loader {
                 active: root.headerAccessory !== null
+                visible: active
                 sourceComponent: root.headerAccessory
                 Layout.preferredWidth: item ? item.implicitWidth : 0
                 Layout.preferredHeight: item ? item.implicitHeight : 0

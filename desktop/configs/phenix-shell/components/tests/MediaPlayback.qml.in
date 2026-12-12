@@ -1,0 +1,383 @@
+//@ pragma UseQApplication
+import QtQuick
+import Quickshell
+import Quickshell.Services.Mpris
+import QtTest
+import qs.services
+import "modules/quickmenu" as Dashboard
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    property int step: 0
+    property real emptyDelta: 0
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: "overview"
+        property string dashboardPhase: "open"
+        property bool dashboardOpen: true
+        function openDashboard(tab) { activeTab = tab; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+    }
+    Dashboard.Window { id: dashboard; shellScreenState: state }
+    TestEvent { id: input }
+    TestCase { id: tester; when: false }
+    QtObject {
+        id: paused
+        property bool lengthSupported: true
+        property bool positionSupported: true
+        property bool canSeek: false
+        property real position: 29
+        property real length: 240
+        property bool isPlaying: false
+        property string trackTitle: "Live session"
+        property string trackArtist: "Community Radio"
+        property string trackArtUrl: ""
+        property string identity: "Second player"
+        property bool canControl: false
+    }
+    QtObject {
+        id: playing
+        property bool isPlaying: true
+        property string trackTitle: "A Walk"
+        property string trackArtist: "Tycho"
+        property url trackArtUrl: Qt.resolvedUrl("media-art.svg")
+        property string identity: "Spotify"
+        property bool shuffleSupported: true
+        property bool shuffle: false
+        property bool loopSupported: true
+        property int loopState: MprisLoopState.None
+        property int uniqueId: 1
+        property int seeks: 0
+        property int nextCalls: 0
+        property int previousCalls: 0
+        onPositionChanged: seeks++
+        property bool canControl: true
+        property bool canGoPrevious: true
+        property bool canGoNext: true
+        property bool canTogglePlaying: true
+        property bool canSeek: true
+        property bool positionSupported: true
+        property bool lengthSupported: true
+        property bool canRaise: true
+        property int raised: 0
+        property int stopped: 0
+        property int playbackState: isPlaying ? MprisPlaybackState.Playing : MprisPlaybackState.Paused
+        property bool volumeSupported: true
+        property real volume: 0.64
+        property real rate: 1
+        property real minRate: 0.75
+        property real maxRate: 1.5
+        function raise() { raised++; }
+        function stop() {
+            stopped++;
+            isPlaying = false;
+            playbackState = MprisPlaybackState.Stopped;
+        }
+        property real position: 72
+        property real length: 315
+        function togglePlaying() { isPlaying = !isPlaying; }
+        function next() { nextCalls++; }
+        function previous() { previousCalls++; }
+    }
+
+    function walk(node, matches) {
+        let found = matches(node) ? [node] : [];
+        for (const child of node.children || [])
+            found = found.concat(walk(child, matches));
+        return found;
+    }
+    function click(item, fraction = 0.5) {
+        input.mouseClick(item, item.width * fraction, item.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+    }
+    function waitForTitle(test, timeout) {
+        const deadline = Date.now() + timeout;
+        while (!test() && Date.now() < deadline)
+            tester.wait(16);
+        return test();
+    }
+
+    function captureMarquee(row, phase) {
+        let saved = false;
+        if (!row.grabToImage(result => {
+            saved = result.saveToFile(root.out + "/marquee-" + dashboard.height + "-" + phase + ".png");
+        })) return false;
+        return waitForTitle(() => saved, 500);
+    }
+
+    function exerciseMarquee(row, title) {
+        const viewport = title.parent;
+        const initial = playing.trackTitle;
+        const longTitle = "A Walk Through the Quiet City (Night Mix)";
+        if (!check(!viewport.scrolling && title.x === 0, "Short title should stay still")) return false;
+        playing.trackTitle = longTitle;
+        if (!check(viewport.scrolling && viewport.travel > 0 && title.x === 0, "Long title did not start at the beginning")) return false;
+        tester.wait(250);
+        if (!check(!title.truncated && title.width >= viewport.naturalWidth,
+            "The moving run must not be ellipsized")) return false;
+        if (!check(title.x === 0 && captureMarquee(row, "01-start"), "Marquee skipped its initial pause")) return false;
+        if (!check(waitForTitle(() => viewport.offset > viewport.travel * 0.4, 8000)
+                && captureMarquee(row, "02-scroll"), "Marquee did not scroll toward the end")) return false;
+        if (!check(waitForTitle(() => viewport.offset >= viewport.travel - 0.1, 8000)
+                && captureMarquee(row, "03-end"), "Marquee did not reveal the whole ending")) return false;
+        if (!check(waitForTitle(() => viewport.offset === 0, 1000)
+                && captureMarquee(row, "04-reset"), "Marquee did not snap back to the start")) return false;
+        tester.wait(250);
+        if (!check(title.x === 0, "Next loop skipped the start pause")) return false;
+        if (!check(waitForTitle(() => viewport.offset > 0, 1300), "Second cycle did not begin")) return false;
+        playing.trackTitle = longTitle + " — Encore";
+        if (!check(title.x === 0, "Changing the track did not reset the marquee")) return false;
+        row.monitoring = false;
+        if (!check(!viewport.scrolling && title.x === 0 && title.elide === Text.ElideRight,
+            "Inactive Overview must not animate")) return false;
+        row.monitoring = true;
+        playing.trackTitle = initial;
+        if (!check(!viewport.scrolling && title.x === 0, "Returning to a short title did not stop animation")) return false;
+        console.log("MEDIA_MARQUEE_PASS pause, scroll, end, reset, track change and hidden state");
+        return true;
+    }
+
+    function exerciseOverview(row) {
+        const get = name => walk(row, i => i.objectName === name && i.visible)[0];
+        const controlNames = ["mediaPrevious", "mediaPlayPause", "mediaNext", "overviewMediaShuffle", "overviewMediaRepeat"];
+        const buttons = controlNames.map(get);
+        if (!check(buttons.every(b => b && b.mapToItem(row, 0, 0).y === buttons[0].mapToItem(row, 0, 0).y),
+            "Overview controls are not contained in a single row")) return false;
+        const [previous, play, next, shuffle, repeat] = buttons.map(b => b.mapToItem(row, b.width / 2, 0).x);
+        if (!check(repeat < previous && previous < play && play < next && next < shuffle
+            && Math.abs(repeat + shuffle - 2 * play) < 0.01 && Math.abs(previous + next - 2 * play) < 0.01,
+            "Compact controls are not symmetrically ordered")) return false;
+        const timing = get("compactMediaTiming");
+        if (!check(timing.text === "1:12 / 5:15"
+            && Math.abs(timing.mapToItem(row, timing.width / 2, 0).x - row.width / 2) < 1,
+            "Missing or misaligned compact timing: " + timing.text)) return false;
+        const progress = get("compactMediaProgress");
+        const fill = get("compactMediaProgressFill");
+        if (!check(Math.abs(progress.value - 72 / 315) < 0.0001 && progress.to === 1, "Native progress range did not follow playback: " + progress.value + " / " + progress.to)) return false;
+        const title = get("mediaTrackTitle");
+        const original = playing.trackTitle;
+        playing.trackTitle = "<b>Literal title</b>";
+        if (!check(title.text === playing.trackTitle && title.textFormat === Text.PlainText,
+            "Track metadata was interpreted as rich text")) return false;
+        playing.trackTitle = original;
+        const elapsedText = walk(row, i => i.objectName === "compactMediaElapsedTextClip")[0];
+        if (!check(elapsedText.width === 0, "Timestamp colored before progress reaches it")) return false;
+        playing.position = playing.length / 2;
+        if (!check(Math.abs(elapsedText.width - timing.width / 2) < 1,
+            "Halfway fill does not split the timestamp at its center")) return false;
+        playing.position = playing.length;
+        if (!check(Math.abs(elapsedText.width - timing.width) < 1,
+            "Completed progress does not color the whole timestamp")) return false;
+        playing.position = 72;
+        const initialWidth = fill.width;
+        const initialSeekCount = playing.seeks;
+        click(progress, 0.9);
+        if (!check(!progress.activeFocus && playing.seeks === initialSeekCount, "Compact progress unexpectedly seeks")) return false;
+        playing.position *= 2;
+        if (!check(Math.abs(fill.width - initialWidth * 2) < 0.01 && timing.text === "2:24 / 5:15",
+            "Compact progress and timing did not update")) return false;
+        playing.position /= 2;
+        click(buttons[0]);
+        click(buttons[1]);
+        if (!check(!playing.isPlaying && row.player === playing, "Pausing switched the compact player")) return false;
+        click(buttons[1]);
+        click(buttons[2]);
+        click(buttons[3]);
+        click(buttons[4]);
+        if (!check(playing.isPlaying && playing.previousCalls === 1 && playing.nextCalls === 1
+            && playing.shuffle && playing.loopState === MprisLoopState.Playlist && state.activeTab === "overview",
+            "Transport or modes did not stay in Overview")) return false;
+        click(buttons[3]);
+        click(buttons[4]);
+        click(buttons[4]);
+        playing.previousCalls = 0;
+        playing.nextCalls = 0;
+        playing.shuffleSupported = false;
+        playing.loopSupported = false;
+        if (!check(!get("overviewMediaShuffle") && !get("overviewMediaRepeat"), "Unsupported mode actions are visible")) return false;
+        playing.shuffleSupported = true;
+        playing.loopSupported = true;
+        const beforeUnknownDuration = row.height;
+        playing.lengthSupported = false;
+        if (!check(!get("compactMediaProgress") && row.height === beforeUnknownDuration,
+            "Missing duration must hide progress without resizing the tile")) return false;
+        playing.lengthSupported = true;
+        if (!exerciseMarquee(row, title)) return false;
+        console.log("MEDIA_OVERVIEW_PASS compact playback and toggles, retained player on pause, passive progress and hidden unsupported controls");
+        return true;
+    }
+    function exerciseCards(cards) {
+        const card = cards.find(c => c.player === playing);
+        const other = cards.find(c => c.player === paused);
+        const get = (c, name) => walk(c, i => i.objectName === name)[0];
+        const shuffle = get(card, "mediaShuffle");
+        const repeat = get(card, "mediaRepeat");
+        const progress = get(card, "mediaProgress");
+        if (!check(shuffle.visible && repeat.visible && progress.enabled, "Capable player controls missing")) return false;
+        if (!check(!get(other, "mediaShuffle").visible && !get(other, "mediaRepeat").visible
+            && get(other, "mediaProgress").opacity === 1 && !get(other, "mediaProgress").enabled, "Read-only player capabilities wrong")) return false;
+        click(get(card, "mediaPlayPause"));
+        if (!check(!playing.isPlaying, "Pause did not reach player")) return false;
+        click(get(card, "mediaPlayPause"));
+        click(get(card, "mediaPrevious"));
+        click(get(card, "mediaNext"));
+        if (!check(playing.isPlaying && playing.nextCalls === 1 && playing.previousCalls === 1, "Transport controls did not reach player")) return false;
+        click(shuffle);
+        if (!check(playing.shuffle, "Shuffle did not toggle on")) return false;
+        click(shuffle);
+        if (!check(!playing.shuffle, "Shuffle did not toggle off")) return false;
+        click(shuffle);
+        for (const mode of [MprisLoopState.Playlist, MprisLoopState.Track, MprisLoopState.None, MprisLoopState.Playlist]) {
+            click(repeat);
+            if (!check(playing.loopState === mode, "Repeat did not cycle to " + mode)) return false;
+        }
+        const beforeClick = playing.seeks;
+        click(progress, 0.6);
+        if (!check(playing.position > 175 && playing.position < 205 && playing.seeks === beforeClick + 1, "Progress click did not seek once: " + playing.position + " / " + playing.seeks)) return false;
+        progress.forceActiveFocus();
+        const before = playing.position;
+        input.keyClick(Qt.Key_Right, Qt.NoModifier, 5);
+        if (!check(playing.position === before + 5, "Keyboard seek did not advance five seconds")) return false;
+        const y = progress.height / 2;
+        const beforeDrag = playing.seeks;
+        input.mousePress(progress, progress.width * 0.6, y, Qt.LeftButton, Qt.NoModifier, 5);
+        input.mouseMove(progress, progress.width * 0.8, y, 5, Qt.LeftButton, Qt.NoModifier);
+        if (!check(playing.seeks === beforeDrag, "Drag wrote position before release")) return false;
+        input.mouseRelease(progress, progress.width * 0.8, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!check(playing.position > 230 && playing.position < 280 && playing.seeks === beforeDrag + 1,
+            "Drag did not commit once on release: " + playing.position)) return false;
+        input.mousePress(progress, progress.width / 2, y, Qt.LeftButton, Qt.NoModifier, 5);
+        input.mouseMove(progress, progress.width / 3, y, 5, Qt.LeftButton, Qt.NoModifier);
+        playing.uniqueId++;
+        const seeks = playing.seeks;
+        input.mouseRelease(progress, progress.width / 3, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!check(playing.seeks === seeks, "Stale drag sought a replacement track")) return false;
+        playing.position = 116;
+        paused.length = 0;
+        if (!check(get(other, "mediaProgress").opacity === 0, "Zero-length track rendered progress")) return false;
+        paused.length = 240;
+        const options = get(card, "mediaOptions");
+        const volume = get(card, "mediaVolume");
+        const slower = get(card, "mediaSlower");
+        const faster = get(card, "mediaFaster");
+        if (!check(!volume.visible && options.visible && !get(other, "mediaOptions").visible,
+            "Options must start closed and only appear for supported players")) return false;
+        click(options);
+        tester.wait(320); // Let the Audio page and the expanded card settle.
+        if (!check(volume.visible && slower.visible && faster.visible, "Audio options did not expand")) return false;
+        click(volume, 0.42);
+        if (!check(playing.volume > 0.37 && playing.volume < 0.47, "Volume control did not reach player: " + playing.volume)) return false;
+        volume.forceActiveFocus();
+        const beforeVolumeKey = playing.volume;
+        input.keyClick(Qt.Key_Right, Qt.NoModifier, 5);
+        if (!check(playing.volume > beforeVolumeKey, "Keyboard volume did not reach player")) return false;
+        for (const rate of [1.25, 1.5]) {
+            click(faster);
+            if (!check(playing.rate === rate, "Faster did not select " + rate)) return false;
+        }
+        if (!check(!faster.enabled, "Faster is enabled at maximum rate")) return false;
+        for (const rate of [1.25, 1, 0.75]) {
+            click(slower);
+            if (!check(playing.rate === rate, "Slower did not select " + rate)) return false;
+        }
+        if (!check(!slower.enabled, "Slower is enabled at minimum rate")) return false;
+        click(get(card, "mediaOpen"));
+        click(get(card, "mediaStop"));
+        if (!check(playing.raised === 1 && playing.stopped === 1 && !get(card, "mediaStop").visible,
+            "Open or Stop did not respect player state")) return false;
+        playing.playbackState = MprisPlaybackState.Paused;
+        click(options);
+        if (!check(!volume.visible, "Options did not collapse")) return false;
+        click(options);
+        playing.rate = 1.25;
+        playing.canControl = false;
+        playing.canRaise = false;
+        if (!check(!options.visible && !card.optionsOpen, "Options remained open after capabilities disappeared")) return false;
+        playing.canControl = true;
+        playing.canRaise = true;
+        click(options);
+        console.log("MEDIA_OPTIONS_PASS pointer and keyboard volume, bounded speed, open, stop, collapse, capability removal");
+        console.log("MEDIA_TRANSPORT_PASS transport, shuffle, repeat, pointer/keyboard seek, stale drag, read-only and unknown duration");
+        return true;
+    }
+    function check(ok, error) {
+        if (!ok) {
+            console.error("MEDIA_PLAYBACK_FAIL", error);
+            Qt.exit(1);
+        }
+        return ok;
+    }
+    Timer {
+        id: settle
+        interval: 600
+        onTriggered: {
+            const item = dashboard.contentItem;
+            const row = root.walk(item, i => i.objectName === "quickSettingsNowPlaying")[0];
+            const volume = root.walk(item, i => i.objectName === "quickSettingsSlider:audio")[0];
+            const brightness = root.walk(item, i => i.objectName === "quickSettingsSlider:energy")[0];
+            const overview = root.walk(item, i => i.title === "Quick Settings" && typeof i.openDetails === "function")[0];
+            const names = ["empty-1080", "playing-1080", "playing-480", "playing-360", "audio-1080", "removed-1080"];
+            if (root.step === 0 || root.step === 5) {
+                const delta = brightness.mapToItem(item, 0, 0).y - volume.mapToItem(item, 0, 0).y;
+                if (root.step === 0) root.emptyDelta = delta;
+                if (!root.check(row && !row.visible && delta === root.emptyDelta, "Empty row occupies space")) return;
+            } else if (root.step === 4) {
+                const cards = root.walk(item, i => i.objectName !== "quickSettingsNowPlaying"
+                    && (i.player === playing || i.player === paused));
+                if (!root.check(state.activeTab === "audio" && cards.length === 2, "Audio route/cards missing: " + cards.length)) return;
+                if (!root.exerciseCards(cards)) return;
+                // Render the reduced Audio card by default, not its optional controls.
+                const activeCard = cards.find(card => card.player === playing);
+                root.click(root.walk(activeCard, i => i.objectName === "mediaOptions")[0]);
+                tester.wait(220);
+            } else {
+                if (!root.check(row && row.visible && MediaPlayback.primary === playing && row.extraPlayers === 1,
+                                "Overview did not choose playing player")) return;
+                const volumeTile = root.walk(item, i => i.objectName === "quickSettingsLevel:audio")[0];
+                const brightnessTile = root.walk(item, i => i.objectName === "quickSettingsLevel:energy")[0];
+                if (!root.check(row.height === volumeTile?.height && row.height === brightnessTile?.height,
+                    "Volume, playback and brightness tile heights differ")) return;
+                console.log("MEDIA_MATCHED_TILE_HEIGHT", dashboard.height, row.height);
+                const y = row.mapToItem(item, 0, 0).y;
+                if (!root.check(volume.mapToItem(item, 0, volume.height).y <= y
+                            && y + row.height <= brightness.mapToItem(item, 0, 0).y,
+                            "Media row overlaps its adjacent sliders")) return;
+                if (!root.check(root.step === 3 || !overview.scrollable, "Unexpected scrolling at " + dashboard.height)) return;
+                if (root.step === 1 && !root.exerciseOverview(row)) return;
+                if (root.step === 2) {
+                    const title = root.walk(row, i => i.objectName === "mediaTrackTitle")[0];
+                    if (!root.exerciseMarquee(row, title)) return;
+                }
+            }
+            console.log("MEDIA_PLAYBACK_PASS", names[root.step], "overviewScrollable=" + (overview?.scrollable ?? "n/a"));
+            if (!item.grabToImage(result => {
+                if (!root.check(result.saveToFile(root.out + "/" + names[root.step] + ".png"), "Screenshot failed")) return;
+                root.step++;
+                if (root.step === 1) {
+                    MediaPlayback.players = [paused, playing];
+                } else if (root.step === 2) {
+                    dashboard.height = 480;
+                } else if (root.step === 3) {
+                    dashboard.height = 360;
+                } else if (root.step === 4) {
+                    // Click the production overview action, then inspect the Audio page.
+                    root.click(root.walk(row, i => i.objectName === "mediaDetails")[0]);
+                    dashboard.height = 1080;
+                } else if (root.step === 5) {
+                    MediaPlayback.players = [];
+                    state.openDashboard("overview");
+                } else {
+                    Qt.quit();
+                    return;
+                }
+                restart();
+            }, Qt.size(1920, dashboard.height))) Qt.exit(1);
+        }
+    }
+    Component.onCompleted: {
+        DashboardPresentation.setMode("overview");
+        settle.start();
+    }
+}

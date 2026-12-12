@@ -1,0 +1,204 @@
+import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtTest
+import qs.services
+import "qs/launcher" as Launcher
+import "qs/launcher/backends" as Backends
+import "qs/launcher/backends/actions" as DesktopActions
+import "qs/launcher/logic/DebugLogger.js" as DebugLogger
+
+Item {
+    id: root
+    width: 500; height: 300
+    function close() {}
+    Launcher.LauncherController {
+        id: controller
+        backends: [desktop, calculator, networking, deferred]
+    }
+    Backends.DesktopAppsBackend { id: desktop; controller: controller }
+    Backends.CalculatorBackend { id: calculator; controller: controller }
+    DesktopActions.NetworkActions { id: networkActions }
+    Backends.TreeBackendBase {
+        id: networking
+        controller: controller
+        backendId: "desktop-actions"
+        name: "Desktop Actions"
+        priority: 120
+        treeRoots: [{id:"network", title:"Networking", template:"flat-action-group",
+                     behavior:{filterChildren:true}, children:[networkActions.wifiNode()]}]
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+    }
+    Timer {
+        id: slowTimer
+        interval: 450
+        property var callback
+        onTriggered: callback({ op:"reset", items:[{id:"old", title:"STALE RESULT"}], done:true })
+    }
+    Backends.StreamingBackendBase {
+        id: deferred
+        controller: controller
+        backendId: "slow-fixture"
+        name: "Slow fixture"
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+        readonly property string delayedQuery: "zzslow"
+        property int launched: 0
+        property int cancelled: 0
+        function shouldParticipate(rawQuery) { return rawQuery === delayedQuery }
+        function resultsAsync(query, callback) {
+            launched += 1
+            slowTimer.callback = callback
+            slowTimer.restart()
+        }
+        // Deliberately allow an in-flight reply to arrive after cancellation.
+        function cancelSearch(query) { if (query === delayedQuery) cancelled += 1 }
+        function resultNodes(query) {
+            return compositeResults.map(x => root.staleNode(x));
+        }
+    }
+    function staleNode(item) {
+        return deferred.node({id:item.id, label:item.title, keywords:[deferred.delayedQuery]})
+    }
+    ColumnLayout {
+@@LAUNCHER_INPUT@@
+    }
+    TestCase {
+        name: "Typing"
+        when: windowShown
+        function init() {
+            input.forceActiveFocus()
+            verify(input.activeFocus)
+            keyClick(Qt.Key_Escape)
+            compare(input.text, "")
+            compare(controller.query, "")
+        }
+
+        function edit(character) {
+            if (character === "<backspace>") {
+                keyClick(Qt.Key_Backspace)
+            } else {
+                const code = character.toUpperCase().charCodeAt(0)
+                const shifted = /[A-Z]/.test(character)
+                keyClick(code, shifted ? Qt.ShiftModifier : Qt.NoModifier)
+            }
+        }
+
+        function signature(rows) {
+            return rows.map(function(row) {
+                return {id:row.nodeId, title:row.title, action:row.defaultAction,
+                        children: signature(row.children || [])};
+            });
+        }
+
+        function play(keys) {
+            const previous = {};
+            let query = "";
+            for (const key of keys) {
+                query = key === "<backspace>" ? query.slice(0, -1) : query + key;
+                edit(key);
+                compare(input.text, query, "visible input");
+                compare(controller.query, query, "query sent by TextField");
+                tryCompare(controller, "resultsQuery", query);
+                const rows = signature(controller.results);
+                const ids = rows.map(r => r.id)
+                compare(new Set(ids).size, ids.length, "unique result IDs");
+                if (previous[query] !== undefined)
+                    compare(rows, previous[query], "revisiting input: " + JSON.stringify(query));
+                previous[query] = rows;
+                console.info("TYPE " + JSON.stringify({key:key, query:query, rows:rows}));
+            }
+            return controller.results;
+        }
+
+        function test_app_and_corrected_secondary_action() {
+            play([..."aurora brows", "x", "<backspace>", ..."er", "<backspace>", "r"]);
+            console.info("OUTCOME exact app: " + JSON.stringify(signature(controller.results)));
+            keyClick(Qt.Key_Escape);
+            const prefix = play([..."auror", "x", "<backspace>", "a"]);
+            compare(prefix[0].title, "Aurora Browser");
+            keyClick(Qt.Key_Escape);
+            play([..."aurora new wid", "<backspace>", ..."ndow", "<backspace>", "w"]);
+            console.info("OUTCOME qualified action: " + JSON.stringify(signature(controller.results)));
+            // This audit records search-policy outliers without attributing
+            // them to input routing or the unrelated spacing change.
+            keyClick(Qt.Key_Escape);
+            const browse = play([... "aurora", " "]);
+            verify(JSON.stringify(signature(browse)).includes("desktop:apps:aurora_browser:new-window"));
+        }
+
+        function test_switch_typo_and_trailing_space() {
+            const rows = play([..."wifo", "<backspace>", "i", " ", "<backspace>", ..." ofx",
+                               "<backspace>", "f", "<backspace>", "f"]);
+            verify(JSON.stringify(signature(rows)).includes("Turn Wi-Fi off"), "explicit action retained");
+        }
+
+        function test_bottomUpFoldingRespectsMissingOperands() {
+            compare(calculator.evaluate("2 + 3 * 4", true), 14);
+            compare(calculator.evaluate("2 + sqrt(9)", true), 5);
+            compare(calculator.evaluate("2^3^2", true), 512);
+            compare(calculator.evaluate("-2^2", true), -4);
+            compare(calculator.evaluate("2^-2", true), 0.25);
+            compare(calculator.evaluate("8%3^2", true), 8);
+            compare(calculator.formatResult(calculator.evaluate("1/1000000000000", true)), "1e-12");
+            const open = calculator.evaluate("((1+5", true);
+            compare(open.text, "((6))");
+            compare(open.closingCount, 2);
+            verify(!open.hasHole);
+            compare(calculator.evaluate("(2 × 7 + ) + (1 − 7) *", true).text, "(14 + …) + (-6) × …");
+            compare(calculator.evaluate("2+3*", true).text, "2 + 3 × …");
+            for (const invalid of ["2+)", "2+*4", "1/0"]) {
+                let rejected = false;
+                try { calculator.evaluate(invalid, true); } catch (error) { rejected = true; }
+                verify(rejected, invalid + " should not be coerced into a value");
+            }
+        }
+
+        function test_calculator_edited_incomplete_expression() {
+            const rows = play([..."(1+5)*3", "<backspace>", "4", "<backspace>", "4"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "24");
+            keyClick(Qt.Key_Escape);
+            const spaced = play([... "(1 + 5) * 3", "<backspace>", "4"]);
+            compare(spaced[0].title, "24");
+            keyClick(Qt.Key_Escape);
+            play([... "(2*7+)+(1-7)*"]);
+            const preview = controller.results[0];
+            verify(preview.metadata.calculatorPreview);
+            compare(preview.title, "(14 + …) + (-6) × …");
+            verify(!preview.executable && !preview.selectable && preview.actions.length === 0);
+
+        }
+
+        function test_correct_letter_in_middle_without_retyping_suffix() {
+            play([... "wifk off"]);
+            for (let i = 0; i < 4; i++) keyClick(Qt.Key_Left);
+            compare(input.cursorPosition, 4);
+            keyClick(Qt.Key_Backspace);
+            compare(input.text, "wif off");
+            edit("i");
+            compare(input.cursorPosition, 4);
+            compare(input.text, "wifi off");
+            tryCompare(controller, "resultsQuery", "wifi off");
+            compare(controller.results[0].title, "Turn Wi-Fi off");
+        }
+
+        function test_rapid_correction_cancels_pending_generation() {
+            for (const character of "zzslox")
+                edit(character);
+            edit("<backspace>");
+            edit("w");
+            compare(controller.query, "zzslow");
+            tryCompare(deferred, "launched", 1);
+            verify(controller.loading);
+            edit("<backspace>");
+            edit("x");
+            compare(controller.query, "zzslox");
+            tryCompare(controller, "resultsQuery", "zzslox");
+            wait(500);
+            compare(controller.resultsQuery, "zzslox");
+            compare(controller.loading, false);
+            verify(deferred.cancelled >= 1);
+            compare(controller.results.length, 0, "late backend response not republished");
+        }
+    }
+}

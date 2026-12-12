@@ -110,7 +110,7 @@ Rectangle {
         color: root.active ? Config.styling.selectionBackground : (root.depth % 2 === 0 ? Config.styling.bg3 : Config.styling.bg4)
         border.color: root.active ? Config.styling.primaryAccent : Config.styling.bg5
         border.width: 1
-        radius: Config.styling.radius
+        radius: Config.styling.shapeRadius
 
         Animations.StateColorBehavior on color {
         }
@@ -121,16 +121,16 @@ Rectangle {
 
     Item {
         id: contentFrame
-        x: Config.spacing.xs
-        y: root.rowPanelY + root.revealSlideOffset
-        width: parent.width - Config.spacing.xs * 2
+        x: depthPanel.x + Config.spacing.rowContentGap
+        y: depthPanel.y
+        width: Math.max(0, depthPanel.width - Config.spacing.rowContentGap - Config.spacing.rowInset)
         height: root.rowPanelHeight
 
-        RowLayout {
+        SemanticRow {
             anchors.fill: parent
             anchors.topMargin: root.contentInsetY
             anchors.bottomMargin: root.contentInsetY
-            spacing: Config.spacing.sm
+            gapOverride: Config.spacing.inlineGap
 
             Item {
                 implicitWidth: 12
@@ -179,8 +179,8 @@ Rectangle {
                 }
             }
 
-            ColumnLayout {
-                spacing: Config.spacing.xxs
+            SemanticColumn {
+                group: SemanticColumn.TextPair
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
 
@@ -209,43 +209,28 @@ Rectangle {
 
             Text {
                 text: root.defaultActionLabel
-                readonly property bool hintVisible: root.hasActions && text.length > 0 && !switchColumn.visible && !sliderColumn.visible
+                readonly property bool hintVisible: root.hasActions && text.length > 0 && !switchControl.visible && !sliderColumn.visible
                 visible: hintVisible || opacity > 0
                 opacity: hintVisible ? 1 : 0
                 color: Config.styling.text1
                 font.pixelSize: 12
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignRight
-                Layout.preferredWidth: 92
+                Layout.preferredWidth: Math.min(92, implicitWidth)
                 Layout.alignment: Qt.AlignVCenter
 
                 Animations.RevealBehavior on opacity {
                 }
             }
 
-            ColumnLayout {
-                id: switchColumn
-                visible: root.hasSwitchActions && !sliderColumn.visible
-                spacing: Config.spacing.xxs
-                Layout.alignment: Qt.AlignVCenter
-                Layout.minimumWidth: 132
-                Layout.preferredWidth: 132
-                Layout.maximumWidth: 132
-
-                Item {
-                    Layout.alignment: Qt.AlignRight
-                    Layout.preferredWidth: switchControl.implicitWidth
-                    Layout.preferredHeight: switchControl.implicitHeight
-
-                    DashboardToggleSwitch {
-                        id: switchControl
-                        checked: root.liveSwitchState
-                        anchors.fill: parent
-                        onToggled: {
-                            if (root.controller)
-                                root.controller.activateTreeRowByKey(root.key, "toggle");
-                        }
-                    }
+            DashboardToggleSwitch {
+                id: switchControl
+                visible: root.hasSwitchActions && !root.hasSlider
+                checked: root.liveSwitchState
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                onToggled: {
+                    if (root.controller)
+                        root.controller.activateTreeRowByKey(root.key, "toggle");
                 }
             }
 
@@ -254,9 +239,7 @@ Rectangle {
                 visible: root.hasSlider
                 spacing: Config.spacing.xs
                 Layout.alignment: Qt.AlignVCenter
-                Layout.minimumWidth: 160
-                Layout.preferredWidth: 160
-                Layout.maximumWidth: 160
+                Layout.preferredWidth: Math.min(160, Math.round(contentFrame.width * 0.48))
 
                 AudioLevelSlider {
                     id: sliderControl
@@ -282,7 +265,7 @@ Rectangle {
                 }
 
                 PowerProfileSlider {
-                    visible: root.control && root.control.target === "power-profile"
+                    visible: root.isPowerProfileControl
                     value: root.sliderValue
                     onValueModified: root.applySliderValue(value)
                     Layout.fillWidth: true

@@ -72,7 +72,7 @@ ActionButton {
         visible: !root.effectiveChecked
         color: Config.styling.bg0
         opacity: 0.34
-        radius: Config.styling.radius
+        radius: Config.styling.shapeRadius
     }
 
     contentItem: RowLayout {

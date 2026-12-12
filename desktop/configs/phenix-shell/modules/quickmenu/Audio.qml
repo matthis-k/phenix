@@ -7,6 +7,9 @@ import "audio"
 
 DashboardPage {
     id: root
+    readonly property int mediaPlayerCount: MediaPlayback.players.length
+    readonly property var activePlayer: MediaPlayback.primary
+
 
     title: qsTr("Audio")
     scrollable: true
@@ -14,16 +17,16 @@ DashboardPage {
     property string expandedStreamKey: ""
 
     readonly property int contentWidth: width > 0 ? width : 360
-    readonly property int itemSpacing: Config.spacing.xs
+    readonly property int itemSpacing: Config.spacing.itemStack
     readonly property int actionHeight: 32
     readonly property int iconSlotWidth: 28
     readonly property int iconSize: 20
     readonly property int itemIconSize: 22
     readonly property int itemTextSize: 14
     readonly property int itemSubtextSize: 12
-    readonly property int iconTextGap: Config.spacing.sm
-    readonly property int horizontalPadding: Config.spacing.xs
-    readonly property int verticalPadding: Config.spacing.xs
+    readonly property int iconTextGap: Config.spacing.rowContentGap
+    readonly property int horizontalPadding: Config.spacing.rowInset
+    readonly property int verticalPadding: Config.spacing.rowInset
     readonly property int sliderHeight: 28
     readonly property int sliderWidth: 100
 
@@ -55,6 +58,23 @@ DashboardPage {
             });
         });
         return result;
+    }
+
+    DashboardSection {
+        Layout.fillWidth: true
+        title: qsTr("Media players")
+        visible: MediaPlayback.players.length > 0
+
+        Repeater {
+            model: MediaPlayback.players
+
+            delegate: MediaPlayerCard {
+                required property var modelData
+                Layout.fillWidth: true
+                player: modelData
+                monitoring: root.visible
+            }
+        }
     }
 
     AudioDeviceSection {

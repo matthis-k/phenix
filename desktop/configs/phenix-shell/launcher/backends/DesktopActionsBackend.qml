@@ -20,7 +20,9 @@ TreeBackendBase {
     priority: 120
     maxResults: 8
     dynamicCompositeRoot: false
+    scopedRootProvider: vpnScopeRoot
     routes: [
+        { pattern: "^[vV][pP][nN](?:$|\\s.*)", priority: 121, combine: "exclusive", afterEmpty: "stop" },
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ]
@@ -35,11 +37,75 @@ TreeBackendBase {
     property QtObject notificationActions: Actions.NotificationActions {}
 
     Connections { target: AudioService; function on_RevisionChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: VpnService; function onConnectedChanged() { root.invalidateCompositeRootCache(); } function onConnectingChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: VpnService; ignoreUnknownSignals: true; function onRequestedChanged() { root.invalidateCompositeRootCache(); } function onConnectedChanged() { root.invalidateCompositeRootCache(); } function onConnectingChanged() { root.invalidateCompositeRootCache(); } }
     Connections { target: BluetoothService; function on_RevisionChanged() { root.invalidateCompositeRootCache(); } }
     Connections { target: PowerService; function onProfileChanged() { root.invalidateCompositeRootCache(); } }
     Connections { target: NotificationCenter; function onDoNotDisturbEnabledChanged() { root.invalidateCompositeRootCache(); } function onHasCriticalChanged() { root.invalidateCompositeRootCache(); } }
     Connections { target: NetworkService; function onWifiEnabledChanged() { root.invalidateCompositeRootCache(); } function onWifiHardwareEnabledChanged() { root.invalidateCompositeRootCache(); } function onConnectedSsidChanged() { root.invalidateCompositeRootCache(); } function onHasWiredConnectionChanged() { root.invalidateCompositeRootCache(); } function onConnectedNetworkChanged() { root.invalidateCompositeRootCache(); } }
+
+    function vpnScopeRoot(query, context) {
+        const raw = context && context.directive ? context.directive.raw : "";
+        const match = /^\s*:?\s*vpn(?=$|\s)(.*)$/i.exec(raw);
+        if (!match || match[1] === "")
+            return null; // Bare VPN retains the existing switch.
+        const term = match[1].trim().toLowerCase();
+        if (["off", "disconnect", "stop", "toggle", "switch", "on", "enable", "start"].includes(term))
+            return null; // Preserve explicit switch actions.
+        const filter = term === "connect" ? "" : term.replace(/^connect\s+/, "");
+        const implicit = !!term && !/^connect(?:$|\s)/.test(term);
+        const profile = EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] });
+        function row(id, title, action, score, subtitle) {
+            if (action) action.default = true;
+            return root.nodeDto({ id: "desktop-actions:vpn-picker:" + id, label: title,
+                subtitle: subtitle || "", icon: "network-vpn-symbolic",
+                kind: action ? "backend-result" : "status", showWhenQueryEmpty: true,
+                behavior: { selectable: !!action }, evaluationProfile: profile,
+                actionList: action ? [action] : [],
+                meta: { recordUsage: false, discovery: { request: raw, score: score },
+                    replaceQuery: action && action.payload && action.payload.replaceQuery || "" }
+            });
+        }
+        const children = [];
+        if (!term) {
+            children.push(row("choose", qsTr("Choose VPN destination"), root.actionDto("browse",
+                qsTr("Browse destinations"), { replaceQuery: "vpn connect " }), 0.99));
+        }
+        if (!filter || "default".startsWith(filter)) {
+            children.push(row("default", qsTr("Connect to VPN Default"), root.actionDto("connect",
+                qsTr("Connect"), { service: "vpn", op: "connect", destination: "default" }), filter ? 0.98 : 0.96));
+        }
+        const fixtureNetwork = TestMode.isActive && root.fixtureTree
+            ? root.fixtureTree.find(group => group.id === "networking") : null;
+        const fixtureVpn = fixtureNetwork && (fixtureNetwork.children || []).find(node => node.id === "networking_vpn");
+        const destinations = fixtureVpn
+            ? fixtureVpn.children.map(node => ({ id: node.id, label: node.title, value: node.action.destination }))
+            : VpnService.destinations || [];
+        const candidates = destinations.filter(item => item.id !== "default").map(item => {
+            const value = item.kind === "fastest" ? "fastest" : item.value;
+            const name = String(item.label || item.name || value || "");
+            const terms = [name, item.name, value].filter(Boolean).map(value => String(value).toLowerCase());
+            const exact = !!filter && terms.includes(filter);
+            const prefix = !!filter && terms.some(value => value.startsWith(filter));
+            return { item: item, value: value, name: name, exact: exact, prefix: prefix,
+                matches: !filter || terms.some(value => value.includes(filter)) };
+        }).filter(candidate => candidate.name && candidate.value && candidate.matches);
+        candidates.sort((a, b) => Number(b.exact) - Number(a.exact) || Number(b.prefix) - Number(a.prefix)
+            || Number(b.item.kind === "fastest") - Number(a.item.kind === "fastest")
+            || a.name.localeCompare(b.name));
+        const limit = Math.min(candidates.length, root.maxResults - children.length);
+        for (let i = 0; i < limit; i++) {
+            const candidate = candidates[i];
+            const action = root.actionDto("connect", qsTr("Connect"), {
+                service: "vpn", op: "connect", destination: candidate.value });
+            children.push(row(encodeURIComponent(String(candidate.item.id || candidate.value)),
+                qsTr("Connect to VPN %1").arg(candidate.name), action,
+                (candidate.exact ? 0.99 : candidate.prefix ? 0.97 : 0.94) - i * 0.005 - (implicit ? 0.1 : 0),
+                candidate.item.subtext));
+        }
+        if (!children.length)
+            children.push(row("empty", qsTr("No matching VPN destinations"), null, 0.9));
+        return root.backendRootDto(children, { behavior: { providerDiscovery: true } });
+    }
 
     function fixtureProfile() { return EvalProfiles.groupProfile(); }
 

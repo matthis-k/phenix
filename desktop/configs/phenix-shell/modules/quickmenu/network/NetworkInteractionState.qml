@@ -40,13 +40,15 @@ QtObject {
         return items;
     }
 
-    function lockInteractionFor(network) {
+    function lockInteractionFor(network, prioritize) {
         tracer.debug("lockInteractionFor", function() { return { networkKey: networkKey(network), wasLocked: interactionLocked }; });
         const key = networkKey(network);
         if (!key)
             return;
         if (!interactionLocked)
             frozenNetworkOrder = root.networks.map(candidate => networkKey(candidate));
+        if (prioritize)
+            frozenNetworkOrder = [key].concat(frozenNetworkOrder.filter(candidate => candidate !== key));
         if (root.expandedNetworkKey !== key)
             root.expandedNetworkKey = "";
         if (interactiveNetworkKey !== key) {

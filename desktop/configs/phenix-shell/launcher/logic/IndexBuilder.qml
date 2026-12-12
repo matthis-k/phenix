@@ -258,6 +258,16 @@ Singleton {
         var effectiveCap = isSingleChar ? Math.min(cap || 256, 80) : (cap || 256);
         var marked = {};
         var capState = { hits: 0, cap: effectiveCap, query: query };
+        // A backend may return rows already matched to the exact current
+        // request (e.g. parsed arithmetic). Punctuation need not index as text.
+        for (const root of roots || []) {
+            if (!root.behavior?.requestBoundResults)
+                continue;
+            for (const child of root.children || []) {
+                if (child.meta?.computedFor === query.raw)
+                    markNodeAndAncestors(marked, child);
+            }
+        }
         for (var i = 0; i < (roots || []).length; i += 1) {
             if (capState.hits >= capState.cap) break;
             var index = roots[i].__searchIndex || buildSearchIndex(roots[i]);

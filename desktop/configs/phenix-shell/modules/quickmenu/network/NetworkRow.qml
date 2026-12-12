@@ -13,15 +13,15 @@ Item {
     required property var network
     property var interactionState: null
     property int contentWidth: 320
-    property int itemSpacing: 3
+    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: 10
-    property int horizontalPadding: 8
-    property int verticalPadding: 4
+    property int iconTextGap: Config.spacing.rowContentGap
+    property int horizontalPadding: Config.spacing.rowInset
+    property int verticalPadding: Config.spacing.itemStack
 
     readonly property bool hasNetwork: !!network
     readonly property string rowKey: rowRoot.interactionState && rowRoot.network
@@ -120,7 +120,7 @@ Item {
 
         DashboardListRow {
             id: header
-            minimumRowHeight: rowHeight
+            minimumRowHeight: rowRoot.rowHeight
             active: rowRoot.hasNetwork && rowRoot.network.connected
             accentColor: rowRoot.hasNetwork && rowRoot.network.connected
                 ? Config.colors.blue
@@ -130,8 +130,8 @@ Item {
                 : Config.behaviour.hoverBgOpacity
             iconName: NetworkService.wifiIconName(rowRoot.network)
             iconColor: rowRoot.hasNetwork && rowRoot.network.connected
-                ? Config.colors.blue
-                : Config.styling.text0
+                ? Config.styling.good
+                : Config.styling.text1
             title: rowRoot.hasNetwork
                 ? (rowRoot.network.ssid || qsTr("Hidden network"))
                 : qsTr("Unavailable")
@@ -148,13 +148,13 @@ Item {
             statusColor: rowRoot.hasNetwork && rowRoot.network.connected
                 ? Config.colors.blue
                 : Config.styling.text1
-            iconSlotWidth: iconSlotWidth
-            iconSize: itemIconSize
-            titleSize: itemTextSize
-            subtitleSize: itemSubtextSize
-            horizontalPadding: horizontalPadding
-            verticalPadding: verticalPadding
-            contentSpacing: iconTextGap
+            iconSlotWidth: rowRoot.iconSlotWidth
+            iconSize: rowRoot.itemIconSize
+            titleSize: rowRoot.itemTextSize
+            subtitleSize: rowRoot.itemSubtextSize
+            horizontalPadding: rowRoot.horizontalPadding
+            verticalPadding: rowRoot.verticalPadding
+            contentSpacing: rowRoot.iconTextGap
             accessory: Component {
                 DashboardDetailToggle {
                     detailed: rowRoot.detailed

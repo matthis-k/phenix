@@ -22,7 +22,7 @@ Item {
     RowLayout {
         id: row
         anchors.fill: parent
-        spacing: Config.spacing.xxs
+        spacing: Config.spacing.statusGroup
 
         Repeater {
             id: workspaceRepeater

@@ -22,7 +22,6 @@ Rectangle {
     property var controller: null
     property int resultIndex: -1
     property alias treeView: childTreeView
-    readonly property int switchControlWidth: 132
     readonly property int switchActionButtonWidth: 40
     property int treeRowHeight: 44
     readonly property bool hasSlider: !!result.control && result.control.kind === "slider"
@@ -41,6 +40,8 @@ Rectangle {
         root.liveIconColor = root.result?.iconColor || undefined;
         Launcher.BindingRegistry.applyBindings(root, root.result?.nodeId || "");
     }
+
+    readonly property bool calculatorPreview: !!root.result.metadata?.calculatorPreview
 
     readonly property var defaultAction: {
         var actions = result.actions || [];
@@ -99,11 +100,11 @@ Rectangle {
         reloadTreeModel(!sameTree);
     }
 
-    implicitHeight: Math.max(56, mainLayout.implicitHeight + Config.spacing.xs * 2)
+    implicitHeight: Math.max(56, mainLayout.implicitHeight + Config.spacing.rowInset * 2)
     color: selected ? Config.styling.bg3 : Config.styling.bg2
     border.color: selected ? Config.styling.primaryAccent : Config.styling.bg4
     border.width: 1
-    radius: Config.styling.radius
+    radius: Config.styling.shapeRadius
 
     Animations.StateColorBehavior on color {
     }
@@ -111,16 +112,18 @@ Rectangle {
     Animations.StateColorBehavior on border.color {
     }
 
-    ColumnLayout {
+    SemanticColumn {
         id: mainLayout
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.margins: Config.spacing.xs
-        spacing: Config.spacing.xxs
+        anchors.margins: Config.spacing.rowInset
+        anchors.leftMargin: Config.spacing.rowContentGap
+        group: SemanticColumn.TextPair
 
-        RowLayout {
-            spacing: Config.spacing.sm
+        SemanticRow {
+            id: headerRow
+            gapOverride: Config.spacing.inlineGap
             Layout.alignment: Qt.AlignVCenter
             Layout.fillWidth: true
 
@@ -137,19 +140,20 @@ Rectangle {
             Icon {
                 iconName: root.effectiveIconName
                 fallbackIconName: "application-x-executable"
-                color: root.effectiveIconColor
+                color: root.result.kind === "calculator-result" || root.calculatorPreview
+                    ? Config.styling.text1 : root.effectiveIconColor
                 implicitSize: root.iconSize
                 Layout.preferredWidth: root.iconSize
                 Layout.preferredHeight: root.iconSize
             }
 
-            ColumnLayout {
-                spacing: Config.spacing.xxs
+            SemanticColumn {
+                group: SemanticColumn.TextPair
                 Layout.fillWidth: true
                 Layout.alignment: Qt.AlignVCenter
 
-                RowLayout {
-                    spacing: Config.spacing.xxs
+                SemanticRow {
+                    group: SemanticRow.Compact
                     Layout.fillWidth: true
                     readonly property bool hasBreadcrumbs: (root.result.breadcrumbText || (root.result.breadcrumbs || root.result.path || []).length > 0)
                     visible: hasBreadcrumbs || opacity > 0
@@ -171,8 +175,8 @@ Rectangle {
                     Repeater {
                         model: root.result.breadcrumbText ? [] : root.result.breadcrumbs || root.result.path || []
 
-                        RowLayout {
-                            spacing: Config.spacing.xxs
+                        SemanticRow {
+                            group: SemanticRow.Compact
 
                             Text {
                                 text: modelData
@@ -195,18 +199,20 @@ Rectangle {
                     }
                 }
 
-                RowLayout {
-                    spacing: Config.spacing.xxs
+                SemanticRow {
+                    group: SemanticRow.Compact
                     Layout.fillWidth: true
 
                     Text {
-                        text: root.result.kind === "calculator-result"
-                            ? root.buildCalculatorText(root.result.title)
-                            : root.buildHighlightedText(root.result.title || "", root.result.labelMatches)
+                        text: root.calculatorPreview
+                            ? root.buildCalculatorPreview(root.result.title, root.result.metadata.closingCount || 0)
+                            : root.result.kind === "calculator-result"
+                                ? root.buildCalculatorText(root.result.title)
+                                : root.buildHighlightedText(root.result.title || "", root.result.labelMatches)
                         color: Config.styling.text0
-                        font.pixelSize: 15
+                        font.pixelSize: root.calculatorPreview || root.result.kind === "calculator-result" ? 17 : 15
                         font.bold: false
-                        textFormat: root.result.kind === "calculator-result" ? Text.StyledText : (root.result.labelMatches && root.result.labelMatches.length > 0 ? Text.StyledText : Text.PlainText)
+                        textFormat: root.calculatorPreview || root.result.kind === "calculator-result" ? Text.StyledText : (root.result.labelMatches && root.result.labelMatches.length > 0 ? Text.StyledText : Text.PlainText)
                         elide: Text.ElideRight
                         maximumLineCount: 1
                         Layout.fillWidth: true
@@ -224,11 +230,25 @@ Rectangle {
                 }
 
 
+                Text {
+                    text: root.calculatorPreview ? (root.result.subtitle || "") : ""
+                    visible: text.length > 0
+                    color: Config.styling.text2
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                }
+
             }
 
             Item {
-                Layout.preferredWidth: 92
-                Layout.minimumWidth: 92
+                // A missing hint must not reserve a second trailing column.
+                visible: root.confirming || (hintLabel.text.length > 0 && !switchControl.visible && !sliderColumn.visible)
+                Layout.preferredWidth: root.confirming
+                    ? Math.max(72, confirmLabel.implicitWidth + Config.spacing.inlineGap * 2)
+                    : Math.min(92, hintLabel.implicitWidth)
                 Layout.alignment: Qt.AlignVCenter
                 Layout.fillHeight: true
 
@@ -238,12 +258,13 @@ Rectangle {
                         || opacity > 0
                     opacity: root.confirming ? 1 : 0
                     color: Config.colors.red
-                    radius: Config.styling.radius
+                    radius: Config.styling.shapeRadius
 
                     Animations.RevealBehavior on opacity {
                     }
 
                     Text {
+                        id: confirmLabel
                         anchors.centerIn: parent
                         text: qsTr("Confirm?")
                         color: Config.styling.bg0
@@ -253,12 +274,13 @@ Rectangle {
                 }
 
                 Text {
+                    id: hintLabel
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     text: root.showActionHint && root.defaultAction && !root.confirming ? root.defaultAction.label : ""
-                    visible: (text.length > 0 && !switchColumn.visible && !sliderColumn.visible) || opacity > 0
-                    opacity: text.length > 0 && !switchColumn.visible && !sliderColumn.visible ? 1 : 0
+                    visible: (text.length > 0 && !switchControl.visible && !sliderColumn.visible) || opacity > 0
+                    opacity: text.length > 0 && !switchControl.visible && !sliderColumn.visible ? 1 : 0
                     color: Config.styling.text1
                     font.pixelSize: 12
                     elide: Text.ElideRight
@@ -269,41 +291,23 @@ Rectangle {
                 }
             }
 
-            ColumnLayout {
-                id: switchColumn
-                visible: root.hasSwitchActions(root.result) && !sliderColumn.visible
-                spacing: Config.spacing.xxs
-                Layout.alignment: Qt.AlignVCenter
-                Layout.minimumWidth: root.switchControlWidth
-                Layout.preferredWidth: root.switchControlWidth
-                Layout.maximumWidth: root.switchControlWidth
-
-                Item {
-                    Layout.alignment: Qt.AlignRight
-                    Layout.preferredWidth: switchControl.implicitWidth
-                    Layout.preferredHeight: switchControl.implicitHeight
-
-                    DashboardToggleSwitch {
-                        id: switchControl
-                        checked: root.liveSwitchState
-                        anchors.fill: parent
-                        onToggled: {
-                            if (root.controller)
-                                root.controller.activateResultAction(root.result, "toggle");
-                        }
-                    }
+            DashboardToggleSwitch {
+                id: switchControl
+                visible: root.hasSwitchActions(root.result) && !root.hasSlider && !root.confirming
+                checked: root.liveSwitchState
+                Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                onToggled: {
+                    if (root.controller)
+                        root.controller.activateResultAction(root.result, "toggle");
                 }
-
             }
 
             RowLayout {
                 id: sliderColumn
-                visible: root.hasSlider
+                visible: root.hasSlider && !root.confirming
                 spacing: Config.spacing.xs
                 Layout.alignment: Qt.AlignVCenter
-                Layout.minimumWidth: 180
-                Layout.preferredWidth: 180
-                Layout.maximumWidth: 180
+                Layout.preferredWidth: Math.min(180, Math.round(headerRow.width * 0.48))
 
                 AudioLevelSlider {
                     id: resultSliderControl
@@ -329,7 +333,7 @@ Rectangle {
                 }
 
                 PowerProfileSlider {
-                    visible: root.result.control && root.result.control.target === "power-profile"
+                    visible: root.isPowerProfileControl
                     value: root.sliderValue
                     onValueModified: root.applySliderValue(value)
                     Layout.fillWidth: true
@@ -350,7 +354,7 @@ Rectangle {
 
                 anchors.left: parent.left
                 anchors.right: parent.right
-                spacing: Config.spacing.xxs
+                spacing: Config.spacing.textPair
 
                 TreeView {
                     id: childTreeView
@@ -727,6 +731,15 @@ Rectangle {
         return actions[0] || null;
     }
 
+    function buildCalculatorPreview(expression, closingCount) {
+        const value = String(expression || "");
+        const split = Math.max(0, value.length - closingCount);
+        const escape = s => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const hole = '<font color="' + Config.colors.lavender + '">…</font>';
+        return escape(value.slice(0, split)).replace(/…/g, hole)
+            + '<font color="' + Config.styling.text2 + '">' + escape(value.slice(split)) + '</font>';
+    }
+
     function buildCalculatorText(title) {
         function escapeHtml(s) {
             return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -781,6 +794,7 @@ Rectangle {
     }
 
     TapHandler {
+        enabled: !root.calculatorPreview
         onSingleTapped: root.activated(root.result)
     }
 }

@@ -75,6 +75,7 @@ QtObject {
                         iconColor: Config.styling.critical
                     },
                     match: { aliases: ["clear", "clear-all"] },
+                    behavior: { requiredSearchContext: ["notification", "notifications", "notif"] },
                     action: { service: "notifications", op: "clearAll" }
                 }
             ]

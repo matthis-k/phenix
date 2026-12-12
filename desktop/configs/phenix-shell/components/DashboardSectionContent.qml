@@ -1,10 +1,10 @@
 import QtQuick.Layouts
 import qs.services
 
-ColumnLayout {
+SemanticColumn {
     id: root
 
-    property int contentSpacing: Config.spacing.xs
+    property int contentSpacing: -1
 
-    spacing: root.contentSpacing
+    gapOverride: root.contentSpacing
 }

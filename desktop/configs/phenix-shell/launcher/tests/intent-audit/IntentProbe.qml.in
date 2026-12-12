@@ -1,0 +1,151 @@
+import QtQuick
+import QtTest
+import qs.services
+import "../backends" as B
+import "../logic" as L
+import "../policies" as P
+import "../" as Launcher
+import "../logic/RoutingTree.js" as Routes
+
+TestCase {
+    id: test
+    name: "LauncherIntent"
+    when: windowShown
+    // @POLICIES@
+    L.PolicyResolver { id: resolver; catalog: Launcher.PolicyRegistry.catalog }
+    B.DesktopActionsBackend { controller: session; id: actions }
+    B.DesktopAppsBackend { controller: session; id: apps }
+    B.WifiConnectBackend { controller: session; id: wifi; allowNetworkAccess: false; network: fixtureWifi }
+    B.CalculatorBackend { controller: session; id: calc }
+    B.WebSearchBackend { controller: session; id: web }
+    B.WorkerTestBackend { controller: session; id: worker }
+    B.FilesBackend { controller: session; id: files; searchRoot: "/tmp/intent-fixture" }
+    B.BackendsBackend { controller: session; id: help; describedBackends: test.backends }
+    readonly property var backends: [actions, apps, wifi, calc, web, worker, files, help]
+    QtObject { id: session; property var routingTree: Routes.makeTree(); function searchOptions(){return {};} }
+    QtObject {
+        id: fixtureWifi
+        property bool wifiAvailable: true
+        property bool wifiEnabled: true
+        property bool scanning: false
+        property bool busy: false
+        property var networks: [
+            {id:"guest",ssid:"Guest",security:"Open",signalStrength:0.7},
+            {id:"off",ssid:"off",security:"Open",signalStrength:0.8},
+            {id:"office",ssid:"Office",security:"WPA2",signalStrength:0.9}
+        ]
+        function isOpenNetwork(x) { return x.security === "Open"; }
+        function securityLabel(x) { return x.security; }
+        function wifiIconName(x) { return "network-wireless-symbolic"; }
+    }
+
+    function search(q) {
+        const adapted = L.BackendContract.adaptAll(backends);
+        return L.Engine.search(adapted, q, {expandedNodeIds:{}},
+            {routingTree:session.routingTree, policyResolver:resolver, trace:true});
+    }
+
+    function rowDto(row) {
+        const recipe = L.RecipeResolver.effectiveRecipe(row, "activate", {}) || [];
+        return {id:row.nodeId || row.id, title:row.title, subtitle:row.subtitle, source:row.source,
+            score:Math.round((row.score || 0)*1000)/1000, control:row.control?.kind || "",
+            selectable:row.selectable, selectedAction:row.defaultAction, offeredActions:(row.actions || []).map(x => x.payload),
+            canExecuteNow:row.canExecuteNow, requiresConfirmation:row.needsConfirmation,
+            recipe:recipe.map(x => x.kind), activationRecipe:recipe,
+            children:(row.children || []).map(rowDto)};
+    }
+
+    function traceSummary(trace) {
+        const observed = {};
+        for (const id of Object.keys(trace || {})) {
+            for (const kind of Object.keys(trace[id])) {
+                const slot = trace[id][kind];
+                for (const vote of (slot.evaluated || [])) {
+                    const name = kind + ":" + (vote.policy || vote.name || "?");
+                    observed[name] = (observed[name] || 0) + 1;
+                }
+            }
+        }
+        return observed;
+    }
+
+    function test_session_gate_never_dispatches() {
+        const node = {id:"shutdown",label:"Shut Down",risk:{level:"power",activation:"confirm-and-explicit-prefix"}};
+        const cases = [["shutdown",false,false],["shutdown",true,false],
+                       [":shutdown",false,false],[":shutdown",true,true],["shutdown:",true,false]];
+        for (const [q,confirm,intended] of cases) {
+            const result = search(q);
+            const context = {directive:result.directive,route:result.route,policyResolver:resolver};
+            const gate = L.ActivationGate.resolveActivation(node, context, q, confirm);
+            console.log("INTENT_GATE " + JSON.stringify({q:q,confirmed:confirm,actual:gate.allowed,expected:intended}));
+            compare(gate.allowed,intended,q);
+        }
+        const directive = search(":shutdown").directive;
+        compare(L.ActivationGate.resolveActivation(node, {directive:directive,policyResolver:resolver}, "shutdown", true).allowed, false);
+        compare(L.ActivationGate.resolveActivation(node, {policyResolver:resolver}, ":shutdown", true).allowed, false);
+    }
+
+    function test_confirmed_intent_controls() {
+        const bare = search("wifi");
+        compare(bare.rows.map(x => x.title), ["Wi-Fi"]);
+        compare(bare.rows[0].actions.find(action => action.default).payload.op, "toggleWifi");
+        compare(search("wifi ").rows[0].title, "Connect to Wi-Fi");
+        compare(rowDto(search("wifi ").rows[0]).recipe, ["edit-query"]);
+        compare(search("wifi off").rows.map(x => x.title), ["Turn Wi-Fi off"]);
+        verify(search("wifi connect off").rows.some(x => x.title === "off"));
+        verify(search("wifi connect off").rows.every(x => x.source === "wifi-connect"));
+        verify(search("wifi office").rows[0].score < search("wifi connect office").rows[0].score);
+        compare(search("wifi missing").rows[0].selectable, false);
+        compare(search("? calc").rows[0].source, "backends");
+        compare(search("@app firefox").rows[0].source, "desktop");
+        compare(search("@app nosuchapp").rows.length, 0);
+        compare(search("screenshot window").rows[0].title, "Window");
+        compare(search("vpn connect germany").rows[0].title, "Connect to VPN Germany");
+        compare(search("vpn ").rows[0].title, "Choose VPN destination");
+        compare(rowDto(search("vpn ").rows[0]).recipe, ["edit-query"]);
+        const vpnRows = search("vpn connect").rows;
+        verify(vpnRows.some(row => row.title === "Connect to VPN Germany"));
+        verify(vpnRows.some(row => row.title === "Connect to VPN Default"));
+        verify(vpnRows.every(row => !row.switchActions));
+        compare(search("vpn missing").rows[0].selectable, false);
+        compare(search("firefox ").rows[0].source, "desktop");
+        compare(search("firefox new window").rows[0].title, "New Window");
+        compare(search("vpn connect default").rows[0].actions[0].payload.destination, "default");
+        const fastest = search("vpn connect fastest").rows[0];
+        compare(fastest.actions[0].payload.destination, "fastest");
+        verify(search("vpn germany").rows[0].score < search("vpn connect germany").rows[0].score);
+        const brightness = search("brightness ").rows;
+        verify(brightness.concat(...brightness.map(row => row.children || [])).some(row => row.control?.target === "brightness"));
+        compare(rowDto(search("screenshot").rows[0]).recipe, ["edit-query"]);
+        compare(rowDto(search("networking").rows[0]).recipe, ["edit-query"]);
+        verify(!search("clear").rows.some(row => row.title === "Clear All"));
+        compare(search("clear notifications").rows[0].title, "Clear All");
+        for (const q of ["bluetooth off", "networking off", "dnd off", "power mode"])
+            verify(!search(q).rows.some(row => row.title === "Shut Down"), q);
+        compare(search(":session shutdown").rows[0].title, "Shut Down");
+        compare(search("power mode").rows[0].control.target, "power-profile");
+        compare(search("@web rust ownership").rows[0].title, "rust ownership");
+        compare(search("2+3*4").rows[0].title, "14");
+    }
+
+    function test_search_matrix() {
+        const xhr = new XMLHttpRequest();
+        xhr.open("GET", Qt.resolvedUrl("cases.json"), false);
+        xhr.send();
+        const cases = JSON.parse(xhr.responseText);
+        for (const q of cases) {
+            const workerMode = q.startsWith("@worker");
+            if (workerMode !== TestMode.isActive) {
+                worker.unregisterRoutesFromTree();
+                TestMode.isActive = workerMode;
+                worker.registerRoutesOnTree();
+            }
+            const result = search(q);
+            verify(result !== null, q);
+            console.log("INTENT_CASE " + JSON.stringify({q:q, active:result.phases[0].activeBackendIds,
+                intent:result.query.intent, directive:result.directive, policies:traceSummary(result.evaluation.policyTrace), rows:result.rows.slice(0,8).map(rowDto)}));
+        }
+        TestMode.isActive = false;
+        console.log("INTENT_CATALOG " + JSON.stringify(Launcher.PolicyRegistry.catalog.toDto()));
+    }
+}

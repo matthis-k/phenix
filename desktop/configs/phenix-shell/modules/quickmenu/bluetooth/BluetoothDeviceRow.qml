@@ -11,15 +11,15 @@ Item {
     required property var device
     property QtObject interactionState: null
     property int contentWidth: 320
-    property int itemSpacing: 3
+    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: 10
-    property int horizontalPadding: 8
-    property int verticalPadding: 4
+    property int iconTextGap: Config.spacing.rowContentGap
+    property int horizontalPadding: Config.spacing.rowInset
+    property int verticalPadding: Config.spacing.itemStack
 
     readonly property bool hasDevice: !!root.device
     readonly property string rowKey: root.interactionState && root.device

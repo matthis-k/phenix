@@ -1,0 +1,86 @@
+# Shell spacing
+
+Use `Config.spacing` by relationship rather than choosing an isolated value.
+
+| Relationship | Token | Logical px |
+| --- | --- | ---: |
+| Label and subtitle/value in the same group | `textPair` | 4 |
+| Adjacent compact rows or status indicators | `itemStack`, `statusGroup` | 4 |
+| Controls that act together | `inlineGap` | 8 |
+| Content to the enclosing row, or within a section | `rowInset`, `sectionInset`, `sectionContent` | 8 |
+| Icon, label and trailing action within the same row | `rowContentGap` | 12 |
+| Launcher card insets | `launcherInset` | 12 |
+| Separate sections and dashboard page edges | `sectionGap`, `panelInset` | 16 |
+
+- Align the rightmost visible element to its own row or header. Nesting can
+  inset the row, but should not add another trailing margin within it.
+- A toggle's track stays put when its state changes. A stable value label
+  belongs beside or above its control, not on the moving thumb.
+- An absent hint, badge or action should take neither width nor gap. Reserve
+  width when something genuinely needs it, such as a slider value that changes
+  digit count. Size small controls to their content; let the main label flex.
+- Test narrow and wide layouts, empty and populated groups, active and inactive
+  controls, and repeated state changes. Keep hit regions and focus behavior
+  independent of visual spacing.
+
+## Semantic containers
+
+Prefer `SemanticColumn` for one group of settings/rows and `SemanticRow`
+for controls that act together. Mark a different sibling relationship when
+needed:
+
+```qml
+SemanticColumn {
+    group: SemanticColumn.Sections
+    DashboardSection { /* ... */ }
+    DashboardSection { /* ... */ }
+}
+```
+
+`Compact` groups dense rows; `TextPair` pairs a title and helper text;
+`Sections` separates dashboard sections. `SemanticRow.LabelAndAction` gives
+labels room next to trailing controls. Distances come from `Config.spacing`;
+there is no tree-depth multiplier, synthetic spacer, or relayout script.
+The standard Qt layout owns sizing, mirroring and the exclusion of hidden
+children. Keep pane insets and right-edge alignment separate. Use the
+`gapOverride` escape hatch sparingly (negative restores the semantic default).
+
+Run the geometry checks with
+`python3 components/tests/run-semantic-containers.py --qmltestrunner qmltestrunner`
+(from the shell config directory). The render script in the same directory
+captures all seven dashboard tabs in overview and detailed modes and five
+launcher states. It uses Qt offscreen windows with synthetic service inputs,
+not a hardware or compositor test.
+
+## Style settings
+
+The layout uses a fixed 4-logical-pixel unit; density selects gaps on that
+grid rather than changing the unit. Insert related elements close together,
+and use progressively larger gaps between sections.
+
+| `Config.styling.density` | Inline gap | Section gap |
+| --- | ---: | ---: |
+| `compact` | 4 | 12 |
+| `standard` (default) | 8 | 16 |
+| `roomy` | 12 | 24 |
+
+`Config.styling.radius` is independent of density. The effective surface
+radius uses the nearest nonnegative multiple of 4; 0, 4, 8 and 12 are the
+reviewed presets. The branch default is 12. Small controls bound their
+painted radii to their own geometry. Internal stroke widths, pointer hit
+areas and accent details are not spacing tokens. The bar still uses its
+own shape; changing a floating surface must not resize the status bar.
+
+`Config.styling.controlHeight` is independent (28 by default); the matrix
+holds it fixed to isolate differences from radius and density. Native Qt
+controls retain their input handlers. The exact-value editor next to
+volume and Overview brightness uses the same service callback as drag,
+with Enter to apply and Escape or focus loss to cancel.
+
+Render an individual cell (use a Quickshell binary and desktop icon theme):
+
+```sh
+python3 components/tests/render-spacing.py /tmp/shell-standard-12 \
+  --audio-fixture --density standard --corner-radius 12 \
+  --quickshell quickshell --icon-root /path/to/Adwaita
+```

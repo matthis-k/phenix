@@ -11,5 +11,6 @@ StatusIcon {
             return Config.styling.warning;
         return Config.styling.text0;
     }
+    hoverStatus: qsTr("CPU: %1% · Memory: %2%").arg(Math.round(Stats.cpuPercent)).arg(Math.round(Stats.memoryPercent))
     tabName: "stats"
 }

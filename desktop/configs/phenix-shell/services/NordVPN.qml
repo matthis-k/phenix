@@ -31,6 +31,10 @@ Singleton {
     property string currentOperationTarget: ""
     property bool currentOperationRunning: false
     property string currentOperationLastError: ""
+    // CLI status has no group field. Track a Dedicated IP session started here by its hostname.
+    property string dedicatedHostname: ""
+    property bool awaitingConnectStatus: false
+    readonly property bool onDedicatedIp: connected && hostname !== "" && hostname === dedicatedHostname
 
     readonly property var operation: ({
         kind: currentOperationKind,
@@ -38,7 +42,7 @@ Singleton {
         running: currentOperationRunning,
         lastError: currentOperationLastError
     })
-    readonly property bool connecting: currentOperationRunning && currentOperationKind === "connect"
+    readonly property bool connecting: status === "Connecting" || (currentOperationRunning && currentOperationKind === "connect")
     readonly property bool busy: currentOperationRunning
     readonly property var destinations: [{ "name": "Fastest server", "value": null, "kind": "fastest" }]
         .concat(countries.map(name => ({ "name": name, "value": name, "kind": "country" })))
@@ -130,10 +134,18 @@ Singleton {
 
         root.available = newAvailable;
         root.connected = newConnected;
-        if (root.currentOperationKind === "connect" && (newConnected || newStatus === "Disconnected"))
-            root.finishOperation(newConnected, newConnected ? "" : "VPN connect did not complete");
-        else if (root.currentOperationKind === "disconnect" && newStatus === "Disconnected")
-            root.finishOperation(true, "");
+        // Periodic status polls can still show the old tunnel during a switch.
+        // Only a status read requested after the connect command exits may settle it.
+        if (root.awaitingConnectStatus && statusProcess.confirmsConnect) {
+            root.awaitingConnectStatus = false;
+            connectStatusDeadline.stop();
+            if (newConnected) {
+                root.dedicatedHostname = /^dedicated[ _]ip$/i.test(root.currentOperationTarget) ? newHostname : "";
+            }
+            root.finishOperation(newConnected, newConnected ? "" : qsTr("VPN connect did not complete"));
+        }
+        if (!newConnected || newHostname !== root.dedicatedHostname)
+            root.dedicatedHostname = "";
         root.status = newStatus;
         root.server = newServer;
         root.hostname = newHostname;
@@ -177,6 +189,9 @@ Singleton {
     }
 
     function refreshStatus() {
+        if (statusProcess.running)
+            return;
+        statusProcess.confirmsConnect = root.awaitingConnectStatus;
         statusProcess.exec({
             command: ["nordvpn", "status"]
         });
@@ -197,16 +212,99 @@ Singleton {
         });
     }
 
-    function connect(destination) {
+    readonly property bool managed: intentBackend === "managed"
+    property string intentBackend: ""
+    property bool desiredEnabled: false
+    property string managedPhase: ""
+    property string managedIssue: ""
+    property string resolvedTarget: ""
+    property int retrySeconds: 0
+    readonly property var outstandingIntent: queuedIntent || pendingIntent
+    readonly property bool effectiveRequested: outstandingIntent
+        ? outstandingIntent[0] === "connect" : desiredEnabled
+    property string desiredTarget: ""
+    property var queuedIntent: null
+    property int intentRevision: 0
+    property int intentProbeRevision: 0
+
+    function managedCommand(args) {
+        // Absence permits legacy use on machines without the Nix module.
+        // An installed helper's failure must not bypass persisted intent.
+        return ["sh", "-c",
+            'if command -v phenix-vpn >/dev/null 2>&1; then phenix-vpn "$@" || exit 1; else exit 125; fi',
+            "phenix-vpn"].concat(args);
+    }
+
+    function parseIntent(text) {
+        try {
+            const data = JSON.parse(text);
+            if (typeof data.enabled !== "boolean" || typeof data.target !== "string")
+                return false;
+            root.desiredEnabled = data.enabled;
+            root.desiredTarget = data.target;
+            root.resolvedTarget = data.resolvedTarget || data.target;
+            const oldPhase = root.managedPhase;
+            root.managedPhase = data.phase || "";
+            if (oldPhase === "sign-in" && root.managedPhase !== "sign-in")
+                root.refreshDestinations();
+            if (oldPhase !== root.managedPhase && ["connected", "off"].includes(root.managedPhase))
+                root.refreshStatus();
+            root.managedIssue = data.issue || "";
+            root.retrySeconds = Math.max(0, Number(data.retrySeconds) || 0);
+            return true;
+        } catch (error) {
+            return false;
+        }
+    }
+
+    function refreshIntent() {
+        if (!intentProbe.running && !intentControl.running && root.intentBackend !== "legacy") {
+            root.intentProbeRevision = root.intentRevision;
+            intentProbe.exec({ command: managedCommand(["intent"]) });
+        }
+    }
+
+    function writeIntent(args) {
+        if (intentControl.running || root.queuedIntent) {
+            root.queuedIntent = args;
+            return;
+        }
+        root.intentRevision += 1;
+        pendingIntent = args;
+        intentControl.exec({ command: managedCommand(args) });
+    }
+
+    property var pendingIntent: null
+
+    function connect(destination, city) {
+        if (intentBackend === "legacy") {
+            connectDirect(destination, city);
+            return;
+        }
+        const target = city ? String(destination) + "/" + String(city) : destination ? String(destination) : "";
+        writeIntent(target ? ["connect", target] : ["connect"]);
+    }
+
+    function disconnect() {
+        if (intentBackend === "legacy") {
+            disconnectDirect();
+            return;
+        }
+        writeIntent(["disconnect"]);
+    }
+
+    function connectDirect(destination, city) {
         if (root.currentOperationRunning) {
             root.tracer.warn("connect.alreadyRunning");
             return;
         }
 
-        const destStr = destination ? String(destination) : "fastest";
+        const destStr = city ? city + ", " + destination : destination ? String(destination) : "fastest";
         const command = ["nordvpn", "connect"];
-        if (destination !== null && destination !== undefined && String(destination).trim() !== "")
+        if (destination && destination !== "fastest" && destination !== "default")
             command.push(String(destination));
+        if (city)
+            command.push(city);
 
         beginOperation("connect", destStr);
         root.tracer.info("connect", function() { return { destination: destStr } });
@@ -215,7 +313,7 @@ Singleton {
         });
     }
 
-    function disconnect() {
+    function disconnectDirect() {
         beginOperation("disconnect", "vpn");
         root.tracer.info("disconnect");
         disconnectProcess.exec({
@@ -236,15 +334,86 @@ Singleton {
         root.tracer.info("serviceStarting");
         root.refreshSettings();
         root.refreshDestinations();
+        root.refreshIntent();
+    }
+
+    Process {
+        id: intentProbe
+        stdout: StdioCollector { id: intentProbeOutput; waitForEnd: true }
+        onExited: function(exitCode) {
+            if (root.intentProbeRevision !== root.intentRevision || intentControl.running || root.queuedIntent)
+                return;
+            root.intentBackend = exitCode === 125 ? "legacy" : "managed";
+            if (exitCode === 0)
+                root.parseIntent(intentProbeOutput.text);
+            else if (exitCode !== 125)
+                root.managedPhase = "unavailable";
+        }
+    }
+
+    Process {
+        id: intentControl
+        stdout: StdioCollector { id: intentControlOutput; waitForEnd: true }
+        onExited: function(exitCode) {
+            const args = root.pendingIntent;
+            root.intentBackend = exitCode === 125 ? "legacy" : "managed";
+            if (exitCode === 125) {
+                if (args[0] === "disconnect") root.disconnectDirect();
+                else {
+                    const [destination, city] = (args[1] || "").split("/");
+                    root.connectDirect(destination || null, city);
+                }
+            } else if (exitCode === 0 && root.parseIntent(intentControlOutput.text)) {
+                root.currentOperationLastError = "";
+            } else {
+                root.currentOperationLastError = qsTr("Could not change VPN state");
+            }
+            root.pendingIntent = null;
+            if (root.queuedIntent) {
+                const next = root.queuedIntent;
+                // Keep the queued state visible until the next process starts.
+                Qt.callLater(() => {
+                    const latest = root.queuedIntent || next;
+                    root.queuedIntent = null;
+                    root.writeIntent(latest);
+                });
+            } else {
+                root.refreshStatus();
+            }
+        }
+    }
+
+    function signIn() {
+        if (!signInProcess.running)
+            signInProcess.exec({ command: ["nordvpn-gui"] });
+    }
+
+    Process {
+        id: signInProcess
+        onExited: function(exitCode) {
+            if (exitCode !== 0)
+                root.currentOperationLastError = qsTr("Could not open NordVPN. Open it from the apps menu to sign in.");
+            root.refreshIntent();
+        }
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.managed && root.effectiveRequested &&
+            ["working", "waiting", "starting", "connecting", "retrying", "sign-in"].includes(root.managedPhase)
+            || root.managed && root.managedPhase === "disconnecting"
+        onTriggered: root.refreshIntent()
     }
 
     Process {
         id: statusProcess
+        property bool confirmsConnect: false
         stdout: StdioCollector {
             waitForEnd: true
             onStreamFinished: root.parseStatus(text)
         }
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             if (exitCode !== 0) {
                 root.tracer.warn("statusProcess.exited", function() { return { exitCode: exitCode } });
                 if (!root.available && !root.connecting)
@@ -279,9 +448,11 @@ Singleton {
 
     Process {
         id: connectProcess
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             if (exitCode === 0) {
-                refreshDelay.restart();
+                root.awaitingConnectStatus = true;
+                connectStatusDeadline.restart();
+                root.refreshStatus();
             } else {
                 root.finishOperation(false, `vpn connect failed (${exitCode})`);
             }
@@ -290,7 +461,7 @@ Singleton {
 
     Process {
         id: disconnectProcess
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             if (exitCode === 0) {
                 root.finishOperation(true, "");
                 refreshDelay.restart();
@@ -302,7 +473,7 @@ Singleton {
 
     Process {
         id: setProcess
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root.finishOperation(exitCode === 0, `vpn setting failed (${exitCode})`);
             if (exitCode === 0)
                 settingsRefreshDelay.restart();
@@ -315,7 +486,16 @@ Singleton {
         running: true
         repeat: true
         triggeredOnStart: true
-        onTriggered: root.refreshStatus()
+        onTriggered: { root.refreshStatus(); root.refreshIntent(); }
+    }
+
+    Timer {
+        id: connectStatusDeadline
+        interval: 6000
+        onTriggered: {
+            root.awaitingConnectStatus = false;
+            root.finishOperation(false, qsTr("Couldn't verify the VPN connection"));
+        }
     }
 
     Timer {

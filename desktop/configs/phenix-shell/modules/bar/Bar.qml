@@ -11,6 +11,7 @@ Rectangle {
     anchors.fill: parent
     color: Config.styling.bg0
 
+    readonly property real rightStatusWidth: right.width
     readonly property bool rightExpanded: !!screenState && screenState.barExpandedForDashboard
     readonly property int transitionMs: screenState
         ? screenState.dashboardTransitionMs
@@ -36,15 +37,25 @@ Rectangle {
         Clock { format: "HH:mm" }
     }
 
+    TrayIndicator {
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.right: right.left
+        width: implicitWidth
+        availableWidth: Math.max(0, right.x - (center.x + center.width) - Config.spacing.xs)
+        screenState: root.screenState
+    }
+
     RowLayout {
         id: right
+        objectName: "statusIconGroup"
         anchors {
             top: parent.top
             bottom: parent.bottom
             right: parent.right
         }
         width: root.rightExpanded ? root.screenState.dashboardWidth : implicitWidth
-        spacing: root.rightExpanded ? Config.spacing.xxs : 0
+        spacing: root.rightExpanded ? Config.spacing.statusGroup : 0
         clip: true
 
         Animations.PanelBehavior on width {

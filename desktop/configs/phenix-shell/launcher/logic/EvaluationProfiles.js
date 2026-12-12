@@ -163,11 +163,11 @@ var LEAF = {
 
 var CALCULATOR = {
     mode: "generic+custom",
-    strategies: ["exact", "prefix", "compact", "substring", "acronym", "semantic"],
+    strategies: [],
     scorePolicy: "semantic-result",
     profile: {
         fields: ["label", "aliases"],
-        evidence: ["field-match", "semantic"],
+        evidence: ["provider-discovery"],
         boost: [],
         childVisible: ["visible-flag", ["above-min-score", { threshold: 0.25 }]],
         tokenFlow: ["pass-all"],

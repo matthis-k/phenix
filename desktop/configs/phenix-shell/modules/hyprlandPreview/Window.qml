@@ -21,8 +21,8 @@ PanelWindow {
     readonly property bool previewReady: previewLoader.status === Loader.Ready && !!previewLoader.item
     readonly property bool previewHasContent: previewReady && previewLoader.item.hasPreviewContent
     readonly property bool previewCanReveal: previewReady && (previewHasContent || previewContentFallback)
-    readonly property real previewWidth: previewReady ? previewLoader.item.implicitWidth + Config.spacing.md : 1
-    readonly property real previewHeight: previewReady ? previewLoader.item.implicitHeight + Config.spacing.md : 1
+    readonly property real previewWidth: previewReady ? previewLoader.item.implicitWidth + Config.spacing.panelInset : 1
+    readonly property real previewHeight: previewReady ? previewLoader.item.implicitHeight + Config.spacing.panelInset : 1
 
     function screenOriginX() {
         return screen && typeof screen.x === "number" ? screen.x : 0;
@@ -154,7 +154,7 @@ PanelWindow {
             Rectangle {
                 anchors.fill: parent
                 color: Config.styling.bg0
-                radius: Config.styling.radius
+                radius: Config.styling.shapeRadius
             }
 
             Item {

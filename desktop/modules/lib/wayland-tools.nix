@@ -6,10 +6,12 @@ let
       coreutils
       grimblast
       satty
+      xdg-user-dirs
     ];
     text = ''
       mode="''${1:-region}"
-      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$HOME/Pictures/Screenshots}"
+      pictures_dir="$(xdg-user-dir PICTURES)"
+      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$pictures_dir/Screenshots}"
       mkdir -p "$screenshots_dir"
 
       case "$mode" in
@@ -71,10 +73,12 @@ let
       gnugrep
       libnotify
       satty
+      xdg-user-dirs
       wl-clipboard
     ];
     text = ''
-      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$HOME/Pictures/Screenshots}"
+      pictures_dir="$(xdg-user-dir PICTURES)"
+      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$pictures_dir/Screenshots}"
       output_file="$screenshots_dir/screen-edit-$(date +%Y%m%d-%H%M%S).png"
       mkdir -p "$screenshots_dir"
 
@@ -129,6 +133,7 @@ let
       gnugrep
       libnotify
       satty
+      xdg-user-dirs
       wl-clipboard
     ];
     text = ''
@@ -142,7 +147,8 @@ let
         exit
       fi
 
-      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$HOME/Pictures/Screenshots}"
+      pictures_dir="$(xdg-user-dir PICTURES)"
+      screenshots_dir="''${XDG_SCREENSHOTS_DIR:-$pictures_dir/Screenshots}"
       output_file="$screenshots_dir/annotate-$(date +%Y%m%d-%H%M%S).png"
       mkdir -p "$screenshots_dir"
       cat | satty --filename - --fullscreen --output-filename "$output_file"

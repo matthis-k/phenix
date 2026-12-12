@@ -112,6 +112,7 @@ Item {
     P.UsagePolicy {}
     P.RecencyPolicy {}
     P.SemanticPolicy {}
+    P.DiscoveryEvidencePolicy {}
     P.TokenClaimPolicy {}
     P.SwitchActionPolicy {}
     P.SwitchAliasesBoostPolicy {}

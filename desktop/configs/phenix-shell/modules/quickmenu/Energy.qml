@@ -36,6 +36,7 @@ DashboardPage {
             Layout.fillWidth: true
             label: qsTr("Brightness")
             iconName: Brightness.iconName
+            fallbackIconName: "display-brightness-symbolic"
             value: Brightness.percent
             from: 0
             to: 100

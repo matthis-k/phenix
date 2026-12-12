@@ -74,7 +74,18 @@ Singleton {
         property int dashboardWidth: 392
         readonly property var dashboardTabs: DashboardPresentation.tabOrder
         property string activeTab: ""
+        property string pendingWifiNetworkId: ""
         property string dashboardPhase: "closed"
+
+        onActiveTabChanged: {
+            if (activeTab !== "wifi")
+                pendingWifiNetworkId = "";
+        }
+
+        function openWifiNetwork(id) {
+            openDashboard("wifi");
+            pendingWifiNetworkId = id || "";
+        }
         readonly property bool dashboardOpen: dashboardPhase !== "closed"
         readonly property bool barExpandedForDashboard: dashboardOpen
         readonly property int dashboardTransitionMs: Config.motion.medium
@@ -241,6 +252,28 @@ Singleton {
         }
         function toggle() {
             forActiveScreens(screen => getScreenByName(screen.name).bar.toggle());
+        }
+    }
+
+    IpcHandler {
+        target: IpcTargets.name("dashboard")
+        function open(tab: string) {
+            root.forActiveScreens(screen => root.getScreenByName(screen.name).openDashboard(tab));
+        }
+        function layout(): string {
+            return JSON.stringify(root.instances.map(state => ({
+                screen: state.screen.name,
+                screenWidth: state.screen.width,
+                screenHeight: state.screen.height,
+                phase: state.dashboardPhase,
+                activeTab: state.activeTab,
+                dashboardWidth: state.dashboardWidth,
+                barStatusWidth: state.bar.rightStatusWidth,
+                panel: state.quickmenu.layoutReport()
+            })));
+        }
+        function close() {
+            root.forActiveScreens(screen => root.getScreenByName(screen.name).closeDashboard());
         }
     }
 

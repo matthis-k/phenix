@@ -5,56 +5,44 @@ import qs.services
 ColumnLayout {
     id: root
 
-    spacing: Config.spacing.xs
+    spacing: Config.spacing.inlineGap
+    Accessible.role: Accessible.Grouping
+    Accessible.name: qsTr("Session")
 
     component SessionAction: ConfirmActionButton {
         id: control
 
         required property string operation
         required property color optionColor
-        property string confirmLabel: qsTr("Confirm")
-        property string iconName: "dialog-warning"
+        readonly property bool working: SessionController.busy
+            && SessionController.pendingOperation === control.operation
+        property string iconName: "dialog-warning-symbolic"
+        property string fallbackIconName: iconName
 
         Layout.fillWidth: true
         Layout.preferredWidth: 1
-        implicitHeight: 40
+        implicitHeight: 44
         accentColor: optionColor
         enabled: !SessionController.busy
 
+        active: confirming
+        borderColor: confirming ? optionColor : "transparent"
+        borderWidth: confirming ? 1 : 0
+        accessibleName: control.confirming ? qsTr("Confirm %1").arg(control.text) : control.text
+        toolTipText: control.working ? qsTr("Working…") : control.accessibleName
         onConfirmed: SessionController.execute(control.operation)
 
-        contentItem: RowLayout {
-            anchors.fill: parent
-            anchors.margins: Config.spacing.xs
-            spacing: Config.spacing.sm
-
-            Icon {
-                Layout.alignment: Qt.AlignVCenter
-                iconName: control.iconName
-                color: control.confirming ? control.optionColor : Config.styling.text0
-                implicitSize: 18
-            }
-
-            Text {
-                Layout.fillWidth: true
-                text: {
-                    if (control.confirming)
-                        return control.confirmLabel;
-                    if (SessionController.busy && SessionController.pendingOperation === control.operation)
-                        return qsTr("Working…");
-                    return control.text;
-                }
-                color: control.confirming ? control.optionColor : Config.styling.text0
-                font.pixelSize: 14
-                font.bold: true
-                horizontalAlignment: Text.AlignLeft
-            }
+        contentItem: Icon {
+            iconName: control.working ? "view-refresh-symbolic"
+                : control.confirming ? "emblem-ok-symbolic" : control.iconName
+            fallbackIconName: control.confirming ? "object-select-symbolic" : control.fallbackIconName
+            color: control.optionColor
+            implicitSize: 20
         }
     }
 
-    RowLayout {
+    SemanticRow {
         Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         SessionAction {
             Layout.fillWidth: true
@@ -71,17 +59,13 @@ ColumnLayout {
             iconName: "system-reboot-symbolic"
             text: qsTr("Reboot")
         }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         SessionAction {
             Layout.fillWidth: true
             operation: "hibernate"
             optionColor: Config.colors.sapphire
             iconName: "system-suspend-hibernate-symbolic"
+            fallbackIconName: "weather-clear-night-symbolic"
             text: qsTr("Hibernate")
         }
 

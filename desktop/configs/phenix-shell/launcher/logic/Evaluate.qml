@@ -63,6 +63,26 @@ Singleton {
             return { node: node, allowed: false, candidate: false, pruned: true, evidence: [], ownEvidence: [], inheritedEvidence: [], ownScore: 0, inheritedScore: 0, score: 0, visible: false, children: [] };
         }
 
+        // A sensitive action may require a whole residual phrase or an explicit
+        // subject. An explicitly opened group can still list its empty-query leaves.
+        var behavior = node.behavior || {};
+        if ((behavior.requireExactSearchPhrase || behavior.requiredSearchContext) && !query.isEmpty
+                && !ctx.showHidden) {
+            var words = query.tokens.map(function(token) { return token.normalized; });
+            var allWords = Tokenize.tokenize(ctx.directive && ctx.directive.searchRaw || query.raw).tokens.map(function(token) { return token.normalized; });
+            var qualifies = behavior.requireExactSearchPhrase
+                ? [node.label].concat(node.aliases || []).some(function(value) {
+                    return Tokenize.tokenize(String(value || "")).tokens.map(function(token) {
+                        return token.normalized;
+                    }).join(" ") === words.join(" ");
+                })
+                : behavior.requiredSearchContext.some(function(word) { return allWords.includes(word); });
+            if (!qualifies)
+                return { node: node, allowed: false, candidate: false, pruned: true,
+                    evidence: [], ownEvidence: [], inheritedEvidence: [], ownScore: 0,
+                    inheritedScore: 0, score: 0, visible: false, children: [] };
+        }
+
         var singleCharQuery = isSingleCharQuery(query);
         var qEmpty = query.isEmpty;
         var directiveBrowse = directiveActive && qEmpty;
@@ -131,7 +151,7 @@ Singleton {
         }
 
         // Single-character query: require stronger evidence, filter weak matches
-        if (singleCharQuery && ownEvidence.length > 0) {
+        if (singleCharQuery && ownEvidence.length > 0 && !ctx.providerDiscovery) {
             ownEvidence = ownEvidence.filter(function(e) {
                 var k = String(e.kind || e.strategy || "");
                 // Allow only exact, acronym, prefix, compact, word-start matches
@@ -152,7 +172,9 @@ Singleton {
 
         var tokenFlowResult = null;
         var childQuery = query;
-        var childCtx = ctx;
+        // The provider already resolved candidate membership for this query.
+        var childCtx = node.kind === "backend" && node.behavior?.providerDiscovery
+            ? Object.assign({}, ctx, { candidateIds: null, providerDiscovery: true }) : ctx;
         var tokenFlow = null;
         if (node.kind !== "root" && node.kind !== "backend") {
             tokenFlowResult = TokenFlow.evaluate(node, query, ctx);
@@ -192,7 +214,7 @@ Singleton {
         // Skip skipped-depth penalty when parent consumed tokens via token flow.
         // Children evaluating residual tokens (e.g. "ger" after parent consumed "vpn")
         // should not be penalized for their parent not matching the residual token.
-        if (own.value > 0 && !query.isEmpty && !ctx.tokenFlow) {
+        if (own.value > 0 && !query.isEmpty && !ctx.tokenFlow && !ctx.providerDiscovery) {
             var depthMultiplier = skippedDepthMultiplier(node, ownEvidence, query, ctx);
             if (depthMultiplier < 1) {
                 own.value = Tokenize.clamp(own.value * depthMultiplier);

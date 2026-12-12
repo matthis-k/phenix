@@ -36,7 +36,7 @@ InteractiveButton {
         color: control.down ? control.pressedBackgroundColor : control.backgroundColor
         border.width: control.visualFocus ? Math.max(2, control.borderWidth) : control.borderWidth
         border.color: control.visualFocus ? control.focusBorderColor : control.borderColor
-        radius: Config.styling.radius
+        radius: Config.styling.shapeRadius
 
         Animations.StateColorBehavior on color {
             duration: Config.motion.micro

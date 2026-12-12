@@ -433,7 +433,7 @@ DashboardPage {
 
         ColumnLayout {
             Layout.fillWidth: true
-            Layout.margins: Config.spacing.xs
+            Layout.margins: Config.spacing.sectionInset
             spacing: Config.spacing.xs
 
             RowLayout {

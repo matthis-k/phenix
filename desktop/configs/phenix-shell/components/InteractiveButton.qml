@@ -11,6 +11,9 @@ Button {
     property string accessibleName: ""
     property string accessibleDescription: ""
     property string toolTipText: ""
+    property string toolTipTitle: ""
+    property color toolTipAccent: Config.styling.text0
+    property bool toolTipAbovePanel: false
     property int toolTipDelay: 500
     property int toolTipTimeout: 5000
     property real toolTipOffset: 8
@@ -77,59 +80,14 @@ Button {
         onTriggered: root._toolTipShown = false
     }
 
-    Rectangle {
-        id: toolTip
-        parent: Overlay.overlay
-        visible: parent !== null
-            && root._toolTipShown
-            && root.hovered
-            && !root.down
-            && root.toolTipText !== ""
-        enabled: false
-        z: 100000
-        width: parent
-            ? Math.min(implicitWidth, Math.max(80, parent.width - root.toolTipOffset * 2))
-            : implicitWidth
-        implicitWidth: toolTipLabel.implicitWidth + Config.spacing.sm * 2
-        implicitHeight: toolTipLabel.implicitHeight + Config.spacing.xs * 2
-        color: Config.styling.bg2
-        border.width: 1
-        border.color: Config.styling.bg3
-        radius: Config.styling.radius
-
-        x: {
-            if (!parent)
-                return 0;
-            const _ = [root.x, root.y, root.width, root.height, parent.width];
-            const point = root.mapToItem(parent, 0, root.height + root.toolTipOffset);
-            const centered = point.x + (root.width - width) / 2;
-            return Math.max(root.toolTipOffset,
-                Math.min(centered, parent.width - width - root.toolTipOffset));
-        }
-
-        y: {
-            if (!parent)
-                return 0;
-            const _ = [root.x, root.y, root.width, root.height, parent.height];
-            const below = root.mapToItem(parent, 0, root.height + root.toolTipOffset).y;
-            if (below + height <= parent.height - root.toolTipOffset)
-                return below;
-            const above = root.mapToItem(parent, 0, -height - root.toolTipOffset).y;
-            return Math.max(root.toolTipOffset, above);
-        }
-
-        Text {
-            id: toolTipLabel
-            anchors.fill: parent
-            anchors.margins: Config.spacing.xs
-            text: root.toolTipText
-            color: Config.styling.text0
-            font.pixelSize: 11
-            font.bold: true
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.Wrap
-        }
+    ShellTooltip {
+        target: root
+        title: root.toolTipTitle
+        detail: root.toolTipText
+        accent: root.toolTipAccent
+        gap: root.toolTipOffset
+        abovePanel: root.toolTipAbovePanel
+        requested: root._toolTipShown && root.hovered && !root.down
     }
 
     function applyScale(target, targetScale) {
@@ -179,7 +137,12 @@ Button {
         else if (root.hovered)
             root.scheduleToolTip();
     }
-    onToolTipTextChanged: root.scheduleToolTip()
+    onToolTipTextChanged: {
+        if (root.toolTipText === "")
+            root.hideToolTip();
+        else if (!root._toolTipShown && !toolTipDelayTimer.running)
+            root.scheduleToolTip();
+    }
     onBaseScaleChanged: updateScale()
     onHoveredScaleChanged: updateScale()
     onUnhoveredScaleChanged: updateScale()

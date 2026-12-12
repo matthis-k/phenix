@@ -153,17 +153,26 @@
             ];
             commands = {
               shell-runtime = {
-                description = "Exercise the packaged shell runtime dependency contract";
+                description = "Exercise packaged shell dependencies and 1080p dashboard layout";
                 ci = productCi // {
                   stepName = "Shell runtime";
                 };
                 runtimeInputs = pkgs: [
                   pkgs.git
                   pkgs.nix
+                  pkgs.sway
+                  pkgs.dbus
+                  (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
+                  pkgs.jq
+                  pkgs.grim
+                  pkgs.coreutils
                 ];
                 exec = ''
                   ${repositoryRoot}
                   nix run .#phenix-shell -- --check-runtime
+                  shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
+                  dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                    bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package"
                 '';
               };
 

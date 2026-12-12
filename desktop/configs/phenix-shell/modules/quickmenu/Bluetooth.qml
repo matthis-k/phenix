@@ -19,16 +19,16 @@ DashboardPage {
     }
 
     readonly property int contentWidth: width > 0 ? width : 320
-    readonly property int itemSpacing: 3
+    readonly property int itemSpacing: Config.spacing.itemStack
     readonly property int rowHeight: 36
     readonly property int iconSlotWidth: 28
     readonly property int iconSize: 20
     readonly property int itemIconSize: 22
     readonly property int itemTextSize: 16
     readonly property int itemSubtextSize: 12
-    readonly property int iconTextGap: 10
-    readonly property int horizontalPadding: 8
-    readonly property int verticalPadding: 4
+    readonly property int iconTextGap: Config.spacing.rowContentGap
+    readonly property int horizontalPadding: Config.spacing.rowInset
+    readonly property int verticalPadding: Config.spacing.itemStack
 
     BluetoothInteractionState {
         id: interactionState
@@ -108,6 +108,8 @@ DashboardPage {
         verticalPadding: root.verticalPadding
         headerAccessory: Component {
             DashboardIconButton {
+                objectName: "bluetoothDiscoveryButton"
+                accessibleName: BluetoothService.scanning ? qsTr("Stop scanning") : qsTr("Scan for Bluetooth devices")
                 enabled: BluetoothService.available && BluetoothService.enabled
                 iconName: "view-refresh-symbolic"
                 fallbackIconName: "view-refresh-symbolic"

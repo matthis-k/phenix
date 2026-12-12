@@ -17,6 +17,7 @@ QtObject {
             },
             match: { aliases: aliases },
             action: { service: "session", op: operation },
+            behavior: { requireExactSearchPhrase: !!risk },
             dangerous: !!risk,
             risk: risk || null
         };

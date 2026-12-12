@@ -40,11 +40,11 @@ Item {
     }
 
     implicitWidth: parent ? parent.width : 320
-    implicitHeight: controls.implicitHeight + listContainer.implicitHeight
+    implicitHeight: listContainer.implicitHeight
+        + (controls.visible ? controls.implicitHeight + Config.spacing.sectionContent : 0)
 
-    ColumnLayout {
+    SemanticColumn {
         anchors.fill: parent
-        spacing: Config.spacing.xs
 
         RowLayout {
             id: controls
@@ -99,9 +99,9 @@ Item {
 
                             Layout.fillWidth: true
                             color: hovered ? Config.styling.bg3 : Config.styling.bg2
-                            radius: Config.styling.radius
+                            radius: Config.styling.shapeRadius
                             implicitWidth: feedColumn.width
-                            implicitHeight: body.implicitHeight + Config.spacing.xs * 2
+                            implicitHeight: body.implicitHeight + Config.spacing.rowInset * 2
 
                             Animations.StateColorBehavior on color {}
 
@@ -113,8 +113,10 @@ Item {
                             ColumnLayout {
                                 id: body
                                 anchors.fill: parent
-                                anchors.margins: Config.spacing.xs
-                                spacing: Config.spacing.xs
+                                anchors.margins: Config.spacing.rowInset
+                                anchors.leftMargin: Config.spacing.rowContentGap
+                                anchors.rightMargin: Config.spacing.rowContentGap
+                                spacing: Config.spacing.textPair
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -150,9 +152,9 @@ Item {
                                                 implicitSize: 18
                                             }
 
-                                            ColumnLayout {
+                                            SemanticColumn {
                                                 Layout.fillWidth: true
-                                                spacing: 0
+                                                group: SemanticColumn.TextPair
 
                                                 Text {
                                                     Layout.fillWidth: true
@@ -251,7 +253,7 @@ Item {
                                         && notificationCard.imageSource !== ""
                                         && notificationImage.status !== Image.Error
                                     color: Config.styling.bg0
-                                    radius: Config.styling.radius
+                                    radius: Config.styling.shapeRadius
                                     border.width: 1
                                     border.color: Config.styling.bg4
                                     clip: true
@@ -277,7 +279,8 @@ Item {
                                 RowLayout {
                                     Layout.fillWidth: true
                                     visible: notificationCard.expanded
-                                    spacing: Config.spacing.xs
+                                    Layout.topMargin: Config.spacing.textPair
+                                    spacing: Config.spacing.inlineGap
 
                                     ActionButton {
                                         Layout.fillWidth: true

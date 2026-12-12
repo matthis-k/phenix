@@ -8,4 +8,6 @@
     (import ./zen-browser.nix { inherit inputs; })
     ./wayland-tools.nix
   ];
+
+  xdg.userDirs.enable = true;
 }

@@ -1,0 +1,105 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtTest
+import Quickshell
+import "launcher" as Launcher
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var keys: ["(", "1", "+", "5", ")", "*", "6", "Backspace", "6"]
+    readonly property var expected: ["(", "(1", "(1+", "(1+5", "(1+5)", "(1+5)*", "(1+5)*6", "(1+5)*", "(1+5)*6"]
+    readonly property string nested: "(2*7+)+(1-7)*"
+    property int step: 0
+    TestEvent { id: input }
+    Launcher.Launcher { id: launcher }
+
+    function fail(message) {
+        console.error("CALCULATOR_FAIL", message);
+        Qt.exit(1);
+    }
+
+    function visibleResult(node, key) {
+        if (node.visible && node.key === key && node.result)
+            return node.result;
+        for (const child of node.children || []) {
+            const result = visibleResult(child, key);
+            if (result) return result;
+        }
+        return null;
+    }
+
+    function advance() {
+        if (step === keys.length) {
+            launcher.clearLauncherQuery();
+            for (const char of nested)
+                input.keyClick(char.charCodeAt(0), Qt.NoModifier, 10);
+        } else {
+            const key = keys[step];
+            input.keyClick(key === "Backspace" ? Qt.Key_Backspace : key.charCodeAt(0), Qt.NoModifier, 10);
+        }
+        settle.restart();
+    }
+
+    Component.onCompleted: {
+        launcher.open();
+        launcher.requestActivate();
+        startup.start();
+    }
+
+    Timer {
+        id: startup
+        interval: 450
+        onTriggered: root.advance()
+    }
+
+    Timer {
+        id: settle
+        interval: 650
+        onTriggered: {
+            const state = launcher.interactionState(true);
+            const calc = state.rows.find(row => row.backend === "calculator"
+                                                    || String(row.key).includes("calculator:"));
+            const expected = root.step === root.keys.length ? root.nested : root.expected[root.step];
+            if (state.inputText !== expected || state.query !== state.inputText
+                    || state.modelBusy)
+                return root.fail("Input or query did not settle: " + JSON.stringify(state));
+            if (!calc)
+                return root.fail("Missing calculator row: " + JSON.stringify(state.rows));
+            if ([0, 1, 2, 3, 5, 7].includes(root.step) && (calc.executable || calc.defaultAction))
+                return root.fail("An incomplete expression became actionable");
+            if (root.step === 4 && (calc.title !== "6" || !calc.executable))
+                return root.fail("Closed expression should produce 6");
+            if ([5, 7].includes(root.step) && calc.title !== "6 × …")
+                return root.fail("Expected the partial product 6 × …");
+            if ([6, 8].includes(root.step) && (calc.title !== "36" || !calc.executable))
+                return root.fail("Completed product should produce 36");
+
+            if (root.step === root.keys.length
+                    && (calc.executable || calc.defaultAction || calc.title !== "(14 + …) + (-6) × …"))
+                return root.fail("Nested nodes did not fold independently: " + JSON.stringify(calc));
+
+            const visual = root.visibleResult(launcher.contentItem, calc.key);
+            if (visual?.title !== calc.title)
+                return root.fail("Visible calculator row has stale or missing payload: expected "
+                    + calc.title + ", got " + visual?.title);
+
+            console.log("CALCULATOR_STEP", JSON.stringify({
+                step: root.step + 1, key: root.keys[root.step] || "nested", query: state.inputText,
+                title: calc?.title || "", subtitle: calc?.subtitle || "",
+                actionable: calc?.executable || false
+            }));
+            const path = root.out + "/" + String(root.step + 1).padStart(2, "0") + ".png";
+            if (!launcher.contentItem.grabToImage(result => {
+                if (!result.saveToFile(path))
+                    return root.fail("Could not save " + path);
+                root.step++;
+                if (root.step <= root.keys.length)
+                    root.advance();
+                else
+                    Qt.quit();
+            }, Qt.size(1920, 1080)))
+                root.fail("Could not grab launcher");
+        }
+    }
+}

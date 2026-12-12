@@ -50,7 +50,7 @@ Rectangle {
 
     Accessible.description: root.subtitle
     color: Config.styling.bg1
-    radius: Config.styling.radius
+    radius: Config.styling.shapeRadius
     clip: true
     implicitHeight: contentColumn.implicitHeight + root.sectionPadding * 2
 

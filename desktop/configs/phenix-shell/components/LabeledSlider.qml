@@ -10,6 +10,7 @@ Item {
     property string label: ""
     property string valueText: ""
     property string iconName: ""
+    property string fallbackIconName: "dialog-warning-symbolic"
     property color iconColor: Config.styling.text0
     property real from: 0
     property real to: 100
@@ -35,6 +36,7 @@ Item {
             Icon {
                 visible: root.iconName !== ""
                 iconName: root.iconName
+                fallbackIconName: root.fallbackIconName
                 color: root.iconColor
                 implicitSize: 16
             }

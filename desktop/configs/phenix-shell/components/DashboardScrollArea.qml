@@ -6,7 +6,7 @@ import qs.services
 ScrollView {
     id: root
 
-    property int contentSpacing: Config.spacing.xs
+    property int contentSpacing: -1
     property bool forwardHorizontalWheel: true
     property var tabSwipeTarget: null
     default property alias content: contentColumn.data
@@ -36,9 +36,9 @@ ScrollView {
         onWheel: event => event.accepted = root.forwardTabSwipe(event)
     }
 
-    ColumnLayout {
+    SemanticColumn {
         id: contentColumn
         width: root.availableWidth
-        spacing: root.contentSpacing
+        gapOverride: root.contentSpacing
     }
 }

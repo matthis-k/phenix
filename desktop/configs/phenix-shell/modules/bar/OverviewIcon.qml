@@ -15,5 +15,6 @@ StatusIcon {
             return Config.styling.warning;
         return Config.styling.primaryAccent;
     }
+    hoverStatus: root.active ? qsTr("Close quick settings") : qsTr("Open quick settings")
     tabName: "overview"
 }

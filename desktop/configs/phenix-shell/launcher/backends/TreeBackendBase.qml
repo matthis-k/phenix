@@ -12,6 +12,7 @@ LauncherBackendBase {
     default property list<QtObject> nodes
 
     property var treeRoots: []
+    property var scopedRootProvider: null
     property var compositeRootCache: null
     property string compositeRootCacheKey: ""
     property bool prewarmCompositeRootCache: true
@@ -48,6 +49,9 @@ LauncherBackendBase {
     }
 
     function _rootNode(query, context) {
+        const scopedRoot = root.scopedRootProvider ? root.scopedRootProvider(query, context) : null;
+        if (scopedRoot)
+            return scopedRoot;
         const roots = root.effectiveTreeRoots();
         const cacheKey = root.backendId + ":" + roots.length;
         if (!root.dynamicCompositeRoot && root.compositeRootCache && root.compositeRootCacheKey === cacheKey)

@@ -1,0 +1,137 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import qs.services
+import "modules/background" as Background
+import "modules/bar" as Bar
+import "modules/quickmenu" as Dashboard
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var names: ["01-desktop", "02-overview", "03-audio"]
+    property int step: 0
+
+    QtObject {
+        id: state
+        property int dashboardWidth: 392
+        property string activeTab: ""
+        property string dashboardPhase: "closed"
+        readonly property bool dashboardOpen: dashboardPhase !== "closed"
+        readonly property bool barExpandedForDashboard: dashboardOpen
+        readonly property int dashboardTransitionMs: Config.motion.medium
+        function openDashboard(tab) { activeTab = tab; dashboardPhase = "open"; }
+        function closeDashboard() { dashboardPhase = "closed"; activeTab = ""; }
+        function toggleDashboard(tab) { if (isIndicatorActive(tab)) closeDashboard(); else openDashboard(tab); }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+    }
+
+    QtObject {
+        id: media
+        property bool isPlaying: true
+        property string trackTitle: "A Walk"
+        property string trackArtist: "Tycho"
+        property string identity: "Media player"
+        property url trackArtUrl: Qt.resolvedUrl("media-art.svg")
+        property bool canControl: true
+        property bool canGoPrevious: true
+        property bool canGoNext: true
+        property bool canTogglePlaying: true
+        property bool shuffleSupported: true
+        property bool shuffle: true
+        property bool loopSupported: true
+        property int loopState: 0
+        property bool canSeek: true
+        property bool positionSupported: true
+        property bool lengthSupported: true
+        property real position: 72
+        property real length: 315
+        property int uniqueId: 1
+        function next() {}
+        function previous() {}
+        function togglePlaying() { isPlaying = !isPlaying; }
+    }
+
+    Desktop.Window {
+        width: 1920
+        height: 1080
+        visible: true
+        color: Config.styling.bg0
+
+        Item {
+            id: scene
+            anchors.fill: parent
+
+            Background.Window { id: backdrop; anchors.fill: parent }
+            Dashboard.Window { id: dashboard; anchors.fill: parent; anchors.topMargin: topBar.height; shellScreenState: state; z: 2 }
+
+            Item {
+                id: topBar
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                height: 37
+                z: 3
+                Bar.Bar { screenState: state }
+            }
+        }
+    }
+
+    TestEvent { id: input }
+
+    function walk(node, matches) {
+        if (matches(node))
+            return node;
+        for (const child of node.children || []) {
+            const found = walk(child, matches);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+
+    function fail(reason) {
+        console.error("DESKTOP_WALLPAPER_FAIL", reason);
+        Qt.exit(1);
+    }
+
+    Timer {
+        id: capture
+        interval: 800
+        onTriggered: {
+            if (!backdrop.wallpaperReady)
+                return root.fail("The Canvas wallpaper did not load");
+            if (root.step === 1 && (!dashboard.visible || state.activeTab !== "overview"))
+                return root.fail("The overview did not open via the bar");
+            if (root.step === 2 && state.activeTab !== "audio")
+                return root.fail("The player did not open Audio");
+            console.log("DESKTOP_WALLPAPER_PASS", root.names[root.step], scene.width, scene.height);
+            if (!scene.grabToImage(result => {
+                if (!result.saveToFile(root.out + "/" + root.names[root.step] + ".png"))
+                    return root.fail("Could not save frame");
+                root.step++;
+                if (root.step >= root.names.length) {
+                    Qt.quit();
+                    return;
+                }
+                const target = root.step === 1
+                    ? root.walk(topBar, i => i.tabName === "overview")
+                    : root.walk(root.walk(dashboard, i => i.objectName === "quickSettingsNowPlaying"),
+                        i => i.objectName === "mediaDetails");
+                if (!target || !target.visible)
+                    return root.fail("Missing click target");
+                input.mouseClick(target, target.width / 2, target.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+                restart();
+            }, Qt.size(scene.width, scene.height)))
+                root.fail("Could not capture screen");
+        }
+    }
+
+    Component.onCompleted: {
+        MediaPlayback.players = [media];
+        DashboardPresentation.setMode("overview");
+        capture.start();
+    }
+}

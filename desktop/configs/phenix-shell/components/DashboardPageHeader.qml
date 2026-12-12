@@ -10,16 +10,16 @@ ColumnLayout {
     property Component accessory: null
     property bool showDivider: title !== "" || subtitle !== "" || accessory !== null
 
-    spacing: Config.spacing.xs
+    spacing: Config.spacing.sectionContent
 
-    RowLayout {
+    SemanticRow {
         Layout.fillWidth: true
         visible: root.title !== "" || root.subtitle !== "" || root.accessory !== null
-        spacing: Config.spacing.sm
+        group: SemanticRow.LabelAndAction
 
-        ColumnLayout {
+        SemanticColumn {
             Layout.fillWidth: true
-            spacing: Config.spacing.xxs
+            group: SemanticColumn.TextPair
 
             Text {
                 id: titleLabel
@@ -47,6 +47,7 @@ ColumnLayout {
         Loader {
             id: accessoryLoader
             active: root.accessory !== null
+            visible: active
             sourceComponent: root.accessory
             Layout.preferredWidth: item ? item.implicitWidth : 0
             Layout.preferredHeight: item ? item.implicitHeight : 0

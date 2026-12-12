@@ -72,7 +72,7 @@ Singleton {
     }
 
     function record(target) {
-        if (root.isTestMode())
+        if (root.isTestMode() || target?.metadata?.recordUsage === false)
             return false;
 
         const key = root.stableKey(target);

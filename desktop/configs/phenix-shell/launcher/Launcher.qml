@@ -6,6 +6,7 @@ import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.animations as Animations
 import qs.services
+import qs.components as Components
 import "backends" as Backends
 import "delegates" as Delegates
 import "visual" as Visual
@@ -22,11 +23,11 @@ PanelWindow {
     property var shellScreenState: null
     property string backendSet: "all"
     property var backendSets: ({
-        "all": [backendsBackend, desktopActionsBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend],
+        "all": [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend],
         "desktop": [desktopBackend],
         "dmenu": [desktopBackend, calculatorBackend, filesBackend]
     })
-    readonly property var allBackends: [backendsBackend, desktopActionsBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend]
+    readonly property var allBackends: [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend]
     property var backends: root.backendSets[root.backendSet] || root.backendSets.all
     property Component resultDelegate: defaultResultDelegate
     property bool showSubtitles: true
@@ -827,6 +828,13 @@ PanelWindow {
         controller: controller
     }
 
+    Backends.WifiConnectBackend {
+        id: wifiConnectBackend
+        shellScreenState: root.shellScreenState
+        launcherOpen: root.visible && !root.closing
+        controller: controller
+    }
+
     Backends.CalculatorBackend {
         id: calculatorBackend
         backendId: "calculator"
@@ -875,7 +883,7 @@ PanelWindow {
         property real revealOffset: root.launcherRevealed ? 0 : -Config.spacing.sm
 
         width: Math.min(640, Math.max(360, root.width * 0.42))
-        height: content.implicitHeight + Config.spacing.sm * 2
+        height: content.implicitHeight + Config.spacing.launcherInset * 2
         opacity: root.launcherRevealed ? 1 : 0
         anchors.top: parent.top
         anchors.topMargin: Math.max(Config.spacing.xxl, root.height * 0.16) + revealOffset
@@ -883,7 +891,7 @@ PanelWindow {
         color: Config.styling.bg1
         border.color: Config.styling.bg4
         border.width: 1
-        radius: Config.styling.radius
+        radius: Config.styling.shapeRadius
         clip: true
 
         Animations.PanelBehavior on opacity {
@@ -892,17 +900,14 @@ PanelWindow {
         Animations.PanelBehavior on revealOffset {
         }
 
-        ColumnLayout {
+        Components.SemanticColumn {
             id: content
+            group: Components.SemanticColumn.Launcher
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: Config.spacing.sm
+            anchors.margins: Config.spacing.launcherInset
             height: implicitHeight
-            spacing: (feedback.visible || resultsFrame.visible) ? Config.spacing.sm : 0
-
-            Animations.LayoutBehavior on spacing {
-            }
 
             TextField {
                 id: input
@@ -921,7 +926,7 @@ PanelWindow {
                     color: Config.styling.bg2
                     border.color: input.activeFocus ? Config.styling.primaryAccent : Config.styling.bg4
                     border.width: 1
-                    radius: Config.styling.radius
+                    radius: Config.styling.shapeRadius
                 }
 
                 onTextEdited: controller.updateQuery(text)

@@ -1,0 +1,287 @@
+import QtQuick
+import Quickshell
+import Quickshell.Services.SystemTray as Sni
+import qs.components
+import qs.services
+
+Item {
+    id: root
+
+    required property var screenState
+    property int availableWidth: 360
+    readonly property var trayItems: Sni.SystemTray.items.values
+    readonly property int attentionCount: trayItems.filter(item => item.status === Sni.Status.NeedsAttention).length
+    property bool expanded: false
+    property Item selectedButton: null
+    property var selectedApp: null
+    property bool dragInProgress: false
+    property real dragDistance: 0
+
+    readonly property int gripWidth: Config.spacing.xs * 2
+    readonly property int dividerWidth: 1
+    readonly property real maximumReveal: Math.max(0, Math.min(apps.width, availableWidth - gripWidth - dividerWidth))
+    property real reveal: dragInProgress
+        ? Math.max(0, Math.min(maximumReveal, (expanded ? maximumReveal : 0) - dragDistance))
+        : expanded ? maximumReveal : 0
+
+    Behavior on reveal {
+        enabled: !root.dragInProgress
+        NumberAnimation { duration: Config.motion.micro; easing.type: Easing.OutCubic }
+    }
+
+    objectName: "inlineTray"
+    visible: trayItems.length > 0 && availableWidth >= gripWidth
+    implicitWidth: gripWidth + reveal + (reveal > 0 ? dividerWidth : 0)
+
+    function closeMenu() {
+        selectedButton = null;
+        selectedApp = null;
+        menu.resetMenu();
+    }
+
+    function openMenu(button, app) {
+        if (!app.hasMenu || !app.menu)
+            return;
+        if (selectedButton === button) {
+            closeMenu();
+            return;
+        }
+        if (screenState?.dashboardOpen)
+            screenState.closeDashboard();
+        selectedApp = app;
+        selectedButton = button;
+        menu.openMenu(app.menu, app.title || app.tooltipTitle || app.id || qsTr("App menu"));
+    }
+
+    onExpandedChanged: if (!expanded) closeMenu()
+    onTrayItemsChanged: {
+        if (!trayItems.length) expanded = false;
+        if (selectedApp && !trayItems.includes(selectedApp)) closeMenu();
+    }
+
+    Connections {
+        target: root.selectedApp
+        ignoreUnknownSignals: true
+        function onMenuChanged() { root.closeMenu(); }
+        function onHasMenuChanged() { if (!root.selectedApp?.hasMenu) root.closeMenu(); }
+    }
+
+    Connections {
+        target: root.screenState
+        ignoreUnknownSignals: true
+        function onDashboardPhaseChanged() {
+            if (root.screenState.dashboardPhase === "opening" || root.screenState.dashboardPhase === "switching")
+                root.closeMenu();
+        }
+    }
+
+    // The tray extends the same bar surface, rather than floating next to it.
+    Rectangle {
+        objectName: "traySurface"
+        anchors.fill: parent
+        color: Config.styling.bg3
+    }
+
+    Rectangle {
+        objectName: "trayStatusSeparator"
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.dividerWidth
+        height: parent.height - Config.spacing.xs * 2
+        color: Config.styling.bg4
+        visible: root.reveal > 0
+    }
+
+    Flickable {
+        id: items
+        anchors.right: parent.right
+        anchors.rightMargin: root.dividerWidth
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.reveal
+        height: parent.height
+        visible: width > 0
+        // Reveal from the status-bar seam without reflowing the icons.
+        contentX: Math.max(0, contentWidth - width)
+        contentWidth: apps.width
+        contentHeight: height
+        interactive: root.expanded && !root.dragInProgress && contentWidth > width
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.HorizontalFlick
+        clip: true
+        onContentXChanged: if (root.selectedButton) root.closeMenu()
+
+        // Wheel can scroll an overflowing group, but it never sends an action to an app.
+        WheelHandler {
+            enabled: items.interactive
+            orientation: Qt.Vertical
+            onWheel: event => {
+                const delta = event.pixelDelta.y || event.angleDelta.y / 3;
+                items.contentX = Math.max(0, Math.min(items.contentWidth - items.width, items.contentX - delta));
+            }
+        }
+
+        Row {
+            id: apps
+            height: items.height
+
+            Repeater {
+                model: root.trayItems
+
+                delegate: ActionButton {
+                    id: button
+                    required property var modelData
+                    readonly property bool hasMenu: modelData.hasMenu && !!modelData.menu
+
+                    objectName: "trayApp:" + modelData.id
+                    width: apps.height
+                    height: apps.height
+                    active: root.selectedButton === button
+                    backgroundColor: "transparent"
+                    hoverEnabled: !root.dragInProgress
+                    accentColor: Config.styling.text1
+                    indicatorOnHover: false
+                    activeFocusOnTab: hasMenu && root.expanded && !root.dragInProgress
+                    cursorShape: hasMenu ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    accessibleName: modelData.title || modelData.tooltipTitle || modelData.id || qsTr("Background app")
+                    accessibleDescription: hasMenu ? qsTr("Open app menu") : qsTr("No menu")
+                    toolTipTitle: accessibleName
+                    toolTipText: modelData.tooltipDescription || accessibleDescription
+                    toolTipAbovePanel: true
+                    onClicked: if (hasMenu && root.expanded && !root.dragInProgress) root.openMenu(button, modelData)
+
+                    TapHandler {
+                        enabled: button.hasMenu && root.expanded && !root.dragInProgress
+                        acceptedButtons: Qt.RightButton
+                        onTapped: root.openMenu(button, button.modelData)
+                    }
+
+                    contentItem: Item {
+                        Icon {
+                            anchors.centerIn: parent
+                            iconName: "application-x-executable-symbolic"
+                            source: button.modelData.icon || undefined
+                            monochrome: !button.modelData.icon
+                                || /-symbolic(?:\.[a-z]+)?(?:[?#].*)?$/i.test(String(button.modelData.icon))
+                            color: monochrome ? Config.styling.text0 : null
+                            implicitSize: Math.min(20, button.height * 0.62)
+                        }
+
+                        Badge {
+                            anchors.top: parent.top
+                            anchors.right: parent.right
+                            anchors.margins: Config.spacing.xxs
+                            text: button.modelData.status === Sni.Status.NeedsAttention ? "!" : ""
+                            badgeColor: Config.styling.warning
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    InteractiveButton {
+        id: toggle
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: root.gripWidth
+        height: parent.height
+        objectName: "systemTrayToggle"
+        padding: 0
+        horizontalPadding: 0
+        verticalPadding: 0
+        cursorShape: Qt.SplitHCursor
+        accessibleName: root.expanded ? qsTr("Collapse system tray") : qsTr("Expand system tray")
+        accessibleDescription: root.expanded ? qsTr("Drag right or activate to collapse") : qsTr("Drag left or activate to expand")
+        toolTipTitle: accessibleName
+        toolTipText: !root.expanded && root.attentionCount
+            ? accessibleDescription + " · " + qsTr("%n app(s) need attention", "", root.attentionCount)
+            : accessibleDescription
+        toolTipAbovePanel: true
+        onClicked: root.expanded = !root.expanded
+        Keys.onLeftPressed: event => { event.accepted = true; root.expanded = true; }
+        Keys.onRightPressed: event => { event.accepted = true; root.expanded = false; }
+
+        DragHandler {
+            id: gripDrag
+            target: null
+            yAxis.enabled: false
+            cursorShape: Qt.SplitHCursor
+
+            onActiveTranslationChanged: {
+                if (active && root.dragInProgress)
+                    root.dragDistance = centroid.scenePosition.x - centroid.scenePressPosition.x;
+            }
+            onGrabChanged: (transition, point) => {
+                if (transition === PointerDevice.GrabExclusive) {
+                    root.dragDistance = point.scenePosition.x - point.scenePressPosition.x;
+                    root.dragInProgress = true;
+                    root.closeMenu();
+                } else if (transition === PointerDevice.UngrabExclusive || transition === PointerDevice.CancelGrabExclusive) {
+                    if (transition === PointerDevice.UngrabExclusive && point.state === EventPoint.Released) {
+                        const dx = point.scenePosition.x - point.scenePressPosition.x;
+                        const threshold = Config.spacing.xs * 2;
+                        if (dx <= -threshold) root.expanded = true;
+                        else if (dx >= threshold) root.expanded = false;
+                    }
+                    root.dragInProgress = false;
+                }
+            }
+        }
+
+        contentItem: Item {
+            Rectangle {
+                objectName: "trayDragGrip"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: toggle.hovered || gripDrag.active || toggle.visualFocus ? 4 : 3
+                height: Math.round(parent.height * 0.62)
+                radius: width / 2
+                color: toggle.hovered || gripDrag.active || toggle.visualFocus ? Config.styling.text0 : Config.styling.text1
+            }
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: Config.spacing.xxs
+                width: 5
+                height: width
+                radius: width / 2
+                visible: root.reveal === 0 && root.attentionCount > 0
+                color: Config.styling.warning
+            }
+        }
+    }
+
+    PopupWindow {
+        id: popup
+
+        visible: !!root.selectedButton && menu.visibleCount > 0
+        color: "transparent"
+        implicitWidth: menu.implicitWidth
+        implicitHeight: menu.implicitHeight
+        anchor.item: root.Window.window?.contentItem ?? null
+        anchor.rect.x: menu.popupX
+        anchor.rect.y: Math.max(0, (root.Window.window?.height ?? root.height) - 1)
+        anchor.margins.top: -Config.spacing.xxs
+        anchor.adjustment: PopupAdjustment.Slide
+        grabFocus: true
+
+        onVisibleChanged: if (!visible && root.selectedButton && menu.visibleCount) root.closeMenu()
+
+        DbusMenuStack {
+            id: menu
+            anchors.fill: parent
+            objectName: "trayPanel"
+            menuOpen: !!root.selectedButton
+            maximumWidth: root.Window.window?.width ?? 304
+            anchorRight: {
+                const item = root.selectedButton || toggle;
+                // mapToItem does not track position changes of its inputs.
+                const _ = [item.x, root.x, items.contentX, toggle.x];
+                return item.mapToItem(null, item.width, 0).x;
+            }
+            maximumHeight: Math.min(420, popup.screen ? Math.max(100, popup.screen.height - root.height - 16) : 420)
+            onCloseRequested: root.closeMenu()
+        }
+    }
+}

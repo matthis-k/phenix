@@ -13,8 +13,7 @@ DashboardPage {
         : qsTr("Toasts enabled")
     fillHeight: true
     headerAccessory: Component {
-        RowLayout {
-            spacing: Config.spacing.xs
+        SemanticRow {
 
             Text {
                 text: qsTr("Do Not Disturb")
@@ -31,20 +30,17 @@ DashboardPage {
         }
     }
 
-    RowLayout {
+    SemanticRow {
         Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         InfoRow {
             Layout.fillWidth: true
-            iconName: NotificationCenter.doNotDisturbEnabled
-                ? "notifications-disabled-symbolic"
-                : "bell-symbolic"
-            iconColor: NotificationCenter.doNotDisturbEnabled
-                ? Config.colors.mauve
-                : (NotificationCenter.count > 0
-                    ? Config.colors.yellow
-                    : Config.styling.text1)
+            iconName: NotificationCenter.hasCritical ? "dialog-warning-symbolic"
+                : NotificationCenter.doNotDisturbEnabled
+                    ? "notifications-disabled-symbolic" : "bell-symbolic"
+            iconColor: NotificationCenter.hasCritical ? Config.styling.critical
+                : NotificationCenter.doNotDisturbEnabled ? Config.colors.mauve
+                : NotificationCenter.count > 0 ? Config.colors.yellow : Config.styling.text1
             labelColor: iconColor
             label: qsTr("Current notifications")
             value: String(NotificationCenter.count)

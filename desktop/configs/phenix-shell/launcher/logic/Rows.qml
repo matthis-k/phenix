@@ -69,10 +69,10 @@ Singleton {
             var hasVisibleChildren = children.length > 0;
             if (children.length !== (row.children || []).length)
                 row = Object.assign({}, row, { children: children, expandable: children.length > 0 });
-            // Keep rows that have activation, have visible children, or are expandable
+            // Keep explicit display-only status rows, plus actionable or expandable rows
             // (expandable means they had children at row construction time, even if not currently visible).
             // This prevents dropping non-trailing-space parent groups like Phenix.
-            if (!hasActivation(row) && !hasVisibleChildren && !row.expandable)
+            if (row.kind !== "status" && !hasActivation(row) && !hasVisibleChildren && !row.expandable)
                 continue;
             out.push(row);
         }
@@ -108,7 +108,17 @@ Singleton {
     function sortRows(rows, queryInfo, directiveInfo) {
         if (directiveInfo && directiveInfo.active && queryInfo && queryInfo.isEmpty)
             return (rows || []).slice();
+        // A trailing boundary on an exact app title browses the app's
+        // actions, even if an active stream happens to share its title.
+        var browseTitle = queryInfo && /\s$/.test(queryInfo.raw || "")
+            ? Tokenize.normalizeText(String(queryInfo.raw || "").trim()) : "";
+        function ownsAppBrowse(row) {
+            return browseTitle && row.source === "desktop" && (row.children || []).length > 0
+                && Tokenize.normalizeText(row.title) === browseTitle;
+        }
         return (rows || []).slice().sort(function(a, b) {
+            var browseDelta = Number(!!ownsAppBrowse(b)) - Number(!!ownsAppBrowse(a));
+            if (browseDelta) return browseDelta;
             var scoreDelta = (b.score || 0) - (a.score || 0);
             if (Math.abs(scoreDelta) > 0.0001) return scoreDelta;
             var switchDelta = (b.switchState !== null && b.switchState !== undefined ? 1 : 0) - (a.switchState !== null && a.switchState !== undefined ? 1 : 0);
