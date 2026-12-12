@@ -10,8 +10,8 @@ let
   lock = cfg.screenLock;
   usePhenix = lock.backend == "phenix";
   lockerService = if usePhenix then "phenix-lock" else "phenix-hyprlock";
-  quickshell = inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.quickshell;
-  phenixLocker = "${lib.getExe quickshell} -p ${../../../configs/lock}";
+  inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system}) quickshell phenix-lock-config;
+  phenixLocker = "${lib.getExe quickshell} -p ${phenix-lock-config}/lock";
   loginctl = "${pkgs.systemd}/bin/loginctl";
   systemctl = "${pkgs.systemd}/bin/systemctl";
   lockAction = if usePhenix then "reload-or-restart" else "start";

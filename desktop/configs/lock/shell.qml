@@ -5,9 +5,12 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Pam
 import Quickshell.Wayland
+import "../phenix-shell/services" as ShellStyle
 
 ShellRoot {
     id: root
+
+    ShellStyle.PhenixTheme { id: theme }
 
     Component.onCompleted: Quickshell.watchFiles = false
 
@@ -89,20 +92,20 @@ ShellRoot {
         locked: true
 
         surface: WlSessionLockSurface {
-            color: "#171923"
+            color: theme.mantle
 
             Rectangle {
                 anchors.fill: parent
-                color: "#171923"
+                color: theme.mantle
 
                 ColumnLayout {
                     anchors.centerIn: parent
                     width: Math.min(336, Math.max(0, parent.width - 32))
-                    spacing: 12
+                    spacing: theme.sectionGap
 
                     Label {
                         text: "Session locked"
-                        color: "#e5e9f4"
+                        color: theme.text
                         font.pixelSize: 24
                     }
 
@@ -118,12 +121,12 @@ ShellRoot {
                         passwordMaskDelay: 0
                         selectByMouse: false
                         inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-                        color: "#e5e9f4"
-                        placeholderTextColor: "#adb6cb"
+                        color: theme.text
+                        placeholderTextColor: theme.subtext1
                         background: Rectangle {
-                            color: "#232838"
-                            radius: 8
-                            border.color: password.activeFocus ? "#91baff" : "#59637a"
+                            color: theme.base
+                            radius: Math.max(0, theme.radius - theme.unit)
+                            border.color: password.activeFocus ? theme.blue : theme.surface2
                         }
 
                         onAccepted: {
@@ -133,6 +136,11 @@ ShellRoot {
                         }
                         // The lock does not need clipboard or selection shortcuts.
                         Keys.onPressed: event => {
+                            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
+                                root.begin();
+                                event.accepted = true;
+                                return;
+                            }
                             if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
                                 event.accepted = true;
                             }
@@ -142,7 +150,7 @@ ShellRoot {
                     Label {
                         Layout.fillWidth: true
                         visible: text.length > 0
-                        color: "#c5cee1"
+                        color: theme.subtext1
                         wrapMode: Text.Wrap
                         text: root.status
                     }
@@ -172,6 +180,8 @@ ShellRoot {
                         }
                         function onCompleted(): void {
                             password.clear();
+                            if (root.lockRequested)
+                                password.forceActiveFocus();
                         }
                     }
                 }

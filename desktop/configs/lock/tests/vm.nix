@@ -1,6 +1,7 @@
 {
   pkgs,
   quickshell,
+  lockConfig,
 }:
 pkgs.testers.runNixOSTest {
   name = "phenix-lock-screen";
@@ -23,10 +24,10 @@ pkgs.testers.runNixOSTest {
         export QT_QPA_PLATFORM=wayland
         export QT_QUICK_BACKEND=software
         if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
-          exec ${pkgs.lib.getExe quickshell} -p ${../.} ipc call phenixLock request
+          exec ${pkgs.lib.getExe quickshell} -p ${lockConfig}/lock ipc call phenixLock request
         fi
         printf '%s\n' "$$" > "$pidFile"
-        exec ${pkgs.lib.getExe quickshell} --verbose -p ${../.}
+        exec ${pkgs.lib.getExe quickshell} --verbose -p ${lockConfig}/lock
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
         output * bg #181824 solid_color
@@ -52,7 +53,7 @@ pkgs.testers.runNixOSTest {
 
       environment.systemPackages = [
         pkgs.sway
-        (pkgs.writeShellScriptBin "lock-vm-request" ''exec ${lock}'')
+        (pkgs.writeShellScriptBin "lock-vm-request" "exec ${lock}")
       ];
 
       services.greetd = {
@@ -91,11 +92,10 @@ pkgs.testers.runNixOSTest {
 
     machine.send_chars("wrong\n")
     machine.wait_for_text("Authentication failed", timeout=30)
-    machine.send_key("tab")
     machine.send_key("ret")
-    machine.wait_for_text("Unlock", timeout=30)
+    machine.wait_for_text("Password:", timeout=60)
     machine.send_chars("phenixvm\n")
-    machine.wait_for_text("Phenix desktop fixture", timeout=30)
+    machine.wait_for_text("Phenix desktop fixture", timeout=60)
 
     # Positive control: the desktop sees input when actually unlocked.
     machine.send_chars("uncovered\n")
