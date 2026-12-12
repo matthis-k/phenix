@@ -1,0 +1,60 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.phenix.de.hyprland;
+  lock = cfg.screenLock;
+  loginctl = "${pkgs.systemd}/bin/loginctl";
+  systemctl = "${pkgs.systemd}/bin/systemctl";
+  setLockedHint = "${pkgs.systemd}/bin/busctl --system call org.freedesktop.login1 /org/freedesktop/login1/session/auto org.freedesktop.login1.Session SetLockedHint b";
+  idleConfig = pkgs.writeText "phenix-hypridle.conf" ''
+    general {
+        lock_cmd = ${systemctl} --user start phenix-hyprlock.service
+        on_lock_cmd = ${setLockedHint} true
+        on_unlock_cmd = ${setLockedHint} false
+        before_sleep_cmd = ${loginctl} lock-session auto
+        inhibit_sleep = 3
+    }
+  '';
+in
+{
+  options.phenix.de.hyprland.screenLock = {
+    enable = lib.mkEnableOption ''
+      the Hyprlock and logind bridge (requires a tested unlock method)
+    '';
+
+    configFile = lib.mkOption {
+      type = lib.types.path;
+      default = ../../../configs/hypr/hyprlock.conf;
+      description = "Declarative Hyprlock configuration. Only read when screenLock.enable is true.";
+    };
+  };
+
+  config = lib.mkIf (cfg.enable && lock.enable) {
+    # Use the NixOS locker-specific PAM service as provided; do not change
+    # credentials or global PAM policy.
+    programs.hyprlock.enable = true;
+
+    systemd.user.services = {
+      hypridle.serviceConfig.ExecStart = lib.mkForce (
+        "${lib.getExe config.services.hypridle.package} --config ${idleConfig}"
+      );
+
+      # Coalesce repeated lock requests. No unlock command is exposed here;
+      # only the locker can finish authentication and unlock the compositor.
+      phenix-hyprlock = {
+        description = "Lock the Phenix Wayland session";
+        partOf = [ "graphical-session.target" ];
+        after = [ "graphical-session.target" ];
+        unitConfig.ConditionEnvironment = "WAYLAND_DISPLAY";
+        serviceConfig = {
+          Type = "exec";
+          ExecStart = "${lib.getExe config.programs.hyprlock.package} --config ${lock.configFile}";
+        };
+      };
+    };
+  };
+}
