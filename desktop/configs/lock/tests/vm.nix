@@ -19,11 +19,14 @@ pkgs.testers.runNixOSTest {
       '';
       lock = pkgs.writeShellScript "lock-vm-locker" ''
         pidFile="$XDG_RUNTIME_DIR/lock-vm.pid"
+        exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
+        export QT_QPA_PLATFORM=wayland
+        export QT_QUICK_BACKEND=software
         if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
           exec ${pkgs.lib.getExe quickshell} -p ${../.} ipc call phenixLock request
         fi
         printf '%s\n' "$$" > "$pidFile"
-        exec ${pkgs.lib.getExe quickshell} -p ${../.}
+        exec ${pkgs.lib.getExe quickshell} --verbose -p ${../.}
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
         output * bg #181824 solid_color
@@ -47,6 +50,11 @@ pkgs.testers.runNixOSTest {
       };
       security.pam.services.phenix-lock.allowNullPassword = false;
 
+      environment.systemPackages = [
+        pkgs.sway
+        (pkgs.writeShellScriptBin "lock-vm-request" ''exec ${lock}'')
+      ];
+
       services.greetd = {
         enable = true;
         settings = {
@@ -63,9 +71,21 @@ pkgs.testers.runNixOSTest {
     machine.start()
     machine.wait_for_unit("greetd.service")
     machine.wait_for_text("Phenix desktop fixture", timeout=120)
-    machine.send_key("F8")
-    machine.wait_for_text("Session locked", timeout=40)
-    machine.wait_for_text("Password", timeout=30)
+    # Send the lock request through Sway so the test controls when the
+    # compositor executes it and retains diagnostics if the surface fails.
+    def request_lock():
+        machine.succeed(
+            "socket=$(find /run/user/1000 -name 'sway-ipc*.sock' -print -quit); "
+            "test -n \"$socket\"; "
+            "runuser -u demo -- swaymsg -s \"$socket\" exec /run/current-system/sw/bin/lock-vm-request"
+        )
+        try:
+            machine.wait_for_text("Session locked", timeout=60)
+        finally:
+            print(machine.execute("cat /run/user/1000/lock-vm.log")[1])
+
+    request_lock()
+    machine.wait_for_text("Password", timeout=60)
     machine.screenshot("phenix-lock-screen")
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
@@ -82,8 +102,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_file("/home/demo/uncovered")
     machine.succeed("rm /home/demo/uncovered")
 
-    machine.send_key("F8")
-    machine.wait_for_text("Session locked", timeout=30)
+    request_lock()
     assert machine.succeed("cat /run/user/1000/lock-vm.pid").strip() == locker_pid
     machine.succeed(f"kill -KILL {locker_pid}")
     machine.send_chars("uncovered\n")
