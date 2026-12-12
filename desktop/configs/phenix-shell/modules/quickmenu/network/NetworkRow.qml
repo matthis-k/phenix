@@ -273,8 +273,10 @@ Item {
                         value: String(rowRoot.network.bssid || "")
                     }
 
-                    TextField {
+                    PlainTextField {
                         id: passwordField
+                        theme: Config.controlTheme
+                        implicitHeight: 32
                         Layout.fillWidth: true
                         visible: rowRoot.showPasswordInput
                         text: rowRoot.passwordText
@@ -290,11 +292,7 @@ Item {
                         }
                         onAccepted: rowRoot.attemptConnect()
 
-                        background: Rectangle {
-                            color: Config.styling.bg3
-                            border.width: 1
-                            border.color: Config.styling.bg5
-                        }
+
                     }
 
                     Text {
@@ -313,8 +311,10 @@ Item {
                         visible: rowRoot.interactionExpanded
                         spacing: itemSpacing
 
-                        SmallButton {
+                        PlainButton {
+                            theme: Config.controlTheme
                             Layout.fillWidth: true
+                            implicitHeight: 28
                             text: rowRoot.hasNetwork && rowRoot.network.connected
                                 ? qsTr("Disconnect")
                                 : qsTr("Connect")

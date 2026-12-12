@@ -19,10 +19,23 @@
           exec ${python}/bin/python3 ${../configs/phenix-greeter/sessions.py} "$@"
         '';
       };
+      fingerprint = pkgs.writeShellApplication {
+        name = "phenix-greeter-fingerprint";
+        runtimeEnv.GI_TYPELIB_PATH = typelibPath;
+        text = ''
+          exec ${python}/bin/python3 ${../configs/phenix-greeter/fingerprint.py}
+        '';
+      };
+      sharedControls = ../configs/phenix-shell/components;
       greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
-        mkdir -p "$out/phenix-greeter/theme"
+        mkdir -p "$out/phenix-greeter/theme" "$out/phenix-greeter/assets"
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
+        cp ${sharedControls}/Plain{Button,ComboBox,TextField}.qml "$out/phenix-greeter/theme/"
+        cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
+        sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
+          -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
+          ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} > "$out/phenix-greeter/assets/rising.svg"
       '';
       greeter = pkgs.writeShellApplication {
         name = "phenix-greeter";
@@ -34,6 +47,7 @@
           export PHENIX_GREETER_SESSION="$1"
           export PHENIX_GREETER_SESSION_DIR="''${2:-}"
           export PHENIX_GREETER_DEFAULT_ID="''${3:-}"
+          export PHENIX_GREETER_FINGERPRINT_HELPER="${pkgs.lib.getExe fingerprint}"
           export PHENIX_GREETER_ACCOUNTS_HELPER="${pkgs.lib.getExe accounts}"
           export PHENIX_GREETER_SESSION_HELPER="${pkgs.lib.getExe sessions}"
           exec ${pkgs.lib.getExe quickshell} -p "${greeterConfig}/phenix-greeter"

@@ -78,5 +78,10 @@ in
       default = "sddm";
       description = "Use SDDM or the opt-in Phenix greeter backed by greetd.";
     };
+
+    displayManager.fingerprint.enable = lib.mkEnableOption ''
+      optional fingerprint authentication in the Phenix login manager.
+      Requires services.fprintd.enable and keeps password authentication as fallback
+    '';
   };
 }
