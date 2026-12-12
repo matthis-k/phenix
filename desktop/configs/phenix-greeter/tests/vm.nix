@@ -64,8 +64,12 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     machine.wait_for_unit("greetd.service")
-    machine.wait_for_text("Phenix", timeout=120)
-    machine.wait_for_text("Default desktop", timeout=75)
+    try:
+        machine.wait_for_text("Sign in", timeout=120)
+        machine.wait_for_text("Default desktop", timeout=75)
+    except Exception:
+        print(machine.succeed("journalctl -u greetd.service -n 100 --no-pager"))
+        raise
     machine.screenshot("phenix-greeter")
 
     machine.send_chars("demo")

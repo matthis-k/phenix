@@ -19,6 +19,10 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
     services.mkdir(parents=True)
     (services / "qmldir").write_text("module qs.services\nsingleton Config 1.0 Config.qml\n")
     config = (source / "services/Config.qml").read_text()
+    theme = (source / "services/PhenixTheme.qml").read_text()
+    unit = re.search(r"readonly property int unit: (\d+)", theme)
+    if unit is None:
+        raise ValueError("Shared Material spacing unit not found")
     metrics = []
     for group in ("spacing", "controlMetrics"):
         block = re.search(rf"readonly property QtObject {group}: QtObject \{{.*?\n    \}}", config, flags=re.S)
@@ -26,7 +30,9 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
             raise ValueError(f"{group} token block not found")
         metrics.append(block.group())
     (services / "Config.qml").write_text(
-        "pragma Singleton\nimport QtQuick\nQtObject {\n" + "\n".join(metrics) + """
+        "pragma Singleton\nimport QtQuick\nQtObject {\n"
+        + f"readonly property QtObject sharedTheme: QtObject {{ readonly property int unit: {unit.group(1)} }}\n"
+        + "\n".join(metrics) + """
         property alias density: styleState.density
         property alias cornerRadius: styleState.radius
         property alias controlHeight: styleState.controlHeight

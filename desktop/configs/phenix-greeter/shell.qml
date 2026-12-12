@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Greetd
-import "../phenix-shell/services" as ShellStyle
+import "theme" as ShellStyle
 
 ShellRoot {
     id: root
@@ -219,7 +219,7 @@ ShellRoot {
                     id: account
                     Layout.fillWidth: true
                     visible: root.startingUser && root.accounts.length > 0
-                    implicitHeight: 40
+                    implicitHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                     Accessible.name: qsTr("Choose an account")
                     model: root.accounts
                     textRole: "displayName"
@@ -271,7 +271,7 @@ ShellRoot {
                 Controls.TextField {
                     id: username
                     Layout.fillWidth: true
-                    implicitHeight: 44
+                    implicitHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
                     placeholderText: qsTr("Username")
                     Accessible.name: placeholderText
                     focus: true
@@ -293,7 +293,7 @@ ShellRoot {
                 Controls.ComboBox {
                     id: desktopSession
                     Layout.fillWidth: true
-                    implicitHeight: 40
+                    implicitHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                     visible: root.installedSessions.length > 0
                     enabled: root.startingUser
                     model: root.installedSessions
@@ -307,7 +307,7 @@ ShellRoot {
                     visible: root.responseRequired
                     enabled: visible
                     Layout.fillWidth: true
-                    implicitHeight: 44
+                    implicitHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
                     placeholderText: root.echoResponse ? qsTr("Response") : qsTr("Password")
                     Accessible.name: placeholderText
                     echoMode: root.echoResponse ? TextInput.Normal : TextInput.Password
@@ -337,7 +337,7 @@ ShellRoot {
                 Controls.Button {
                     id: submit
                     Layout.fillWidth: true
-                    implicitHeight: 44
+                    implicitHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
                     enabled: Greetd.available && root.sessionCommand.startsWith("/")
                         && (root.startingUser ? username.text.trim().length > 0 : root.responseRequired)
                     text: root.startingUser ? qsTr("Continue") : qsTr("Sign in")
@@ -361,7 +361,7 @@ ShellRoot {
                     id: cancel
                     visible: root.responseRequired
                     Layout.fillWidth: true
-                    implicitHeight: 40
+                    implicitHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                     text: qsTr("Cancel")
                     onClicked: {
                         challenge.clear();

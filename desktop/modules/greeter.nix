@@ -22,9 +22,9 @@
       authConfig =
         application: shellFile:
         pkgs.runCommand "phenix-${application}-config" { } ''
-          mkdir -p "$out/${application}" "$out/phenix-shell/services"
+          mkdir -p "$out/${application}/theme"
           cp ${shellFile} "$out/${application}/shell.qml"
-          cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-shell/services/PhenixTheme.qml"
+          cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/${application}/theme/PhenixTheme.qml"
         '';
       greeterConfig = authConfig "phenix-greeter" ../configs/phenix-greeter/shell.qml;
       lockConfig = authConfig "lock" ../configs/lock/shell.qml;

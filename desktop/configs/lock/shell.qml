@@ -5,7 +5,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Pam
 import Quickshell.Wayland
-import "../phenix-shell/services" as ShellStyle
+import "theme" as ShellStyle
 
 ShellRoot {
     id: root
@@ -112,7 +112,7 @@ ShellRoot {
                     TextField {
                         id: password
                         Layout.fillWidth: true
-                        Layout.minimumHeight: 44
+                        Layout.minimumHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
                         focus: true
                         enabled: sessionLock.secure
                         readOnly: !root.canRespond
@@ -157,7 +157,7 @@ ShellRoot {
 
                     Button {
                         Layout.fillWidth: true
-                        Layout.minimumHeight: 40
+                        Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                         enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
                         text: pam.active ? (root.canRespond ? "Unlock" : "Checking…") : "Authenticate"
                         onClicked: {
