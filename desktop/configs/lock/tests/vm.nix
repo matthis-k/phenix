@@ -115,7 +115,7 @@ pkgs.testers.runNixOSTest {
     machine.send_key("alt-b")
     retry(
         lambda _: artwork("phenix-lock-reblurred") == blurred,
-        timeout=30,
+        30,
     )
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
