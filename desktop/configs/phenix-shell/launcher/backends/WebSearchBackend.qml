@@ -4,6 +4,9 @@ import qs.services
 LauncherBackendBase {
     id: root
 
+    // Injected by the visible launcher to acquire an activation token.
+    property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
+
     readonly property var tracer: Logger.scope("backend.webSearch", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.webSearch", { category: "backend" })
 
@@ -60,6 +63,6 @@ LauncherBackendBase {
 
         // Open a URI using the system association, not raw text in a chosen browser binary.
         const url = "https://duckduckgo.com/?q=" + encodeURIComponent(searchQuery);
-        Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", url] });
+        root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", url], "");
     }
 }
