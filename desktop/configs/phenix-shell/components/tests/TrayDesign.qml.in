@@ -388,17 +388,19 @@ ShellRoot {
         click("trayApp:syncthing", Qt.RightButton);
         if (!named("trayMenu:Devices")) return fail("Native context click did not open the exported menu");
         tray.closeMenu();
-        // The unregister test intentionally removed this item. Register it
-        // again before exercising ItemIsMenu in the native profile.
-        scene.Window.window.fixtureTrayItems = [syncthing, vpn, updater];
-        Qt.callLater(() => {
-            click("trayApp:vpn");
-            if (!named("trayMenu:Disconnect") || activationCount !== 1)
-                return fail("A menu-only item incorrectly received Activate");
-            console.log("TRAY_DESIGN_PASS optional native click and wheel actions");
-            console.log("TRAY_DESIGN_DONE");
-            Qt.quit();
-        });
+        click("trayApp:vpn");
+        if (!named("trayMenu:Disconnect") || activationCount !== 1)
+            return fail("A menu-only item incorrectly received Activate");
+        console.log("TRAY_DESIGN_PASS optional native click and wheel actions");
+
+        // Unregister last: delegates can reflow after a model update, so no
+        // subsequent clicks should depend on their old positions.
+        scene.Window.window.fixtureTrayItems = [syncthing, updater];
+        if (named("trayMenu:Disconnect") || named("trayPanel"))
+            return fail("Unregistered app left stale actions visible");
+        console.log("TRAY_DESIGN_PASS removed app closes its menu");
+        console.log("TRAY_DESIGN_DONE");
+        Qt.quit();
     }
 
     Timer {
@@ -415,10 +417,7 @@ ShellRoot {
                     Qt.callLater(() => {
                         root.click("trayApp:vpn", Qt.RightButton);
                         if (!root.named("trayMenu:Disconnect")) return root.fail("Right-click failed to open exported menu");
-                        scene.Window.window.fixtureTrayItems = [syncthing, updater];
-                        if (root.named("trayMenu:Disconnect") || root.named("trayPanel"))
-                            return root.fail("Unregistered app left stale actions visible");
-                        console.log("TRAY_DESIGN_PASS removed app closes its menu");
+                        root.named("inlineTray").closeMenu();
                         root.click("trayApp:syncthing");
                         if (root.named("trayMenu:Paused")?.status !== ""
                             || root.named("trayMenu:Automatic discovery")?.status !== "●")

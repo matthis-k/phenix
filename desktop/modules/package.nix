@@ -26,8 +26,9 @@
       # Backport the Nixpkgs 0.3.2 update without moving the shared Qt stack.
       # Use the same derivation for the installed shell and its development environment.
       quickshell = pkgs.quickshell.overrideAttrs (
-        finalAttrs: _: {
+        finalAttrs: previousAttrs: {
           version = "0.3.2";
+          patches = (previousAttrs.patches or [ ]) ++ [ ./patches/quickshell-notification-expiry.patch ];
           src = pkgs.fetchFromGitea {
             domain = "git.outfoxxed.me";
             owner = "quickshell";
@@ -64,6 +65,18 @@
           pkgs.systemd
         ];
         text = builtins.readFile ../tools/lock-session.sh;
+      };
+
+      desktopSessionSmoke = pkgs.writeShellApplication {
+        name = "phenix-desktop-session-smoke";
+        runtimeInputs = [
+          lockSession
+          pkgs.coreutils
+          pkgs.gnugrep
+          pkgs.systemd
+          pkgs.uwsm
+        ];
+        text = builtins.readFile ../tools/desktop-session-smoke.sh;
       };
 
       shellRuntimeInputs =
@@ -210,6 +223,7 @@
 
       apps = {
         default = mkApp "${phenixShell}/bin/phenix-shell" "Launch the Phenix desktop shell";
+        phenix-desktop-session-smoke = mkApp "${pkgs.lib.getExe desktopSessionSmoke}" "Verify a running Phenix Wayland session";
         phenix-shell = mkApp "${phenixShell}/bin/phenix-shell" "Launch the Phenix desktop shell";
         wl-copy = mkApp "${pkgs.wl-clipboard}/bin/wl-copy" "Copy data to the Wayland clipboard";
         wl-paste = mkApp "${pkgs.wl-clipboard}/bin/wl-paste" "Read data from the Wayland clipboard";

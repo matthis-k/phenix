@@ -172,6 +172,8 @@
                   ${repositoryRoot}
                   nix run .#phenix-shell -- --check-runtime
                   shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
+                  nix eval --impure --raw --file tools/test-session-options.nix
+                  echo
                   bash tools/test-session-tools.sh
                   PHENIX_TEST_DESKTOP_DBUS=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"

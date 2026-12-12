@@ -224,7 +224,18 @@ Singleton {
         persistenceSupported: true
         keepOnReload: true
 
+        // Preserve the review harness on stock Quickshell. The Nix package
+        // provides native timing so identical replacements can restart expiry.
+        Component.onCompleted: {
+            if ("honorExpireTimeout" in server)
+                server.honorExpireTimeout = true;
+        }
+
         onNotification: function(notification) {
+            if (notification.lastGeneration && notification.transient) {
+                notification.expire();
+                return;
+            }
             notification.tracked = true;
         }
     }
