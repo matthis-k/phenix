@@ -4,6 +4,7 @@ import QtQml
 import Quickshell
 import Quickshell.Services.Mpris
 import Quickshell.Io
+import "../utils"
 
 Singleton {
     id: root

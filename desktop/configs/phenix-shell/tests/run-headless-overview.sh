@@ -85,11 +85,19 @@ media_status() {
         org.mpris.MediaPlayer2.Player PlaybackStatus
 }
 
-[[ "$("$shell" ipc call media playPause)" == true ]]
+target="${PHENIX_SHELL_IPC_NAMESPACE:+${PHENIX_SHELL_IPC_NAMESPACE}.}media"
+if ! result="$("$shell" ipc call "$target" playPause 2>&1)" || [[ "$result" != true ]]; then
+    printf 'MPRIS IPC playPause failed: %s\n' "$result" >&2
+    cat "$XDG_RUNTIME_DIR/phenix.log" "$XDG_RUNTIME_DIR/mpris.log" >&2
+    exit 1
+fi
 for attempt in $(seq 1 40); do
     if [[ "$(media_status playing)" == *Paused* ]]; then
         break
     fi
     sleep 0.1
 done
-[[ "$(media_status playing)" == *Paused* && "$(media_status paused)" == *Paused* ]]
+playing_status="$(media_status playing)"
+paused_status="$(media_status paused)"
+printf 'MPRIS states after hardware-key route: %s, %s\n' "$playing_status" "$paused_status"
+[[ "$playing_status" == *Paused* && "$paused_status" == *Paused* ]]
