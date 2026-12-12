@@ -35,6 +35,8 @@ InteractiveButton {
     implicitHeight: parent ? parent.height : 24
     Layout.fillWidth: true
     Layout.fillHeight: true
+    // Status cells use the whole row. Default Button padding is for text labels.
+    padding: 0
     // Scale glyphs only; cell chrome and hit targets stay anchored to the strip.
     scaleTarget: null
 
@@ -82,7 +84,7 @@ InteractiveButton {
             iconName: root.iconName
             fallbackIconName: root.fallbackIconName
             color: root.iconColor
-            implicitSize: (parent ? parent.height : root.implicitHeight) * 0.7
+            implicitSize: Math.round(root.height * 0.7)
 
             Animations.ScaleBehavior on scale {
                 duration: root.transitionMs > 0 ? Config.motion.micro : 0
