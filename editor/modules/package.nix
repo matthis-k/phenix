@@ -247,6 +247,12 @@
       };
     in
     {
+      apps = lib.optionalAttrs hasFbpManagedClient {
+        nvim-nix-fbp-managed = {
+          type = "app";
+          program = "${nvimNixFbpManaged}/bin/nvim-nix-fbp-managed";
+        };
+      };
       packages = {
         default = nvimNix;
         nvim-nix = nvimNix;

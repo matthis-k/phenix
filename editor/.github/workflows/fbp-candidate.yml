@@ -47,3 +47,22 @@ jobs:
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-review-frontend'
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-real-frontend'
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-managed-frontend'
+      - name: Send a synthetic prompt and reopen the reply in the managed distribution
+        run: |
+          root="$(mktemp -d)"
+          export XDG_STATE_HOME="$root/state" XDG_CONFIG_HOME="$root/config"
+          export XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
+          mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+          unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
+          status=0
+          nix run --no-update-lock-file .#nvim-nix-fbp-managed -- --headless \
+            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-managed'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_managed_live.lua', false)[1], 'managed acceptance script missing')) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            '+qa!' || status=$?
+          if [ "$status" = 75 ]; then
+            echo "::warning::Managed provider unavailable. No live pass recorded."
+            echo "Inconclusive. Managed provider unavailable." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" = 0 ]; then
+            echo "Passed. The managed distribution streamed a reply and reopened it." >> "$GITHUB_STEP_SUMMARY"
+          else
+            exit "$status"
+          fi

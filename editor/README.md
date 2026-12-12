@@ -193,13 +193,33 @@ management contracts are not provided by this candidate. The existing
 default is not switched until those contracts and product gates are ready.
 
 
-### Managed FBP editor (candidate)
+### Managed FBP editor
 
-`nix run .#nvim-nix-fbp-managed` starts the managed FBP client without
-provider/model/credential environment variables. Use `:Phenix auth` to
-enter an OpenRouter API key, then start a conversation and submit a prompt
-to select a verified account and model. This requires a running, unlocked
-Secret Service. Account UUID metadata is stored under the standard XDG
-state directory; the key remains in Secret Service. No mock fallback,
-implicit provider routing or plaintext secret fallback. Managed session
-resume and OAuth remain pending; this package does not change the default.
+On x86_64 Linux, run `nix run .#nvim-nix-fbp-managed` from this checkout.
+To start in another project, use the flake URL in that directory.
+
+```sh
+nix run github:matthis-k/phenix-nvim/feat/fbp-managed-auth#nvim-nix-fbp-managed
+```
+
+Open `:Phenix new`, enter a prompt, then press Enter in normal mode or
+run `:Phenix send`. Choose where to send the conversation.
+
+| Destination | Setup |
+| --- | --- |
+| OVHcloud, Olala | Choose the anonymous model. It is remote and rate limited. Send only non-sensitive text. |
+| OpenRouter | Unlock Secret Service. Run `:Phenix auth` and enter an API key in the masked prompt. Choose the verified account and a compatible model. Provider charges can apply. |
+
+No provider environment variables are required. The selected provider
+receives your prompts and chat history. Cancel the picker to keep your draft.
+Start a new chat to change models. Use `:Phenix cancel` to interrupt a reply.
+
+Use `:Phenix session select` in the same project to reopen a saved chat.
+The launcher stores plaintext chats in `$XDG_STATE_HOME/phenix/fbp-managed`
+or `~/.local/state/phenix/fbp-managed`. Only one process can own this
+directory at a time. Keys stay in Secret Service. Clearing or replacing a
+key prevents replay of chats from the previous enrollment. Re-enter keys
+from earlier previews. Old unbound chats cannot be resumed.
+
+The managed editor has a separate app name. The default editor is unchanged.
+This candidate has no local tool grants or ChatGPT OAuth.
