@@ -51,6 +51,7 @@ ShellRoot {
         status: Sni.Status.NeedsAttention
         onActivated: root.activationCount++
         onSecondaryActivated: root.secondaryActivationCount++
+        onScrolled: (delta, horizontal) => root.wheelActions.push([delta, horizontal])
 
         menu: FakeEntry {
             entries: [
@@ -126,6 +127,7 @@ ShellRoot {
     property int triggerCount: 0
     property int activationCount: 0
     property int secondaryActivationCount: 0
+    property var wheelActions: []
 
     QtObject {
         id: state
@@ -372,6 +374,31 @@ ShellRoot {
         if (triggerCount !== 4 || named("trayPanel"))
             return fail("Keyboard did not dispatch the ordinary action once and close");
         console.log("TRAY_DESIGN_PASS standard, disabled, checkbox and radio actions");
+        const tray = named("inlineTray");
+        tray.nativeActions = true;
+        click("trayApp:syncthing");
+        click("trayApp:syncthing", Qt.MiddleButton);
+        if (activationCount !== 1 || secondaryActivationCount !== 1 || named("trayPanel"))
+            return fail("Native primary and secondary actions were not forwarded exactly once");
+        const app = named("trayApp:syncthing");
+        input.mouseWheel(app, app.width / 2, app.height / 2, Qt.NoButton, Qt.NoModifier, 0, 120, 5);
+        input.mouseWheel(app, app.width / 2, app.height / 2, Qt.NoButton, Qt.NoModifier, -120, 0, 5);
+        if (JSON.stringify(wheelActions) !== JSON.stringify([[120, false], [-120, true]]))
+            return fail("Native scroll did not forward both axes: " + JSON.stringify(wheelActions));
+        click("trayApp:syncthing", Qt.RightButton);
+        if (!named("trayMenu:Devices")) return fail("Native context click did not open the exported menu");
+        tray.closeMenu();
+        click("trayApp:vpn");
+        if (!named("trayMenu:Disconnect") || activationCount !== 1)
+            return fail("A menu-only item incorrectly received Activate");
+        console.log("TRAY_DESIGN_PASS optional native click and wheel actions");
+
+        // Unregister last: delegates can reflow after a model update, so no
+        // subsequent clicks should depend on their old positions.
+        scene.Window.window.fixtureTrayItems = [syncthing, updater];
+        if (named("trayMenu:Disconnect") || named("trayPanel"))
+            return fail("Unregistered app left stale actions visible");
+        console.log("TRAY_DESIGN_PASS removed app closes its menu");
         console.log("TRAY_DESIGN_DONE");
         Qt.quit();
     }
@@ -390,10 +417,7 @@ ShellRoot {
                     Qt.callLater(() => {
                         root.click("trayApp:vpn", Qt.RightButton);
                         if (!root.named("trayMenu:Disconnect")) return root.fail("Right-click failed to open exported menu");
-                        scene.Window.window.fixtureTrayItems = [syncthing, updater];
-                        if (root.named("trayMenu:Disconnect") || root.named("trayPanel"))
-                            return root.fail("Unregistered app left stale actions visible");
-                        console.log("TRAY_DESIGN_PASS removed app closes its menu");
+                        root.named("inlineTray").closeMenu();
                         root.click("trayApp:syncthing");
                         if (root.named("trayMenu:Paused")?.status !== ""
                             || root.named("trayMenu:Automatic discovery")?.status !== "●")
