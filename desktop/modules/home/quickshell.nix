@@ -13,35 +13,45 @@ let
   useDevConfig = config.phenix.devMode or false;
 in
 {
-  home.packages = [
-    shellPackage
-    pkgs.kdePackages.qtdeclarative
-    pkgs.kdePackages.qt3d
-    pkgs.kdePackages.qt6ct
-    pkgs.kdePackages.qtbase
-    pkgs.kdePackages.qttools
-    pkgs.kdePackages.qt5compat
-  ];
+  options.phenix.de.shell.trayNativeActions = lib.mkEnableOption ''
+    standard StatusNotifier click and scroll actions instead of the menu-only tray
+  '';
 
-  home.sessionVariables.QS_ICON_THEME = iconThemeName;
+  config = {
+    home.packages = [
+      shellPackage
+      pkgs.kdePackages.qtdeclarative
+      pkgs.kdePackages.qt3d
+      pkgs.kdePackages.qt6ct
+      pkgs.kdePackages.qtbase
+      pkgs.kdePackages.qttools
+      pkgs.kdePackages.qt5compat
+    ];
 
-  systemd.user.services.phenix-shell = {
-    Unit = {
-      Description = "Phenix Quickshell session";
-      After = [ "graphical-session.target" ];
-      PartOf = [ "graphical-session.target" ];
+    home.sessionVariables = {
+      QS_ICON_THEME = iconThemeName;
+      PHENIX_TRAY_NATIVE_ACTIONS = if config.phenix.de.shell.trayNativeActions then "1" else "0";
     };
 
-    Install.WantedBy = [ "graphical-session.target" ];
+    systemd.user.services.phenix-shell = {
+      Unit = {
+        Description = "Phenix Quickshell session";
+        After = [ "graphical-session.target" ];
+        PartOf = [ "graphical-session.target" ];
+      };
 
-    Service = {
-      ExecStart = lib.getExe shellPackage;
-      Restart = "on-failure";
-      RestartSec = "500ms";
-      Environment = [
-        "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
-      ]
-      ++ lib.optionals useDevConfig [ "PHENIX_DEV=1" ];
+      Install.WantedBy = [ "graphical-session.target" ];
+
+      Service = {
+        ExecStart = lib.getExe shellPackage;
+        Restart = "on-failure";
+        RestartSec = "500ms";
+        Environment = [
+          "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+          "PHENIX_TRAY_NATIVE_ACTIONS=${config.home.sessionVariables.PHENIX_TRAY_NATIVE_ACTIONS}"
+        ]
+        ++ lib.optionals useDevConfig [ "PHENIX_DEV=1" ];
+      };
     };
   };
 }

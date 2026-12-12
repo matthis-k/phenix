@@ -20,3 +20,9 @@ Run the repository's `nix run .#phenix-maintenance -- test` gate. The desktop
 fixture runs on an isolated Wayland compositor and D-Bus session; it does not
 exercise the machine's installed generation. No feature should claim support
 for a capability that it cannot fulfill just because another desktop has it.
+
+To opt into primary/middle click and wheel forwarding for tray apps, set
+`phenix.de.shell.trayNativeActions = true;` in Home Manager. The default is
+still menu-only. With native actions enabled, right click opens an exported
+menu, while an item marked menu-only still opens with left click. Phenix does
+not attempt to restyle menus the app draws itself.

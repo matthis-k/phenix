@@ -11,6 +11,7 @@ Item {
     property int availableWidth: 360
     readonly property var trayItems: Sni.SystemTray.items.values
     readonly property int attentionCount: trayItems.filter(item => item.status === Sni.Status.NeedsAttention).length
+    property bool nativeActions: Quickshell.env("PHENIX_TRAY_NATIVE_ACTIONS") === "1"
     property bool expanded: false
     property Item selectedButton: null
     property var selectedApp: null
@@ -110,9 +111,9 @@ Item {
         clip: true
         onContentXChanged: if (root.selectedButton) root.closeMenu()
 
-        // Wheel can scroll an overflowing group, but it never sends an action to an app.
+        // Keep scrolling the tray itself in menu-only mode. Native mode forwards the wheel over an item.
         WheelHandler {
-            enabled: items.interactive
+            enabled: items.interactive && !root.nativeActions
             orientation: Qt.Vertical
             onWheel: event => {
                 const delta = event.pixelDelta.y || event.angleDelta.y / 3;
@@ -132,6 +133,19 @@ Item {
                     required property var modelData
                     readonly property bool hasMenu: modelData.hasMenu && !!modelData.menu
 
+                    readonly property bool canActivate: root.nativeActions && !modelData.onlyMenu
+                    readonly property bool ready: root.expanded && !root.dragInProgress
+
+                    component AppWheel: WheelHandler {
+                        enabled: root.nativeActions && button.ready
+                        onWheel: event => {
+                            const horizontal = orientation === Qt.Horizontal;
+                            const axis = horizontal ? "x" : "y";
+                            const delta = event.angleDelta[axis] || event.pixelDelta[axis];
+                            if (delta) button.modelData.scroll(Math.round(delta), horizontal);
+                        }
+                    }
+
                     objectName: "trayApp:" + modelData.id
                     width: apps.height
                     height: apps.height
@@ -140,17 +154,29 @@ Item {
                     hoverEnabled: !root.dragInProgress
                     accentColor: Config.styling.text1
                     indicatorOnHover: false
-                    activeFocusOnTab: hasMenu && root.expanded && !root.dragInProgress
-                    cursorShape: hasMenu ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    activeFocusOnTab: (hasMenu || canActivate) && ready
+                    cursorShape: hasMenu || canActivate ? Qt.PointingHandCursor : Qt.ArrowCursor
                     accessibleName: modelData.title || modelData.tooltipTitle || modelData.id || qsTr("Background app")
-                    accessibleDescription: hasMenu ? qsTr("Open app menu") : qsTr("No menu")
+                    accessibleDescription: canActivate ? qsTr("Activate app") : hasMenu ? qsTr("Open app menu") : qsTr("No menu")
                     toolTipTitle: accessibleName
                     toolTipText: modelData.tooltipDescription || accessibleDescription
                     toolTipAbovePanel: true
-                    onClicked: if (hasMenu && root.expanded && !root.dragInProgress) root.openMenu(button, modelData)
+                    onClicked: {
+                        if (!ready) return;
+                        if (canActivate) modelData.activate();
+                        else if (hasMenu) root.openMenu(button, modelData);
+                    }
 
                     TapHandler {
-                        enabled: button.hasMenu && root.expanded && !root.dragInProgress
+                        enabled: root.nativeActions && button.ready && !button.modelData.onlyMenu
+                        acceptedButtons: Qt.MiddleButton
+                        onTapped: button.modelData.secondaryActivate()
+                    }
+                    AppWheel { orientation: Qt.Vertical }
+                    AppWheel { orientation: Qt.Horizontal }
+
+                    TapHandler {
+                        enabled: button.hasMenu && button.ready
                         acceptedButtons: Qt.RightButton
                         onTapped: root.openMenu(button, button.modelData)
                     }
