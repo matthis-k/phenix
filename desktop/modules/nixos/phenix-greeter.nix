@@ -87,7 +87,9 @@ in
       # nixpkgs normally inherits the global fprintd setting; an installed reader
       # must not silently change the Phenix authentication flow.
       fprintAuth = fingerprint;
-      rules.auth.fprintd.settings = lib.mkIf fingerprint {
+    }
+    // lib.optionalAttrs fingerprint {
+      rules.auth.fprintd.settings = {
         max-tries = 1;
         timeout = 8;
       };

@@ -36,6 +36,8 @@ let
   fingerprint = pam.rules.auth.fprintd;
 in
 assert !default.security.pam.services.greetd.fprintAuth;
+assert lib.hasInfix "pam_unix.so" default.security.pam.services.greetd.text;
+assert !lib.hasInfix "pam_fprintd.so" default.security.pam.services.greetd.text;
 assert default.systemd.services.greetd.environment.PHENIX_GREETER_FINGERPRINT == "0";
 assert enabled.systemd.services.greetd.environment.PHENIX_GREETER_FINGERPRINT == "1";
 assert fingerprint.enable;
