@@ -75,7 +75,7 @@ pkgs.testers.runNixOSTest {
     machine.screenshot("phenix-greeter")
 
     machine.send_key("ctrl-u")
-    machine.wait_for_text("Username", timeout=60)
+    machine.wait_for_text("Other user", timeout=60)
     machine.send_chars("demo")
     machine.send_key("ctrl-s")
     machine.send_key("down")
