@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import qs.services
 
 Rectangle {
@@ -7,16 +6,25 @@ Rectangle {
 
     property string title: ""
     property string detail: ""
+    property Component contentComponent
     property color accent: Config.styling.text0
     property int maximumWidth: 288
+    readonly property int horizontalPadding: Config.spacing.sm
+    readonly property int verticalPadding: Config.spacing.xs
+    readonly property int contentHeightLimit: 104
+    readonly property real naturalWidth: Math.max(titleMetrics.width,
+        decoration.item ? decoration.item.implicitWidth : detailMetrics.width)
 
-    implicitWidth: Math.min(maximumWidth, Math.max(titleMetrics.width, detailMetrics.width) + 2 * Config.spacing.sm)
-    implicitHeight: labels.implicitHeight + 2 * Config.spacing.xs
+    implicitWidth: Math.ceil(Math.min(maximumWidth, naturalWidth + 2 * horizontalPadding))
+    implicitHeight: Math.ceil(labels.implicitHeight + 2 * verticalPadding)
     color: Config.styling.bg2
     border.width: 1
     border.color: Config.styling.bg5
     radius: Math.min(Config.styling.shapeRadius, 8)
+    clip: true
     enabled: false
+    // The accessible description lives on the owning control, not on this decoration.
+    Accessible.ignored: true
 
     TextMetrics {
         id: titleMetrics
@@ -30,19 +38,16 @@ Rectangle {
         font: detail.font
     }
 
-    ColumnLayout {
+    Column {
         id: labels
-        anchors.fill: parent
-        anchors.leftMargin: Config.spacing.sm
-        anchors.rightMargin: Config.spacing.sm
-        anchors.topMargin: Config.spacing.xs
-        anchors.bottomMargin: Config.spacing.xs
-        spacing: 2
+        x: root.horizontalPadding
+        y: root.verticalPadding
+        width: Math.max(0, root.width - 2 * root.horizontalPadding)
+        spacing: Config.spacing.xxs
 
         Text {
             id: heading
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
+            width: parent.width
             visible: text !== ""
             text: root.title
             textFormat: Text.PlainText
@@ -54,15 +59,26 @@ Rectangle {
 
         Text {
             id: detail
-            Layout.fillWidth: true
-            Layout.minimumWidth: 0
+            width: parent.width
+            visible: !decoration.item && text !== ""
             text: root.detail
             textFormat: Text.PlainText
             color: root.title === "" ? Config.styling.text0 : Config.styling.text1
             font.pixelSize: 12
             wrapMode: Text.Wrap
-            maximumLineCount: 3
+            maximumLineCount: 2
             elide: Text.ElideRight
+        }
+
+        Loader {
+            id: decoration
+            width: parent.width
+            height: Math.min(root.contentHeightLimit, Math.max(0, item?.implicitHeight ?? 0))
+            active: root.contentComponent !== null
+            visible: !!item
+            enabled: false
+            clip: true
+            sourceComponent: root.contentComponent
         }
     }
 }

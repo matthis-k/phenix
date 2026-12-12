@@ -5,12 +5,20 @@ import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
 import qs.services
+import qs.components as ShellUi
+import "components/TooltipPlacement.js" as Placement
 import "modules/bar" as Bar
+import "launcher" as Launcher
 
 ShellRoot {
     id: root
     readonly property string out: Quickshell.env("PHENIX_TOOLTIP_OUT")
     property int step: 0
+    property int coveredClicks: 0
+    property int decorationClicks: 0
+    property bool probeActive: false
+    property bool launcherProbe: false
+    property int launcherClicks: 0
 
     QtObject {
         id: state
@@ -40,6 +48,79 @@ ShellRoot {
                 }
             }
 
+            MouseArea {
+                id: covered
+                anchors.fill: parent
+                visible: root.probeActive
+                onClicked: root.coveredClicks++
+            }
+
+            Rectangle {
+                id: manualAnchor
+                x: 70
+                y: scene.height - height - 20
+                width: 44
+                height: 28
+                color: Config.styling.bg4
+                visible: root.probeActive
+            }
+
+            ShellUi.ShellTooltip {
+                target: manualAnchor
+                title: "Test overlay"
+                detail: "Decoration should never intercept clicks"
+                requested: root.probeActive
+                contentComponent: Component {
+                    Rectangle {
+                        objectName: "boundedTooltipContent"
+                        implicitWidth: 1200
+                        implicitHeight: 500
+                        color: Config.styling.bg3
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.decorationClicks++
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Click passes through this decoration"
+                            color: Config.styling.text0
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                id: launcherProbeRow
+                x: 70
+                y: 130
+                width: 180
+                height: 38
+                radius: 8
+                color: Config.styling.bg3
+                visible: root.launcherProbe
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.launcherClicks++
+                }
+
+                Text {
+                    id: clippedLabel
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    color: Config.styling.text0
+                    text: "Architecture review and performance notes"
+                    textFormat: Text.PlainText
+                    maximumLineCount: 1
+                    elide: Text.ElideRight
+
+                    Launcher.ClippedTextTooltip {
+                        label: clippedLabel
+                        plainText: clippedLabel.text
+                    }
+                }
+            }
+
             Item {
                 id: topBar
                 anchors.left: parent.left
@@ -53,6 +134,7 @@ ShellRoot {
     TestEvent { id: input }
 
     function walk(node, name) {
+        if (!node) return null;
         if (node.visible && node.objectName === name) return node;
         for (const child of node.children || []) {
             const found = walk(child, name);
@@ -76,11 +158,11 @@ ShellRoot {
         return walk(scene.Overlay.overlay, "shellTooltipBubble");
     }
 
-    function check(title, detail, name, next) {
+    function check(title, detail, name, next, content = "") {
         const actual = tip();
         if (!actual || actual.title !== title || actual.detail !== detail || actual.height < 30 ||
                 actual.mapToItem(scene, actual.width, 0).x > scene.width - 7 ||
-                actual.mapToItem(scene, 0, 0).y < topBar.height)
+                actual.mapToItem(scene, 0, 0).y < topBar.height || (content && !walk(actual, content)))
             return fail("Wrong tooltip content or placement: " + name + " / " + JSON.stringify(actual?.detail));
         window.contentItem.grabToImage(result => {
             if (!result.saveToFile(out + "/" + name + ".png")) return fail("Can't save " + name);
@@ -100,7 +182,7 @@ ShellRoot {
                 restart();
                 break;
             case 1:
-                root.check("Network", "Wi-Fi: Studio", "01-wifi", () => { root.move("bluetooth"); restart(); });
+                root.check("Network", "Wi-Fi: Studio · 87% signal", "01-wifi", () => { root.move("bluetooth"); restart(); }, "networkTooltipContent");
                 break;
             case 2:
                 root.check("Bluetooth", "Bluetooth disabled", "02-bluetooth", () => { root.move("audio"); restart(); });
@@ -113,8 +195,8 @@ ShellRoot {
                         BluetoothService.adapter.enabled = true;
                         root.move("bluetooth");
                         restart();
-                    }));
-                });
+                    }, "audioTooltipContent"));
+                }, "audioTooltipContent");
                 break;
             case 4:
                 root.check("Bluetooth", "Connected: Studio headphones", "05-bluetooth-connected", () => {
@@ -128,19 +210,101 @@ ShellRoot {
                     input.mouseClick(icon, icon.width / 2, icon.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
                     if (state.activeTab !== "overview" || root.tip())
                         return root.fail("Tooltip intercepted click or remained visible after press");
-                    input.mouseMove(scene, 300, 240, 0, Qt.NoButton, Qt.NoModifier);
+                    NordVPN.available = true;
+                    NordVPN.connected = true;
+                    NordVPN.country = "Germany";
+                    NordVPN.city = "Berlin";
+                    root.move("wifi");
                     restart();
                 });
                 break;
+            case 6:
+                if (!root.walk(root.tip(), "vpnTooltipFlag"))
+                    return root.fail("Known VPN country flag did not load");
+                root.check("Network and VPN", "Wi-Fi: Studio · 87% signal\nVPN: Berlin, Germany", "07-vpn-flag", () => {
+                    NordVPN.country = "Unmapped testing location";
+                    NordVPN.city = "";
+                    restart();
+                }, "networkTooltipContent");
+                break;
+            case 7:
+                if (root.walk(root.tip(), "vpnTooltipFlag"))
+                    return root.fail("Unknown VPN country rendered a flag");
+                root.check("Network and VPN", "Wi-Fi: Studio · 87% signal\nVPN: Unmapped testing location", "08-vpn-fallback", () => {
+                    root.move("stats");
+                    restart();
+                }, "networkTooltipContent");
+                break;
+            case 8:
+                root.check("System Monitor", "CPU: 38% · Memory: 71%", "09-system", () => {
+                    root.move("energy");
+                    restart();
+                }, "systemTooltipContent");
+                break;
+            case 9:
+                root.check("Battery and Power", "62% · Full in 0h55m\n" + PowerService.profileLabel(PowerService.profile),
+                    "10-battery", () => {
+                    AudioService.defaultSink.audio.muted = true;
+                    root.move("audio");
+                    restart();
+                }, "batteryTooltipContent");
+                break;
+            case 10:
+                if (root.walk(root.tip(), "audioTooltipContent"))
+                    return root.fail("Muted audio incorrectly rendered a magnitude gauge");
+                root.check("Audio", "Muted · 81%\nSpeakers", "11-muted", () => {
+                    input.mouseMove(scene, 300, 240, 0, Qt.NoButton, Qt.NoModifier);
+                    if (root.tip()) return root.fail("Tooltip remained after pointer exit");
+                    root.probeActive = true;
+                    restart();
+                });
+                break;
+            case 11: {
+                const tip = root.tip();
+                const decoration = tip && root.walk(tip, "boundedTooltipContent");
+                if (!tip || !decoration || tip.width > 288 || decoration.height > 104
+                        || tip.mapToItem(scene, 0, tip.height).y > manualAnchor.y - 7)
+                    return root.fail("Rich content wasn't bounded or the above placement covered its anchor");
+                root.check("Test overlay", "Decoration should never intercept clicks", "12-bounded-above", () => {
+                    const point = decoration.mapToItem(covered, decoration.width / 2, decoration.height / 2);
+                    input.mouseClick(covered, point.x, point.y, Qt.LeftButton, Qt.NoModifier, 5);
+                    if (root.coveredClicks !== 1 || root.decorationClicks !== 0)
+                        return root.fail("Tooltip's custom content intercepted the underlying click");
+                    root.probeActive = false;
+                    root.launcherProbe = true;
+                    input.mouseMove(clippedLabel, clippedLabel.width / 2, clippedLabel.height / 2, 0, Qt.NoButton, Qt.NoModifier);
+                    restart();
+                }, "boundedTooltipContent");
+                break;
+            }
             default:
-                if (root.tip()) return root.fail("Tooltip remained after pointer exit");
-                console.log("TOOLTIP_REPLAY_DONE");
-                Qt.quit();
+                if (!clippedLabel.truncated)
+                    return root.fail("Launcher sample was not clipped");
+                root.check("", clippedLabel.text, "13-clipped-launcher-label", () => {
+                    input.mouseClick(launcherProbeRow, launcherProbeRow.width / 2, launcherProbeRow.height / 2,
+                        Qt.LeftButton, Qt.NoModifier, 5);
+                    if (root.launcherClicks !== 1)
+                        return root.fail("Launcher hint intercepted a click");
+                    console.log("TOOLTIP_REPLAY_DONE");
+                    Qt.quit();
+                });
+                break;
             }
         }
     }
 
     Component.onCompleted: {
+        const viewport = { x: 0, y: 0, width: 160, height: 80 };
+        const size = { width: 44, height: 28 };
+        const sideAnchor = { x: 60, y: 21, width: 35, height: 38 };
+        const top = Placement.place({ x: 2, y: 2, width: 20, height: 20 }, size, viewport, 8);
+        const bottom = Placement.place({ x: 136, y: 56, width: 22, height: 20 }, size, viewport, 8);
+        const side = Placement.place(sideAnchor, size, viewport, 8);
+        const unavailable = Placement.place({ x: 58, y: 21, width: 35, height: 38 }, size, { x: 0, y: 0, width: 116, height: 80 }, 8);
+        if (top?.side !== "below" || top.x !== 8 || bottom?.side !== "above"
+                || bottom.x !== 108 || side?.side !== "right" || side.x !== 103 || unavailable !== null)
+            return root.fail("Placement did not prefer below/above, then sides, then hide");
+        console.log("TOOLTIP_REPLAY_PASS placement");
         NetworkService.wifiEnabled = true;
         NetworkService.wifiHardwareEnabled = true;
         NetworkService.connectivity = "full";

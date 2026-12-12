@@ -60,6 +60,9 @@ Item {
             indicatorOnHover: false
             highlightThickness: 0
             scaleText: true
+            accessibleName: qsTr("Workspace %1").arg(workspace.name)
+            toolTipText: accessibleName
+            toolTipAbovePanel: true
             textScaleTarget: wsLabel
             hoveredScale: 1.0
             unhoveredScale: 0.92
@@ -118,6 +121,8 @@ Item {
         highlightAnimationMode: ActiveIndicator.AnimationMode.GrowAcross
         highlightThickness: Math.max(2, height * 0.1)
         scaleIcon: true
+        // The existing window preview is the richer hover UI; avoid a second tooltip.
+        accessibleName: toplevel.wayland?.title || entry?.name || qsTr("Window")
         iconScaleTarget: tlIcon
         hoveredScale: 1.0
         unhoveredScale: active ? 1.0 : 0.92

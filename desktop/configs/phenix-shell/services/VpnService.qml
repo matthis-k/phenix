@@ -54,7 +54,7 @@ Singleton {
         }
     }
 
-    readonly property string location: NordVPN.country ? `${NordVPN.city}, ${NordVPN.country}` : ""
+    readonly property string location: [NordVPN.city, NordVPN.country].filter(Boolean).join(", ")
     readonly property string country: NordVPN.country
     readonly property string city: NordVPN.city
     readonly property string server: NordVPN.server

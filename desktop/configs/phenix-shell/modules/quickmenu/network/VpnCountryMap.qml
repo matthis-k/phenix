@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import qs.components
 import qs.services
 import "VpnMapData.js" as Geo
+import "VpnCountryCode.js" as CountryCode
 import "VpnCityPoints.js" as CityGeo
 
 ColumnLayout {
@@ -29,8 +30,8 @@ ColumnLayout {
     ]
     property int region: 0
     property string hoveredCode: ""
-    readonly property string focusedCode: focusedCountry ? (lookup[normalize(focusedCountry.name)]
-        || lookup[normalize(focusedCountry.value)] || "") : ""
+    readonly property string focusedCode: focusedCountry ? (CountryCode.forName(focusedCountry.name)
+        || CountryCode.forName(focusedCountry.value) || "") : ""
     readonly property var cityPoints: {
         const cities = CityGeo.places[focusedCode];
         if (!cities) return [];
@@ -72,28 +73,17 @@ ColumnLayout {
         return [centerX - halfY * aspect, centerY - halfY, centerX + halfY * aspect, centerY + halfY];
     }
     property string lastPointedCode: ""
-    readonly property var lookup: {
-        const names = Object.create(null);
-        for (const country of Geo.countries) {
-            for (const name of country[1])
-                names[normalize(name)] = country[0];
-        }
-        return Object.assign(names, {"usa": "US", "us": "US", "uk": "GB", "greatbritain": "GB",
-            "republicofkorea": "KR", "korea": "KR", "turkiye": "TR", "hongkong": "HK",
-            "taiwan": "TW", "czechrepublic": "CZ", "northmacedonia": "MK", "moldova": "MD",
-            "uae": "AE", "vietnam": "VN"});
-    }
     readonly property var byCode: {
         const result = Object.create(null);
         for (const d of destinations) {
             if (d.kind !== "country") continue;
-            const code = lookup[normalize(d.name)] || lookup[normalize(d.value)];
+            const code = CountryCode.forName(d.name) || CountryCode.forName(d.value);
             if (code && code !== "-99")
                 result[code] = d;
         }
         return result;
     }
-    readonly property string connectedCode: lookup[normalize(connectedCountry)] || ""
+    readonly property string connectedCode: CountryCode.forName(connectedCountry) || ""
     readonly property string chosenCode: Object.keys(byCode).find(code => byCode[code].id === selectedId) || ""
     readonly property color enabledLand: Config.styling.bg5
     readonly property color disabledLand: Config.styling.bg3
@@ -101,10 +91,6 @@ ColumnLayout {
     readonly property color selectedPaint: Config.colors.blue
     readonly property color connectedPaint: Config.styling.good
     readonly property color hoveredPaint: Config.styling.text1
-
-    function normalize(value) {
-        return String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    }
 
     function cityKey(value) {
         return String(value || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f\s_.'’\-]+/g, "");

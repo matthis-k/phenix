@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
+import "TooltipPlacement.js" as Placement
 
 PanelWindow {
     id: root
@@ -9,22 +10,28 @@ PanelWindow {
     required property var panel
     required property string tooltipTitle
     required property string tooltipDetail
+    required property Component tooltipContent
     required property color tooltipAccent
     required property real tooltipGap
+
+    readonly property var placement: {
+        if (!panel?.screen || !anchorItem) return null;
+        const w = anchorItem.width, h = anchorItem.height;
+        for (let node = anchorItem; node && node !== panel.contentItem; node = node.parent) {
+            const _ = [node.x, node.y, node.scale, node.rotation];
+        }
+        // The native layer host is the full-width bar at the top of this screen.
+        const _ = [panel.width, panel.height, panel.windowTransform];
+        const point = anchorItem.mapToItem(panel.contentItem, Qt.rect(0, 0, w, h));
+        return Placement.place(point, { width: implicitWidth, height: implicitHeight },
+            { x: 0, y: 0, width: panel.screen.width, height: panel.screen.height }, tooltipGap);
+    }
 
     screen: panel?.screen ?? null
     anchors.top: true
     anchors.left: true
-    margins {
-        top: panel ? panel.height + tooltipGap : 0
-        left: {
-            if (!panel) return 0;
-            const _ = [anchorItem.x, anchorItem.width, panel.windowTransform];
-            const center = anchorItem.mapToItem(panel.contentItem, anchorItem.width / 2, 0).x;
-            return Math.round(Math.max(tooltipGap, Math.min(center - root.implicitWidth / 2,
-                panel.width - root.implicitWidth - tooltipGap)));
-        }
-    }
+    margins.top: placement?.y ?? 0
+    margins.left: placement?.x ?? 0
 
     exclusionMode: ExclusionMode.Ignore
     focusable: false
@@ -32,7 +39,7 @@ PanelWindow {
     mask: Region {}
     implicitWidth: bubble.implicitWidth
     implicitHeight: bubble.implicitHeight
-    visible: true
+    visible: placement !== null
 
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "phenix-tooltip"
@@ -42,7 +49,8 @@ PanelWindow {
         anchors.fill: parent
         title: tooltipTitle
         detail: tooltipDetail
+        contentComponent: tooltipContent
         accent: tooltipAccent
-        maximumWidth: Math.min(288, Math.max(1, (panel?.width || 288) - 2 * tooltipGap))
+        maximumWidth: Math.min(288, Math.max(1, (panel?.screen?.width ?? 288) - 2 * tooltipGap))
     }
 }

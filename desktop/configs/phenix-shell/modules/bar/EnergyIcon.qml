@@ -1,3 +1,6 @@
+import QtQuick
+import QtQuick.Layouts
+import qs.components
 import qs.services
 
 StatusIcon {
@@ -7,6 +10,37 @@ StatusIcon {
     label: qsTr("Battery and Power")
     iconName: PowerService.iconName
     iconColor: PowerService.iconColor
-    hoverStatus: PowerService.statusText + "\n" + PowerService.profileLabel(PowerService.profile)
+    readonly property string chargeState: PowerService.charging
+        ? PowerService.formatDuration(PowerService.timeToFull, qsTr("Full in ")) || qsTr("Charging")
+        : PowerService.onBattery
+            ? PowerService.formatDuration(PowerService.timeToEmpty, qsTr("Empty in ")) || qsTr("On battery")
+            : qsTr("Plugged in")
+    readonly property string profileName: PowerService.profileLabel(PowerService.profile)
+    hoverStatus: qsTr("%1% · %2").arg(PowerService.batteryPercent).arg(chargeState) + "\n" + profileName
+    toolTipContent: PowerService.hasBattery ? chargeSummary : null
+
+    Component {
+        id: chargeSummary
+        ColumnLayout {
+            objectName: "batteryTooltipContent"
+            spacing: Config.spacing.xxs
+
+            TooltipGauge {
+                Layout.fillWidth: true
+                percent: PowerService.batteryPercent
+                label: root.chargeState
+                accent: PowerService.iconColor
+            }
+
+            Text {
+                Layout.fillWidth: true
+                text: root.profileName
+                textFormat: Text.PlainText
+                color: Config.styling.text2
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+        }
+    }
     tabName: "energy"
 }

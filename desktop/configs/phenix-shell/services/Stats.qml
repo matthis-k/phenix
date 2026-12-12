@@ -25,6 +25,8 @@ Singleton {
 
     property UPowerDevice battery: UPower.displayDevice
     readonly property bool hasBattery: battery?.isLaptopBattery === true
+    readonly property bool cpuSampleReady: _hasCpuDelta
+    readonly property bool memorySampleReady: memoryTotalMiB > 0
     property real cpuPercent: 0
     property real memoryPercent: 0
     property real swapPercent: 0

@@ -1,3 +1,4 @@
+import QtQuick
 import qs.services
 
 StatusIcon {
@@ -29,7 +30,12 @@ StatusIcon {
         else {
             const links = [];
             if (network.hasWiredConnection) links.push(qsTr("Ethernet connected"));
-            if (network.connectedSsid) links.push(qsTr("Wi-Fi: %1").arg(network.connectedSsid));
+            if (network.connectedSsid) {
+                const signal = connectedNetwork?.strength;
+                links.push(Number.isFinite(signal) && signal >= 0 && signal <= 100
+                    ? qsTr("Wi-Fi: %1 · %2% signal").arg(network.connectedSsid).arg(Math.round(signal))
+                    : qsTr("Wi-Fi: %1").arg(network.connectedSsid));
+            }
             if (links.length > 0) {
                 details = links.join("\n");
                 if (network.connectivity === "portal") details += "\n" + qsTr("Sign-in required");
@@ -41,14 +47,20 @@ StatusIcon {
             else details = qsTr("Wi-Fi not connected");
         }
 
-        if (VpnService.connecting)
-            details += "\n" + qsTr("VPN connecting…");
-        else if (VpnService.connected)
-            details += "\n" + (VpnService.location ? qsTr("VPN: %1").arg(VpnService.location) : qsTr("VPN connected"));
-        else if (VpnService.available)
-            details += "\n" + qsTr("VPN disconnected");
+        if (VpnService.available || VpnService.connecting || VpnService.connected)
+            details += "\n" + qsTr("VPN: %1").arg((VpnService.connected && VpnService.location) || VpnService.statusText);
         return details;
     }
+    toolTipContent: NetworkService.networkingEnabled
+        && (NetworkService.connectedSsid || NetworkService.hasWiredConnection || VpnService.connected) ? connectionSummary : null
+    Component {
+        id: connectionSummary
+        TooltipNetworkStatus {
+            network: NetworkService
+            vpn: VpnService
+        }
+    }
+
     tabName: "wifi"
     overlayIconName: VpnService.available ? "network-vpn-symbolic" : ""
     overlayIconColor: VpnService.connected ? Config.styling.good : Config.styling.critical

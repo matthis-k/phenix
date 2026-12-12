@@ -6,6 +6,7 @@ import Quickshell.Services.UPower
 import qs.animations as Animations
 import qs.components
 import qs.services
+import ".." as Launcher
 
 Rectangle {
     id: root
@@ -185,6 +186,7 @@ Rectangle {
                 Layout.alignment: Qt.AlignVCenter
 
                 Text {
+                    id: treeTitle
                     text: root.buildHighlightedText(root.title, root.labelMatches)
                     color: Config.styling.text0
                     font.pixelSize: 13
@@ -193,9 +195,15 @@ Rectangle {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     Layout.fillWidth: true
+
+                    Launcher.ClippedTextTooltip {
+                        label: treeTitle
+                        plainText: root.title
+                    }
                 }
 
                 Text {
+                    id: treeSubtitle
                     text: root.buildHighlightedText(root.subtitle, root.subtitleMatches)
                     visible: !!root.subtitle
                     color: Config.styling.text2
@@ -204,6 +212,11 @@ Rectangle {
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     Layout.fillWidth: true
+
+                    Launcher.ClippedTextTooltip {
+                        label: treeSubtitle
+                        plainText: root.subtitle
+                    }
                 }
             }
 

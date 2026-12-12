@@ -139,6 +139,7 @@ ColumnLayout {
                     ? PowerService.profileColor(modelData)
                     : Config.styling.bg3
                 accessibleName: qsTr("Use %1 power profile").arg(PowerService.profileLabel(modelData))
+                toolTipText: profileButtons.iconsOnly ? accessibleName : ""
                 onClicked: {
                     if (!selected)
                         PowerService.setProfile(modelData);
