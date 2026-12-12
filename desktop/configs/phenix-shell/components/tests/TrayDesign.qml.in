@@ -381,8 +381,8 @@ ShellRoot {
         if (activationCount !== 1 || secondaryActivationCount !== 1 || named("trayPanel"))
             return fail("Native primary and secondary actions were not forwarded exactly once");
         const app = named("trayApp:syncthing");
-        input.mouseWheel(app, app.width / 2, app.height / 2, 0, 120, Qt.NoButton, Qt.NoModifier, 5);
-        input.mouseWheel(app, app.width / 2, app.height / 2, -120, 0, Qt.NoButton, Qt.NoModifier, 5);
+        input.mouseWheel(app, app.width / 2, app.height / 2, Qt.NoButton, Qt.NoModifier, 0, 120, 5);
+        input.mouseWheel(app, app.width / 2, app.height / 2, Qt.NoButton, Qt.NoModifier, -120, 0, 5);
         if (JSON.stringify(wheelActions) !== JSON.stringify([[120, false], [-120, true]]))
             return fail("Native scroll did not forward both axes: " + JSON.stringify(wheelActions));
         click("trayApp:syncthing", Qt.RightButton);
