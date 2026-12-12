@@ -165,6 +165,7 @@
                   pkgs.dbus
                   (pkgs.python3.withPackages (ps: [ ps.dbus-next ]))
                   pkgs.jq
+                  pkgs.kdePackages.qtdeclarative
                   pkgs.grim
                   pkgs.coreutils
                 ];
@@ -181,6 +182,9 @@
                     python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
                   dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package"
+                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
+                      -input configs/phenix-shell/components/tests/tst_StatusStrip.qml
                   tray_preview="$(mktemp -d)"
                   trap 'rm -rf "$tray_preview"' EXIT
                   qs_package="$(nix build --no-link --print-out-paths .#quickshell)"

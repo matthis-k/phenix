@@ -258,6 +258,7 @@ Singleton {
     PersistentProperties {
         id: barObj
         reloadableId: "persistentBar"
+        readonly property string statusIndicatorStyle: Quickshell.env("PHENIX_STATUS_INDICATOR_STYLE") || "underline"
     }
 
     PersistentProperties {

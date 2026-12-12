@@ -1,12 +1,18 @@
 import QtQuick
+import QtQuick.Layouts
 import qs.animations as Animations
 import qs.services
 import qs.components
 
-ActionButton {
+InteractiveButton {
     id: root
     objectName: tabName !== "" ? "barStatus:" + tabName : ""
     property var screenState
+    readonly property bool active: screenState ? screenState.isIndicatorActive(tabName) : false
+    property bool leadingEdge: false
+    property bool trailingEdge: false
+    property int stripRadius: 0
+    property string indicatorStyle: "underline"
     property string tabName: ""
     property string label: ""
     property string hoverStatus: ""
@@ -21,13 +27,16 @@ ActionButton {
     property color overlayIconColor: Config.styling.text0
     property real overlayIconScale: 0.68
 
-    readonly property bool expanded: !!screenState && screenState.barExpandedForDashboard
     readonly property int transitionMs: screenState
         ? screenState.dashboardTransitionMs
         : Config.motion.short
 
     implicitWidth: parent ? parent.height : 24
     implicitHeight: parent ? parent.height : 24
+    Layout.fillWidth: true
+    Layout.fillHeight: true
+    // Scale glyphs only; cell chrome and hit targets stay anchored to the strip.
+    scaleTarget: null
 
     accessibleName: root.label || root.tabName
     accessibleDescription: root.hoverStatus || (root.label === "" ? "" : qsTr("Open %1").arg(root.label))
@@ -39,11 +48,29 @@ ActionButton {
     toolTipDelay: 420
     toolTipTimeout: 0
 
-    active: screenState ? screenState.isIndicatorActive(tabName) : false
     scaleIcon: true
     iconScaleTarget: statusIcon
     hoveredScale: 1.0
     unhoveredScale: active ? 1.0 : 0.92
+
+    Accessible.checkable: root.tabName !== ""
+    Accessible.checked: root.active
+
+    background: StatusCellChrome {
+        open: root.active
+        hovered: root.hovered
+        pressed: root.down
+        keyboardFocus: root.visualFocus
+        indicatorStyle: root.indicatorStyle
+        leadingEdge: root.leadingEdge
+        trailingEdge: root.trailingEdge
+        stripRadius: root.stripRadius
+        inset: Config.spacing.unit
+        accent: Config.styling.activeIndicator
+        focusColor: Config.styling.primaryAccent
+        hoverFill: Config.styling.bg4
+        pressFill: Config.styling.bg5
+    }
 
     contentItem: Item {
         implicitWidth: root.implicitWidth
@@ -81,14 +108,6 @@ ActionButton {
             implicitSize: statusIcon.implicitSize * root.overlayIconScale
             visible: root.overlayIconName !== ""
         }
-    }
-
-    Animations.ShiftBehavior on x {
-        duration: root.transitionMs
-    }
-
-    Animations.ShiftBehavior on width {
-        duration: root.transitionMs
     }
 
     onClicked: {

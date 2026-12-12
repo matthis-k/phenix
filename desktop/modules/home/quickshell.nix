@@ -13,9 +13,25 @@ let
   useDevConfig = config.phenix.devMode or false;
 in
 {
-  options.phenix.de.shell.trayNativeActions = lib.mkEnableOption ''
-    standard StatusNotifier click and scroll actions instead of the menu-only tray
-  '';
+  options.phenix.de.shell = {
+    trayNativeActions = lib.mkEnableOption ''
+      standard StatusNotifier click and scroll actions instead of the menu-only tray
+    '';
+
+    statusIndicatorStyle = lib.mkOption {
+      type = lib.types.enum [
+        "underline"
+        "cell"
+        "terminal"
+        "auto"
+      ];
+      default = "underline";
+      description = ''
+        Status strip active indicator. Auto uses the terminal tab at 0–4 logical
+        pixels of theme rounding, otherwise the underline. Density has no effect.
+      '';
+    };
+  };
 
   config = {
     home.packages = [
@@ -30,6 +46,7 @@ in
 
     home.sessionVariables = {
       QS_ICON_THEME = iconThemeName;
+      PHENIX_STATUS_INDICATOR_STYLE = config.phenix.de.shell.statusIndicatorStyle;
       PHENIX_TRAY_NATIVE_ACTIONS = if config.phenix.de.shell.trayNativeActions then "1" else "0";
     };
 
@@ -48,6 +65,7 @@ in
         RestartSec = "500ms";
         Environment = [
           "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+          "PHENIX_STATUS_INDICATOR_STYLE=${config.home.sessionVariables.PHENIX_STATUS_INDICATOR_STYLE}"
           "QS_ICON_THEME=${iconThemeName}"
           "PHENIX_TRAY_NATIVE_ACTIONS=${config.home.sessionVariables.PHENIX_TRAY_NATIVE_ACTIONS}"
         ]

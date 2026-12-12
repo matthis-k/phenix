@@ -340,6 +340,16 @@ ShellRoot {
             const gap = statusRow.mapToItem(null, 0, 0).x - tray.mapToItem(null, tray.width, 0).x;
             if (Math.abs(gap) > 0.5)
                 return "Tray separated from the status background; gap=" + gap;
+            let rightEdge = 0;
+            for (const tab of ["wifi", "bluetooth", "audio", "notifications", "energy", "stats", "overview"]) {
+                const cell = named("barStatus:" + tab);
+                if (!cell) continue;  // Energy may be absent on a desktop.
+                if (Math.abs(cell.mapToItem(statusRow, 0, 0).x - rightEdge) > 1)
+                    return "Gap or overlap between status buttons before " + tab;
+                rightEdge = cell.mapToItem(statusRow, cell.width, 0).x;
+            }
+            if (Math.abs(rightEdge - statusRow.width) > 1)
+                return "Status buttons do not cover the shared strip";
         }
         if (step === 3 && (!named("trayMenu:Open web interface") || named("trayMenu:View transfer log")?.enabled))
             return "App actions missing or disabled state lost";

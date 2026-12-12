@@ -84,3 +84,33 @@ python3 components/tests/render-spacing.py /tmp/shell-standard-12 \
   --audio-fixture --density standard --corner-radius 12 \
   --quickshell quickshell --icon-root /path/to/Adwaita
 ```
+
+### Status strip
+
+Status cells have no gaps or internal corner rounding. The strip alone paints
+the background, and its rounded end caps are limited to one spacing unit. This
+does not change ordinary buttons, sliders, workspace controls, or tray menus.
+
+Set `phenix.de.shell.statusIndicatorStyle` in Home Manager:
+
+| Value | Open-panel indicator |
+| --- | --- |
+| `"underline"` (default) | Short inset underline below the glyph |
+| `"cell"` | Stronger cell fill, no line |
+| `"terminal"` | Thin inset top line, square strip ends |
+| `"auto"` | Terminal at 0–4 px of rounding; underline at 8 px and above |
+
+Density never changes this choice. Cell is available only when selected explicitly.
+
+For a one-off standalone shell launch, set `PHENIX_STATUS_INDICATOR_STYLE`.
+Hover is always a neutral fill, focus is an inset outline, and status colors
+still report the underlying service, not which panel is open.
+
+### When a style needs its own component
+
+Keep geometry tokens such as spacing, radius and height as parameters. Use a
+separate visual template when the structure changes (for example, a segmented
+slider track versus a continuous rail). `StyleSelection.js` keeps selection rules keyed by surface and control,
+while the native Qt Quick control still owns input, value and accessibility.
+The status strip does not need three copies of the bar: only its open-state
+decoration changes.

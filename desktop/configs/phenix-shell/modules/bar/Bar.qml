@@ -2,8 +2,6 @@ import QtQuick
 import QtQuick.Layouts
 import qs.animations as Animations
 import qs.services
-import qs.components
-import qs.modules.quickmenu
 
 Rectangle {
     id: root
@@ -46,7 +44,7 @@ Rectangle {
         screenState: root.screenState
     }
 
-    RowLayout {
+    StatusStrip {
         id: right
         objectName: "statusIconGroup"
         anchors {
@@ -55,22 +53,34 @@ Rectangle {
             right: parent.right
         }
         width: root.rightExpanded ? root.screenState.dashboardWidth : implicitWidth
-        spacing: root.rightExpanded ? Config.spacing.statusGroup : 0
+        requestedStyle: Config.bar.statusIndicatorStyle
+        shapeRadius: Config.styling.shapeRadius
+        unit: Config.spacing.unit
+        color: Config.styling.bg3
         clip: true
 
         Animations.PanelBehavior on width {
             duration: root.transitionMs
         }
-        Animations.PanelBehavior on spacing {
-            duration: root.transitionMs
+
+        NetworkIcon {
+            screenState: root.screenState
+            leadingEdge: true
+            stripRadius: right.radius
+            indicatorStyle: right.effectiveStyle
         }
 
-        NetworkIcon      { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        BluetoothIcon    { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        AudioIcon        { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        NotificationIcon { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        EnergyIcon       { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        StatsIcon        { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
-        OverviewIcon     { screenState: root.screenState; Layout.fillWidth: root.rightExpanded }
+        BluetoothIcon    { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
+        AudioIcon        { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
+        NotificationIcon { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
+        EnergyIcon       { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
+        StatsIcon        { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
+
+        OverviewIcon {
+            screenState: root.screenState
+            trailingEdge: true
+            stripRadius: right.radius
+            indicatorStyle: right.effectiveStyle
+        }
     }
 }
