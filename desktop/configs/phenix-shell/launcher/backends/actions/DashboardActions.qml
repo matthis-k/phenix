@@ -13,7 +13,7 @@ QtObject {
         switch (tab) {
         case "overview": return "view-grid-symbolic";
         case "audio": return AudioService.outputIconName;
-        case "notifications": return NotificationCenter.doNotDisturbEnabled ? "bell-disabled-symbolic" : "bell-symbolic";
+        case "notifications": return NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic";
         case "bluetooth": return BluetoothService.iconName;
         case "wifi": return NetworkService.iconName;
         case "energy": return PowerService.iconName;

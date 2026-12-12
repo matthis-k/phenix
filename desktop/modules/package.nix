@@ -181,6 +181,11 @@
             quickshell_args+=(--verbose)
           fi
 
+          # Preserve the desktop's data paths and explicit theme selection.
+          # The packaged shell also starts from clean systemd/Wayland environments.
+          export QS_ICON_THEME="''${QS_ICON_THEME:-Papirus-Dark}"
+          export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${pkgs.papirus-icon-theme}/share:${pkgs.kdePackages.breeze-icons}/share:${pkgs.hicolor-icon-theme}/share"
+
           export PHENIX_WAYLAND_ACTIVATION=1
           export QML_IMPORT_PATH="${waylandActivation}/share/phenix-qml''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
           export QT_PLUGIN_PATH="${pkgs.kdePackages.kwindowsystem}/${pkgs.kdePackages.qtbase.qtPluginPrefix}''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"

@@ -12,7 +12,7 @@ QtObject {
             id: "notifications",
             display: {
                 title: qsTr("Notifications"),
-                icon: "bell-symbolic",
+                icon: "notifications-symbolic",
                 iconColor: Config.styling.warning
             },
             match: {
@@ -26,7 +26,7 @@ QtObject {
                     id: "dnd",
                     display: {
                         title: qsTr("Do Not Disturb"),
-                        icon: "bell-disabled-symbolic",
+                        icon: "notifications-disabled-symbolic",
                         iconColor: NotificationCenter.doNotDisturbEnabled ? Config.styling.warning : Config.styling.text1
                     },
                     match: { aliases: ["dnd", "do not disturb"] },
@@ -48,7 +48,7 @@ QtObject {
                             presentation: {
                                 title: qsTr("Enable Do Not Disturb"),
                                 subtitle: qsTr("Silence non-critical notifications"),
-                                icon: "bell-disabled-symbolic"
+                                icon: "notifications-disabled-symbolic"
                             },
                             payload: { service: "notifications", op: "setDnd", enabled: true }
                         },
@@ -60,7 +60,7 @@ QtObject {
                             presentation: {
                                 title: qsTr("Disable Do Not Disturb"),
                                 subtitle: qsTr("Resume normal notifications"),
-                                icon: "bell-symbolic"
+                                icon: "notifications-symbolic"
                             },
                             payload: { service: "notifications", op: "setDnd", enabled: false }
                         }

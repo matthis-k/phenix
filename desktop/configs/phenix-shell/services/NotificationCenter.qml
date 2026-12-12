@@ -32,7 +32,7 @@ Singleton {
         return "clear";
     }
 
-    readonly property string iconName: doNotDisturbEnabled ? "bell-disabled-symbolic" : "bell-symbolic"
+    readonly property string iconName: doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic"
     readonly property color iconColor: {
         if (hasCritical) return Config.styling.critical;
         if (doNotDisturbEnabled) return Config.styling.warning;

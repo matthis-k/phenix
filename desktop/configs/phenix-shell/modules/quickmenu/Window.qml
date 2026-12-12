@@ -165,7 +165,17 @@ PanelWindow {
                 sessionActions: page?.sessionActionLayout?.() || []
             });
         }
-        return { width: panelCard.width, height: panelCard.height, pages: pages };
+        // A missing theme used to render rectangles instead of actual status glyphs.
+        const missingOverviewIcons = TestMode.isActive ? [
+            "view-grid-symbolic", "audio-volume-muted-symbolic", "audio-volume-high-symbolic",
+            "display-brightness-high-symbolic", "network-wireless-offline-symbolic",
+            "network-vpn-disconnected-symbolic", "bluetooth-disabled-symbolic",
+            "notifications-symbolic", "notifications-disabled-symbolic",
+            "power-profile-balanced-symbolic", "utilities-system-monitor-symbolic", "go-next-symbolic",
+            "media-skip-backward-symbolic", "media-playback-pause-symbolic",
+            "media-skip-forward-symbolic", "system-lock-screen-symbolic"
+        ].filter(icon => !Quickshell.hasThemeIcon(icon)) : [];
+        return { width: panelCard.width, height: panelCard.height, pages: pages, missingOverviewIcons };
     }
 
     function configureLoadedPage(loader) {

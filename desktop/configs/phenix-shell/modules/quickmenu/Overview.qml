@@ -392,7 +392,7 @@ DashboardPage {
             label: qsTr("DND")
             switchLabel: qsTr("Do Not Disturb")
             targetTab: "notifications"
-            glyph: NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "bell-symbolic"
+            glyph: NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic"
             fallbackGlyph: "preferences-system-notifications-symbolic"
             glyphColor: NotificationCenter.hasCritical ? Config.styling.critical
                 : NotificationCenter.doNotDisturbEnabled ? Config.colors.mauve

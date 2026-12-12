@@ -48,6 +48,7 @@ in
         RestartSec = "500ms";
         Environment = [
           "PATH=%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+          "QS_ICON_THEME=${iconThemeName}"
           "PHENIX_TRAY_NATIVE_ACTIONS=${config.home.sessionVariables.PHENIX_TRAY_NATIVE_ACTIONS}"
         ]
         ++ lib.optionals useDevConfig [ "PHENIX_DEV=1" ];

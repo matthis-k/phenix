@@ -37,7 +37,7 @@ DashboardPage {
             Layout.fillWidth: true
             iconName: NotificationCenter.hasCritical ? "dialog-warning-symbolic"
                 : NotificationCenter.doNotDisturbEnabled
-                    ? "notifications-disabled-symbolic" : "bell-symbolic"
+                    ? "notifications-disabled-symbolic" : "notifications-symbolic"
             iconColor: NotificationCenter.hasCritical ? Config.styling.critical
                 : NotificationCenter.doNotDisturbEnabled ? Config.colors.mauve
                 : NotificationCenter.count > 0 ? Config.colors.yellow : Config.styling.text1

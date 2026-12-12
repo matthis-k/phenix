@@ -17,7 +17,10 @@ Item {
 
     readonly property bool hasImplicitSize: implicitSize >= 0
     readonly property bool hasIconName: iconName !== "" || fallbackIconName !== ""
-    readonly property var iconPath: hasIconName ? Quickshell.iconPath(iconName, fallbackIconName) : undefined
+    readonly property var iconPath: hasIconName
+        ? (iconName ? Quickshell.iconPath(iconName, true) : "")
+            || (fallbackIconName ? Quickshell.iconPath(fallbackIconName, true) : "")
+        : undefined
     readonly property var resolvedSource: root.source !== undefined ? root.source : root.iconPath
     readonly property bool hasResolvedSource: root.resolvedSource !== undefined
         && root.resolvedSource !== null

@@ -28,6 +28,7 @@ jq -e --argjson count "$expected_players" '
         and .panel.width == .dashboardWidth
         and ((.barStatusWidth - .panel.width) | fabs) < 1
         and (.panel.pages | all(.loaded and .width == 392))
+        and .panel.missingOverviewIcons == []
         and (.panel.pages | any(.tab == "overview" and .contentHeight > 0
             and .height > 0 and .contentHeight <= .height + 1
             and .mediaPlayerCount >= $count
