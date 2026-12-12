@@ -20,9 +20,9 @@
         '';
       };
       greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
-        mkdir -p "$out/phenix-greeter" "$out/phenix-shell/services"
+        mkdir -p "$out/phenix-greeter/theme"
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
-        cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-shell/services/PhenixTheme.qml"
+        cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
       '';
       greeter = pkgs.writeShellApplication {
         name = "phenix-greeter";
