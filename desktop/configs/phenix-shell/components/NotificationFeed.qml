@@ -291,7 +291,7 @@ Item {
                                                 || notification.appName
                                                 || qsTr("notification"))
                                         accentColor: Config.styling.primaryAccent
-                                        onClicked: NotificationCenter.invokeDefaultAction(notification)
+                                        onClicked: NotificationCenter.invokeDefaultAction(notification, notificationCard.Window.window)
 
                                         contentItem: Text {
                                             text: parent.text
@@ -315,7 +315,7 @@ Item {
                                             text: notificationAction.text
                                             accessibleName: notificationAction.text
                                             accentColor: Config.styling.primaryAccent
-                                            onClicked: notificationAction.invoke()
+                                            onClicked: NotificationCenter.invokeAction(notification, notificationAction, notificationCard.Window.window)
 
                                             contentItem: Text {
                                                 text: parent.text

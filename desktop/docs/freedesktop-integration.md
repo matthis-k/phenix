@@ -26,3 +26,18 @@ To opt into primary/middle click and wheel forwarding for tray apps, set
 still menu-only. With native actions enabled, right click opens an exported
 menu, while an item marked menu-only still opens with left click. Phenix does
 not attempt to restyle menus the app draws itself.
+
+## Wayland launch focus
+
+The launcher requests a compositor activation token using the invoking window
+and the seat's last input serial. The child receives only that launch's token
+in its environment. The GIO launch context also forwards it as D-Bus platform
+data for desktop entries that declare `StartupNotify=true`. GIO does not
+provide that platform data for D-Bus entries without the startup notification
+opt-in. There is no forced focus or application-specific fallback: unsupported
+or rejected tokens fall back to a normal launch.
+
+Notification actions use the same token request on the notification panel
+surface and emit the FreeDesktop `ActivationToken` signal immediately before
+`ActionInvoked`. Missing or denied tokens do not block launching or clicking.
+The compositor and receiving application remain responsible for honoring a token.

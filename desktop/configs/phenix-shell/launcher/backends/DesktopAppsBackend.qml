@@ -6,6 +6,9 @@ import "../logic/EvaluationProfiles.js" as EvalProfiles
 ModelTreeBackendBase {
     id: root
 
+    // Injected by the visible launcher to acquire an activation token.
+    property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
+
     readonly property var tracer: Logger.scope("backend.desktop", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.desktop", { category: "backend" })
 
@@ -173,6 +176,6 @@ ModelTreeBackendBase {
         const command = ["phenix-graphical-launch", "phenix-desktop-launch", entryId];
         if (actionId)
             command.push(actionId);
-        Quickshell.execDetached({ command: command });
+        root.launchApplication(command, entryId);
     }
 }

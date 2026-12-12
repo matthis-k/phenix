@@ -26,7 +26,8 @@ def main(binary):
         user.mkdir(parents=True)
         results = root / "exec-output"
         log_args = root / "log-args"
-        log_args.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PHENIX_TEST_OUTPUT"\n')
+        log_args.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PHENIX_TEST_OUTPUT"\n'
+                            'printf "%s" "${XDG_ACTIVATION_TOKEN:-}" > "$PHENIX_TEST_OUTPUT.token"\n')
         log_args.chmod(0o755)
         env = os.environ | {
             "XDG_CURRENT_DESKTOP": "Hyprland:Phenix",
@@ -66,8 +67,11 @@ Exec="%s" run
             f'"{log_args}" %c %i %k %U',
         )
 
-        def cmd(*args, **kwargs):
-            return subprocess.run([binary, *args], env=env, text=True, capture_output=True, **kwargs)
+        env.pop("XDG_ACTIVATION_TOKEN", None)
+
+        def cmd(*args, token="", **kwargs):
+            launch_env = env | ({"XDG_ACTIVATION_TOKEN": token} if token else {})
+            return subprocess.run([binary, *args], env=launch_env, text=True, capture_output=True, **kwargs)
 
         found = {row["id"]: row for row in json.loads(cmd("--list", check=True).stdout)}
         assert set(found) == {"ordinary.desktop", "shown.desktop", "override.desktop", "vendor-sample.desktop"}, found
@@ -77,18 +81,21 @@ Exec="%s" run
         assert nested["keywords"] == ["layout", "drawing"]
         assert nested["actions"] == [{"id": "open", "name": "Special Open"}, {"id": "run", "name": "Special Run"}]
 
-        def launch(expected, *action):
+        def launch(expected, *action, token=""):
+            token_file = results.with_suffix(".token")
             results.unlink(missing_ok=True)
-            cmd("vendor-sample.desktop", *action, check=True)
+            token_file.unlink(missing_ok=True)
+            cmd("vendor-sample.desktop", *action, token=token, check=True)
             for _ in range(80):
-                if results.is_file() and results.read_text().splitlines() == expected:
+                if (results.is_file() and results.read_text().splitlines() == expected
+                        and token_file.is_file() and token_file.read_text() == token):
                     return
                 time.sleep(0.05)
             raise AssertionError(f"Launch sent unexpected arguments: {results.read_text() if results.exists() else 'nothing'}")
 
         launch(['Test "App"', "--icon", "test-icon", str(system / "vendor/sample.desktop")])
         launch(["open"], "open")
-        launch(["run"], "run")
+        launch(["run"], "run", token="phenix-exec-fixture-token")
         assert cmd("vendor-sample.desktop", "undeclared").returncode == 1
         assert cmd("missing.desktop").returncode == 1
 
@@ -102,10 +109,30 @@ Exec="%s" run
             finally:
                 watcher.terminate()
 
+        # Default file/URI handlers are resolved by GIO, not by guessing a browser.
+        config = Path(env["XDG_CONFIG_HOME"])
+        config.mkdir()
+        (config / "mimeapps.list").write_text(
+            "[Default Applications]\nx-scheme-handler/https=uri-handler.desktop;\n"
+        )
+        entry(user, "uri-handler", "URI handler", "MimeType=x-scheme-handler/https;\n",
+              f'"{log_args}" %u')
+        results.unlink(missing_ok=True)
+        uri = "https://example.test/with%20space?q=one%20two"
+        cmd("--open", uri, token="phenix-uri-fixture-token", check=True)
+        for _ in range(80):
+            token_file = results.with_suffix(".token")
+            if (results.exists() and results.read_text().splitlines() == [uri]
+                    and token_file.exists() and token_file.read_text() == "phenix-uri-fixture-token"):
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("Default URI handler did not receive target URI and activation token")
+
         if os.environ.get("PHENIX_TEST_DESKTOP_DBUS") == "1":
             activation_log = root / "activation-output"
             entry(user, "org.example.PhenixTest", "D-Bus application",
-                  "DBusActivatable=true\nActions=open;\n[Desktop Action open]\n"
+                  "DBusActivatable=true\nStartupNotify=true\nActions=open;\n[Desktop Action open]\n"
                   f"Name=Open via D-Bus\nExec={log_args} unwanted-fallback\n",
                   f"{log_args} unwanted-fallback")
 
@@ -116,9 +143,14 @@ Exec="%s" run
                         selector.register(fixture.stdout, selectors.EVENT_READ)
                         assert selector.select(10) and fixture.stdout.readline().strip() == b"ready"
                     results.unlink(missing_ok=True)
-                    for args, expected in (([], "Activate"), (["open"], "ActivateAction:open")):
+                    for args, method, token in (
+                        ([], "Activate", ""),
+                        ([], "Activate", "phenix-dbus-launch-token"),
+                        (["open"], "ActivateAction:open", "phenix-dbus-action-token"),
+                    ):
                         activation_log.unlink(missing_ok=True)
-                        cmd("org.example.PhenixTest.desktop", *args, check=True)
+                        expected = method + (":" + token if token else "")
+                        cmd("org.example.PhenixTest.desktop", *args, token=token, check=True)
                         for _ in range(80):
                             if activation_log.is_file() and activation_log.read_text() == expected:
                                 break
@@ -128,7 +160,7 @@ Exec="%s" run
                     assert not results.exists(), "Desktop Entry incorrectly used Exec fallback"
                 finally:
                     fixture.terminate()
-            print("D-Bus Activate and ActivateAction passed on isolated bus")
+            print("D-Bus Activate and ActivateAction, including activation-token platform data, passed")
 
     print("Desktop Entries: visibility, XDG override, field codes, actions, and live catalog updates passed")
 

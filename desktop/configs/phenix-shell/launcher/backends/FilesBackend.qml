@@ -7,6 +7,9 @@ import "../logic/EvaluationProfiles.js" as EvalProfiles
 ProcessBackendBase {
     id: root
 
+    // Injected by the visible launcher to acquire an activation token.
+    property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
+
     readonly property var tracer: Logger.scope("backend.files", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.files", { category: "backend" })
 
@@ -321,10 +324,10 @@ ProcessBackendBase {
 
         const path = metadata.path || payload.path;
         if (!action || action.id === "open") {
-            Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", "--", path] });
+            root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", path], "");
         } else if (action.id === "open-folder") {
             const folder = path.slice(0, path.lastIndexOf("/")) || "/";
-            Quickshell.execDetached({ command: ["phenix-graphical-launch", "gio", "open", "--", folder] });
+            root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", folder], "");
         } else if (action.id === "copy-path") {
             Quickshell.execDetached({ command: ["wl-copy", path] });
         }
