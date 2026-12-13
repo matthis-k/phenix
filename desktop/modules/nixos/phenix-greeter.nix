@@ -24,6 +24,31 @@ let
   defaultSession = if dm.defaultSession == null then "" else dm.defaultSession;
   keyboard = config.services.xserver.xkb;
   primary = value: lib.head (lib.splitString "," value);
+  keyboardEnvironment = {
+    XKB_DEFAULT_LAYOUT = primary keyboard.layout;
+    XKB_DEFAULT_VARIANT = primary keyboard.variant;
+    XKB_DEFAULT_MODEL = keyboard.model;
+    XKB_DEFAULT_OPTIONS = keyboard.options;
+  };
+  # Cage uses libinput defaults, which disable tapping on most touchpads.
+  cage = pkgs.cage.overrideAttrs (old: {
+    buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libinput ];
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace meson.build \
+        --replace-fail '    xkbcommon,' "    xkbcommon, dependency('libinput'),"
+      substituteInPlace seat.c \
+        --replace-fail '#include <wlr/backend.h>' '#include <wlr/backend.h>
+      #include <wlr/backend/libinput.h>
+      #include <libinput.h>' \
+        --replace-fail 'pointer->seat = seat;' 'if (wlr_input_device_is_libinput(&wlr_pointer->base)) {
+          struct libinput_device *device = wlr_libinput_get_device_handle(&wlr_pointer->base);
+          if (libinput_device_config_tap_get_finger_count(device) > 0) {
+            libinput_device_config_tap_set_enabled(device, LIBINPUT_CONFIG_TAP_ENABLED);
+          }
+        }
+        pointer->seat = seat;'
+    '';
+  });
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
@@ -41,12 +66,8 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = !config.services.displayManager.autoLogin.enable;
-        message = "Disable displayManager.autoLogin before trying the opt-in Phenix greeter.";
-      }
-      {
-        assertion = !(config.services.greetd.settings ? initial_session);
-        message = "Phenix greeter does not support greetd.settings.initial_session (automatic sign-in).";
+        assertion = !dm.autoLogin.enable || (dm.autoLogin.user != null && dm.autoLogin.user != "root" && (config.users.users.${dm.autoLogin.user}.isNormalUser or false));
+        message = "Phenix automatic login requires a configured normal user.";
       }
       {
         assertion = !dm.sddm.enable;
@@ -72,11 +93,8 @@ in
       }
     ];
 
-    systemd.services.greetd.environment = config.i18n.extraLocaleSettings // {
-      XKB_DEFAULT_LAYOUT = primary keyboard.layout;
-      XKB_DEFAULT_VARIANT = primary keyboard.variant;
-      XKB_DEFAULT_MODEL = keyboard.model;
-      XKB_DEFAULT_OPTIONS = keyboard.options;
+    systemd.services.greetd.environment = config.i18n.extraLocaleSettings // keyboardEnvironment // {
+      PHENIX_GREETER_BUSCTL = "${pkgs.systemd}/bin/busctl";
       PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON config.services.displayManager.hiddenUsers;
       LANG = config.i18n.defaultLocale;
       PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
@@ -99,14 +117,23 @@ in
       accounts-daemon.enable = true;
       greetd = {
         enable = true;
-        settings.default_session.command = lib.escapeShellArgs [
-          (lib.getExe pkgs.cage)
+        settings = {
+          default_session.command = lib.escapeShellArgs ([
+            "${pkgs.coreutils}/bin/env"
+          ] ++ lib.mapAttrsToList (name: value: "${name}=${value}") keyboardEnvironment ++ [
+          (lib.getExe cage)
           "--"
           (lib.getExe phenix-greeter)
           (toString session)
           sessionDir
           defaultSession
-        ];
+          ]);
+        } // lib.optionalAttrs dm.autoLogin.enable {
+          initial_session = {
+            user = if dm.autoLogin.user == null then "" else dm.autoLogin.user;
+            command = lib.escapeShellArgs [ (toString session) ];
+          };
+        };
       };
     };
   };
