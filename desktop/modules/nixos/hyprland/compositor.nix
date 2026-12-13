@@ -19,6 +19,10 @@ in
     ];
 
     environment.sessionVariables = {
+      XKB_DEFAULT_LAYOUT = config.services.xserver.xkb.layout;
+      XKB_DEFAULT_VARIANT = config.services.xserver.xkb.variant;
+      XKB_DEFAULT_MODEL = config.services.xserver.xkb.model;
+      XKB_DEFAULT_OPTIONS = config.services.xserver.xkb.options;
       NIXOS_OZONE_WL = "1";
       QT_QPA_PLATFORM = "wayland";
       SDL_VIDEODRIVER = "wayland";
