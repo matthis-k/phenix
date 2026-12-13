@@ -84,17 +84,22 @@ let
       };
     };
 
+  desktopIcons = pkgs: {
+    package = pkgs.colloid-icon-theme.override {
+      schemeVariants = [ "catppuccin" ];
+    };
+    dark = "Colloid-Catppuccin-Dark";
+    light = "Colloid-Catppuccin-Light";
+  };
+
   mkStylixConfig =
     { pkgs, palette }:
     {
       enable = true;
       base16Scheme = mkBase16Scheme palette;
       polarity = "dark";
-      icons = {
+      icons = lib.mapAttrs (_: lib.mkDefault) (desktopIcons pkgs) // {
         enable = true;
-        package = pkgs.papirus-icon-theme;
-        dark = "Papirus-Dark";
-        light = "Papirus";
       };
       fonts.monospace = {
         package = pkgs.nerd-fonts.hack;
@@ -103,7 +108,7 @@ let
     };
 in
 {
-  inherit defaultPalette mkStylixConfig;
+  inherit defaultPalette desktopIcons mkStylixConfig;
 
   paletteOption = lib.mkOption {
     type = paletteType;
