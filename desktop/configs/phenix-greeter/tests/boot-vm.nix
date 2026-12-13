@@ -1,6 +1,6 @@
 let
   desktop = builtins.getFlake (toString ../../..);
-  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/1e0a8ad6517087c655ee9418c3ee52645e0c0970";
+  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/c8510f80dfe21e130896d0006f23c541cf935e19";
   bootProfile = import (hosts.outPath + "/modules/nixos/boot/common.nix");
   pkgs = desktop.inputs.nixpkgs.legacyPackages.x86_64-linux;
 in
@@ -18,7 +18,6 @@ pkgs.testers.runNixOSTest {
     ];
 
     system.stateVersion = "26.05";
-    i18n.extraLocaleSettings.LC_TIME = lib.mkForce "de_DE.UTF-8";
     virtualisation = {
       useBootLoader = true;
       useEFIBoot = true;
