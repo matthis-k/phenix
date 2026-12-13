@@ -7,7 +7,10 @@ hl.config({
     },
 
     input = {
-        kb_layout = "de",
+        kb_layout = os.getenv("XKB_DEFAULT_LAYOUT") or "us",
+        kb_variant = os.getenv("XKB_DEFAULT_VARIANT") or "",
+        kb_model = os.getenv("XKB_DEFAULT_MODEL") or "",
+        kb_options = os.getenv("XKB_DEFAULT_OPTIONS") or "",
         numlock_by_default = true,
 
         touchpad = {
