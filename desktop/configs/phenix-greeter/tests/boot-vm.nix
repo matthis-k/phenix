@@ -1,0 +1,129 @@
+let
+  desktop = builtins.getFlake (toString ../../..);
+  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/fbad0df33e6fa832b6b51114c9fee3dad1c1b6c1";
+  bootProfile = import (hosts.outPath + "/modules/nixos/boot/common.nix");
+  pkgs = desktop.inputs.nixpkgs.legacyPackages.x86_64-linux;
+in
+pkgs.testers.runNixOSTest {
+  name = "phenix-boot-auth-review";
+  enableOCR = true;
+  node.pkgsReadOnly = false;
+
+  nodes.machine = { lib, pkgs, ... }: {
+    imports = [
+      desktop.nixosModules.hyprland
+      desktop.nixosModules.stylix
+      hosts.nixosModules.locale
+      bootProfile
+    ];
+
+    system.stateVersion = "26.05";
+    virtualisation = {
+      useBootLoader = true;
+      useEFIBoot = true;
+      memorySize = 4096;
+      qemu.options = [ "-vga none -device virtio-vga" ];
+    };
+
+    # Use the host policy instead of the NixOS test default verbosity.
+    boot.consoleLogLevel = lib.mkForce bootProfile.boot.consoleLogLevel;
+    boot.loader = {
+      timeout = 30;
+      grub = {
+        enable = true;
+        efiSupport = true;
+        efiInstallAsRemovable = true;
+        device = "nodev";
+        gfxmodeEfi = "1920x1080,auto";
+      };
+    };
+
+    # Use the VM's display device instead of a physical host's GPU driver.
+    boot.initrd.kernelModules = [ "virtio_gpu" ];
+    # A short pause in this review image makes the otherwise transient splash
+    # observable. It doesn't alter the production boot module.
+    boot.initrd.systemd = {
+      storePaths = [ (lib.getExe' pkgs.coreutils "sleep") ];
+      services.phenix-review-observation = {
+        wantedBy = [ "initrd.target" ];
+        after = [ "plymouth-start.service" ];
+        before = [ "initrd-switch-root.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} 5";
+        };
+      };
+    };
+
+    phenix.de.hyprland = {
+      enable = true;
+      monitors = [
+        {
+          output = "";
+          mode = "1920x1080@60";
+        }
+      ];
+    };
+
+    services.displayManager = {
+      phenix.enable = true;
+      autoLogin.enable = false;
+    };
+    programs.phenix-lock = {
+      enable = true;
+      background = "blurred";
+    };
+    users.users.demo = {
+      uid = 1000;
+      description = "Demo Reviewer";
+      isNormalUser = true;
+      password = "phenixvmz";
+    };
+
+    environment.systemPackages = [ pkgs.jq ];
+  };
+
+  testScript = ''
+    import time
+
+    machine.start()
+    machine.wait_for_text("NixOS", timeout=65)
+    machine.screenshot("01-grub-efi")
+    machine.send_monitor_command("sendkey ret")
+    # Keep the entire sequence so Plymouth/log exposure is reviewed visually,
+    # including blank or unexpected frames rather than just the best frame.
+    for i in range(24):
+        machine.screenshot(f"02-boot-{i:02d}")
+        time.sleep(0.35)
+
+    machine.wait_for_text("Sign in", timeout=150)
+    machine.screenshot("03-boot-greeter")
+    machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
+    machine.fail("test -d /run/user/1000/hypr")
+
+    machine.send_key("alt-u")
+    machine.sleep(1)
+    machine.send_chars("demo")
+    machine.send_key("ret")
+    machine.wait_for_text("Password", timeout=75)
+    machine.send_chars("phenixvm")
+    machine.send_key("y")
+    machine.send_key("ret")
+
+    user = "runuser -u demo -- env XDG_RUNTIME_DIR=/run/user/1000"
+    machine.wait_until_succeeds(
+        f"{user} hyprctl -j -i 0 devices | jq -e 'any(.keyboards[]; (.active_keymap | ascii_downcase | startswith(\"german\")))'",
+        timeout=120,
+    )
+    machine.screenshot("04-hyprland")
+    machine.succeed(f"{user} systemctl --user reload-or-restart phenix-lock")
+    machine.wait_for_text("Session locked", timeout=60)
+    machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
+    machine.screenshot("05-hyprland-lock")
+    machine.send_chars("phenixvm")
+    machine.send_key("y")
+    machine.send_key("ret")
+    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
+    machine.screenshot("06-hyprland-unlocked")
+  '';
+}

@@ -27,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [greeter, lock]
+        component: [greeter, lock, boot]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,8 +43,22 @@ jobs:
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
       - name: Boot the graphical VM and exercise authentication
-        run: nix build .#phenix-${{ matrix.component }}-vm --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: |
+          case "$COMPONENT" in
+            boot)
+              nix build --accept-flake-config --impure --file configs/phenix-greeter/tests/boot-vm.nix driver \
+                --out-link "$RUNNER_TEMP/boot-vm-driver" --print-build-logs
+              mkdir -p "$RUNNER_TEMP/greeter-vm"
+              "$RUNNER_TEMP/boot-vm-driver/bin/nixos-test-driver" -o "$RUNNER_TEMP/greeter-vm"
+              ;;
+            *)
+              nix build ".#phenix-$COMPONENT-vm" --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+              ;;
+          esac
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && (matrix.component == 'boot' || success())
         with:
           name: phenix-${{ matrix.component }}-vm-screenshots
           path: ${{ runner.temp }}/greeter-vm/*.png
