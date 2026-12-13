@@ -1152,11 +1152,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797159760,
-        "narHash": "sha256-9PFb1gRhkd1C6nPyt69EaKeyjTPtKUvXWNBneMT5PDo=",
+        "lastModified": 1797162124,
+        "narHash": "sha256-8amiOhgfuYIaK4Oxzibzb/kBHHuQ10CWxZxNTk55GVE=",
         "owner": "matthis-k",
         "repo": "phenix-hosts",
-        "rev": "922b7b61a69244fc7afe2bbe1e253ee6140ce096",
+        "rev": "d46f8c4582af7b0e045c9a6d8f8f5992859c5e7c",
         "type": "github"
       },
       "original": {
