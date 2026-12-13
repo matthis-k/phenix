@@ -883,11 +883,11 @@
         "tinted-zed": "tinted-zed"
       },
       "locked": {
-        "lastModified": 1786531493,
-        "narHash": "sha256-F93yabBSW2TpxKYMcArQOnFuCqBgAdbfZsdl0w5Pojg=",
+        "lastModified": 1785672337,
+        "narHash": "sha256-oeUGZp2cD0TUv93uSAajkuj2JIILBYHa4BS6igLgCms=",
         "owner": "nix-community",
         "repo": "stylix",
-        "rev": "1e6ccadeda179d96728b4a9f20fc9d4dcf6b6059",
+        "rev": "4fa830ff900efc842425aaa88c6e41da99f2823d",
         "type": "github"
       },
       "original": {
