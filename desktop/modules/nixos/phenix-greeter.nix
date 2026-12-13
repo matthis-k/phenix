@@ -72,7 +72,7 @@ in
       }
     ];
 
-    systemd.services.greetd.environment = {
+    systemd.services.greetd.environment = config.i18n.extraLocaleSettings // {
       XKB_DEFAULT_LAYOUT = primary keyboard.layout;
       XKB_DEFAULT_VARIANT = primary keyboard.variant;
       XKB_DEFAULT_MODEL = keyboard.model;
