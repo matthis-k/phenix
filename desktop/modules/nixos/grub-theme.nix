@@ -100,10 +100,12 @@ in
   config = lib.mkIf (cfg.enable && config.stylix.enable && config.boot.loader.grub.enable) {
     # Stylix remains responsible for the other desktop and boot targets.
     stylix.targets.grub.enable = false;
+    # The GRUB installer serializes PF2 paths directly to XML. Pass strings,
+    # not derivation attrsets, to avoid traversing compiler bootstrap internals.
     boot.loader.grub = {
-      font = lib.mkDefault terminalFont;
-      theme = lib.mkDefault theme;
-      splashImage = background;
+      font = lib.mkDefault (toString terminalFont);
+      theme = lib.mkDefault (toString theme);
+      splashImage = toString background;
       backgroundColor = colors.base;
       extraConfig = ''
         set gfxterm_font="${fontName cfg.terminalFontSize}"

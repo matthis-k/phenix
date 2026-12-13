@@ -171,6 +171,7 @@
                 ];
                 exec = ''
                   ${repositoryRoot}
+                  nix build --impure --no-link --file tools/test-grub-theme.nix
                   nix run .#phenix-shell -- --check-runtime
                   shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
                   for test in test-session-options test-auth-modules test-fingerprint-options; do
