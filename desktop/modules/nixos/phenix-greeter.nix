@@ -25,7 +25,8 @@ let
   keyboard = config.services.xserver.xkb;
   primary = value: lib.head (lib.splitString "," value);
   autoLoginUser = dm.autoLogin.user;
-  validAutoLoginUser = autoLoginUser != null && (config.users.users.${autoLoginUser}.isNormalUser or false);
+  normalUsers = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
+  validAutoLoginUser = autoLoginUser != null && builtins.hasAttr autoLoginUser normalUsers;
   greeterEnvironment = lib.mergeAttrs config.i18n.extraLocaleSettings {
     XKB_DEFAULT_LAYOUT = primary keyboard.layout;
     XKB_DEFAULT_VARIANT = primary keyboard.variant;

@@ -108,7 +108,10 @@ pkgs.testers.runNixOSTest {
 
     machine.send_key("ret")
     machine.wait_for_text("Password", timeout=75)
-    machine.send_chars("phenixvm\n")
+    machine.send_chars("phenixvm")
+    # The physical Y key must produce Z under German XKB.
+    machine.send_key("y")
+    machine.send_key("ret")
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("grep -qx review /home/demo/phenix-session-desktop")
     machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")
