@@ -118,6 +118,27 @@ password login before opting in, and keep a working fallback generation.
 The lock screen's authentication is configured separately.
 
 For the independent lock screen test, run `nix build .#phenix-lock-vm`.
+
+### Full boot and resume (manual)
+
+Before committing boot, greeter, or suspend changes, run the full x86_64 Linux
+VM on a machine with KVM and a warm Nix store. This target is intentionally not
+run on pull requests or by `nix flake check`; CI still runs the smaller greeter
+and lock VMs.
+
+```sh
+nix build --accept-flake-config -L .#phenix-boot-vm --out-link boot-vm-result
+```
+
+Review the PNGs in `boot-vm-result/` for the GRUB, Plymouth, and desktop handoff.
+To keep screenshots even when an assertion fails, run the same driver directly:
+
+```sh
+nix build --accept-flake-config -L .#phenix-boot-vm-driver --out-link boot-vm-driver
+mkdir -p boot-vm-screenshots
+./boot-vm-driver/bin/nixos-test-driver -o "$PWD/boot-vm-screenshots"
+```
+
 It runs the exact Quickshell lock UI with Sway's Wayland session-lock protocol
 and NixOS PAM. It verifies a wrong password, a correct password, and input
 remaining blocked after the locker process is killed. The tested guest is

@@ -106,6 +106,18 @@
           inherit pkgs;
           greeterModule = import ./nixos/phenix-greeter.nix { inherit inputs; };
         };
-      };
+      }
+      // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isx86_64 (
+        let
+          bootVm = import ../configs/phenix-greeter/tests/boot-vm.nix {
+            desktop = inputs.self;
+            inherit pkgs;
+          };
+        in
+        {
+          phenix-boot-vm = bootVm;
+          phenix-boot-vm-driver = bootVm.driver;
+        }
+      );
     };
 }

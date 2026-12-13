@@ -23,14 +23,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [greeter, lock, boot]
-    # A cold Hyprland build should not hold up keyboard and password tests.
+        component: [greeter, lock]
     concurrency:
       group: phenix-graphical-auth-${{ github.ref }}-${{ matrix.component }}
-      cancel-in-progress: ${{ matrix.component != 'boot' }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
-    # Preserve the boot recording through the full cold build and login cycle.
-    timeout-minutes: ${{ matrix.component == 'boot' && 70 || 30 }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c # v31
@@ -46,20 +44,8 @@ jobs:
       - name: Boot the graphical VM and exercise authentication
         env:
           COMPONENT: ${{ matrix.component }}
-        run: |
-          case "$COMPONENT" in
-            boot)
-              nix build --accept-flake-config --impure --file configs/phenix-greeter/tests/boot-vm.nix driver \
-                --out-link "$RUNNER_TEMP/boot-vm-driver" --print-build-logs
-              mkdir -p "$RUNNER_TEMP/greeter-vm"
-              "$RUNNER_TEMP/boot-vm-driver/bin/nixos-test-driver" -o "$RUNNER_TEMP/greeter-vm"
-              ;;
-            *)
-              nix build ".#phenix-$COMPONENT-vm" --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
-              ;;
-          esac
+        run: nix build ".#phenix-$COMPONENT-vm" --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && (matrix.component == 'boot' || success())
         with:
           name: phenix-${{ matrix.component }}-vm-screenshots
           path: ${{ runner.temp }}/greeter-vm/*.png

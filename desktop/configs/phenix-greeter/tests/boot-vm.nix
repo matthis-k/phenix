@@ -1,8 +1,7 @@
+{ desktop, pkgs }:
 let
-  desktop = builtins.getFlake (toString ../../..);
   hosts = builtins.getFlake "github:matthis-k/phenix-hosts/c8510f80dfe21e130896d0006f23c541cf935e19";
   bootProfile = import (hosts.outPath + "/modules/nixos/boot/common.nix");
-  pkgs = desktop.inputs.nixpkgs.legacyPackages.x86_64-linux;
 in
 pkgs.testers.runNixOSTest {
   name = "phenix-boot-auth-review";
