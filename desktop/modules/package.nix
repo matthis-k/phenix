@@ -22,6 +22,8 @@
       };
 
       waylandTools = import ./lib/wayland-tools.nix { inherit pkgs; };
+      theme = import ./lib/theme.nix { inherit (pkgs) lib; };
+      desktopIcons = theme.desktopIcons pkgs;
 
       # Backport the Nixpkgs 0.3.2 update without moving the shared Qt stack.
       # Use the same derivation for the installed shell and its development environment.
@@ -170,6 +172,12 @@
                 missing=1
               fi
             done
+            for theme in ${pkgs.lib.escapeShellArgs [ desktopIcons.dark desktopIcons.light ]}; do
+              if [ ! -r "${desktopIcons.package}/share/icons/$theme/index.theme" ]; then
+                printf 'missing desktop icon theme: %s\n' "$theme" >&2
+                missing=1
+              fi
+            done
             exit "$missing"
           fi
 
@@ -183,8 +191,8 @@
 
           # Preserve the desktop's data paths and explicit theme selection.
           # The packaged shell also starts from clean systemd/Wayland environments.
-          export QS_ICON_THEME="''${QS_ICON_THEME:-Papirus-Dark}"
-          export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${pkgs.papirus-icon-theme}/share:${pkgs.kdePackages.breeze-icons}/share:${pkgs.hicolor-icon-theme}/share"
+          export QS_ICON_THEME="''${QS_ICON_THEME:-${desktopIcons.dark}}"
+          export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${desktopIcons.package}/share:${pkgs.papirus-icon-theme}/share:${pkgs.kdePackages.breeze-icons}/share:${pkgs.hicolor-icon-theme}/share"
 
           export PHENIX_WAYLAND_ACTIVATION=1
           export QML_IMPORT_PATH="${waylandActivation}/share/phenix-qml''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
