@@ -75,8 +75,13 @@ pkgs.testers.runNixOSTest {
 
     services.displayManager = {
       phenix.enable = true;
-      autoLogin.enable = false;
+      autoLogin = {
+        enable = true;
+        user = "demo";
+      };
     };
+    # Exercise the real logind sleep transition without depending on firmware S3.
+    systemd.sleep.settings.Sleep.SuspendState = "freeze";
     programs.phenix-lock = {
       enable = true;
       background = "blurred";
@@ -108,45 +113,76 @@ pkgs.testers.runNixOSTest {
             frames += 1
     assert frames >= 3, "too few boot frames to review"
 
-    machine.wait_for_text("Sign in", timeout=150)
+    user = "runuser -u demo -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+    def wait_for_desktop():
+        machine.wait_until_succeeds(
+            f"{user} hyprctl -j -i 0 devices | jq -e 'any(.keyboards[]; (.active_keymap | ascii_downcase | startswith(\"german\")))'",
+            timeout=120,
+        )
+        machine.wait_until_succeeds(f"{user} systemctl --user is-active hypridle.service", timeout=45)
+        machine.wait_until_succeeds("systemd-inhibit --list --no-pager | grep -i hypridle", timeout=45)
+        session = machine.succeed("loginctl show-user demo --property=Display --value").strip()
+        assert session, "No logind display session for the test user"
+        return session
+
+    def type_password():
+        machine.send_chars("phenixvm")
+        # A physical Y key must produce Z on the German keyboard.
+        machine.send_key("y")
+        machine.send_key("ret")
+
+    # Verify a real Hyprland session before delivering any keyboard input.
+    initial = wait_for_desktop()
+    machine.screenshot("02-initial-hyprland")
     machine.succeed("cat /proc/cmdline")
     machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager")
+    machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
+    machine.succeed(f"{user} uwsm stop")
+    machine.wait_for_text("Sign in", timeout=150)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("03-boot-greeter")
-    machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
-    machine.fail("test -d /run/user/1000/hypr")
+    machine.wait_until_fails(f"loginctl show-session {initial}", timeout=45)
+    machine.fail("pgrep -u demo -x Hyprland")
 
     machine.send_key("alt-u")
     machine.sleep(1)
     machine.send_chars("demo")
     machine.send_key("ret")
     machine.wait_for_text("Password", timeout=75)
-    machine.send_chars("phenixvm")
-    machine.send_key("y")
-    machine.send_key("ret")
+    type_password()
 
-    user = "runuser -u demo -- env XDG_RUNTIME_DIR=/run/user/1000"
-    machine.wait_until_succeeds(
-        f"{user} hyprctl -j -i 0 devices | jq -e 'any(.keyboards[]; (.active_keymap | ascii_downcase | startswith(\"german\")))'",
-        timeout=120,
-    )
+    session = wait_for_desktop()
+    assert session != initial, "Login reused the logged-out session"
     machine.screenshot("04-hyprland")
-    machine.wait_until_succeeds(f"{user} systemctl --user is-active hypridle.service", timeout=45)
-    session = machine.succeed("loginctl show-user demo --property=Display --value").strip()
-    assert session, "No logind display session for the test user"
+
+    def check_locked():
+        machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = yes", timeout=30)
+        machine.wait_for_text("Session locked", timeout=60)
+
+    def unlock():
+        type_password()
+        machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = no", timeout=45)
+        machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
+        assert machine.succeed("loginctl show-user demo --property=Display --value").strip() == session
+
     machine.succeed(f"{user} loginctl lock-session {session}")
-    machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = yes", timeout=30)
-    machine.wait_for_text("Session locked", timeout=60)
+    check_locked()
     machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("05-hyprland-lock")
-    machine.send_chars("phenixvm")
-    machine.send_key("y")
-    machine.send_key("ret")
-    machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
-    machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = no", timeout=30)
+    unlock()
     machine.screenshot("06-hyprland-unlocked")
+
+    # Enter sleep from an unlocked desktop. Let hypridle request the lock,
+    # then check the kernel transition and prompt before sending any input.
+    machine.succeed("echo +15 > /sys/class/rtc/rtc0/wakealarm && systemctl suspend", timeout=45)
+    time.sleep(17)
+    machine.succeed("journalctl -b -k -o cat | grep -F 'PM: suspend exit'", timeout=40)
+    check_locked()
+    machine.screenshot("07-resume-locked")
+    unlock()
+    machine.screenshot("08-resume-unlocked")
   '';
 }

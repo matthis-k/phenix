@@ -6,6 +6,12 @@ StatusIcon {
 
     readonly property var connectedNetwork: NetworkService.connectedNetwork
 
+    statusGlyph: {
+        if (iconName === "network-wired-symbolic") return "ethernet";
+        if (iconName === "network-wireless-disabled-symbolic") return "wifi-off";
+        const match = /^network-wireless-signal-(weak|ok|good|excellent)-symbolic$/.exec(iconName);
+        return "wifi-" + (match ? match[1] : "offline");
+    }
     label: VpnService.connected ? qsTr("Network and VPN") : qsTr("Network")
     iconName: {
         if (NetworkService.hasWiredConnection)

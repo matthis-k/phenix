@@ -18,19 +18,18 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: phenix-graphical-auth-${{ github.ref }}
-  # Preserve boot recordings from an already running cold-build VM.
-  cancel-in-progress: false
-
 jobs:
   graphical-auth-vm:
     strategy:
       fail-fast: false
       matrix:
         component: [greeter, lock, boot]
+    # A cold Hyprland build should not hold up keyboard and password tests.
+    concurrency:
+      group: phenix-graphical-auth-${{ github.ref }}-${{ matrix.component }}
+      cancel-in-progress: ${{ matrix.component != 'boot' }}
     runs-on: ubuntu-latest
-    # A cold boot-image build can use nearly the full 30-minute test budget.
+    # Preserve the boot recording through the full cold build and login cycle.
     timeout-minutes: ${{ matrix.component == 'boot' && 70 || 30 }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5

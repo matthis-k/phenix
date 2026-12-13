@@ -2,6 +2,7 @@ import qs.services
 
 StatusIcon {
     id: root
+    statusGlyph: NotificationCenter.doNotDisturbEnabled ? "bell-off" : "bell"
     label: qsTr("Notifications")
     iconName: NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic"
     fallbackIconName: NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "preferences-system-notifications-symbolic"

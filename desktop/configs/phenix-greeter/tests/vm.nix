@@ -157,6 +157,7 @@ pkgs.testers.runNixOSTest {
 
     # A password-protected account must also enter the initial session.
     machine.wait_for_unit("greetd.service")
+    boot_id = machine.succeed("cat /proc/sys/kernel/random/boot_id").strip()
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("rm /home/demo/phenix-session-user")
     machine.succeed("kill -TERM $(cat /home/demo/phenix-initial-pid)")
@@ -169,6 +170,13 @@ pkgs.testers.runNixOSTest {
         raise
     machine.fail("test -e /home/demo/phenix-session-user")
     machine.screenshot("phenix-greeter")
+
+    # Restarting the display manager is not a new boot.
+    machine.succeed("systemctl restart greetd.service")
+    machine.wait_for_unit("greetd.service")
+    machine.wait_for_text("Sign in", timeout=120)
+    machine.wait_for_text("Demo Reviewer", timeout=75)
+    machine.fail("test -e /home/demo/phenix-session-user")
 
     # Let the compositor deliver focus before typing into each field.
     # This still exercises real keyboard events and actual session handoff.
@@ -203,5 +211,15 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("grep -qx review /home/demo/phenix-session-desktop")
     machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")
+
+    # A new boot must start the default session again, even after the
+    # previous manual sign-in chose a different desktop.
+    machine.succeed("rm /home/demo/phenix-session-user /home/demo/phenix-initial-pid")
+    machine.shutdown()
+    machine.start()
+    machine.wait_for_unit("greetd.service")
+    assert machine.succeed("cat /proc/sys/kernel/random/boot_id").strip() != boot_id
+    machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user", timeout=60)
+    machine.succeed("kill -0 $(cat /home/demo/phenix-initial-pid)")
   '';
 }

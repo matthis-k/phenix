@@ -38,13 +38,19 @@ services.displayManager.autoLogin = {
 };
 ```
 
-Greetd starts the configured default Wayland session on boot; logout returns
-to the greeter. Autologin does not bypass the independent session lock.
+Phenix maps these options to `services.greetd.settings.initial_session`.
+Greetd starts the configured Wayland session once per boot. Logging out
+returns to the Phenix greeter, even if the display manager restarts.
+The next boot starts the default session again. A password-protected
+account keeps its password. Locking and resuming still require authentication.
+
+Automatic startup can also work for an account whose password is disabled.
+That account needs another working authentication method to unlock or
+sign back in after logout. Check this before enabling screen locking.
 The greeter follows NixOS XKB settings and enables touchpad tapping through
 its Cage compositor. Power actions use logind and require confirmation;
 only actions available without interactive authorization are shown.
-The greeter does not unlock a password-locked account. Keep a working fallback generation and
-verify the account's authentication before switching this on outside the VM.
+Keep a working fallback generation while testing on hardware.
 
 ## Sign-in choices
 
