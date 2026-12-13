@@ -24,6 +24,16 @@ let
   defaultSession = if dm.defaultSession == null then "" else dm.defaultSession;
   keyboard = config.services.xserver.xkb;
   primary = value: lib.head (lib.splitString "," value);
+  greeterEnvironment = {
+    XKB_DEFAULT_LAYOUT = primary keyboard.layout;
+    XKB_DEFAULT_VARIANT = primary keyboard.variant;
+    XKB_DEFAULT_MODEL = keyboard.model;
+    XKB_DEFAULT_OPTIONS = keyboard.options;
+    PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
+    LANG = config.i18n.defaultLocale;
+    PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
+    LIBSEAT_BACKEND = "logind";
+  } // config.i18n.extraLocaleSettings;
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
@@ -41,12 +51,17 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = !config.services.displayManager.autoLogin.enable;
-        message = "Disable displayManager.autoLogin before trying the opt-in Phenix greeter.";
+        assertion =
+          !dm.autoLogin.enable
+          || (
+            dm.autoLogin.user != null
+            && (config.users.users.${dm.autoLogin.user}.isNormalUser or false)
+          );
+        message = "Phenix automatic login requires an existing normal user.";
       }
       {
-        assertion = !(config.services.greetd.settings ? initial_session);
-        message = "Phenix greeter does not support greetd.settings.initial_session (automatic sign-in).";
+        assertion = dm.autoLogin.enable || !(config.services.greetd.settings ? initial_session);
+        message = "Configure Phenix initial_session through services.displayManager.autoLogin.";
       }
       {
         assertion = !dm.sddm.enable;
@@ -72,15 +87,7 @@ in
       }
     ];
 
-    systemd.services.greetd.environment = {
-      XKB_DEFAULT_LAYOUT = primary keyboard.layout;
-      XKB_DEFAULT_VARIANT = primary keyboard.variant;
-      XKB_DEFAULT_MODEL = keyboard.model;
-      XKB_DEFAULT_OPTIONS = keyboard.options;
-      PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON config.services.displayManager.hiddenUsers;
-      LANG = config.i18n.defaultLocale;
-      PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
-    };
+    systemd.services.greetd.environment = greeterEnvironment;
 
     security.pam.services.greetd = {
       allowNullPassword = lib.mkForce false;
@@ -99,14 +106,26 @@ in
       accounts-daemon.enable = true;
       greetd = {
         enable = true;
-        settings.default_session.command = lib.escapeShellArgs [
-          (lib.getExe pkgs.cage)
-          "--"
-          (lib.getExe phenix-greeter)
-          (toString session)
-          sessionDir
-          defaultSession
-        ];
+        settings = {
+          default_session.command = lib.escapeShellArgs (
+            [ (lib.getExe' pkgs.coreutils "env") ]
+            ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
+            ++ [
+              (lib.getExe' pkgs.systemd "systemd-cat")
+              "--identifier=phenix-greeter"
+              (lib.getExe pkgs.cage)
+              "--"
+              (lib.getExe phenix-greeter)
+              (toString session)
+              sessionDir
+              defaultSession
+            ]
+          );
+          initial_session = lib.mkIf (dm.autoLogin.enable && dm.autoLogin.user != null) {
+            command = toString session;
+            user = dm.autoLogin.user;
+          };
+        };
       };
     };
   };

@@ -62,6 +62,10 @@ in
             "PHENIX_LOCK_CAPTURE_HELPER=${lib.getExe phenix-lock-background}"
             "PHENIX_LOCK_BLURRED_FILE=%t/phenix-lock/background.png"
             "PHENIX_LOCK_KEYBOARD=${lib.head (lib.splitString "," keyboard.layout)}"
+            "XKB_DEFAULT_LAYOUT=${keyboard.layout}"
+            "XKB_DEFAULT_VARIANT=${keyboard.variant}"
+            "XKB_DEFAULT_MODEL=${keyboard.model}"
+            "XKB_DEFAULT_OPTIONS=${keyboard.options}"
             "PHENIX_LOCK_BUSCTL=${pkgs.systemd}/bin/busctl"
           ];
           UMask = "0077";
