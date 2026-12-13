@@ -52,14 +52,23 @@ pkgs.testers.runNixOSTest {
         # A short pause in this review image makes the otherwise transient splash
         # observable. It doesn't alter the production boot module.
         systemd = {
-          storePaths = [ (lib.getExe' pkgs.coreutils "sleep") ];
+          storePaths = [
+            (lib.getExe' pkgs.coreutils "sleep")
+            (lib.getExe' pkgs.coreutils "touch")
+          ];
           services.phenix-review-observation = {
             wantedBy = [ "initrd.target" ];
             after = [ "plymouth-start.service" ];
             before = [ "initrd-switch-root.target" ];
             serviceConfig = {
               Type = "oneshot";
-              ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} 5";
+              # The initrd journal can be discarded on switch-root. Persist
+              # proof that the daemon answered in this boot's own /run.
+              ExecStart = [
+                "/bin/plymouth --ping"
+                "${lib.getExe' pkgs.coreutils "touch"} /run/phenix-plymouth-answered"
+                "${lib.getExe' pkgs.coreutils "sleep"} 5"
+              ];
             };
           };
         };
@@ -140,12 +149,24 @@ pkgs.testers.runNixOSTest {
         last_text = ""
         with tempfile.TemporaryDirectory() as directory:
             image = os.path.join(directory, "frame.png")
+            panel = os.path.join(directory, "panel.pgm")
+            env = {**os.environ, "OMP_THREAD_LIMIT": "1", "MAGICK_THREAD_LIMIT": "1"}
             while time.monotonic() < deadline:
                 machine.screenshot(image)
                 try:
+                    # The greeter and locker put their prompts in a right-hand
+                    # panel up to 440 px wide. Full-screen OCR misses the small
+                    # placeholder next to the blinking insertion cursor.
+                    subprocess.run(
+                        ["magick", image, "-gravity", "East", "-crop", "440x+0+0",
+                         "+repage", "-colorspace", "gray", "-negate", "-resize", "200%", panel],
+                        env=env,
+                        check=True,
+                        timeout=max(0.1, min(5, deadline - time.monotonic())),
+                    )
                     result = subprocess.run(
-                        ["tesseract", image, "stdout", "--psm", "11"],
-                        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                        ["tesseract", panel, "stdout", "--psm", "11"],
+                        env=env,
                         check=True,
                         capture_output=True,
                         text=True,
@@ -174,7 +195,8 @@ pkgs.testers.runNixOSTest {
     print("Boot command line:", machine.succeed("cat /proc/cmdline").strip())
     print("Active consoles:", machine.succeed("cat /sys/class/tty/console/active").strip())
     print(machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager"))
-    machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
+    machine.succeed("test -f /run/phenix-plymouth-answered")
+    machine.succeed("systemctl show plymouth-quit.service -p Result --value | grep -Fx success")
     machine.succeed(f"{user} uwsm stop")
     wait_for_labels("greeter", (r"\bSign\s*in\b", *clock_labels), timeout=150)
     machine.screenshot("03-boot-greeter")
@@ -225,6 +247,7 @@ pkgs.testers.runNixOSTest {
 
     # Enter sleep from an unlocked desktop. Let hypridle request the lock,
     # then check the kernel transition and prompt before sending any input.
+    machine.wait_until_succeeds("systemd-inhibit --list --no-pager | grep -i hypridle", timeout=30)
     machine.succeed("echo +15 > /sys/class/rtc/rtc0/wakealarm && systemctl suspend", timeout=45)
     time.sleep(17)
     machine.succeed("journalctl -b -k -o cat | grep -F 'PM: suspend exit'", timeout=40)
