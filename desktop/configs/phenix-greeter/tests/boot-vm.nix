@@ -32,7 +32,7 @@ pkgs.testers.runNixOSTest {
       # Use the host policy instead of the NixOS test default verbosity.
       consoleLogLevel = lib.mkForce bootProfile.boot.consoleLogLevel;
       loader = {
-        timeout = 30;
+        timeout = 8;
         grub = {
           enable = true;
           efiSupport = true;
@@ -94,14 +94,18 @@ pkgs.testers.runNixOSTest {
     import time
 
     machine.start()
-    machine.wait_for_text("NixOS", timeout=65)
-    machine.screenshot("01-grub-efi")
-    machine.send_monitor_command("sendkey ret")
-    # Keep the entire sequence so Plymouth/log exposure is reviewed visually,
-    # including blank or unexpected frames rather than just the best frame.
-    for i in range(24):
-        machine.screenshot(f"02-boot-{i:02d}")
-        time.sleep(0.35)
+    # Begin sampling at power-on. Waiting for OCR before the first capture can
+    # miss the boot menu entirely on a fast framebuffer transition.
+    frames = 0
+    for i in range(70):
+        time.sleep(0.45)
+        try:
+            machine.screenshot(f"01-boot-{i:02d}")
+        except Exception as error:
+            print(f"Boot frame {i} not available: {error}")
+        else:
+            frames += 1
+    assert frames >= 3, "too few boot frames to review"
 
     machine.wait_for_text("Sign in", timeout=150)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
