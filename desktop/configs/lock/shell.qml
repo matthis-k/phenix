@@ -337,7 +337,7 @@ ShellRoot {
                                     font.weight: Font.DemiBold
                                 }
 
-                                ShellStyle.PlainTextField {
+                                ShellStyle.PasswordField {
                                     id: password
                                     theme: root.shellTheme
                                     Layout.fillWidth: true
@@ -346,9 +346,6 @@ ShellRoot {
                                     enabled: sessionLock.secure
                                     readOnly: !root.canRespond
                                     placeholderText: qsTr("Password")
-                                    echoMode: TextInput.Password
-                                    passwordMaskDelay: 0
-                                    selectByMouse: false
                                     inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
 
                                     onAccepted: {
