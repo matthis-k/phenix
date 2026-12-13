@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: greeter-vm-${{ github.ref }}
+  group: phenix-graphical-auth-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
