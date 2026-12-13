@@ -130,7 +130,9 @@ assert builtins.elem "PHENIX_LOCK_BACKGROUND=blurred" standaloneUnit.serviceConf
 assert standaloneUnit.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
 assert standalone.services.hypridle.enable;
 assert lib.head standalone.systemd.user.services.hypridle.serviceConfig.ExecStart == "";
-assert lib.hasInfix " --config " (lib.last standalone.systemd.user.services.hypridle.serviceConfig.ExecStart);
+assert lib.hasInfix " --config " (
+  lib.last standalone.systemd.user.services.hypridle.serviceConfig.ExecStart
+);
 assert lib.head preset.systemd.user.services.hypridle.serviceConfig.ExecStart == "";
 assert !customIdle.services.hypridle.enable && customIdle.systemd.user.services ? phenix-lock;
 assert preset.services.displayManager.sddm.enable && !preset.services.greetd.enable;

@@ -163,7 +163,11 @@ pkgs.testers.runNixOSTest {
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")
-    machine.wait_for_text("Authentication failed", timeout=90)
+    try:
+        machine.wait_for_text("Authentication failed", timeout=90)
+    finally:
+        print(machine.execute("tail -80 /run/user/1000/lock-vm.log")[1])
+        print(machine.execute("ps -eo pid,ppid,stat,wchan:36,comm | grep -E '(quickshell|unix_chkpwd)'")[1])
     machine.screenshot("phenix-lock-wrong-password")
     machine.send_key("ret")
     machine.wait_until_succeeds(

@@ -109,6 +109,8 @@ pkgs.testers.runNixOSTest {
     assert frames >= 3, "too few boot frames to review"
 
     machine.wait_for_text("Sign in", timeout=150)
+    machine.succeed("cat /proc/cmdline")
+    machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager")
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("03-boot-greeter")

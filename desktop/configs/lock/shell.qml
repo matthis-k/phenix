@@ -191,7 +191,22 @@ ShellRoot {
         if (sessionLock.secure && root.canRespond && response.length > 0) {
             root.responding = true;
             root.status = "Checking…";
+            responseDeadline.restart();
             pam.respond(response);
+        }
+    }
+
+    // A stuck verifier must not leave the secure session unusable. Only a PAM
+    // Success result can unlock; aborting an attempt never changes the lock.
+    Timer {
+        id: responseDeadline
+        interval: 20000
+        onTriggered: {
+            if (!root.responding || !sessionLock.secure)
+                return;
+            pam.abort();
+            root.responding = false;
+            root.status = qsTr("Authentication timed out. Try again.");
         }
     }
 
@@ -203,6 +218,7 @@ ShellRoot {
 
         onPamMessage: {
             if (responseRequired) {
+                responseDeadline.stop();
                 // All responses are masked, even if a PAM module requests echo.
                 root.responding = false;
                 const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase() === qsTr("Password").toLocaleLowerCase();
@@ -213,6 +229,7 @@ ShellRoot {
         }
 
         onCompleted: result => {
+            responseDeadline.stop();
             root.responding = false;
             if (result === PamResult.Success && sessionLock.secure) {
                 root.lockRequested = false;
