@@ -306,6 +306,7 @@ Rectangle {
                         spacing: 2
 
                         Shared.MarqueeLabel {
+                            id: title
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             autoplay: true

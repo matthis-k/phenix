@@ -25,6 +25,16 @@ let
   disabledPhenix = eval false "phenix";
   phenixServices = phenix.systemd.user.services;
   services = optedIn.systemd.user.services;
+  hasIdleConfig =
+    unit:
+    let
+      command = unit.serviceConfig.ExecStart;
+    in
+    builtins.length command == 2
+    && lib.head command == ""
+    && lib.hasSuffix " --config ${unit.environment.XDG_CONFIG_DIRS}/hypr/hypridle.conf" (
+      lib.last command
+    );
   portals = builtins.map (pkg: pkg.pname or pkg.name) optedIn.xdg.portal.extraPortals;
 in
 assert !default.programs.hyprlock.enable;
@@ -39,10 +49,11 @@ assert optedIn.xdg.portal.enable;
 assert builtins.elem "xdg-desktop-portal-gtk" portals;
 assert builtins.elem "xdg-desktop-portal-hyprland" portals;
 assert builtins.elem "graphical-session.target" services.phenix-hyprlock.partOf;
-assert lib.hasInfix " --config " services.hypridle.serviceConfig.ExecStart;
+assert hasIdleConfig services.hypridle;
 assert lib.hasInfix " --config " services.phenix-hyprlock.serviceConfig.ExecStart;
 assert !phenix.programs.hyprlock.enable;
 assert phenix.services.hypridle.enable;
+assert hasIdleConfig phenixServices.hypridle;
 assert !(phenixServices ? phenix-hyprlock);
 assert !phenix.security.pam.services.phenix-lock.allowNullPassword;
 assert phenixServices.phenix-lock.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";

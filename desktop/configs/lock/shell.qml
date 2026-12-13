@@ -42,6 +42,7 @@ ShellRoot {
     property bool responding: false
     readonly property bool canRespond: pam.active && pam.responseRequired && !responding
     property string status: ""
+    property string retryNotice: ""
     readonly property bool showWallpaper: Quickshell.env("PHENIX_LOCK_BACKGROUND") !== "blurred"
     readonly property string captureHelper: Quickshell.env("PHENIX_LOCK_CAPTURE_HELPER")
     readonly property string blurredFile: Quickshell.env("PHENIX_LOCK_BLURRED_FILE")
@@ -179,12 +180,16 @@ ShellRoot {
         }
     }
 
-    function begin(): void {
+    function begin(notice: string): void {
         if (!sessionLock.secure || pam.active || !root.lockRequested)
             return;
-        root.status = "Starting authentication…";
-        if (!pam.start())
-            root.status = "Could not start authentication. Try again.";
+        root.retryNotice = notice;
+        root.status = notice || qsTr("Starting authentication…");
+        responseDeadline.restart();
+        if (!pam.start()) {
+            responseDeadline.stop();
+            root.status = qsTr("Could not start authentication. Try again.");
+        }
     }
 
     function submit(response: string): void {
@@ -202,11 +207,15 @@ ShellRoot {
         id: responseDeadline
         interval: 20000
         onTriggered: {
-            if (!root.responding || !sessionLock.secure)
+            if (!pam.active || !sessionLock.secure)
                 return;
+            const submitted = root.responding;
             pam.abort();
             root.responding = false;
             root.status = qsTr("Authentication timed out. Try again.");
+            // Prepare a new prompt once. Never loop on a stalled startup.
+            if (submitted)
+                Qt.callLater(root.begin, root.status);
         }
     }
 
@@ -222,7 +231,8 @@ ShellRoot {
                 // All responses are masked, even if a PAM module requests echo.
                 root.responding = false;
                 const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase() === qsTr("Password").toLocaleLowerCase();
-                root.status = duplicate ? "" : message;
+                root.status = duplicate ? root.retryNotice : message;
+                root.retryNotice = "";
             } else if (message) {
                 root.status = message;
             }
@@ -230,6 +240,7 @@ ShellRoot {
 
         onCompleted: result => {
             responseDeadline.stop();
+            const submitted = root.responding;
             root.responding = false;
             if (result === PamResult.Success && sessionLock.secure) {
                 root.lockRequested = false;
@@ -241,7 +252,11 @@ ShellRoot {
                 return;
             }
 
-            root.status = result === PamResult.Error ? "Authentication is unavailable. Try again." : "Authentication failed. Try again.";
+            root.status = result === PamResult.Error ? qsTr("Authentication is unavailable. Try again.") : qsTr("Authentication failed. Try again.");
+            // A rejected password should leave a focused, empty field.
+            // Do not automatically retry errors, lockouts, or unprompted failures.
+            if (submitted && result === PamResult.Failed)
+                Qt.callLater(root.begin, root.status);
         }
     }
 
@@ -375,7 +390,7 @@ ShellRoot {
                                     // The lock does not need clipboard or selection shortcuts.
                                     Keys.onPressed: event => {
                                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
-                                            root.begin();
+                                            root.begin("");
                                             event.accepted = true;
                                             return;
                                         }
@@ -403,7 +418,7 @@ ShellRoot {
                                         if (pam.active)
                                             password.accepted();
                                         else
-                                            root.begin();
+                                            root.begin("");
                                     }
                                 }
 
@@ -538,7 +553,8 @@ ShellRoot {
             root.powerConfirmation = "";
             root.powerStatus = "";
             if (secure) {
-                root.begin();
+                // Start the PAM worker outside the initial surface setup.
+                Qt.callLater(root.begin, "");
                 if (root.busctl.startsWith("/")) {
                     shutdown.running = true;
                     restart.running = true;

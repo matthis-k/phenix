@@ -41,10 +41,11 @@ in
     systemd.user.services = {
       # Users with an existing idle policy can configure its command explicitly.
       hypridle = lib.mkIf config.services.hypridle.enable {
+        environment.XDG_CONFIG_DIRS = lib.mkDefault "${idleConfig}";
         # The vendor unit already has ExecStart; clear it before replacing it.
         serviceConfig.ExecStart = lib.mkDefault [
           ""
-          "${lib.getExe config.services.hypridle.package} --config ${idleConfig}"
+          "${lib.getExe config.services.hypridle.package} --config ${idleConfig}/hypr/hypridle.conf"
         ];
       };
 
