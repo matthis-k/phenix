@@ -63,7 +63,7 @@
           cp -L "$asset" "$out/lock/media/icons/$icon-symbolic.svg"
         done
         cp -r ${../configs/lock/services} "$out/lock/services"
-        cp ${sharedControls}/{ActionButton,DashboardIconButton,Icon,StyledSlider,InteractiveButton,ActiveIndicator,ShellTooltip,ShellTooltipBubble,ShellTooltipLayer}.qml "$out/lock/components/"
+        cp ${sharedControls}/{ActionButton,DashboardIconButton,Icon,StyledSlider,InteractiveButton,ActiveIndicator,ShellTooltip,ShellTooltipBubble,ShellTooltipLayer,MarqueeLabel}.qml "$out/lock/components/"
         if [[ -f ${sharedControls}/TooltipPlacement.js ]]; then
           cp ${sharedControls}/TooltipPlacement.js "$out/lock/components/"
         fi

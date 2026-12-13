@@ -88,14 +88,16 @@ ActionButton {
                 Layout.alignment: Qt.AlignVCenter
                 gapOverride: root.textSpacing
 
-                Text {
+                MarqueeLabel {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    hoverTarget: root
+                    motionEnabled: Config.behaviour.animation.enabled
                     text: root.title
                     textFormat: Text.PlainText
                     color: root.titleColor
                     font.bold: true
                     font.pixelSize: root.titleSize
-                    elide: Text.ElideRight
 
                     Animations.StateColorBehavior on color {
                     }

@@ -5,6 +5,7 @@ import Quickshell.Services.Mpris
 import QtTest
 import qs.services
 import "modules/quickmenu" as Dashboard
+import "media" as Media
 
 ShellRoot {
     id: root
@@ -356,7 +357,7 @@ ShellRoot {
                 if (!root.check(result.saveToFile(root.out + "/" + names[root.step] + ".png"), "Screenshot failed")) return;
                 root.step++;
                 if (root.step === 1) {
-                    MediaPlayback.players = [paused, playing];
+                    Media.PrimaryMprisPlayer.players = [paused, playing];
                 } else if (root.step === 2) {
                     dashboard.height = 480;
                 } else if (root.step === 3) {
@@ -366,7 +367,7 @@ ShellRoot {
                     root.click(root.walk(row, i => i.objectName === "mediaDetails")[0]);
                     dashboard.height = 1080;
                 } else if (root.step === 5) {
-                    MediaPlayback.players = [];
+                    Media.PrimaryMprisPlayer.players = [];
                     state.openDashboard("overview");
                 } else {
                     Qt.quit();

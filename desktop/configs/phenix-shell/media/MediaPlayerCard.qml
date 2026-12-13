@@ -305,66 +305,16 @@ Rectangle {
                         Layout.minimumWidth: 0
                         spacing: 2
 
-                        Item {
-                            id: titleViewport
+                        Shared.MarqueeLabel {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            implicitHeight: title.implicitHeight
-                            clip: true
-
-                            readonly property real naturalWidth: Math.ceil(Math.max(titleMetrics.advanceWidth, titleMetrics.boundingRect.width))
-                            readonly property real travel: Math.max(0, naturalWidth - width)
-                            readonly property bool scrolling: root.compact && root.monitoring
-                                && visible && width > 0 && travel > 0 && Config.behaviour.animation.enabled
-                            readonly property bool rightToLeft: title.effectiveHorizontalAlignment === Text.AlignRight
-                            property real offset: 0
-
-                            function restartMarquee() {
-                                marquee.stop();
-                                offset = 0;
-                                if (scrolling)
-                                    marquee.start();
-                            }
-
-                            onScrollingChanged: restartMarquee()
-                            onTravelChanged: restartMarquee()
-
-                            TextMetrics {
-                                id: titleMetrics
-                                text: title.text
-                                font: title.font
-                            }
-
-                            Text {
-                                id: title
-                                x: !titleViewport.scrolling ? 0
-                                    : titleViewport.rightToLeft ? titleViewport.offset - titleViewport.travel
-                                    : -titleViewport.offset
-                                width: titleViewport.scrolling ? titleViewport.naturalWidth + 2 : titleViewport.width
-                                objectName: "mediaTrackTitle"
-                                text: root.metadata(root.player?.trackTitle || qsTr("Unknown track"))
-                                textFormat: Text.PlainText
-                                font.pixelSize: root.compact ? 13 : 14
-                                font.bold: true
-                                color: Config.styling.text0
-                                elide: titleViewport.scrolling ? Text.ElideNone : Text.ElideRight
-                                onTextChanged: titleViewport.restartMarquee()
-                            }
-
-                            SequentialAnimation {
-                                id: marquee
-                                loops: Animation.Infinite
-                                PauseAnimation { duration: 900 }
-                                NumberAnimation {
-                                    target: titleViewport
-                                    property: "offset"
-                                    from: 0
-                                    to: titleViewport.travel
-                                    duration: Math.max(1, Math.round(titleViewport.travel * 1000 / 48))
-                                }
-                                PauseAnimation { duration: 200 }
-                                PropertyAction { target: titleViewport; property: "offset"; value: 0 }
-                            }
+                            autoplay: true
+                            motionEnabled: root.monitoring && Config.behaviour.animation.enabled
+                            labelObjectName: "mediaTrackTitle"
+                            text: root.metadata(root.player?.trackTitle || qsTr("Unknown track"))
+                            font.pixelSize: root.compact ? 13 : 14
+                            font.bold: true
+                            color: Config.styling.text0
                         }
 
                         Text {

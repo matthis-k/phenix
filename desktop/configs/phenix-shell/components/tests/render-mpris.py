@@ -28,7 +28,7 @@ def main():
         (config / "services/ShellState.qml").unlink()
         shutil.copyfile(Path(__file__).with_name("MediaPlayback.qml.in"), config / "shell.qml")
         shutil.copyfile(Path(__file__).with_name("media-art.svg"), config / "media-art.svg")
-        mpris = config / "services/MediaPlayback.qml"
+        mpris = config / "media/PrimaryMprisPlayer.qml"
         mpris.write_text(base['replace_once'](mpris.read_text(), "readonly property var players: Mpris.players.values", "property var players: []"))
         fixture_bin = base['add_preview_data'](config, tmp)
         base["add_preview_audio"](config)

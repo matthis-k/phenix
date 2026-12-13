@@ -6,22 +6,24 @@ ShellTooltip {
 
     required property Text label
     required property string plainText
+    property Item viewport: label
+    property bool clipped: label.truncated
 
-    target: label
+    target: viewport
     detail: plainText
-    requested: delay.ready && hover.hovered && label.truncated
+    requested: delay.ready && hover.hovered && clipped
 
     HoverHandler {
         id: hover
-        parent: root.label
-        enabled: root.label.truncated && root.plainText.length > 0
+        parent: root.viewport
+        enabled: root.clipped && root.plainText.length > 0
     }
 
     Timer {
         id: delay
         property bool ready: false
         interval: 450
-        running: hover.hovered && root.label.truncated && !ready
+        running: hover.hovered && root.clipped && !ready
         onTriggered: ready = true
     }
 

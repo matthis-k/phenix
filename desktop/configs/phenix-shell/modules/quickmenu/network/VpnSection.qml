@@ -164,8 +164,10 @@ ColumnLayout {
                 elide: Text.ElideRight
             }
 
-            Text {
+            MarqueeLabel {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                motionEnabled: Config.behaviour.animation.enabled
                 objectName: "vpnLocation"
                 text: VpnService.connecting ? root.currentLocation
                     : root.pendingSwitch ? qsTr("Dedicated IP → %1").arg(root.targetLabel(root.pendingSwitch))
@@ -176,7 +178,6 @@ ColumnLayout {
                     : qsTr("Fastest server")
                 color: Config.styling.text1
                 font.pixelSize: 12
-                elide: Text.ElideRight
             }
         }
 

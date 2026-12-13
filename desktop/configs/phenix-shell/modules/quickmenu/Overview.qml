@@ -104,13 +104,16 @@ DashboardPage {
                     font.bold: true
                     elide: Text.ElideRight
                 }
-                Text {
+                MarqueeLabel {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     visible: text !== ""
+                    hoverTarget: link
+                    motionEnabled: Config.behaviour.animation.enabled
+                        && (link.targetTab === "wifi" || link.targetTab === "vpn")
                     text: link.status
                     color: Config.styling.text2
                     font.pixelSize: 11
-                    elide: Text.ElideRight
                 }
             }
 
