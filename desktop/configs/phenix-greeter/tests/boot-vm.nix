@@ -99,6 +99,10 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = ''
+    import os
+    import re
+    import subprocess
+    import tempfile
     import time
 
     machine.start()
@@ -127,6 +131,35 @@ pkgs.testers.runNixOSTest {
         assert session, "No logind display session for the test user"
         return session
 
+    # Full-frame OCR on a busy runner can take minutes per attempt. Bound
+    # each probe and test related labels against the same framebuffer.
+    def wait_for_labels(name, patterns, timeout):
+        deadline = time.monotonic() + timeout
+        last_text = ""
+        with tempfile.TemporaryDirectory() as directory:
+            image = os.path.join(directory, "frame.png")
+            while time.monotonic() < deadline:
+                machine.screenshot(image)
+                try:
+                    result = subprocess.run(
+                        ["tesseract", image, "stdout", "--psm", "11"],
+                        env={**os.environ, "OMP_THREAD_LIMIT": "1"},
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=max(0.1, min(10, deadline - time.monotonic())),
+                    )
+                except subprocess.TimeoutExpired:
+                    continue
+                last_text = result.stdout
+                if all(re.search(pattern, last_text, re.IGNORECASE) for pattern in patterns):
+                    return
+                time.sleep(1)
+        machine.screenshot(f"diagnostic-{name}")
+        raise AssertionError(f"{name}: missing {patterns!r}; OCR read {last_text!r}")
+
+    clock_labels = (r"\b16:[0-5][0-9]\b", r"Sunday,?\s+13\.?\s+December\s+2026")
+
     def type_password():
         machine.send_chars("phenixvm")
         # A physical Y key must produce Z on the German keyboard.
@@ -141,9 +174,7 @@ pkgs.testers.runNixOSTest {
     print(machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager"))
     machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
     machine.succeed(f"{user} uwsm stop")
-    machine.wait_for_text("Sign in", timeout=150)
-    machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
-    machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
+    wait_for_labels("greeter", (r"\bSign\s*in\b", *clock_labels), timeout=150)
     machine.screenshot("03-boot-greeter")
     machine.wait_until_fails(f"loginctl show-session {initial}", timeout=45)
     machine.fail("pgrep -u demo -x Hyprland")
@@ -152,7 +183,7 @@ pkgs.testers.runNixOSTest {
     machine.sleep(1)
     machine.send_chars("demo")
     machine.send_key("ret")
-    machine.wait_for_text("Password", timeout=75)
+    wait_for_labels("greeter-password", ("Password",), timeout=75)
     type_password()
 
     session = wait_for_desktop()
@@ -161,7 +192,7 @@ pkgs.testers.runNixOSTest {
 
     def check_locked():
         machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = yes", timeout=30)
-        machine.wait_for_text("Session locked", timeout=60)
+        wait_for_labels("lock", (r"\bSession\s+locked\b", *clock_labels), timeout=75)
 
     def unlock():
         type_password()
@@ -177,8 +208,6 @@ pkgs.testers.runNixOSTest {
         machine.screenshot("05-hyprland-lock-missing-blur")
         print(machine.succeed(f"{user} journalctl --user -b -u phenix-lock.service -n 50 --no-pager"))
         raise
-    machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
-    machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("05-hyprland-lock")
     unlock()
     machine.screenshot("06-hyprland-unlocked")
