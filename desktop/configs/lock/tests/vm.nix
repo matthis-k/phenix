@@ -60,13 +60,9 @@ pkgs.testers.runNixOSTest {
     {
       imports = [ lockModule ];
       programs.phenix-lock.enable = true;
-      # Replay explicitly requests the packaged locker from Sway.
-      services.hypridle.enable = false;
       fonts.packages = [ pkgs.dejavu_fonts ];
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
-
-      services.xserver.xkb.layout = "de";
 
       users.users.demo = {
         uid = 1000;
@@ -79,14 +75,19 @@ pkgs.testers.runNixOSTest {
         (pkgs.writeShellScriptBin "lock-vm-request" "exec ${lock}")
       ];
 
-      services.greetd = {
-        enable = true;
-        settings = {
-          initial_session = {
-            command = toString swaySession;
-            user = "demo";
+      services = {
+        # Replay explicitly requests the packaged locker from Sway.
+        hypridle.enable = false;
+        xserver.xkb.layout = "de";
+        greetd = {
+          enable = true;
+          settings = {
+            initial_session = {
+              command = toString swaySession;
+              user = "demo";
+            };
+            default_session.command = "${pkgs.greetd}/bin/agreety --cmd ${swaySession}";
           };
-          default_session.command = "${pkgs.greetd}/bin/agreety --cmd ${swaySession}";
         };
       };
     };

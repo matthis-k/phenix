@@ -25,32 +25,36 @@ pkgs.testers.runNixOSTest {
       qemu.options = [ "-vga none -device virtio-vga" ];
     };
 
-    # Use the host policy instead of the NixOS test default verbosity.
-    boot.consoleLogLevel = lib.mkForce bootProfile.boot.consoleLogLevel;
-    boot.loader = {
-      timeout = 30;
-      grub = {
-        enable = true;
-        efiSupport = true;
-        efiInstallAsRemovable = true;
-        device = "nodev";
-        gfxmodeEfi = "1920x1080,auto";
+    boot = {
+      # Use the host policy instead of the NixOS test default verbosity.
+      consoleLogLevel = lib.mkForce bootProfile.boot.consoleLogLevel;
+      loader = {
+        timeout = 30;
+        grub = {
+          enable = true;
+          efiSupport = true;
+          efiInstallAsRemovable = true;
+          device = "nodev";
+          gfxmodeEfi = "1920x1080,auto";
+        };
       };
-    };
 
-    # Use the VM's display device instead of a physical host's GPU driver.
-    boot.initrd.kernelModules = [ "virtio_gpu" ];
-    # A short pause in this review image makes the otherwise transient splash
-    # observable. It doesn't alter the production boot module.
-    boot.initrd.systemd = {
-      storePaths = [ (lib.getExe' pkgs.coreutils "sleep") ];
-      services.phenix-review-observation = {
-        wantedBy = [ "initrd.target" ];
-        after = [ "plymouth-start.service" ];
-        before = [ "initrd-switch-root.target" ];
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} 5";
+      initrd = {
+        # Use the VM's display device instead of a physical host's GPU driver.
+        kernelModules = [ "virtio_gpu" ];
+        # A short pause in this review image makes the otherwise transient splash
+        # observable. It doesn't alter the production boot module.
+        systemd = {
+          storePaths = [ (lib.getExe' pkgs.coreutils "sleep") ];
+          services.phenix-review-observation = {
+            wantedBy = [ "initrd.target" ];
+            after = [ "plymouth-start.service" ];
+            before = [ "initrd-switch-root.target" ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${lib.getExe' pkgs.coreutils "sleep"} 5";
+            };
+          };
         };
       };
     };

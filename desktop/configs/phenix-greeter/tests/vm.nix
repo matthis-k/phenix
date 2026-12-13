@@ -83,50 +83,52 @@ pkgs.testers.runNixOSTest {
   name = "phenix-greeter";
   enableOCR = true;
 
-  nodes.machine = mkGreeter true;
-  nodes.manual = mkGreeter false;
+  nodes = {
+    machine = mkGreeter true;
+    manual = mkGreeter false;
 
-  nodes.automatic =
-    { pkgs, ... }:
-    let
-      fixture = pkgs.writeShellScript "autologin-fixture" ''
-        printf '%s\n' "$$" > "$HOME/phenix-autologin-pid"
-        ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-autologin-user"
-        exec ${pkgs.coreutils}/bin/sleep infinity
-      '';
-      catalog =
-        (pkgs.writeTextDir "share/wayland-sessions/automatic.desktop" ''
-          [Desktop Entry]
-          Type=Application
-          Name=Automatic desktop
-          Exec=${fixture}
-        '').overrideAttrs
-          (_: {
-            passthru.providedSessions = [ "automatic" ];
-          });
-    in
-    {
-      imports = [ greeterModule ];
-      fonts.packages = [ pkgs.dejavu_fonts ];
-      virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
-      virtualisation.memorySize = 2048;
+    automatic =
+      { pkgs, ... }:
+      let
+        fixture = pkgs.writeShellScript "autologin-fixture" ''
+          printf '%s\n' "$$" > "$HOME/phenix-autologin-pid"
+          ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-autologin-user"
+          exec ${pkgs.coreutils}/bin/sleep infinity
+        '';
+        catalog =
+          (pkgs.writeTextDir "share/wayland-sessions/automatic.desktop" ''
+            [Desktop Entry]
+            Type=Application
+            Name=Automatic desktop
+            Exec=${fixture}
+          '').overrideAttrs
+            (_: {
+              passthru.providedSessions = [ "automatic" ];
+            });
+      in
+      {
+        imports = [ greeterModule ];
+        fonts.packages = [ pkgs.dejavu_fonts ];
+        virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+        virtualisation.memorySize = 2048;
 
-      users.users.demo = {
-        isNormalUser = true;
-        hashedPassword = "!";
-      };
+        users.users.demo = {
+          isNormalUser = true;
+          hashedPassword = "!";
+        };
 
-      services.xserver.xkb.layout = "de";
-      services.displayManager = {
-        phenix.enable = true;
-        sessionPackages = [ catalog ];
-        defaultSession = "automatic";
-        autoLogin = {
-          enable = true;
-          user = "demo";
+        services.xserver.xkb.layout = "de";
+        services.displayManager = {
+          phenix.enable = true;
+          sessionPackages = [ catalog ];
+          defaultSession = "automatic";
+          autoLogin = {
+            enable = true;
+            user = "demo";
+          };
         };
       };
-    };
+  };
 
   testScript = ''
     manual.wait_for_unit("greetd.service")
