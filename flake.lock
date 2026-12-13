@@ -968,11 +968,11 @@
         "zen-flake": "zen-flake"
       },
       "locked": {
-        "lastModified": 1797126544,
-        "narHash": "sha256-s/GP9ullUUgzig+BZ/yN75MxRdq28hGaJVru4ScdN5I=",
+        "lastModified": 1797160493,
+        "narHash": "sha256-j0wdTD6xwaZc+91yB/fLfne9k6C0L2qVIGngWs/8n7Y=",
         "owner": "matthis-k",
         "repo": "phenix-de",
-        "rev": "772492585cf36a0e0936e2354329d9ed5670109a",
+        "rev": "3ec8e4adf54d0d807673ab47aa0d4815261406bc",
         "type": "github"
       },
       "original": {
@@ -1152,11 +1152,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797159760,
-        "narHash": "sha256-9PFb1gRhkd1C6nPyt69EaKeyjTPtKUvXWNBneMT5PDo=",
+        "lastModified": 1797160528,
+        "narHash": "sha256-2wah1UfcMTxzpZW9DIyG0L7studIxj2zrKI9AI+tm/A=",
         "owner": "matthis-k",
         "repo": "phenix-hosts",
-        "rev": "922b7b61a69244fc7afe2bbe1e253ee6140ce096",
+        "rev": "78d1861ea28a5b63b0f67ebadafa7c8bae40412b",
         "type": "github"
       },
       "original": {
