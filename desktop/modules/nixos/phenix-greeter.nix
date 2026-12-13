@@ -27,18 +27,16 @@ let
   autoLoginUser = dm.autoLogin.user;
   normalUsers = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
   validAutoLoginUser = autoLoginUser != null && builtins.hasAttr autoLoginUser normalUsers;
-  greeterEnvironment =
-    config.i18n.extraLocaleSettings
-    // {
-      XKB_DEFAULT_LAYOUT = primary keyboard.layout;
-      XKB_DEFAULT_VARIANT = primary keyboard.variant;
-      XKB_DEFAULT_MODEL = keyboard.model;
-      XKB_DEFAULT_OPTIONS = keyboard.options;
-      PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
-      LANG = config.i18n.defaultLocale;
-      PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
-      LIBSEAT_BACKEND = "logind";
-    };
+  greeterEnvironment = config.i18n.extraLocaleSettings // {
+    XKB_DEFAULT_LAYOUT = primary keyboard.layout;
+    XKB_DEFAULT_VARIANT = primary keyboard.variant;
+    XKB_DEFAULT_MODEL = keyboard.model;
+    XKB_DEFAULT_OPTIONS = keyboard.options;
+    PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
+    LANG = config.i18n.defaultLocale;
+    PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
+    LIBSEAT_BACKEND = "logind";
+  };
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
