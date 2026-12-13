@@ -18,7 +18,8 @@ DashboardPage {
             : qsTr("No devices connected")
     accentRole: "bluetooth"
     readonly property bool canDiscover: BluetoothService.available && BluetoothService.enabled && !BluetoothService.blocked
-    fillHeight: canDiscover
+    // Scroll both groups together so expanded rows are never clipped by a sibling list.
+    scrollable: true
     headerAccessory: Component {
         DashboardToggleSwitch {
             objectName: "bluetoothRadioToggle"
@@ -98,7 +99,6 @@ DashboardPage {
     }
 
     BluetoothDeviceSection {
-        Layout.fillHeight: root.canDiscover
         title: qsTr("Other devices")
         devices: BluetoothService.enabled ? root.otherDevices : []
         interactionState: interactionState
@@ -106,8 +106,6 @@ DashboardPage {
             : BluetoothService.blocked ? qsTr("Unblock Bluetooth to scan.")
             : !BluetoothService.enabled ? qsTr("Turn on Bluetooth to scan.")
             : BluetoothService.scanning ? "" : qsTr("No Bluetooth devices found")
-        scroll: root.canDiscover
-        tabSwipeTarget: root.tabSwipeTarget
         contentWidth: root.contentWidth
         itemSpacing: root.itemSpacing
         rowHeight: root.rowHeight

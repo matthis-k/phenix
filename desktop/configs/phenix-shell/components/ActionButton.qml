@@ -22,6 +22,7 @@ InteractiveButton {
         ? height * 0.1
         : width * 0.1
     property bool roundedHighlight: false
+    property bool paintSurface: true
     property real fillOpacity: Config.behaviour.hoverBgOpacity
 
     padding: 0
@@ -34,7 +35,7 @@ InteractiveButton {
         anchors.fill: parent
         z: -1
         clip: true
-        color: control.down ? control.pressedBackgroundColor : control.backgroundColor
+        color: !control.paintSurface ? "transparent" : control.down ? control.pressedBackgroundColor : control.backgroundColor
         border.width: control.visualFocus ? Math.max(2, control.borderWidth) : control.borderWidth
         border.color: control.visualFocus ? control.focusBorderColor : control.borderColor
         radius: Config.styling.shapeRadius
@@ -54,7 +55,7 @@ InteractiveButton {
             duration: Config.motion.micro
             thickness: control.highlightThickness
             color: control.accentColor
-            bgOpacity: control.fillOpacity
+            bgOpacity: control.paintSurface ? control.fillOpacity : 0
             backgroundRadius: control.roundedHighlight ? Config.styling.shapeRadius : 0
             markerInset: control.roundedHighlight ? Config.spacing.xxs : 0
             bgActive: control.down
