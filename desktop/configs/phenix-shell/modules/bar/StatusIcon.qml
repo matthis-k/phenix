@@ -17,6 +17,10 @@ InteractiveButton {
     property string label: ""
     property string hoverStatus: ""
     property string iconName: "dialog-warning"
+    // Only the built-in status strip uses these glyphs; tray apps keep their own icons.
+    property string statusGlyph: ""
+    readonly property var statusGlyphSource: statusGlyph
+        ? Qt.resolvedUrl("../../assets/status/" + statusGlyph + ".svg") : undefined
     property string fallbackIconName: "dialog-warning"
     property color iconColor: DashboardPresentation.accentFor(tabName)
     property string badgeText: ""
@@ -82,6 +86,7 @@ InteractiveButton {
             id: statusIcon
             anchors.centerIn: parent
             iconName: root.iconName
+            source: root.statusGlyphSource
             fallbackIconName: root.fallbackIconName
             color: root.iconColor
             implicitSize: Math.round(root.height * 0.7)

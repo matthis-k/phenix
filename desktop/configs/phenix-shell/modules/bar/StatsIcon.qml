@@ -5,6 +5,8 @@ import qs.services
 
 StatusIcon {
     id: root
+    statusGlyph: (Stats.cpuSampleReady && Stats.cpuPercent >= 70) || (Stats.memorySampleReady && Stats.memoryPercent >= 75)
+        ? "warning" : "stats"
     label: qsTr("System Monitor")
     iconName: "utilities-system-monitor-symbolic"
     hoverStatus: {

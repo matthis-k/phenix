@@ -5,6 +5,9 @@ import qs.services
 StatusIcon {
     id: root
 
+    statusGlyph: AudioService.outputMuted || !AudioService.defaultSink || AudioService.outputVolume <= 0
+        ? "volume-off" : AudioService.outputVolume < 34 ? "volume-low"
+        : AudioService.outputVolume < 67 ? "volume-medium" : "volume-high"
     label: qsTr("Audio")
     iconName: AudioService.outputIconName
 

@@ -2,6 +2,8 @@ import qs.services
 
 StatusIcon {
     id: root
+    statusGlyph: ["unavailable", "blocked", "disabled"].includes(BluetoothService.state)
+        ? "bluetooth-off" : "bluetooth"
     label: qsTr("Bluetooth")
     iconName: BluetoothService.iconName
     hoverStatus: {

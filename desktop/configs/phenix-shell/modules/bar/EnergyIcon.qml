@@ -7,6 +7,8 @@ StatusIcon {
     id: root
     visible: PowerService.hasBattery
 
+    statusGlyph: PowerService.charging ? "battery-charge"
+        : "battery-" + Math.min(4, Math.max(0, Math.ceil((PowerService.batteryPercent || 0) / 25)))
     label: qsTr("Battery and Power")
     iconName: PowerService.iconName
     readonly property string chargeState: PowerService.charging
