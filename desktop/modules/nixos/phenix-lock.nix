@@ -55,6 +55,7 @@ in
           # Ask the existing process to lock. Never replace a live lock owner.
           ExecReload = "${phenixLocker} ipc call phenixLock request";
           Environment = [
+            "PHENIX_DEFAULT_TIME_LOCALE=${config.i18n.extraLocaleSettings.LC_TIME or config.i18n.defaultLocale}"
             "QT_QPA_PLATFORM=wayland"
             "QS_ICON_THEME=Adwaita"
             "XDG_DATA_DIRS=${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
