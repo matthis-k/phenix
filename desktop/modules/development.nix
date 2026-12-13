@@ -69,7 +69,12 @@
                   find . -type f -name '*.nix' \
                     -not -path './.git/*' \
                     -print0 |
-                    xargs -0 -r nixfmt --check
+                    xargs -0 -r nixfmt --check || {
+                      find . -type f -name '*.nix' -not -path './.git/*' -print0 |
+                        xargs -0 -r nixfmt
+                      git diff -- '*.nix'
+                      exit 1
+                    }
                 '';
               };
 

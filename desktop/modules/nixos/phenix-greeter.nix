@@ -27,16 +27,18 @@ let
   autoLoginUser = dm.autoLogin.user;
   normalUsers = lib.filterAttrs (_: user: user.isNormalUser) config.users.users;
   validAutoLoginUser = autoLoginUser != null && builtins.hasAttr autoLoginUser normalUsers;
-  greeterEnvironment = lib.mergeAttrs config.i18n.extraLocaleSettings {
-    XKB_DEFAULT_LAYOUT = primary keyboard.layout;
-    XKB_DEFAULT_VARIANT = primary keyboard.variant;
-    XKB_DEFAULT_MODEL = keyboard.model;
-    XKB_DEFAULT_OPTIONS = keyboard.options;
-    PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
-    LANG = config.i18n.defaultLocale;
-    PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
-    LIBSEAT_BACKEND = "logind";
-  };
+  greeterEnvironment =
+    config.i18n.extraLocaleSettings
+    // {
+      XKB_DEFAULT_LAYOUT = primary keyboard.layout;
+      XKB_DEFAULT_VARIANT = primary keyboard.variant;
+      XKB_DEFAULT_MODEL = keyboard.model;
+      XKB_DEFAULT_OPTIONS = keyboard.options;
+      PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
+      LANG = config.i18n.defaultLocale;
+      PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
+      LIBSEAT_BACKEND = "logind";
+    };
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
@@ -44,21 +46,22 @@ let
   session = pkgs.writeShellScript "phenix-greetd-session" ''
     exec ${lib.getExe phenix-greeter-sessions} launch ${lib.escapeShellArg sessionDir} ${lib.escapeShellArg defaultSession}
   '';
+  greeterArgs = [
+    (lib.getExe' pkgs.coreutils "env")
+  ]
+  ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
+  ++ [
+    (lib.getExe' pkgs.systemd "systemd-cat")
+    "--identifier=phenix-greeter"
+    (lib.getExe pkgs.cage)
+    "--"
+    (lib.getExe phenix-greeter)
+    (toString session)
+    sessionDir
+    defaultSession
+  ];
   greeterLauncher = pkgs.writeShellScript "phenix-greeter-launcher" ''
-    exec ${lib.escapeShellArgs (
-      [ (lib.getExe' pkgs.coreutils "env") ]
-      ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
-      ++ [
-        (lib.getExe' pkgs.systemd "systemd-cat")
-        "--identifier=phenix-greeter"
-        (lib.getExe pkgs.cage)
-        "--"
-        (lib.getExe phenix-greeter)
-        (toString session)
-        sessionDir
-        defaultSession
-      ]
-    )}
+    exec ${lib.escapeShellArgs greeterArgs}
   '';
 in
 {
