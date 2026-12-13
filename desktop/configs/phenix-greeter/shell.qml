@@ -336,16 +336,15 @@ ShellRoot {
                             onAccepted: root.submit()
                         }
 
-                        ShellStyle.PlainTextField {
+                        ShellStyle.PasswordField {
                             id: challenge
                             theme: root.themeTokens
                             Layout.fillWidth: true
                             visible: root.responseRequired || (root.fingerprintAvailable && root.selectedUsername !== "")
                             readOnly: !root.responseRequired
                             placeholderText: root.responseRequired && root.echoResponse ? qsTr("Response") : qsTr("Password")
-                            echoMode: root.responseRequired && root.echoResponse ? TextInput.Normal : TextInput.Password
-                            passwordMaskDelay: 0
-                            rightPadding: fingerprint.visible ? fingerprint.width + theme.unit : theme.unit * 3
+                            secret: !(root.responseRequired && root.echoResponse)
+                            trailingControlWidth: fingerprint.visible ? fingerprint.width : 0
                             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhHiddenText | Qt.ImhSensitiveData
                             onAccepted: root.submit()
 
