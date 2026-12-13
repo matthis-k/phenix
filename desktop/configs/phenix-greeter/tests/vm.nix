@@ -1,12 +1,7 @@
-{
-  pkgs,
-  greeterModule,
-}:
-pkgs.testers.runNixOSTest {
-  name = "phenix-greeter";
-  enableOCR = true;
-
-  nodes.machine =
+{ pkgs, greeterModule }:
+let
+  mkGreeter =
+    autoLoginEnabled:
     { pkgs, ... }:
     let
       fixtureSession = pkgs.writeShellScript "greeter-fixture-session" ''
@@ -66,16 +61,30 @@ pkgs.testers.runNixOSTest {
       };
 
       services.xserver.xkb.layout = "de";
+      time.timeZone = "Europe/Berlin";
+      i18n.defaultLocale = "en_US.UTF-8";
+      i18n.extraLocaleSettings = {
+        LC_TIME = "de_DE.UTF-8";
+        LC_MEASUREMENT = "de_DE.UTF-8";
+        LC_NUMERIC = "de_DE.UTF-8";
+      };
       services.displayManager = {
         phenix.enable = true;
         sessionPackages = [ catalog ];
         defaultSession = "default";
         autoLogin = {
-          enable = true;
+          enable = autoLoginEnabled;
           user = "demo";
         };
       };
     };
+in
+pkgs.testers.runNixOSTest {
+  name = "phenix-greeter";
+  enableOCR = true;
+
+  nodes.machine = mkGreeter true;
+  nodes.manual = mkGreeter false;
 
   nodes.automatic =
     { pkgs, ... }:
@@ -120,6 +129,18 @@ pkgs.testers.runNixOSTest {
     };
 
   testScript = ''
+    manual.wait_for_unit("greetd.service")
+    # Keep English UI labels but prove the German 24-hour presentation on screen.
+    manual.succeed("timedatectl set-ntp false; date -s '2026-12-13 16:42:00'")
+    manual.wait_for_text("Sign in", timeout=120)
+    manual.wait_for_text("16:[0-5][0-9]", timeout=90)
+    manual.fail("test -e /home/demo/phenix-session-user")
+    manual.succeed("grep -qx 'LANG=en_US.UTF-8' /etc/locale.conf")
+    for category in ("LC_TIME", "LC_MEASUREMENT", "LC_NUMERIC"):
+        manual.succeed(f"grep -qx '{category}=de_DE.UTF-8' /etc/locale.conf")
+    manual.screenshot("phenix-greeter-autologin-disabled")
+    manual.shutdown()
+
     automatic.wait_for_unit("greetd.service")
     automatic.wait_until_succeeds("test -f /home/demo/phenix-autologin-user")
     automatic.succeed("grep -qx demo /home/demo/phenix-autologin-user")
@@ -164,6 +185,7 @@ pkgs.testers.runNixOSTest {
 
     machine.send_chars("wrong\n")
     machine.wait_for_text("Sign.in failed", timeout=75)
+    machine.screenshot("phenix-greeter-wrong-password")
     machine.fail("test -e /home/demo/phenix-session-user")
 
     machine.send_key("ret")

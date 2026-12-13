@@ -21,6 +21,7 @@ pkgs.testers.runNixOSTest {
           fi
         done
       '';
+      keyboard = config.services.xserver.xkb;
       lock = pkgs.writeShellScript "lock-vm-locker" ''
         pidFile="$XDG_RUNTIME_DIR/lock-vm.pid"
         exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
@@ -28,7 +29,7 @@ pkgs.testers.runNixOSTest {
         export QT_QUICK_BACKEND=software
         export QS_ICON_THEME=Adwaita
         export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
-        export XKB_DEFAULT_LAYOUT=us
+        export XKB_DEFAULT_LAYOUT=${pkgs.lib.escapeShellArg keyboard.layout}
         export PHENIX_LOCK_BACKGROUND="$(cat "$XDG_RUNTIME_DIR/lock-vm-mode" 2>/dev/null || echo blurred)"
         export PHENIX_LOCK_BLURRED_FILE="$XDG_RUNTIME_DIR/phenix-lock/background.png"
         export PHENIX_LOCK_CAPTURE_HELPER="${pkgs.lib.getExe captureHelper}"
@@ -40,6 +41,7 @@ pkgs.testers.runNixOSTest {
         exec ${config.systemd.user.services.phenix-lock.serviceConfig.ExecStart} --verbose
       '';
       swayConfig = pkgs.writeText "lock-vm-sway.conf" ''
+        input type:keyboard xkb_layout ${keyboard.layout}
         output * bg ${./desktop-fixture.png} fill
         for_window [app_id="lock-vm-terminal"] floating enable, resize set width 600 px height 240 px, move position center
         exec ${pkgs.foot}/bin/foot --app-id=lock-vm-terminal --font=monospace:size=18 ${desktop}
@@ -64,10 +66,12 @@ pkgs.testers.runNixOSTest {
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
 
+      services.xserver.xkb.layout = "de";
+
       users.users.demo = {
         uid = 1000;
         isNormalUser = true;
-        password = "phenixvm";
+        password = "phenixvmz";
       };
 
       environment.systemPackages = [
@@ -145,11 +149,15 @@ pkgs.testers.runNixOSTest {
 
     machine.send_chars("wrong\n")
     machine.wait_for_text("Authentication failed", timeout=30)
+    machine.screenshot("phenix-lock-wrong-password")
     machine.send_key("ret")
     machine.wait_until_succeeds(
         "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2", timeout=45
     )
-    machine.send_chars("phenixvm\n")
+    machine.send_chars("phenixvm")
+    # The physical Y key maps to Z only when the compositor uses German XKB.
+    machine.send_key("y")
+    machine.send_key("ret")
 
     machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
     # Positive control: the desktop sees input when actually unlocked.
@@ -162,7 +170,10 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds(
         "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3", timeout=45
     )
-    machine.send_chars("phenixvm\n")
+    machine.send_chars("phenixvm")
+    # The physical Y key maps to Z only when the compositor uses German XKB.
+    machine.send_key("y")
+    machine.send_key("ret")
     machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
     machine.send_chars("uncovered\n")
     machine.wait_for_file("/home/demo/uncovered", timeout=45)
