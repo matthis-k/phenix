@@ -76,18 +76,20 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     let
       fixture = pkgs.writeShellScript "autologin-fixture" ''
-        id -un > "$HOME/phenix-autologin-user"
+        printf '%s\n' "$" > "$HOME/phenix-autologin-pid"
+        ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-autologin-user"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
-      catalog = (pkgs.writeTextDir "share/wayland-sessions/automatic.desktop" ''
-        [Desktop Entry]
-        Type=Application
-        Name=Automatic desktop
-        Exec=${fixture}
-      '').overrideAttrs
-        (_: {
-          passthru.providedSessions = [ "automatic" ];
-        });
+      catalog =
+        (pkgs.writeTextDir "share/wayland-sessions/automatic.desktop" ''
+          [Desktop Entry]
+          Type=Application
+          Name=Automatic desktop
+          Exec=${fixture}
+        '').overrideAttrs
+          (_: {
+            passthru.providedSessions = [ "automatic" ];
+          });
     in
     {
       imports = [ greeterModule ];
@@ -117,7 +119,7 @@ pkgs.testers.runNixOSTest {
     automatic.wait_until_succeeds("test -f /home/demo/phenix-autologin-user")
     automatic.succeed("grep -qx demo /home/demo/phenix-autologin-user")
     automatic.succeed("test \"$(stat -c %U /home/demo/phenix-autologin-user)\" = demo")
-    automatic.succeed("pkill -TERM -u demo -x sleep")
+    automatic.succeed("kill -TERM $(cat /home/demo/phenix-autologin-pid)")
     automatic.wait_for_text("Sign in", timeout=120)
     automatic.shutdown()
 
