@@ -72,7 +72,55 @@ pkgs.testers.runNixOSTest {
       };
     };
 
+  nodes.automatic =
+    { pkgs, ... }:
+    let
+      fixture = pkgs.writeShellScript "autologin-fixture" ''
+        id -un > "$HOME/phenix-autologin-user"
+        exec ${pkgs.coreutils}/bin/sleep infinity
+      '';
+      catalog = (pkgs.writeTextDir "share/wayland-sessions/automatic.desktop" ''
+        [Desktop Entry]
+        Type=Application
+        Name=Automatic desktop
+        Exec=${fixture}
+      '').overrideAttrs
+        (_: {
+          passthru.providedSessions = [ "automatic" ];
+        });
+    in
+    {
+      imports = [ greeterModule ];
+      fonts.packages = [ pkgs.dejavu_fonts ];
+      virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+      virtualisation.memorySize = 2048;
+
+      users.users.demo = {
+        isNormalUser = true;
+        hashedPassword = "!";
+      };
+
+      services.xserver.xkb.layout = "de";
+      services.displayManager = {
+        phenix.enable = true;
+        sessionPackages = [ catalog ];
+        defaultSession = "automatic";
+        autoLogin = {
+          enable = true;
+          user = "demo";
+        };
+      };
+    };
+
   testScript = ''
+    automatic.wait_for_unit("greetd.service")
+    automatic.wait_until_succeeds("test -f /home/demo/phenix-autologin-user")
+    automatic.succeed("grep -qx demo /home/demo/phenix-autologin-user")
+    automatic.succeed("test \"$(stat -c %U /home/demo/phenix-autologin-user)\" = demo")
+    automatic.succeed("pkill -TERM -u demo -x sleep")
+    automatic.wait_for_text("Sign in", timeout=120)
+    automatic.shutdown()
+
     machine.wait_for_unit("greetd.service")
     try:
         machine.wait_for_text("Sign in", timeout=120)
