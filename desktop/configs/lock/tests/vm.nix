@@ -164,6 +164,15 @@ pkgs.testers.runNixOSTest {
 
     # This invalid password also trips the desktop fixture if keys leak.
     machine.send_chars("uncovered\n")
+    # Sample before the UI watchdog kills the original worker.  The
+    # replacement's pipe-read state cannot explain a stalled verification.
+    for delay in (1, 3, 5):
+        snapshot = machine.execute(
+            f"sleep {delay}; date -Ins; "
+            f"ps -T -p {locker_pid} -o pid,tid,stat,wchan:36,comm; "
+            f"ps --ppid {locker_pid} -o pid,ppid,stat,wchan:36,comm"
+        )
+        print(snapshot[1])
     try:
         machine.wait_for_text("Authentication failed", timeout=90)
     finally:
