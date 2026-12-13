@@ -28,8 +28,11 @@ in
     systemd.user.services.hyprpolkitagent = {
       enable = true;
       description = "HyprPolkitAgent Service";
+      # UWSM imports the compositor environment before this target is reached.
       wantedBy = [ "graphical-session.target" ];
+      after = [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
+      unitConfig.ConditionEnvironment = "WAYLAND_DISPLAY";
       serviceConfig = {
         Type = "simple";
         ExecStart = "${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent";

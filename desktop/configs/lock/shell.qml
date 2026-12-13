@@ -21,6 +21,15 @@ ShellRoot {
         startLock();
     }
 
+    readonly property string locale: Quickshell.env("LC_ALL") || Quickshell.env("LC_MESSAGES") || Quickshell.env("LANG")
+    readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
+    ShellStyle.ClockFormat {
+        id: clockFormat
+        date: clock.date
+        formatLocaleName: root.timeLocaleName
+        messageLocaleName: root.locale
+    }
+
     SystemClock {
         id: clock
         precision: SystemClock.Minutes
@@ -33,14 +42,13 @@ ShellRoot {
     property bool responding: false
     readonly property bool canRespond: pam.active && pam.responseRequired && !responding
     property string status: ""
+    property string retryNotice: ""
     readonly property bool showWallpaper: Quickshell.env("PHENIX_LOCK_BACKGROUND") !== "blurred"
     readonly property string captureHelper: Quickshell.env("PHENIX_LOCK_CAPTURE_HELPER")
     readonly property string blurredFile: Quickshell.env("PHENIX_LOCK_BLURRED_FILE")
     readonly property string runtimeDirectory: Quickshell.env("XDG_RUNTIME_DIR")
-    readonly property url artworkSource: {
-        if (showWallpaper)
-            return Qt.resolvedUrl("assets/rising-phenix.svg");
-        if (!blurReady)
+    readonly property string blurredSource: {
+        if (showWallpaper || !blurReady)
             return "";
         const prefix = runtimeDirectory.replace(/\/+$/, "") + "/";
         if (prefix === "/" || !prefix.startsWith("/") || !blurredFile.startsWith(prefix))
@@ -50,6 +58,8 @@ ShellRoot {
             return "";
         return "file:///" + parts.join("/");
     }
+    readonly property bool useWallpaper: blurredSource === ""
+    readonly property url artworkSource: useWallpaper ? Qt.resolvedUrl("assets/rising-phenix.svg") : blurredSource
     readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || (Quickshell.env("XKB_DEFAULT_LAYOUT") || "").split(",")[0] || ""
     readonly property string keyboardVariant: (Quickshell.env("XKB_DEFAULT_VARIANT") || "").split(",")[0] || ""
     readonly property string busctl: Quickshell.env("PHENIX_LOCK_BUSCTL")
@@ -153,6 +163,7 @@ ShellRoot {
         interval: 900
         onTriggered: {
             root.issueLock();
+            console.warn("Lock background capture exceeded its deadline")
             capture.running = false;
         }
     }
@@ -170,19 +181,42 @@ ShellRoot {
         }
     }
 
-    function begin(): void {
+    function begin(notice: string): void {
         if (!sessionLock.secure || pam.active || !root.lockRequested)
             return;
-        root.status = "Starting authentication…";
-        if (!pam.start())
-            root.status = "Could not start authentication. Try again.";
+        root.retryNotice = notice;
+        root.status = notice || qsTr("Starting authentication…");
+        responseDeadline.restart();
+        if (!pam.start()) {
+            responseDeadline.stop();
+            root.status = qsTr("Could not start authentication. Try again.");
+        }
     }
 
     function submit(response: string): void {
         if (sessionLock.secure && root.canRespond && response.length > 0) {
             root.responding = true;
             root.status = "Checking…";
+            responseDeadline.restart();
             pam.respond(response);
+        }
+    }
+
+    // A stuck verifier must not leave the secure session unusable. Only a PAM
+    // Success result can unlock; aborting an attempt never changes the lock.
+    Timer {
+        id: responseDeadline
+        interval: 20000
+        onTriggered: {
+            if (!pam.active || !sessionLock.secure)
+                return;
+            const submitted = root.responding;
+            pam.abort();
+            root.responding = false;
+            root.status = qsTr("Authentication timed out. Try again.");
+            // Prepare a new prompt once. Never loop on a stalled startup.
+            if (submitted)
+                Qt.callLater(root.begin, root.status);
         }
     }
 
@@ -194,16 +228,20 @@ ShellRoot {
 
         onPamMessage: {
             if (responseRequired) {
+                responseDeadline.stop();
                 // All responses are masked, even if a PAM module requests echo.
                 root.responding = false;
                 const duplicate = String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase() === qsTr("Password").toLocaleLowerCase();
-                root.status = duplicate ? "" : message;
+                root.status = duplicate ? root.retryNotice : message;
+                root.retryNotice = "";
             } else if (message) {
                 root.status = message;
             }
         }
 
         onCompleted: result => {
+            responseDeadline.stop();
+            const submitted = root.responding;
             root.responding = false;
             if (result === PamResult.Success && sessionLock.secure) {
                 root.lockRequested = false;
@@ -215,7 +253,11 @@ ShellRoot {
                 return;
             }
 
-            root.status = result === PamResult.Error ? "Authentication is unavailable. Try again." : "Authentication failed. Try again.";
+            root.status = result === PamResult.Error ? qsTr("Authentication is unavailable. Try again.") : qsTr("Authentication failed. Try again.");
+            // A rejected password should leave a focused, empty field.
+            // Do not automatically retry errors, lockouts, or unprompted failures.
+            if (submitted && result === PamResult.Failed)
+                Qt.callLater(root.begin, root.status);
         }
     }
 
@@ -250,13 +292,17 @@ ShellRoot {
                         anchors.centerIn: parent
                         width: parent.width
                         // Keep the entire bird on unusually narrow displays.
-                        height: root.showWallpaper ? Math.min(parent.height, width / 0.63) : parent.height
+                        height: root.useWallpaper ? Math.min(parent.height, width / 0.63) : parent.height
                         source: root.artworkSource
-                        cache: root.showWallpaper
-                        sourceSize.width: root.showWallpaper ? Math.min(3840, Math.ceil(Math.max(width, height * 16 / 9))) : 0
+                        cache: root.useWallpaper
+                        sourceSize.width: root.useWallpaper ? Math.min(3840, Math.ceil(Math.max(width, height * 16 / 9))) : 0
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         visible: width > 0
+                        onStatusChanged: {
+                            if (status === Image.Ready && root.lockRequested && !root.showWallpaper && root.useWallpaper)
+                                console.warn("Phenix lock loaded the fallback wallpaper")
+                        }
                     }
                 }
 
@@ -298,11 +344,7 @@ ShellRoot {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: {
-                                        const locale = Qt.locale();
-                                        const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
-                                        return clock.date.toLocaleTimeString(locale, format);
-                                    }
+                                    text: clockFormat.timeText
                                     color: theme.text
                                     font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
                                 }
@@ -310,7 +352,7 @@ ShellRoot {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: clock.date.toLocaleDateString(Qt.locale(), "dddd, d MMMM")
+                                    text: clockFormat.dateText
                                     color: theme.subtext1
                                     font.pixelSize: 17
                                 }
@@ -334,7 +376,7 @@ ShellRoot {
                                     font.weight: Font.DemiBold
                                 }
 
-                                ShellStyle.PlainTextField {
+                                ShellStyle.PasswordField {
                                     id: password
                                     theme: root.shellTheme
                                     Layout.fillWidth: true
@@ -342,10 +384,7 @@ ShellRoot {
                                     focus: true
                                     enabled: sessionLock.secure
                                     readOnly: !root.canRespond
-                                    placeholderText: "Password"
-                                    echoMode: TextInput.Password
-                                    passwordMaskDelay: 0
-                                    selectByMouse: false
+                                    placeholderText: qsTr("Password")
                                     inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
 
                                     onAccepted: {
@@ -356,7 +395,7 @@ ShellRoot {
                                     // The lock does not need clipboard or selection shortcuts.
                                     Keys.onPressed: event => {
                                         if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
-                                            root.begin();
+                                            root.begin("");
                                             event.accepted = true;
                                             return;
                                         }
@@ -379,12 +418,12 @@ ShellRoot {
                                     Layout.fillWidth: true
                                     Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                                     enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
-                                    text: pam.active ? (root.canRespond ? "Unlock" : "Checking…") : "Authenticate"
+                                    text: pam.active ? (root.canRespond ? qsTr("Unlock") : qsTr("Checking…")) : qsTr("Authenticate")
                                     onClicked: {
                                         if (pam.active)
                                             password.accepted();
                                         else
-                                            root.begin();
+                                            root.begin("");
                                     }
                                 }
 
@@ -519,7 +558,8 @@ ShellRoot {
             root.powerConfirmation = "";
             root.powerStatus = "";
             if (secure) {
-                root.begin();
+                // Start the PAM worker outside the initial surface setup.
+                Qt.callLater(root.begin, "");
                 if (root.busctl.startsWith("/")) {
                     shutdown.running = true;
                     restart.running = true;

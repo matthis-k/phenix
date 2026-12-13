@@ -9,6 +9,7 @@ let
   cfg = config.phenix.de.hyprland;
   runtime = import ../../lib/hyprland-runtime.nix {
     inherit inputs pkgs cfg;
+    keyboard = config.services.xserver.xkb;
   };
 in
 {

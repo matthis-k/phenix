@@ -6,25 +6,22 @@ let
     (lib.nixosSystem {
       system = builtins.currentSystem;
       modules = [
-        (
-          { pkgs, ... }:
-          {
-            system.stateVersion = "26.05";
-            services.displayManager.sessionPackages = [
-              (
-                (pkgs.writeTextDir "share/wayland-sessions/fixture.desktop" ''
-                  [Desktop Entry]
-                  Type=Application
-                  Name=Fixture session
-                  Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
-                '').overrideAttrs
-                (_: {
-                  passthru.providedSessions = [ "fixture" ];
-                })
-              )
-            ];
-          }
-        )
+        ({ pkgs, ... }: {
+          system.stateVersion = "26.05";
+          services.displayManager.sessionPackages = [
+            (
+              (pkgs.writeTextDir "share/wayland-sessions/fixture.desktop" ''
+                [Desktop Entry]
+                Type=Application
+                Name=Fixture session
+                Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
+              '').overrideAttrs
+              (_: {
+                passthru.providedSessions = [ "fixture" ];
+              })
+            )
+          ];
+        })
       ]
       ++ modules;
     }).config;
@@ -37,6 +34,7 @@ let
         defaultSession = "fixture";
         hiddenUsers = [ "hidden-demo" ];
       };
+      services.xserver.xkb.layout = "de";
       programs.phenix-lock = {
         enable = true;
         background = "blurred";
@@ -87,16 +85,42 @@ let
       };
     }
   ];
+  automatic = eval [
+    flake.nixosModules.phenixGreeter
+    {
+      users.users.demo.isNormalUser = true;
+      services.displayManager = {
+        phenix.enable = true;
+        defaultSession = "fixture";
+        autoLogin = {
+          enable = true;
+          user = "demo";
+        };
+      };
+    }
+  ];
   standaloneUnit = standalone.systemd.user.services.phenix-lock;
+  initialSession = automatic.services.greetd.settings.initial_session;
+  defaultCommand = standalone.services.greetd.settings.default_session.command;
 in
 assert !defaults.services.greetd.enable;
 assert !defaults.programs.phenix-lock.enable;
 assert !(defaults.systemd.user.services ? phenix-lock);
 assert standalone.services.greetd.enable;
+assert !(standalone.services.greetd.settings ? initial_session);
+assert initialSession.user == "demo";
+assert lib.hasInfix "phenix-greetd-session" initialSession.command;
+# NixOS assertion messages can assume their assertion failed. Inspect only failures.
+assert
+  !(builtins.any (
+    check: !check.assertion && lib.hasInfix "Phenix automatic login" check.message
+  ) automatic.assertions);
+assert standalone.systemd.services.greetd.environment.XKB_DEFAULT_LAYOUT == "de";
+assert builtins.elem "XKB_DEFAULT_LAYOUT=de" standaloneUnit.serviceConfig.Environment;
 assert standalone.services.displayManager.enable;
 assert !standalone.services.xserver.enable;
 assert !standalone.programs.hyprland.enable;
-assert lib.hasInfix "fixture" standalone.services.greetd.settings.default_session.command;
+assert lib.hasInfix "phenix-greeter-launcher" defaultCommand;
 assert builtins.elem "hidden-demo" (
   builtins.fromJSON standalone.systemd.services.greetd.environment.PHENIX_GREETER_HIDDEN_USERS
 );
@@ -105,7 +129,11 @@ assert !standalone.security.pam.services.phenix-lock.allowNullPassword;
 assert builtins.elem "PHENIX_LOCK_BACKGROUND=blurred" standaloneUnit.serviceConfig.Environment;
 assert standaloneUnit.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
 assert standalone.services.hypridle.enable;
-assert lib.hasInfix " --config " standalone.systemd.user.services.hypridle.serviceConfig.ExecStart;
+assert lib.head standalone.systemd.user.services.hypridle.serviceConfig.ExecStart == "";
+assert lib.hasInfix " --config " (
+  lib.last standalone.systemd.user.services.hypridle.serviceConfig.ExecStart
+);
+assert lib.head preset.systemd.user.services.hypridle.serviceConfig.ExecStart == "";
 assert !customIdle.services.hypridle.enable && customIdle.systemd.user.services ? phenix-lock;
 assert preset.services.displayManager.sddm.enable && !preset.services.greetd.enable;
 assert preset.programs.hyprlock.enable && !(preset.systemd.user.services ? phenix-lock);

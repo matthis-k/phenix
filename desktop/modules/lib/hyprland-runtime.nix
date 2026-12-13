@@ -2,6 +2,7 @@
   inputs,
   pkgs,
   cfg,
+  keyboard,
 }:
 let
   system = pkgs.stdenv.hostPlatform.system;
@@ -11,7 +12,17 @@ let
     pkgs = inputs.nixpkgs.legacyPackages.${system};
     configDirectory = ../../configs/hypr;
     package = hyprlandPackages.hyprland;
-    luaVariables.monitors = cfg.monitors;
+    luaVariables = {
+      inherit (cfg) monitors;
+      keyboard = {
+        inherit (keyboard)
+          layout
+          variant
+          model
+          options
+          ;
+      };
+    };
   };
 
   selectedPackage = if cfg.monitors == null then cfg.package else configuredPackage;

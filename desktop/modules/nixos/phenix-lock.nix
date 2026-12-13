@@ -41,7 +41,12 @@ in
     systemd.user.services = {
       # Users with an existing idle policy can configure its command explicitly.
       hypridle = lib.mkIf config.services.hypridle.enable {
-        serviceConfig.ExecStart = lib.mkDefault "${lib.getExe config.services.hypridle.package} --config ${idleConfig}";
+        environment.XDG_CONFIG_DIRS = lib.mkDefault "${idleConfig}";
+        # The vendor unit already has ExecStart; clear it before replacing it.
+        serviceConfig.ExecStart = lib.mkDefault [
+          ""
+          "${lib.getExe config.services.hypridle.package} --config ${idleConfig}/hypr/hypridle.conf"
+        ];
       };
 
       phenix-lock = {
@@ -55,6 +60,7 @@ in
           # Ask the existing process to lock. Never replace a live lock owner.
           ExecReload = "${phenixLocker} ipc call phenixLock request";
           Environment = [
+            "PHENIX_DEFAULT_TIME_LOCALE=${config.i18n.extraLocaleSettings.LC_TIME or config.i18n.defaultLocale}"
             "QT_QPA_PLATFORM=wayland"
             "QS_ICON_THEME=Adwaita"
             "XDG_DATA_DIRS=${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
@@ -62,6 +68,10 @@ in
             "PHENIX_LOCK_CAPTURE_HELPER=${lib.getExe phenix-lock-background}"
             "PHENIX_LOCK_BLURRED_FILE=%t/phenix-lock/background.png"
             "PHENIX_LOCK_KEYBOARD=${lib.head (lib.splitString "," keyboard.layout)}"
+            "XKB_DEFAULT_LAYOUT=${keyboard.layout}"
+            "XKB_DEFAULT_VARIANT=${keyboard.variant}"
+            "XKB_DEFAULT_MODEL=${keyboard.model}"
+            "XKB_DEFAULT_OPTIONS=${keyboard.options}"
             "PHENIX_LOCK_BUSCTL=${pkgs.systemd}/bin/busctl"
           ];
           UMask = "0077";

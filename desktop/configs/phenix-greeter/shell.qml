@@ -21,15 +21,66 @@ ShellRoot {
     readonly property string keyboardVariant: Quickshell.env("XKB_DEFAULT_VARIANT")
     readonly property string locale: Quickshell.env("LC_ALL") || Quickshell.env("LC_MESSAGES") || Quickshell.env("LANG") || Qt.locale().name
     readonly property var hiddenUsers: root.loadList(Quickshell.env("PHENIX_GREETER_HIDDEN_USERS"))
+    readonly property string busctl: Quickshell.env("PHENIX_GREETER_BUSCTL")
+    property string powerConfirmation: ""
+    property string powerStatus: ""
+
+    function logindCall(method: string): list<string> {
+        return [busctl, "--system", "--allow-interactive-authorization=no", "call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method];
+    }
+
+    function canPower(action: string): bool {
+        return action === "PowerOff" ? shutdown.available : action === "Reboot" ? restart.available : action === "Hibernate" ? hibernate.available : false;
+    }
+
+    function choosePower(action: string): void {
+        if (canPower(action) && !powerRequest.running) {
+            powerConfirmation = action;
+            powerStatus = "";
+        }
+    }
+
+    function confirmPower(): void {
+        const action = powerConfirmation;
+        powerConfirmation = "";
+        if (!canPower(action) || powerRequest.running)
+            return;
+        powerStatus = qsTr("Sending request…");
+        powerRequest.command = logindCall(action).concat(["b", "false"]);
+        powerRequest.running = true;
+    }
+
+    component PowerCapability: Process {
+        id: capability
+        required property string method
+        property bool available: false
+        running: root.busctl !== ""
+        command: root.logindCall("Can" + method)
+        stdout: StdioCollector {
+            onStreamFinished: capability.available = text.trim() === 's "yes"'
+        }
+        onExited: (code, _status) => {
+            if (code !== 0) capability.available = false;
+        }
+    }
+    PowerCapability { id: shutdown; method: "PowerOff" }
+    PowerCapability { id: restart; method: "Reboot" }
+    PowerCapability { id: hibernate; method: "Hibernate" }
+    Process {
+        id: powerRequest
+        onExited: (code, _status) => root.powerStatus = code === 0 ? qsTr("Request sent") : qsTr("Request declined")
+    }
+
     property var installedSessions: []
     property var accounts: []
     readonly property string selectedUsername: account.value
+    readonly property bool fingerprintEnabled: Quickshell.env("PHENIX_GREETER_FINGERPRINT") === "1"
     property bool retryFingerprint: false
     property bool fingerprintAvailable: false
     readonly property string fingerprintHelper: Quickshell.env("PHENIX_GREETER_FINGERPRINT_HELPER")
 
     Process {
-        running: root.fingerprintHelper !== "" && Quickshell.env("PHENIX_GREETER_FINGERPRINT") === "1"
+        running: root.fingerprintHelper !== "" && root.fingerprintEnabled
         command: [root.fingerprintHelper]
         stdout: StdioCollector {
             onStreamFinished: root.fingerprintAvailable = text.trim() === "true"
@@ -43,6 +94,14 @@ ShellRoot {
         } catch (_error) {
             return [];
         }
+    }
+
+    readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
+    ShellStyle.ClockFormat {
+        id: clockFormat
+        date: clock.date
+        formatLocaleName: root.timeLocaleName
+        messageLocaleName: root.locale
     }
 
     SystemClock {
@@ -75,6 +134,7 @@ ShellRoot {
     readonly property bool startingUser: Greetd.state === GreetdState.Inactive
     property bool responseRequired: false
     property bool echoResponse: false
+    property bool passwordSubmitted: false
     property string notice: ""
     property bool noticeIsError: false
 
@@ -92,6 +152,7 @@ ShellRoot {
             }
             notice = "";
             noticeIsError = false;
+            passwordSubmitted = false;
             Greetd.createSession(user);
             return;
         }
@@ -99,8 +160,16 @@ ShellRoot {
             return;
         responseRequired = false;
         const response = challenge.text;
+        passwordSubmitted = !echoResponse && response.length > 0 && !fingerprintEnabled;
         challenge.clear();
+        notice = "";
+        noticeIsError = false;
         Greetd.respond(response);
+    }
+
+    function retryPassword(user: string): void {
+        if (root.startingUser && Greetd.available && user && user === root.selectedUsername)
+            Greetd.createSession(user);
     }
 
     Connections {
@@ -110,23 +179,33 @@ ShellRoot {
             const normalPassword = !error && responseRequired && !echoResponse
                 && String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase()
                     === qsTr("Password").toLocaleLowerCase();
-            root.notice = normalPassword ? "" : message;
-            root.noticeIsError = error;
+            // Keep the rejection visible alongside the next empty password field.
+            if (!normalPassword || !root.noticeIsError) {
+                root.notice = normalPassword ? "" : message;
+                root.noticeIsError = error;
+            }
             root.echoResponse = echoResponse;
             root.responseRequired = responseRequired;
             challenge.clear();
-            if (responseRequired)
+            if (responseRequired) {
+                root.passwordSubmitted = false;
                 challenge.forceActiveFocus();
+            }
         }
 
         function resetRetry() {
             challenge.clear();
             root.responseRequired = false;
+            root.passwordSubmitted = false;
             root.notice = qsTr("Sign-in failed. Try again.");
             root.noticeIsError = true;
         }
 
         function onAuthFailure(_message) {
+            // Wait for greetd to retire the previous session. Never replay a
+            // response, initiate a fingerprint scan or loop on startup failure.
+            if (root.passwordSubmitted)
+                Qt.callLater(root.retryPassword, root.selectedUsername);
             resetRetry();
         }
 
@@ -146,9 +225,14 @@ ShellRoot {
         function onStateChanged() {
             if (Greetd.state === GreetdState.Inactive) {
                 Qt.callLater(() => {
+                    if (!root.startingUser)
+                        return;
                     if (root.retryFingerprint) {
                         root.retryFingerprint = false;
                         root.submit();
+                    } else if (root.noticeIsError) {
+                        // Text typed after a failure must never enter the username.
+                        signInButton.forceActiveFocus();
                     } else {
                         account.forceActiveFocus();
                     }
@@ -158,6 +242,7 @@ ShellRoot {
 
         function onReadyToLaunch() {
             challenge.clear();
+            root.passwordSubmitted = false;
             root.responseRequired = false;
             root.notice = qsTr("Starting session…");
             const selected = desktopSession.matched;
@@ -218,7 +303,7 @@ ShellRoot {
                 id: viewport
                 anchors.fill: parent
                 contentWidth: availableWidth
-                contentHeight: Math.max(availableHeight, 590)
+                contentHeight: Math.max(availableHeight, 700)
                 clip: true
 
                 Item {
@@ -236,17 +321,13 @@ ShellRoot {
                         spacing: 0
 
                         Text {
-                            text: {
-                                const locale = Qt.locale();
-                                const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
-                                return clock.date.toLocaleTimeString(locale, format);
-                            }
+                            text: clockFormat.timeText
                             color: theme.text
                             font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
                         }
 
                         Text {
-                            text: clock.date.toLocaleDateString(Qt.locale(), "dddd, d MMMM")
+                            text: clockFormat.dateText
                             color: theme.subtext1
                             font.pixelSize: 17
                         }
@@ -283,16 +364,15 @@ ShellRoot {
                             onAccepted: root.submit()
                         }
 
-                        ShellStyle.PlainTextField {
+                        ShellStyle.PasswordField {
                             id: challenge
                             theme: root.themeTokens
                             Layout.fillWidth: true
                             visible: root.responseRequired || (root.fingerprintAvailable && root.selectedUsername !== "")
                             readOnly: !root.responseRequired
                             placeholderText: root.responseRequired && root.echoResponse ? qsTr("Response") : qsTr("Password")
-                            echoMode: root.responseRequired && root.echoResponse ? TextInput.Normal : TextInput.Password
-                            passwordMaskDelay: 0
-                            rightPadding: fingerprint.visible ? fingerprint.width + theme.unit : theme.unit * 3
+                            secret: !(root.responseRequired && root.echoResponse)
+                            trailingControlWidth: fingerprint.visible ? fingerprint.width : 0
                             inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase | Qt.ImhHiddenText | Qt.ImhSensitiveData
                             onAccepted: root.submit()
 
@@ -343,7 +423,7 @@ ShellRoot {
                         }
 
                         ShellStyle.PlainButton {
-                            id: submit
+                            id: signInButton
                             theme: root.themeTokens
                             primary: true
                             Layout.fillWidth: true
@@ -363,6 +443,8 @@ ShellRoot {
                             onClicked: {
                                 challenge.clear();
                                 root.notice = "";
+                                root.noticeIsError = false;
+                                root.passwordSubmitted = false;
                                 root.responseRequired = false;
                                 Greetd.cancelSession();
                             }
@@ -392,8 +474,8 @@ ShellRoot {
                                 Layout.fillWidth: true
                                 text: root.keyboardLayout.toUpperCase()
                                     + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : "")
-                                    + " · " + root.locale.split(".")[0]
-                                Accessible.name: qsTr("Keyboard: %1. Locale: %2.").arg(root.keyboardLayout).arg(root.locale)
+                                    + " · " + clockFormat.formatLocale.name
+                                Accessible.name: qsTr("Keyboard: %1. Date and time locale: %2. Message locale: %3.").arg(root.keyboardLayout).arg(clockFormat.formatLocale.name).arg(root.locale)
                                 color: theme.subtext1
                                 font.pixelSize: 12
                                 elide: Text.ElideRight
@@ -409,6 +491,69 @@ ShellRoot {
                                 placeholderText: qsTr("Desktop session")
                                 openAbove: true
                                 Accessible.name: qsTr("Desktop session")
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: theme.unit * 2
+                            visible: root.powerConfirmation === "" && (shutdown.available || restart.available || hibernate.available)
+                            ShellStyle.LockSessionIconButton {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                theme: root.themeTokens
+                                visible: shutdown.available
+                                iconName: "system-shutdown-symbolic"
+                                accent: theme.red
+                                text: qsTr("Shutdown")
+                                onClicked: root.choosePower("PowerOff")
+                            }
+                            ShellStyle.LockSessionIconButton {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                theme: root.themeTokens
+                                visible: restart.available
+                                iconName: "system-reboot-symbolic"
+                                accent: theme.peach
+                                text: qsTr("Restart")
+                                onClicked: root.choosePower("Reboot")
+                            }
+                            ShellStyle.LockSessionIconButton {
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 1
+                                theme: root.themeTokens
+                                visible: hibernate.available
+                                iconName: "system-suspend-hibernate-symbolic"
+                                fallbackIconName: "weather-clear-night-symbolic"
+                                accent: theme.sapphire
+                                text: qsTr("Hibernate")
+                                onClicked: root.choosePower("Hibernate")
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            visible: root.powerConfirmation !== "" || root.powerStatus !== ""
+                            color: theme.subtext1
+                            wrapMode: Text.Wrap
+                            text: root.powerConfirmation === "PowerOff" ? qsTr("Shut down this computer?") : root.powerConfirmation === "Reboot" ? qsTr("Restart this computer?") : root.powerConfirmation === "Hibernate" ? qsTr("Hibernate this computer?") : root.powerStatus
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: root.powerConfirmation !== ""
+                            spacing: theme.unit * 2
+                            ShellStyle.PlainButton {
+                                Layout.fillWidth: true
+                                theme: root.themeTokens
+                                text: qsTr("Cancel")
+                                onClicked: root.powerConfirmation = ""
+                            }
+                            ShellStyle.PlainButton {
+                                Layout.fillWidth: true
+                                theme: root.themeTokens
+                                text: qsTr("Confirm")
+                                onClicked: root.confirmPower()
                             }
                         }
                     }

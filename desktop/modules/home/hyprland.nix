@@ -1,5 +1,6 @@
 {
   config,
+  osConfig ? { },
   lib,
   pkgs,
   ...
@@ -85,8 +86,10 @@ in
           monitor = cfg.monitors;
 
           input = {
-            kb_layout = "us,de";
-            kb_options = "caps:escape";
+            kb_layout = lib.mkDefault (osConfig.services.xserver.xkb.layout or "us");
+            kb_variant = lib.mkDefault (osConfig.services.xserver.xkb.variant or "");
+            kb_model = lib.mkDefault (osConfig.services.xserver.xkb.model or "");
+            kb_options = lib.mkDefault (osConfig.services.xserver.xkb.options or "caps:escape");
             follow_mouse = 1;
             touchpad = {
               natural_scroll = true;

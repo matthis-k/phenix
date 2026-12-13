@@ -11,11 +11,16 @@ Start with the disposable VM:
 nix build .#phenix-greeter-vm
 ```
 
-The test drives a real graphical greetd session: it captures the form, sends
-a wrong password and checks no session starts, then chooses a non-default desktop and signs in with the VM-only
-account and verifies the launched session runs as that user. The screenshots
-are in the result. The authenticated VM fixture is deliberately smaller than
-a real Hyprland desktop: it proves the greetd handoff, not hardware compatibility.
+The test starts real graphical greetd sessions with and without automatic
+login. It checks logout, a display manager restart, a wrong password, a
+direct retry using German key positions and a non-default desktop. A new
+boot must start the default session again. The screenshots are in the result.
+The separate boot VM runs the full Hyprland login, lock and resume cycle.
+
+After a rejected password, the password-only greeter focuses a fresh masked
+field for the same user. Type the next password directly or press Escape
+to change users. A failed password is never sent again. With fingerprint
+login enabled, select Continue to start another scan.
 
 To test on a machine that has a working login method, select the greeter
 from a test NixOS configuration:
@@ -29,9 +34,28 @@ The Phenix desktop preset still defaults to SDDM. Standalone setups can import
 `inputs.phenix.nixosModules.phenixGreeter` (or the same output from Phenix DE)
 and register a Wayland session with `services.displayManager.sessionPackages`.
 The `desktop` and `hyprland` outputs already import both auth modules.
-The greeter does not silently convert auto-login
-or unlock a password-locked account. Keep a working fallback generation and
-verify the account's authentication before switching this on outside the VM.
+Automatic login is opt-in via the standard NixOS display-manager options:
+
+```nix
+services.displayManager.autoLogin = {
+  enable = true;
+  user = "your-user";
+};
+```
+
+Phenix maps these options to `services.greetd.settings.initial_session`.
+Greetd starts the configured Wayland session once per boot. Logging out
+returns to the Phenix greeter, even if the display manager restarts.
+The next boot starts the default session again. A password-protected
+account keeps its password. Locking and resuming still require authentication.
+
+Automatic startup can also work for an account whose password is disabled.
+That account needs another working authentication method to unlock or
+sign back in after logout. Check this before enabling screen locking.
+The greeter follows NixOS XKB settings and enables touchpad tapping through
+its Cage compositor. Power actions use logind and require confirmation;
+only actions available without interactive authorization are shown.
+Keep a working fallback generation while testing on hardware.
 
 ## Sign-in choices
 
@@ -66,6 +90,11 @@ hidden users. Custom desktop sessions must be registered in Nix; the greeter
 does not run text typed as a command. `Alt+U` and `Alt+S` select the current
 username and desktop text for editing. The action and input controls use the same component
 source as Shell; the auth processes only receive the small packaged subset.
+Both sign-in and lock password fields offer an eye icon when text is entered.
+Hold it to reveal the password temporarily; releasing it or losing field focus
+masks the password again. The underlying password input remains masked for
+clipboard operations. The fingerprint icon occupies the same slot when empty.
+
 ## Optional fingerprint sign-in
 
 ```nix
@@ -89,6 +118,27 @@ password login before opting in, and keep a working fallback generation.
 The lock screen's authentication is configured separately.
 
 For the independent lock screen test, run `nix build .#phenix-lock-vm`.
+
+### Full boot and resume (manual)
+
+Before committing boot, greeter, or suspend changes, run the full x86_64 Linux
+VM on a machine with KVM and a warm Nix store. This target is intentionally not
+run on pull requests or by `nix flake check`; CI still runs the smaller greeter
+and lock VMs.
+
+```sh
+nix build --accept-flake-config -L .#phenix-boot-vm --out-link boot-vm-result
+```
+
+Review the PNGs in `boot-vm-result/` for the GRUB, Plymouth, and desktop handoff.
+To keep screenshots even when an assertion fails, run the same driver directly:
+
+```sh
+nix build --accept-flake-config -L .#phenix-boot-vm-driver --out-link boot-vm-driver
+mkdir -p boot-vm-screenshots
+./boot-vm-driver/bin/nixos-test-driver -o "$PWD/boot-vm-screenshots"
+```
+
 It runs the exact Quickshell lock UI with Sway's Wayland session-lock protocol
 and NixOS PAM. It verifies a wrong password, a correct password, and input
 remaining blocked after the locker process is killed. The tested guest is
@@ -123,5 +173,5 @@ The default artwork is fully opaque. Set
 blurred desktop mode. This takes a bounded snapshot before a lock is requested,
 downscales it to at most 48×27 pixels and blurs/darkens it. Raw pixels travel
 only through a pipe, never to disk or to the lock UI. The small derivative is
-removed on unlock. Capture failure still locks the session with a solid opaque
-fallback. No background switch is exposed while locked.
+removed on unlock. If capture fails or misses the 900 ms deadline, the locker
+uses the opaque Phenix wallpaper. No background switch is exposed while locked.

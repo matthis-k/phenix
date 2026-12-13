@@ -18,16 +18,15 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: greeter-vm-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   graphical-auth-vm:
     strategy:
       fail-fast: false
       matrix:
         component: [greeter, lock]
+    concurrency:
+      group: phenix-graphical-auth-${{ github.ref }}-${{ matrix.component }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -43,7 +42,9 @@ jobs:
           test -c /dev/kvm
           sudo chmod 0666 /dev/kvm
       - name: Boot the graphical VM and exercise authentication
-        run: nix build .#phenix-${{ matrix.component }}-vm --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: nix build ".#phenix-$COMPONENT-vm" --out-link "$RUNNER_TEMP/greeter-vm" --print-build-logs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: phenix-${{ matrix.component }}-vm-screenshots

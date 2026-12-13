@@ -1,3 +1,6 @@
+local ok, imported = pcall(require, "nix-import")
+local keyboard = ok and imported.keyboard or {}
+
 hl.config({
     general = {
         border_size = 2,
@@ -7,7 +10,10 @@ hl.config({
     },
 
     input = {
-        kb_layout = "de",
+        kb_layout = keyboard.layout or os.getenv("XKB_DEFAULT_LAYOUT") or "de",
+        kb_variant = keyboard.variant or os.getenv("XKB_DEFAULT_VARIANT") or "",
+        kb_model = keyboard.model or os.getenv("XKB_DEFAULT_MODEL") or "",
+        kb_options = keyboard.options or os.getenv("XKB_DEFAULT_OPTIONS") or "",
         numlock_by_default = true,
 
         touchpad = {
