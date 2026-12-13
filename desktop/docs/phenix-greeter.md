@@ -29,8 +29,21 @@ The Phenix desktop preset still defaults to SDDM. Standalone setups can import
 `inputs.phenix.nixosModules.phenixGreeter` (or the same output from Phenix DE)
 and register a Wayland session with `services.displayManager.sessionPackages`.
 The `desktop` and `hyprland` outputs already import both auth modules.
-The greeter does not silently convert auto-login
-or unlock a password-locked account. Keep a working fallback generation and
+Automatic login is opt-in via the standard NixOS display-manager options:
+
+```nix
+services.displayManager.autoLogin = {
+  enable = true;
+  user = "your-user";
+};
+```
+
+Greetd starts the configured default Wayland session on boot; logout returns
+to the greeter. Autologin does not bypass the independent session lock.
+The greeter follows NixOS XKB settings and enables touchpad tapping through
+its Cage compositor. Power actions use logind and require confirmation;
+only actions available without interactive authorization are shown.
+The greeter does not unlock a password-locked account. Keep a working fallback generation and
 verify the account's authentication before switching this on outside the VM.
 
 ## Sign-in choices
@@ -66,6 +79,11 @@ hidden users. Custom desktop sessions must be registered in Nix; the greeter
 does not run text typed as a command. `Alt+U` and `Alt+S` select the current
 username and desktop text for editing. The action and input controls use the same component
 source as Shell; the auth processes only receive the small packaged subset.
+Both sign-in and lock password fields offer an eye icon when text is entered.
+Hold it to reveal the password temporarily; releasing it or losing field focus
+masks the password again. The underlying password input remains masked for
+clipboard operations. The fingerprint icon occupies the same slot when empty.
+
 ## Optional fingerprint sign-in
 
 ```nix

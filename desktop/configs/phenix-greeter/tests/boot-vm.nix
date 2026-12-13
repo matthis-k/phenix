@@ -1,6 +1,6 @@
 let
   desktop = builtins.getFlake (toString ../../..);
-  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/fbad0df33e6fa832b6b51114c9fee3dad1c1b6c1";
+  hosts = builtins.getFlake "github:matthis-k/phenix-hosts/1e0a8ad6517087c655ee9418c3ee52645e0c0970";
   bootProfile = import (hosts.outPath + "/modules/nixos/boot/common.nix");
   pkgs = desktop.inputs.nixpkgs.legacyPackages.x86_64-linux;
 in

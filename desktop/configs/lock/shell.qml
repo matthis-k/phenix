@@ -21,6 +21,9 @@ ShellRoot {
         startLock();
     }
 
+    readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
+    readonly property var timeLocale: timeLocaleName ? Qt.locale(timeLocaleName.split(".")[0]) : Qt.locale()
+
     SystemClock {
         id: clock
         precision: SystemClock.Minutes
@@ -299,7 +302,7 @@ ShellRoot {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     text: {
-                                        const locale = Qt.locale();
+                                        const locale = root.timeLocale;
                                         const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
                                         return clock.date.toLocaleTimeString(locale, format);
                                     }
@@ -310,7 +313,7 @@ ShellRoot {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: clock.date.toLocaleDateString(Qt.locale(), "dddd, d MMMM")
+                                    text: clock.date.toLocaleDateString(root.timeLocale, Locale.LongFormat)
                                     color: theme.subtext1
                                     font.pixelSize: 17
                                 }
@@ -334,7 +337,7 @@ ShellRoot {
                                     font.weight: Font.DemiBold
                                 }
 
-                                ShellStyle.PlainTextField {
+                                ShellStyle.PasswordField {
                                     id: password
                                     theme: root.shellTheme
                                     Layout.fillWidth: true
@@ -342,10 +345,7 @@ ShellRoot {
                                     focus: true
                                     enabled: sessionLock.secure
                                     readOnly: !root.canRespond
-                                    placeholderText: "Password"
-                                    echoMode: TextInput.Password
-                                    passwordMaskDelay: 0
-                                    selectByMouse: false
+                                    placeholderText: qsTr("Password")
                                     inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
 
                                     onAccepted: {
@@ -379,7 +379,7 @@ ShellRoot {
                                     Layout.fillWidth: true
                                     Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
                                     enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
-                                    text: pam.active ? (root.canRespond ? "Unlock" : "Checking…") : "Authenticate"
+                                    text: pam.active ? (root.canRespond ? qsTr("Unlock") : qsTr("Checking…")) : qsTr("Authenticate")
                                     onClicked: {
                                         if (pam.active)
                                             password.accepted();

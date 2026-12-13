@@ -32,16 +32,37 @@ let
     XKB_DEFAULT_VARIANT = primary keyboard.variant;
     XKB_DEFAULT_MODEL = keyboard.model;
     XKB_DEFAULT_OPTIONS = keyboard.options;
+    PHENIX_GREETER_BUSCTL = lib.getExe' pkgs.systemd "busctl";
     PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
     LANG = config.i18n.defaultLocale;
     PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
     LIBSEAT_BACKEND = "logind";
   };
+  # Cage uses libinput defaults, which disable tapping on most touchpads.
+  cage = pkgs.cage.overrideAttrs (old: {
+    buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libinput ];
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace meson.build \
+        --replace-fail '    xkbcommon,' "    xkbcommon, dependency('libinput'),"
+      substituteInPlace seat.c \
+        --replace-fail '#include <wlr/backend.h>' '#include <wlr/backend.h>
+      #include <wlr/backend/libinput.h>
+      #include <libinput.h>' \
+        --replace-fail 'pointer->seat = seat;' 'if (wlr_input_device_is_libinput(&wlr_pointer->base)) {
+          struct libinput_device *device = wlr_libinput_get_device_handle(&wlr_pointer->base);
+          if (libinput_device_config_tap_get_finger_count(device) > 0) {
+            libinput_device_config_tap_set_enabled(device, LIBINPUT_CONFIG_TAP_ENABLED);
+          }
+        }
+        pointer->seat = seat;'
+    '';
+  });
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
     ;
   session = pkgs.writeShellScript "phenix-greetd-session" ''
+    export XDG_SESSION_TYPE=wayland
     exec ${lib.getExe phenix-greeter-sessions} launch ${lib.escapeShellArg sessionDir} ${lib.escapeShellArg defaultSession}
   '';
   greeterArgs = [
@@ -51,7 +72,7 @@ let
   ++ [
     (lib.getExe' pkgs.systemd "systemd-cat")
     "--identifier=phenix-greeter"
-    (lib.getExe pkgs.cage)
+    (lib.getExe cage)
     "--"
     (lib.getExe phenix-greeter)
     (toString session)
