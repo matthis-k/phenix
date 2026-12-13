@@ -6,6 +6,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "phenix-boot-auth-review";
   enableOCR = true;
+  extraPythonPackages = ps: [ ps.pillow ];
   node.pkgsReadOnly = false;
 
   nodes.machine = { lib, pkgs, ... }: {
@@ -114,6 +115,8 @@ pkgs.testers.runNixOSTest {
     import tempfile
     import time
 
+    from PIL import Image, ImageOps
+
     machine.start()
     # Begin sampling at power-on. Waiting for OCR before the first capture can
     # miss the boot menu entirely on a fast framebuffer transition.
@@ -149,20 +152,17 @@ pkgs.testers.runNixOSTest {
         with tempfile.TemporaryDirectory() as directory:
             image = os.path.join(directory, "frame.png")
             panel = os.path.join(directory, "panel.pgm")
-            env = {**os.environ, "OMP_THREAD_LIMIT": "1", "MAGICK_THREAD_LIMIT": "1"}
+            env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
             while time.monotonic() < deadline:
                 machine.screenshot(image)
                 try:
                     # The greeter and locker put their prompts in a right-hand
                     # panel up to 440 px wide. Full-screen OCR misses the small
                     # placeholder next to the blinking insertion cursor.
-                    subprocess.run(
-                        ["magick", image, "-gravity", "East", "-crop", "440x+0+0",
-                         "+repage", "-colorspace", "gray", "-negate", "-resize", "200%", panel],
-                        env=env,
-                        check=True,
-                        timeout=max(0.1, min(5, deadline - time.monotonic())),
-                    )
+                    with Image.open(image) as frame:
+                        crop = frame.crop((max(0, frame.width - 440), 0, frame.width, frame.height))
+                        panel_image = ImageOps.invert(crop.convert("L"))
+                        panel_image.resize((panel_image.width * 2, panel_image.height * 2)).save(panel)
                     result = subprocess.run(
                         ["tesseract", panel, "stdout", "--psm", "11"],
                         env=env,
