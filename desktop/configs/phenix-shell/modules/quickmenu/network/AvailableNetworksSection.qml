@@ -28,20 +28,30 @@ DashboardSection {
     }
 
     Layout.fillWidth: true
-    Layout.fillHeight: true
-    Layout.minimumHeight: 120
-    Layout.preferredHeight: 120
-    fillBodyHeight: true
+    readonly property bool showNetworkList: NetworkService.wifiEnabled && networks.length > 0
+    Layout.fillHeight: showNetworkList
+    Layout.minimumHeight: showNetworkList ? 120 : implicitHeight
+    Layout.preferredHeight: showNetworkList ? 120 : implicitHeight
+    fillBodyHeight: showNetworkList
     title: qsTr("Wi-Fi")
-    subtitle: !NetworkService.networkingEnabled ? qsTr("Networking is off")
-        : !NetworkService.wifiHardwareEnabled ? qsTr("Wi-Fi unavailable")
-        : !NetworkService.wifiEnabled ? qsTr("Wi-Fi is off")
-        : NetworkService.scanning ? qsTr("Scanning…") : ""
+    states: [
+        State {
+            name: "off"
+            when: !NetworkService.wifiEnabled
+            PropertyChanges { root.subtitle: qsTr("Off") }
+        },
+        State {
+            name: "scanning"
+            when: NetworkService.wifiEnabled && NetworkService.scanning
+            PropertyChanges { root.subtitle: qsTr("Scanning…") }
+        }
+    ]
     headerAccessory: Component {
         SemanticRow {
             DashboardIconButton {
                 objectName: "wifiDiscoveryButton"
-                enabled: NetworkService.networkingEnabled && NetworkService.wifiAvailable && !NetworkService.busy
+                visible: NetworkService.wifiEnabled
+                enabled: NetworkService.wifiAvailable && !NetworkService.busy
                 iconName: "view-refresh-symbolic"
                 fallbackIconName: "view-refresh-symbolic"
                 accessibleName: NetworkService.scanning ? qsTr("Scanning for Wi-Fi networks") : qsTr("Scan for Wi-Fi networks")
@@ -60,6 +70,7 @@ DashboardSection {
 
     DashboardScrollArea {
         id: networkScroll
+        visible: root.showNetworkList
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentSpacing: root.itemSpacing
@@ -86,12 +97,12 @@ DashboardSection {
             }
         }
 
-        Text {
-            visible: NetworkService.networkingEnabled && NetworkService.wifiAvailable
-                && !NetworkService.scanning && root.networks.length === 0
-            text: qsTr("No Wi-Fi networks found")
-            color: Config.styling.text2
-            font.pixelSize: 12
-        }
+    }
+
+    Text {
+        visible: NetworkService.wifiEnabled && !NetworkService.scanning && root.networks.length === 0
+        text: qsTr("No networks found")
+        color: Config.styling.text2
+        font.pixelSize: 12
     }
 }

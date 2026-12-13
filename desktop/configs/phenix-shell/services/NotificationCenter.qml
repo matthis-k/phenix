@@ -42,7 +42,8 @@ Singleton {
     readonly property string label: "Notifications"
     readonly property string statusText: {
         if (doNotDisturbEnabled) return "Do Not Disturb";
-        if (count > 0) return `${count} unread`;
+        if (count === 1) return qsTr("1 active notification");
+        if (count > 1) return qsTr("%1 active notifications").arg(count);
         return "No notifications";
     }
 

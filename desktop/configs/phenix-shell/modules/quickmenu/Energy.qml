@@ -12,6 +12,8 @@ DashboardPage {
     title: qsTr("Power & Display")
     accentRole: "energy"
     scrollable: true
+    subtitle: !PowerService.hasBattery && !Brightness.available
+        ? qsTr("No battery or brightness controls available") : ""
 
     DashboardSection {
         id: batterySection

@@ -13,9 +13,7 @@ DashboardPage {
         : BluetoothService.blocked ? qsTr("Bluetooth is blocked")
         : !BluetoothService.enabled ? qsTr("Bluetooth is off")
         : BluetoothService.scanning ? qsTr("Scanning…")
-        : BluetoothService.connectedCount > 0
-            ? qsTr("%n device(s) connected", "", BluetoothService.connectedCount)
-            : qsTr("No devices connected")
+        : BluetoothService.connectedCount === 0 ? qsTr("No devices connected") : ""
     accentRole: "bluetooth"
     readonly property bool canDiscover: BluetoothService.available && BluetoothService.enabled && !BluetoothService.blocked
     // Scroll both groups together so expanded rows are never clipped by a sibling list.

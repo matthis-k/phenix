@@ -11,6 +11,8 @@ DashboardPage {
     id: root
 
     property bool vpnView: false
+    readonly property bool showNetworkingSwitch: !NetworkService.networkingEnabled || root.detailed
+    readonly property bool showWifi: !vpnView && NetworkService.networkingEnabled && NetworkService.wifiHardwareEnabled
 
     function closeLocalView() {
         if (!vpnView)
@@ -23,7 +25,7 @@ DashboardPage {
     title: vpnView ? qsTr("NordVPN") : qsTr("Network")
     subtitle: {
         if (vpnView)
-            return VpnService.statusText;
+            return ""; // The VPN status/action row owns this state.
         if (!NetworkService.networkingEnabled)
             return qsTr("Networking is off");
         if (NetworkService.connecting)
@@ -36,20 +38,13 @@ DashboardPage {
             return qsTr("Sign-in required");
         if (NetworkService.connected && NetworkService.connectivity === "limited")
             return qsTr("Limited connectivity");
-        if (NetworkService.hasWiredConnection)
-            return qsTr("Ethernet connected");
-        if (NetworkService.connectedSsid)
-            return NetworkService.connectedSsid;
-        return NetworkService.wifiAvailable ? qsTr("Not connected") : qsTr("Wi-Fi unavailable or off");
+        // A connected interface is already identified in Current connection.
+        return NetworkService.connected ? "" : qsTr("No active connection");
     }
     accentRole: vpnView ? "vpn" : "wifi"
-    fillHeight: !vpnView
-    scrollable: vpnView && height > 0 && implicitHeight > height
-    headerAccessory: Component {
-        Loader {
-            sourceComponent: root.vpnView ? backButton : networkingToggle
-        }
-    }
+    fillHeight: showWifi && NetworkService.wifiEnabled && disconnectedNetworks.length > 0
+    scrollable: !fillHeight
+    headerAccessory: vpnView ? backButton : showNetworkingSwitch ? networkingToggle : null
 
     Component {
         id: networkingToggle
@@ -141,7 +136,8 @@ DashboardPage {
     }
 
     WifiSection {
-        visible: !root.vpnView && (root.connectedNetworks.length > 0 || NetworkService.hasWiredConnection)
+        visible: !root.vpnView && NetworkService.networkingEnabled
+            && (root.connectedNetworks.length > 0 || NetworkService.hasWiredConnection)
         Layout.fillWidth: true
         interactionState: interactionState
         connectedNetworks: root.connectedNetworks
@@ -202,9 +198,8 @@ DashboardPage {
 
     AvailableNetworksSection {
         id: availableNetworks
-        visible: !root.vpnView
+        visible: root.showWifi
         Layout.fillWidth: true
-        Layout.fillHeight: true
         interactionState: interactionState
         networks: root.disconnectedNetworks
         contentWidth: root.contentWidth

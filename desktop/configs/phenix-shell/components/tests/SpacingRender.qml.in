@@ -96,8 +96,11 @@ ShellRoot {
                     const master = root.named(item, "networkMasterToggle");
                     const radio = root.named(item, "wifiRadioToggle");
                     const scan = root.named(item, "wifiDiscoveryButton");
-                    if (!master || !radio || !scan) {
-                        console.error("Network needs separate networking, Wi-Fi and scan actions");
+                    const showMaster = !NetworkService.networkingEnabled || DashboardPresentation.detailed;
+                    const showWifi = NetworkService.networkingEnabled && NetworkService.wifiHardwareEnabled;
+                    const showScan = showWifi && NetworkService.wifiEnabled;
+                    if (!!master !== showMaster || !!radio !== showWifi || !!scan !== showScan) {
+                        console.error("Network controls do not match connection state and detail level");
                         Qt.exit(1);
                         return;
                     }
@@ -111,7 +114,7 @@ ShellRoot {
                         Qt.exit(1);
                         return;
                     }
-                    console.log("NETWORK_PASS distinct Wi-Fi and networking controls");
+                    console.log("NETWORK_PASS controls match state and detail level");
                 }
                 if (root.tabs[index] === "audio" && AudioService.defaultSink) {
                     const output = root.named(item, "audioOutputSection");

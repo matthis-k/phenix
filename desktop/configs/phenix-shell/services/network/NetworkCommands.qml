@@ -39,7 +39,7 @@ QtObject {
     }
 
     property Process rescanProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             if (exitCode === 0) {
                 getNetworksProcess.exec({
                     command: ["nmcli", "-g", "ACTIVE,SIGNAL,FREQ,SSID,BSSID,SECURITY", "d", "wifi"]
@@ -69,31 +69,31 @@ QtObject {
     }
 
     property Process nmcliNetworkingProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root._onOperationExited(exitCode, "networking", "networking toggle failed");
         }
     }
 
     property Process connectProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root._onOperationExited(exitCode, "connect", "connect failed");
         }
     }
 
     property Process disconnectProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root._onOperationExited(exitCode, "disconnect", "disconnect failed");
         }
     }
 
     property Process forgetProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root._onOperationExited(exitCode, "forget", "forget failed");
         }
     }
 
     property Process wifiToggleProcess: Process {
-        function onExited(exitCode) {
+        onExited: function(exitCode) {
             root._onOperationExited(exitCode, "wifi", "wifi toggle failed");
         }
     }

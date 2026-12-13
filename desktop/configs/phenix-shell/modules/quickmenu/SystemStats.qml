@@ -289,10 +289,10 @@ DashboardPage {
 
     DashboardSection {
         Layout.fillWidth: true
-        title: qsTr("Network throughput")
+        title: qsTr("Physical link traffic")
         iconName: "network-transmit-receive-symbolic"
         iconColor: Config.colors.green
-        visible: Services.Stats.primaryInterface !== ""
+        visible: root.detailed && Services.Stats.primaryInterface !== ""
         summary: Component {
             RowLayout {
                 spacing: Config.spacing.xs
@@ -463,7 +463,7 @@ DashboardPage {
 
                     Layout.fillWidth: true
                     graphView: cpuGraph
-                    seriesFilter: series => series.name.startsWith("core")
+                    seriesPrefix: "core"
                     accessibleLabel: qsTr("Toggle all CPU core graphs")
                     color: Config.colors.overlay2
 

@@ -12,9 +12,6 @@ DashboardPage {
 
 
     title: qsTr("Audio")
-    subtitle: !AudioService.defaultSink?.audio ? qsTr("No audio output")
-        : AudioService.outputMuted ? qsTr("%1 · Muted").arg(AudioService.outputDeviceName)
-        : qsTr("%1 · %2%").arg(AudioService.outputDeviceName).arg(AudioService.outputVolume)
     accentRole: "audio"
     scrollable: true
 

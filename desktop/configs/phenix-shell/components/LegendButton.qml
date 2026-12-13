@@ -8,25 +8,49 @@ ActionButton {
 
     property var graphView: null
     property string seriesName: ""
-    property var seriesFilter: null
+    property string seriesPrefix: ""
     property string accessibleLabel: ""
     property int contentHorizontalPadding: Config.spacing.xs
     required property color color
 
     default property alias content: contentRow.children
 
-    readonly property var visibilityRevision: graphView && graphView.visibilityRevision !== undefined
-        ? graphView.visibilityRevision
-        : 0
-    readonly property bool effectiveChecked: {
-        const _ = root.visibilityRevision;
-        if (!root.graphView || !root.graphView.isSeriesVisible)
-            return false;
+    readonly property bool effectiveChecked: legendState.checked
 
-        const names = root.seriesNames();
-        return names.length > 0
-            && names.some(name => root.graphView.isSeriesVisible(name) === true);
+    QtObject {
+        id: legendState
+        property bool checked: false
     }
+
+    // Graph delegates may be rebuilding while the visibility signal is emitted.
+    // Read the settled graph once; don't read it inside a visual binding.
+    Timer {
+        id: refresh
+        interval: 0
+        repeat: false
+        onTriggered: root.updateChecked()
+    }
+
+    function scheduleCheckedUpdate() {
+        if (refresh)
+            refresh.restart()
+    }
+
+    function updateChecked() {
+        const view = root.graphView
+        legendState.checked = !!view && root.seriesNames().some(name => view.isSeriesVisible(name) === true)
+    }
+
+    onGraphViewChanged: scheduleCheckedUpdate()
+    onSeriesNameChanged: scheduleCheckedUpdate()
+    onSeriesPrefixChanged: scheduleCheckedUpdate()
+    Component.onCompleted: scheduleCheckedUpdate()
+
+    Connections {
+        target: root.graphView
+        function onVisibilityChanged() { root.scheduleCheckedUpdate() }
+    }
+
     readonly property color contentColor: Config.styling.textOnAccent
 
     checkable: false
@@ -45,8 +69,8 @@ ActionButton {
     function seriesNames() {
         if (!root.graphView)
             return [];
-        if (root.seriesFilter)
-            return root.graphView.seriesNames().filter(name => root.seriesFilter(root.graphView.series(name)));
+        if (root.seriesPrefix)
+            return root.graphView.seriesNames().filter(name => name.startsWith(root.seriesPrefix));
         return root.seriesName ? [root.seriesName] : [];
     }
 
