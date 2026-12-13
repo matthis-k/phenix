@@ -1,0 +1,35 @@
+name: Verify Phenix laptop pin
+on:
+  pull_request:
+    branches: [chore/sync-shell-laptop]
+permissions:
+  contents: read
+jobs:
+  laptop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+            max-jobs = auto
+      - name: Evaluate the pinned laptop and confirm its login and lock modules
+        env:
+          NIXPKGS_ALLOW_UNFREE: "1"
+        run: |
+          set -euo pipefail
+          nix flake metadata --json --no-write-lock-file . | jq -e --arg rev '772492585cf36a0e0936e2354329d9ed5670109a' '
+            .locks.nodes["phenix-de"].locked.rev == $rev and
+            .locks.nodes["phenix-hosts"].inputs["phenix-de"] == ["phenix-de"]
+          '
+          host=matthisk-laptop-phenix
+          nix eval --impure --raw --no-write-lock-file ".#nixosConfigurations.$host.config.system.build.toplevel.drvPath"
+          echo
+          test "$(nix eval --impure --json --no-write-lock-file ".#nixosConfigurations.$host.config.services.displayManager.phenix.enable")" = true
+          test "$(nix eval --impure --json --no-write-lock-file ".#nixosConfigurations.$host.config.programs.phenix-lock.enable")" = true
+          test "$(nix eval --impure --raw --no-write-lock-file ".#nixosConfigurations.$host.config.programs.phenix-lock.background")" = blurred
+          echo "LAPTOP_EVAL_PASS expected DE pin, laptop closure evaluated, greeter and blurred lock enabled"
