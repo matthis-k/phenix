@@ -61,10 +61,10 @@ pkgs.testers.runNixOSTest {
       users.users.demo = {
         description = "Demo Reviewer";
         isNormalUser = true;
-        password = "phenixvm";
+        password = "phenixvmz";
       };
 
-      services.xserver.xkb.layout = "us";
+      services.xserver.xkb.layout = "de";
       services.displayManager = {
         phenix.enable = true;
         sessionPackages = [ catalog ];

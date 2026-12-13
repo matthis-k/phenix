@@ -115,13 +115,12 @@ assert lib.hasInfix "phenix-greetd-session"
 assert builtins.all (check: check.assertion) (
   builtins.filter (check: lib.hasInfix "Phenix automatic login" check.message) automatic.assertions
 );
-assert lib.hasInfix "XKB_DEFAULT_LAYOUT=de"
-  standalone.services.greetd.settings.default_session.command;
+assert standalone.systemd.services.greetd.environment.XKB_DEFAULT_LAYOUT == "de";
 assert builtins.elem "XKB_DEFAULT_LAYOUT=de" standaloneUnit.serviceConfig.Environment;
 assert standalone.services.displayManager.enable;
 assert !standalone.services.xserver.enable;
 assert !standalone.programs.hyprland.enable;
-assert lib.hasInfix "fixture" standalone.services.greetd.settings.default_session.command;
+assert lib.hasInfix "phenix-greeter-launcher" standalone.services.greetd.settings.default_session.command;
 assert builtins.elem "hidden-demo" (
   builtins.fromJSON standalone.systemd.services.greetd.environment.PHENIX_GREETER_HIDDEN_USERS
 );

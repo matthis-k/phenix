@@ -24,7 +24,9 @@ let
   defaultSession = if dm.defaultSession == null then "" else dm.defaultSession;
   keyboard = config.services.xserver.xkb;
   primary = value: lib.head (lib.splitString "," value);
-  greeterEnvironment = {
+  autoLoginUser = dm.autoLogin.user;
+  validAutoLoginUser = autoLoginUser != null && (config.users.users.${autoLoginUser}.isNormalUser or false);
+  greeterEnvironment = lib.mergeAttrs config.i18n.extraLocaleSettings {
     XKB_DEFAULT_LAYOUT = primary keyboard.layout;
     XKB_DEFAULT_VARIANT = primary keyboard.variant;
     XKB_DEFAULT_MODEL = keyboard.model;
@@ -33,14 +35,29 @@ let
     LANG = config.i18n.defaultLocale;
     PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
     LIBSEAT_BACKEND = "logind";
-  }
-  // config.i18n.extraLocaleSettings;
+  };
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
     ;
   session = pkgs.writeShellScript "phenix-greetd-session" ''
     exec ${lib.getExe phenix-greeter-sessions} launch ${lib.escapeShellArg sessionDir} ${lib.escapeShellArg defaultSession}
+  '';
+  greeterLauncher = pkgs.writeShellScript "phenix-greeter-launcher" ''
+    exec ${lib.escapeShellArgs (
+      [ (lib.getExe' pkgs.coreutils "env") ]
+      ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
+      ++ [
+        (lib.getExe' pkgs.systemd "systemd-cat")
+        "--identifier=phenix-greeter"
+        (lib.getExe pkgs.cage)
+        "--"
+        (lib.getExe phenix-greeter)
+        (toString session)
+        sessionDir
+        defaultSession
+      ]
+    )}
   '';
 in
 {
@@ -52,11 +69,7 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion =
-          !dm.autoLogin.enable
-          || (
-            dm.autoLogin.user != null && (config.users.users.${dm.autoLogin.user}.isNormalUser or false)
-          );
+        assertion = !dm.autoLogin.enable || validAutoLoginUser;
         message = "Phenix automatic login requires an existing normal user.";
       }
       {
@@ -107,20 +120,7 @@ in
       greetd = {
         enable = true;
         settings = {
-          default_session.command = lib.escapeShellArgs (
-            [ (lib.getExe' pkgs.coreutils "env") ]
-            ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
-            ++ [
-              (lib.getExe' pkgs.systemd "systemd-cat")
-              "--identifier=phenix-greeter"
-              (lib.getExe pkgs.cage)
-              "--"
-              (lib.getExe phenix-greeter)
-              (toString session)
-              sessionDir
-              defaultSession
-            ]
-          );
+          default_session.command = toString greeterLauncher;
           initial_session = lib.mkIf (dm.autoLogin.enable && dm.autoLogin.user != null) {
             command = toString session;
             user = dm.autoLogin.user;
