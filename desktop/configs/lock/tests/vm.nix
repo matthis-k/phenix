@@ -33,6 +33,9 @@ pkgs.testers.runNixOSTest {
         export PHENIX_LOCK_BACKGROUND="$(cat "$XDG_RUNTIME_DIR/lock-vm-mode" 2>/dev/null || echo blurred)"
         export PHENIX_LOCK_BLURRED_FILE="$XDG_RUNTIME_DIR/phenix-lock/background.png"
         export PHENIX_LOCK_CAPTURE_HELPER="${pkgs.lib.getExe captureHelper}"
+        if [[ -e "$XDG_RUNTIME_DIR/lock-vm-capture-unavailable" ]]; then
+          export PHENIX_LOCK_CAPTURE_HELPER="${pkgs.coreutils}/bin/false"
+        fi
         export PHENIX_LOCK_BUSCTL="${pkgs.systemd}/bin/busctl"
         if [[ -s "$pidFile" ]] && kill -0 "$(<"$pidFile")" 2>/dev/null; then
           exec ${pkgs.lib.getExe quickshell} -p ${lockConfig}/lock ipc call phenixLock request
@@ -186,6 +189,14 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds(
         "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 2", timeout=45
     )
+    # Confirm a second rejection from a fresh worker, not a watchdog restart.
+    machine.send_chars("uncovered\n")
+    machine.wait_until_succeeds(
+        "test \"$(grep -Fc 'Failed to authenticate.' /run/user/1000/lock-vm.log)\" -eq 2"
+        " && test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -eq 3",
+        timeout=18,
+    )
+    machine.fail("test -e /home/demo/uncovered")
     machine.send_chars("phenixvm")
     # The physical Y key maps to Z only when the compositor uses German XKB.
     machine.send_key("y")
@@ -200,7 +211,7 @@ pkgs.testers.runNixOSTest {
     request_lock()
     assert machine.succeed("cat /run/user/1000/lock-vm.pid").strip() == locker_pid
     machine.wait_until_succeeds(
-        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 3", timeout=45
+        "test \"$(grep -c 'responseRequired: 1' /run/user/1000/lock-vm.log)\" -ge 4", timeout=45
     )
     machine.send_chars("phenixvm")
     # The physical Y key maps to Z only when the compositor uses German XKB.
@@ -213,12 +224,32 @@ pkgs.testers.runNixOSTest {
     # Change deployment configuration only while actually unlocked.
     machine.succeed(f"kill -TERM {locker_pid}")
     machine.wait_until_succeeds(f"! kill -0 {locker_pid}", timeout=45)
+    # Exercise a refused capture independently of the successful blur above.
+    machine.succeed("touch /run/user/1000/lock-vm-capture-unavailable")
+    request_lock()
+    retry(lambda _: contains_art(artwork("phenix-lock-fallback")), 30)
+    fallback = artwork("phenix-lock-fallback")
+    assert fallback != blurred
+    machine.fail("test -e /run/user/1000/phenix-lock/background.png")
+    machine.succeed("grep -F 'Phenix lock loaded the fallback wallpaper' /run/user/1000/lock-vm.log")
+    machine.send_chars("phenixvm")
+    machine.send_key("y")
+    machine.send_key("ret")
+    machine.wait_until_succeeds("test \"$(grep -c 'Authenticated successfully' /run/user/1000/lock-vm.log)\" -ge 3", timeout=30)
+    machine.sleep(1)
+    machine.send_chars("uncovered\n")
+    machine.wait_for_file("/home/demo/uncovered", timeout=45)
+    machine.succeed("rm /home/demo/uncovered /run/user/1000/lock-vm-capture-unavailable")
+    locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
+    machine.succeed(f"kill -TERM {locker_pid}")
+    machine.wait_until_succeeds(f"! kill -0 {locker_pid}", timeout=45)
     machine.succeed("printf %s wallpaper >/run/user/1000/lock-vm-mode")
     request_lock()
     retry(lambda _: contains_art(artwork("phenix-lock-wallpaper-mpris")), 30)
     original = artwork("phenix-lock-wallpaper-mpris")
     assert contains_art(original), "Opaque Rising wallpaper did not load"
     assert original != blurred, "Configured wallpaper modes rendered the same"
+    assert original == fallback, "Failed capture did not render the configured opaque wallpaper"
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
     machine.succeed(f"kill -KILL {locker_pid}")
     machine.send_chars("uncovered\n")

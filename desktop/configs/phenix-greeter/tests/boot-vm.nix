@@ -21,6 +21,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = {
       useBootLoader = true;
       useEFIBoot = true;
+      cores = 2;
       memorySize = 4096;
       qemu.options = [
         "-vga none -device virtio-vga"
@@ -126,6 +127,7 @@ pkgs.testers.runNixOSTest {
             timeout=120,
         )
         machine.wait_until_succeeds(f"{user} systemctl --user is-active hypridle.service", timeout=45)
+        machine.wait_until_succeeds(f"{user} systemctl --user is-active hyprpolkitagent.service", timeout=45)
         machine.wait_until_succeeds("systemd-inhibit --list --no-pager | grep -i hypridle", timeout=45)
         session = machine.succeed("loginctl show-user demo --property=Display --value").strip()
         assert session, "No logind display session for the test user"
@@ -202,8 +204,17 @@ pkgs.testers.runNixOSTest {
 
     machine.succeed(f"{user} loginctl lock-session {session}")
     check_locked()
+    # A busy software renderer can miss the capture deadline. Require a private
+    # derivative or a confirmed wallpaper load, never a blank lock surface.
     try:
-        machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
+        machine.wait_until_succeeds(
+            "if test -e /run/user/1000/phenix-lock/background.png; then "
+            "test \"$(stat -c %u:%a /run/user/1000/phenix-lock/background.png)\" = 1000:600 "
+            "&& test -s /run/user/1000/phenix-lock/background.png; else "
+            "journalctl -b _SYSTEMD_USER_UNIT=phenix-lock.service --no-pager -o cat "
+            "| grep -F 'Phenix lock loaded the fallback wallpaper'; fi",
+            timeout=30,
+        )
     except Exception:
         machine.screenshot("05-hyprland-lock-missing-blur")
         print(machine.succeed(f"{user} journalctl --user -b -u phenix-lock.service -n 50 --no-pager"))

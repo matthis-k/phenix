@@ -45,6 +45,8 @@ assert !(disabledPhenix.security.pam.services ? phenix-lock);
 assert optedIn.programs.hyprlock.enable;
 assert optedIn.services.hypridle.enable;
 assert optedIn.programs.hyprland.withUWSM;
+assert builtins.elem "graphical-session.target" services.hyprpolkitagent.after;
+assert services.hyprpolkitagent.unitConfig.ConditionEnvironment == "WAYLAND_DISPLAY";
 assert optedIn.xdg.portal.enable;
 assert builtins.elem "xdg-desktop-portal-gtk" portals;
 assert builtins.elem "xdg-desktop-portal-hyprland" portals;

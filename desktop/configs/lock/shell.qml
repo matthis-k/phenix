@@ -47,10 +47,8 @@ ShellRoot {
     readonly property string captureHelper: Quickshell.env("PHENIX_LOCK_CAPTURE_HELPER")
     readonly property string blurredFile: Quickshell.env("PHENIX_LOCK_BLURRED_FILE")
     readonly property string runtimeDirectory: Quickshell.env("XDG_RUNTIME_DIR")
-    readonly property url artworkSource: {
-        if (showWallpaper)
-            return Qt.resolvedUrl("assets/rising-phenix.svg");
-        if (!blurReady)
+    readonly property string blurredSource: {
+        if (showWallpaper || !blurReady)
             return "";
         const prefix = runtimeDirectory.replace(/\/+$/, "") + "/";
         if (prefix === "/" || !prefix.startsWith("/") || !blurredFile.startsWith(prefix))
@@ -60,6 +58,8 @@ ShellRoot {
             return "";
         return "file:///" + parts.join("/");
     }
+    readonly property bool useWallpaper: blurredSource === ""
+    readonly property url artworkSource: useWallpaper ? Qt.resolvedUrl("assets/rising-phenix.svg") : blurredSource
     readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || (Quickshell.env("XKB_DEFAULT_LAYOUT") || "").split(",")[0] || ""
     readonly property string keyboardVariant: (Quickshell.env("XKB_DEFAULT_VARIANT") || "").split(",")[0] || ""
     readonly property string busctl: Quickshell.env("PHENIX_LOCK_BUSCTL")
@@ -163,6 +163,7 @@ ShellRoot {
         interval: 900
         onTriggered: {
             root.issueLock();
+            console.warn("Lock background capture exceeded its deadline")
             capture.running = false;
         }
     }
@@ -291,13 +292,17 @@ ShellRoot {
                         anchors.centerIn: parent
                         width: parent.width
                         // Keep the entire bird on unusually narrow displays.
-                        height: root.showWallpaper ? Math.min(parent.height, width / 0.63) : parent.height
+                        height: root.useWallpaper ? Math.min(parent.height, width / 0.63) : parent.height
                         source: root.artworkSource
-                        cache: root.showWallpaper
-                        sourceSize.width: root.showWallpaper ? Math.min(3840, Math.ceil(Math.max(width, height * 16 / 9))) : 0
+                        cache: root.useWallpaper
+                        sourceSize.width: root.useWallpaper ? Math.min(3840, Math.ceil(Math.max(width, height * 16 / 9))) : 0
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
                         visible: width > 0
+                        onStatusChanged: {
+                            if (status === Image.Ready && root.lockRequested && !root.showWallpaper && root.useWallpaper)
+                                console.warn("Phenix lock loaded the fallback wallpaper")
+                        }
                     }
                 }
 

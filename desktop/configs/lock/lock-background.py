@@ -76,7 +76,9 @@ def main():
             (directory / BASENAME).unlink(missing_ok=True)
         else:
             capture(directory, sys.argv[1])
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, Image.DecompressionBombError):
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, Image.DecompressionBombError) as error:
+        # Report the failure category without logging paths, screen data or stderr.
+        print(f"Lock background {sys.argv[2]} failed ({type(error).__name__})", file=sys.stderr)
         return 1
     return 0
 

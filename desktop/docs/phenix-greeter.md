@@ -152,5 +152,5 @@ The default artwork is fully opaque. Set
 blurred desktop mode. This takes a bounded snapshot before a lock is requested,
 downscales it to at most 48×27 pixels and blurs/darkens it. Raw pixels travel
 only through a pipe, never to disk or to the lock UI. The small derivative is
-removed on unlock. Capture failure still locks the session with a solid opaque
-fallback. No background switch is exposed while locked.
+removed on unlock. If capture fails or misses the 900 ms deadline, the locker
+uses the opaque Phenix wallpaper. No background switch is exposed while locked.
