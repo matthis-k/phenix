@@ -103,8 +103,8 @@ in
     boot.loader.grub = {
       font = lib.mkDefault terminalFont;
       theme = lib.mkDefault theme;
-      splashImage = lib.mkDefault background;
-      backgroundColor = lib.mkDefault colors.base;
+      splashImage = background;
+      backgroundColor = colors.base;
       extraConfig = ''
         set gfxterm_font="${fontName cfg.terminalFontSize}"
       '';
