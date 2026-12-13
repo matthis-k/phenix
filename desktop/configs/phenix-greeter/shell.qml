@@ -74,12 +74,13 @@ ShellRoot {
     property var installedSessions: []
     property var accounts: []
     readonly property string selectedUsername: account.value
+    readonly property bool fingerprintEnabled: Quickshell.env("PHENIX_GREETER_FINGERPRINT") === "1"
     property bool retryFingerprint: false
     property bool fingerprintAvailable: false
     readonly property string fingerprintHelper: Quickshell.env("PHENIX_GREETER_FINGERPRINT_HELPER")
 
     Process {
-        running: root.fingerprintHelper !== "" && Quickshell.env("PHENIX_GREETER_FINGERPRINT") === "1"
+        running: root.fingerprintHelper !== "" && root.fingerprintEnabled
         command: [root.fingerprintHelper]
         stdout: StdioCollector {
             onStreamFinished: root.fingerprintAvailable = text.trim() === "true"
@@ -133,6 +134,7 @@ ShellRoot {
     readonly property bool startingUser: Greetd.state === GreetdState.Inactive
     property bool responseRequired: false
     property bool echoResponse: false
+    property bool passwordSubmitted: false
     property string notice: ""
     property bool noticeIsError: false
 
@@ -150,6 +152,7 @@ ShellRoot {
             }
             notice = "";
             noticeIsError = false;
+            passwordSubmitted = false;
             Greetd.createSession(user);
             return;
         }
@@ -157,8 +160,16 @@ ShellRoot {
             return;
         responseRequired = false;
         const response = challenge.text;
+        passwordSubmitted = !echoResponse && response.length > 0 && !fingerprintEnabled;
         challenge.clear();
+        notice = "";
+        noticeIsError = false;
         Greetd.respond(response);
+    }
+
+    function retryPassword(user: string): void {
+        if (root.startingUser && Greetd.available && user && user === root.selectedUsername)
+            Greetd.createSession(user);
     }
 
     Connections {
@@ -168,23 +179,33 @@ ShellRoot {
             const normalPassword = !error && responseRequired && !echoResponse
                 && String(message || "").trim().replace(/:\s*$/, "").toLocaleLowerCase()
                     === qsTr("Password").toLocaleLowerCase();
-            root.notice = normalPassword ? "" : message;
-            root.noticeIsError = error;
+            // Keep the rejection visible alongside the next empty password field.
+            if (!normalPassword || !root.noticeIsError) {
+                root.notice = normalPassword ? "" : message;
+                root.noticeIsError = error;
+            }
             root.echoResponse = echoResponse;
             root.responseRequired = responseRequired;
             challenge.clear();
-            if (responseRequired)
+            if (responseRequired) {
+                root.passwordSubmitted = false;
                 challenge.forceActiveFocus();
+            }
         }
 
         function resetRetry() {
             challenge.clear();
             root.responseRequired = false;
+            root.passwordSubmitted = false;
             root.notice = qsTr("Sign-in failed. Try again.");
             root.noticeIsError = true;
         }
 
         function onAuthFailure(_message) {
+            // Wait for greetd to retire the previous session. Never replay a
+            // response, initiate a fingerprint scan or loop on startup failure.
+            if (root.passwordSubmitted)
+                Qt.callLater(root.retryPassword, root.selectedUsername);
             resetRetry();
         }
 
@@ -204,9 +225,14 @@ ShellRoot {
         function onStateChanged() {
             if (Greetd.state === GreetdState.Inactive) {
                 Qt.callLater(() => {
+                    if (!root.startingUser)
+                        return;
                     if (root.retryFingerprint) {
                         root.retryFingerprint = false;
                         root.submit();
+                    } else if (root.noticeIsError) {
+                        // Text typed after a failure must never enter the username.
+                        signInButton.forceActiveFocus();
                     } else {
                         account.forceActiveFocus();
                     }
@@ -216,6 +242,7 @@ ShellRoot {
 
         function onReadyToLaunch() {
             challenge.clear();
+            root.passwordSubmitted = false;
             root.responseRequired = false;
             root.notice = qsTr("Starting session…");
             const selected = desktopSession.matched;
@@ -396,7 +423,7 @@ ShellRoot {
                         }
 
                         ShellStyle.PlainButton {
-                            id: submit
+                            id: signInButton
                             theme: root.themeTokens
                             primary: true
                             Layout.fillWidth: true
@@ -416,6 +443,8 @@ ShellRoot {
                             onClicked: {
                                 challenge.clear();
                                 root.notice = "";
+                                root.noticeIsError = false;
+                                root.passwordSubmitted = false;
                                 root.responseRequired = false;
                                 Greetd.cancelSession();
                             }

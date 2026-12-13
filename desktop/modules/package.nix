@@ -31,6 +31,7 @@
         finalAttrs: previousAttrs: {
           version = "0.3.2";
           patches = (previousAttrs.patches or [ ]) ++ [
+            ./patches/quickshell-greetd-cancel.patch
             ./patches/quickshell-notification-expiry.patch
             ./patches/quickshell-notification-action-token.patch
           ];

@@ -199,11 +199,11 @@ pkgs.testers.runNixOSTest {
 
     machine.send_chars("wrong\n")
     machine.wait_for_text("Sign.in failed", timeout=75)
+    # Retry directly. No extra Enter, and no password input in the username.
+    machine.wait_for_text("Password", timeout=75)
     machine.screenshot("phenix-greeter-wrong-password")
     machine.fail("test -e /home/demo/phenix-session-user")
 
-    machine.send_key("ret")
-    machine.wait_for_text("Password", timeout=75)
     machine.send_chars("phenixvm")
     # The physical Y key must produce Z under German XKB.
     machine.send_key("y")

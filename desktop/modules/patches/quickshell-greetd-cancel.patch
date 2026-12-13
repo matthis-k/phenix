@@ -1,0 +1,28 @@
+diff --git a/src/services/greetd/connection.cpp b/src/services/greetd/connection.cpp
+index 3b8fa24..b4bca09 100644
+--- a/src/services/greetd/connection.cpp
++++ b/src/services/greetd/connection.cpp
+@@ -168,0 +169,9 @@ void GreetdConnection::onSocketReady() {
++		if (this->mPendingReplies == 0) {
++			qCWarning(logGreetd) << "Ignoring unsolicited greetd response.";
++			continue;
++		}
++		--this->mPendingReplies;
++		if (this->mDiscardReplies > 0) {
++			--this->mDiscardReplies;
++			continue;
++		}
+@@ -244,0 +254,6 @@ void GreetdConnection::sendRequest(const QJsonObject& json) {
++	++this->mPendingReplies;
++	// Replies arrive in request order. Ignore the cancelled conversation up to
++	// and including the cancel reply, even if a new login starts immediately.
++	if (json.value("type").toString() == "cancel_session") {
++		this->mDiscardReplies = this->mPendingReplies;
++	}
+diff --git a/src/services/greetd/connection.hpp b/src/services/greetd/connection.hpp
+index 89348dc..df5d596 100644
+--- a/src/services/greetd/connection.hpp
++++ b/src/services/greetd/connection.hpp
+@@ -77,0 +78,2 @@ private:
++	quint32 mPendingReplies = 0;
++	quint32 mDiscardReplies = 0;

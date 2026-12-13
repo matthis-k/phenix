@@ -11,11 +11,16 @@ Start with the disposable VM:
 nix build .#phenix-greeter-vm
 ```
 
-The test drives a real graphical greetd session: it captures the form, sends
-a wrong password and checks no session starts, then chooses a non-default desktop and signs in with the VM-only
-account and verifies the launched session runs as that user. The screenshots
-are in the result. The authenticated VM fixture is deliberately smaller than
-a real Hyprland desktop: it proves the greetd handoff, not hardware compatibility.
+The test starts real graphical greetd sessions with and without automatic
+login. It checks logout, a display manager restart, a wrong password, a
+direct retry using German key positions and a non-default desktop. A new
+boot must start the default session again. The screenshots are in the result.
+The separate boot VM runs the full Hyprland login, lock and resume cycle.
+
+After a rejected password, the password-only greeter focuses a fresh masked
+field for the same user. Type the next password directly or press Escape
+to change users. A failed password is never sent again. With fingerprint
+login enabled, select Continue to start another scan.
 
 To test on a machine that has a working login method, select the greeter
 from a test NixOS configuration:
