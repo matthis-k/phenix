@@ -2,15 +2,13 @@
   pkgs,
   greeterModule,
 }:
-pkgs.testers.runNixOSTest {
-  name = "phenix-greeter";
-  enableOCR = true;
-
-  nodes.machine =
+let
+  fixture =
     { pkgs, ... }:
     let
       fixtureSession = pkgs.writeShellScript "greeter-fixture-session" ''
         ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-session-user"
+        printf '%s\n' "$" > "$HOME/phenix-session-pid"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
       reviewSession = pkgs.writeShellScript "greeter-review-session" ''
@@ -74,6 +72,16 @@ pkgs.testers.runNixOSTest {
       };
     };
 
+in
+pkgs.testers.runNixOSTest {
+  name = "phenix-greeter";
+  enableOCR = true;
+  nodes.machine = fixture;
+  nodes.autologin = {
+    imports = [ fixture ];
+    services.displayManager.autoLogin.user = "demo";
+  };
+
   testScript = ''
     machine.wait_for_unit("greetd.service")
     try:
@@ -116,5 +124,12 @@ pkgs.testers.runNixOSTest {
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("grep -qx review /home/demo/phenix-session-desktop")
     machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")
+    autologin.start()
+    autologin.wait_for_unit("greetd.service")
+    autologin.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
+    autologin.wait_for_file("/home/demo/phenix-session-pid")
+    autologin.succeed("rm /home/demo/phenix-session-user; kill $(cat /home/demo/phenix-session-pid)")
+    autologin.wait_for_text("Sign in", timeout=120)
+    autologin.fail("test -e /home/demo/phenix-session-user")
   '';
 }
