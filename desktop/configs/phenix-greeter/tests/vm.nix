@@ -76,7 +76,7 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     let
       fixture = pkgs.writeShellScript "autologin-fixture" ''
-        printf '%s\n' "$" > "$HOME/phenix-autologin-pid"
+        printf '%s\n' "$$" > "$HOME/phenix-autologin-pid"
         ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-autologin-user"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
