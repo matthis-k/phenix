@@ -22,7 +22,10 @@ pkgs.testers.runNixOSTest {
       useBootLoader = true;
       useEFIBoot = true;
       memorySize = 4096;
-      qemu.options = [ "-vga none -device virtio-vga" ];
+      qemu.options = [
+        "-vga none -device virtio-vga"
+        "-rtc base=2026-12-13T15:40:00"
+      ];
     };
 
     boot = {
@@ -101,6 +104,7 @@ pkgs.testers.runNixOSTest {
         time.sleep(0.35)
 
     machine.wait_for_text("Sign in", timeout=150)
+    machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.screenshot("03-boot-greeter")
     machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
     machine.fail("test -d /run/user/1000/hypr")
@@ -123,6 +127,7 @@ pkgs.testers.runNixOSTest {
     machine.succeed(f"{user} systemctl --user reload-or-restart phenix-lock")
     machine.wait_for_text("Session locked", timeout=60)
     machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
+    machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.screenshot("05-hyprland-lock")
     machine.send_chars("phenixvm")
     machine.send_key("y")

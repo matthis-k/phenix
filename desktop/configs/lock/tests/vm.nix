@@ -61,8 +61,18 @@ pkgs.testers.runNixOSTest {
       imports = [ lockModule ];
       programs.phenix-lock.enable = true;
       fonts.packages = [ pkgs.dejavu_fonts ];
-      virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
-      virtualisation.memorySize = 2048;
+      virtualisation = {
+        qemu.options = [
+          "-vga none -device virtio-gpu-pci"
+          "-rtc base=2026-12-13T15:40:00"
+        ];
+        memorySize = 2048;
+      };
+      time.timeZone = "Europe/Berlin";
+      i18n = {
+        defaultLocale = "en_US.UTF-8";
+        extraLocaleSettings.LC_TIME = "de_DE.UTF-8";
+      };
 
       users.users.demo = {
         uid = 1000;
@@ -121,6 +131,9 @@ pkgs.testers.runNixOSTest {
 
     request_lock()
     machine.wait_for_text("Playing fixture", timeout=60)
+    # The fixture RTC starts at 15:40 UTC, or 16:40 in Berlin.
+    machine.wait_for_text("Session locked", timeout=60)
+    machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
     def artwork(name):
