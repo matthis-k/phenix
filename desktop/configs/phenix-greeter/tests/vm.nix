@@ -8,7 +8,7 @@ let
     let
       fixtureSession = pkgs.writeShellScript "greeter-fixture-session" ''
         ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-session-user"
-        printf '%s\n' "$" > "$HOME/phenix-session-pid"
+        printf '%s\n' "$$" > "$HOME/phenix-session-pid"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
       reviewSession = pkgs.writeShellScript "greeter-review-session" ''
@@ -61,7 +61,7 @@ let
       users.users.demo = {
         description = "Demo Reviewer";
         isNormalUser = true;
-        password = "phenixvm";
+        password = "phenixvmz";
       };
 
       services.xserver.xkb.layout = "de";
@@ -120,7 +120,10 @@ pkgs.testers.runNixOSTest {
 
     machine.send_key("ret")
     machine.wait_for_text("Password", timeout=75)
-    machine.send_chars("phenixvm\n")
+    machine.send_chars("phenixvm")
+    # The physical US Y key produces Z on a German XKB layout.
+    machine.send_key("y")
+    machine.send_key("ret")
     machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
     machine.succeed("grep -qx review /home/demo/phenix-session-desktop")
     machine.succeed("test \"$(stat -c %U /home/demo/phenix-session-user)\" = demo")
