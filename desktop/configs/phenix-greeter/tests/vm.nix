@@ -54,6 +54,8 @@ pkgs.testers.runNixOSTest {
     in
     {
       imports = [ greeterModule ];
+      i18n.defaultLocale = "en_US.UTF-8";
+      i18n.extraLocaleSettings.LC_TIME = "de_DE.UTF-8";
       fonts.packages = [ pkgs.dejavu_fonts ];
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
@@ -76,6 +78,7 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("greetd.service")
     try:
         machine.wait_for_text("Sign in", timeout=120)
+        machine.wait_for_text(machine.succeed("LC_TIME=de_DE.UTF-8 date +%A").strip(), timeout=75)
         machine.wait_for_text("Default desktop", timeout=75)
         machine.wait_for_text("Demo Reviewer", timeout=75)
     except Exception:
