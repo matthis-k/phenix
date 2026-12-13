@@ -13,7 +13,7 @@ let
     configDirectory = ../../configs/hypr;
     package = hyprlandPackages.hyprland;
     luaVariables = {
-      monitors = cfg.monitors;
+      inherit (cfg) monitors;
       keyboard = {
         inherit (keyboard)
           layout

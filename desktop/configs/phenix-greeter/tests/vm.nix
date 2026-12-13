@@ -10,6 +10,7 @@ pkgs.testers.runNixOSTest {
     { pkgs, ... }:
     let
       fixtureSession = pkgs.writeShellScript "greeter-fixture-session" ''
+        printf '%s\n' "$$" > "$HOME/phenix-initial-pid"
         ${pkgs.coreutils}/bin/id -un > "$HOME/phenix-session-user"
         exec ${pkgs.coreutils}/bin/sleep infinity
       '';
@@ -69,6 +70,10 @@ pkgs.testers.runNixOSTest {
         phenix.enable = true;
         sessionPackages = [ catalog ];
         defaultSession = "default";
+        autoLogin = {
+          enable = true;
+          user = "demo";
+        };
       };
     };
 
@@ -123,7 +128,11 @@ pkgs.testers.runNixOSTest {
     automatic.wait_for_text("Sign in", timeout=120)
     automatic.shutdown()
 
+    # A password-protected account must also enter the initial session.
     machine.wait_for_unit("greetd.service")
+    machine.wait_until_succeeds("grep -qx demo /home/demo/phenix-session-user")
+    machine.succeed("rm /home/demo/phenix-session-user")
+    machine.succeed("kill -TERM $(cat /home/demo/phenix-initial-pid)")
     try:
         machine.wait_for_text("Sign in", timeout=120)
         machine.wait_for_text("Default desktop", timeout=75)
@@ -131,6 +140,7 @@ pkgs.testers.runNixOSTest {
     except Exception:
         print(machine.succeed("journalctl -u greetd.service -n 100 --no-pager"))
         raise
+    machine.fail("test -e /home/demo/phenix-session-user")
     machine.screenshot("phenix-greeter")
 
     # Let the compositor deliver focus before typing into each field.
