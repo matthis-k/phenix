@@ -18,6 +18,7 @@ pkgs.testers.runNixOSTest {
     ];
 
     system.stateVersion = "26.05";
+    i18n.extraLocaleSettings.LC_TIME = lib.mkForce "de_DE.UTF-8";
     virtualisation = {
       useBootLoader = true;
       useEFIBoot = true;
@@ -109,6 +110,7 @@ pkgs.testers.runNixOSTest {
 
     machine.wait_for_text("Sign in", timeout=150)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
+    machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("03-boot-greeter")
     machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
     machine.fail("test -d /run/user/1000/hypr")
@@ -128,15 +130,21 @@ pkgs.testers.runNixOSTest {
         timeout=120,
     )
     machine.screenshot("04-hyprland")
-    machine.succeed(f"{user} systemctl --user reload-or-restart phenix-lock")
+    machine.wait_until_succeeds(f"{user} systemctl --user is-active hypridle.service", timeout=45)
+    session = machine.succeed("loginctl show-user demo --property=Display --value").strip()
+    assert session, "No logind display session for the test user"
+    machine.succeed(f"{user} loginctl lock-session {session}")
+    machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = yes", timeout=30)
     machine.wait_for_text("Session locked", timeout=60)
     machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
+    machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("05-hyprland-lock")
     machine.send_chars("phenixvm")
     machine.send_key("y")
     machine.send_key("ret")
     machine.wait_until_succeeds("test ! -e /run/user/1000/phenix-lock/background.png", timeout=45)
+    machine.wait_until_succeeds(f"test $(loginctl show-session {session} --property=LockedHint --value) = no", timeout=30)
     machine.screenshot("06-hyprland-unlocked")
   '';
 }

@@ -21,8 +21,14 @@ ShellRoot {
         startLock();
     }
 
+    readonly property string locale: Quickshell.env("LC_ALL") || Quickshell.env("LC_MESSAGES") || Quickshell.env("LANG")
     readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
-    readonly property var timeLocale: timeLocaleName ? Qt.locale(timeLocaleName.split(".")[0]) : Qt.locale()
+    ShellStyle.ClockFormat {
+        id: clockFormat
+        date: clock.date
+        formatLocaleName: root.timeLocaleName
+        messageLocaleName: root.locale
+    }
 
     SystemClock {
         id: clock
@@ -301,11 +307,7 @@ ShellRoot {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: {
-                                        const locale = root.timeLocale;
-                                        const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
-                                        return clock.date.toLocaleTimeString(locale, format);
-                                    }
+                                    text: clockFormat.timeText
                                     color: theme.text
                                     font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
                                 }
@@ -313,7 +315,7 @@ ShellRoot {
                                 Text {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
-                                    text: clock.date.toLocaleDateString(root.timeLocale, Locale.LongFormat)
+                                    text: clockFormat.dateText
                                     color: theme.subtext1
                                     font.pixelSize: 17
                                 }

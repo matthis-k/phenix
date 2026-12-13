@@ -33,6 +33,7 @@
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
         cp ${sharedControls}/{FilterComboBox,PlainButton,PlainTextField,PasswordField,SessionActionIcon,LockSessionIconButton}.qml "$out/phenix-greeter/theme/"
+        cp ${sharedControls}/ClockFormat.qml "$out/phenix-greeter/theme/"
         cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
         sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
           -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
@@ -50,6 +51,7 @@
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
         cp ${sharedControls}/{PlainButton,PlainTextField,PasswordField,SessionActionIcon,LockSessionIconButton}.qml "$out/lock/theme/"
+        cp ${sharedControls}/ClockFormat.qml "$out/lock/theme/"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
         mkdir -p "$out/lock/media/icons"
         cp -r ${../configs/phenix-shell/media}/. "$out/lock/media/"

@@ -54,7 +54,10 @@ in
     programs.hyprlock.enable = lib.mkIf defaultHyprlock true;
 
     systemd.user.services = lib.mkIf defaultHyprlock {
-      hypridle.serviceConfig.ExecStart = lib.mkForce "${lib.getExe config.services.hypridle.package} --config ${idleConfig}";
+      hypridle.serviceConfig.ExecStart = lib.mkForce [
+        ""
+        "${lib.getExe config.services.hypridle.package} --config ${idleConfig}"
+      ];
 
       phenix-hyprlock = {
         description = "Lock the Phenix Wayland session";

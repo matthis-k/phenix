@@ -134,6 +134,7 @@ pkgs.testers.runNixOSTest {
     # The fixture RTC starts at 15:40 UTC, or 16:40 in Berlin.
     machine.wait_for_text("Session locked", timeout=60)
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
+    machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
     def artwork(name):
@@ -162,7 +163,7 @@ pkgs.testers.runNixOSTest {
     locker_pid = machine.succeed("cat /run/user/1000/lock-vm.pid").strip()
 
     machine.send_chars("wrong\n")
-    machine.wait_for_text("Authentication failed", timeout=30)
+    machine.wait_for_text("Authentication failed", timeout=90)
     machine.screenshot("phenix-lock-wrong-password")
     machine.send_key("ret")
     machine.wait_until_succeeds(

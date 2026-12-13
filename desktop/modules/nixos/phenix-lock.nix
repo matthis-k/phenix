@@ -41,7 +41,11 @@ in
     systemd.user.services = {
       # Users with an existing idle policy can configure its command explicitly.
       hypridle = lib.mkIf config.services.hypridle.enable {
-        serviceConfig.ExecStart = lib.mkDefault "${lib.getExe config.services.hypridle.package} --config ${idleConfig}";
+        # The vendor unit already has ExecStart; clear it before replacing it.
+        serviceConfig.ExecStart = lib.mkDefault [
+          ""
+          "${lib.getExe config.services.hypridle.package} --config ${idleConfig}"
+        ];
       };
 
       phenix-lock = {

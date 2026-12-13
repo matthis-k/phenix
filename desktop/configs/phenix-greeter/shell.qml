@@ -96,7 +96,12 @@ ShellRoot {
     }
 
     readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
-    readonly property var timeLocale: timeLocaleName ? Qt.locale(timeLocaleName.split(".")[0]) : Qt.locale()
+    ShellStyle.ClockFormat {
+        id: clockFormat
+        date: clock.date
+        formatLocaleName: root.timeLocaleName
+        messageLocaleName: root.locale
+    }
 
     SystemClock {
         id: clock
@@ -289,17 +294,13 @@ ShellRoot {
                         spacing: 0
 
                         Text {
-                            text: {
-                                const locale = root.timeLocale;
-                                const format = locale.timeFormat(Locale.ShortFormat).replace(/([:.]\s*)s{1,2}\b/g, "");
-                                return clock.date.toLocaleTimeString(locale, format);
-                            }
+                            text: clockFormat.timeText
                             color: theme.text
                             font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
                         }
 
                         Text {
-                            text: clock.date.toLocaleDateString(root.timeLocale, Locale.LongFormat)
+                            text: clockFormat.dateText
                             color: theme.subtext1
                             font.pixelSize: 17
                         }
@@ -444,8 +445,8 @@ ShellRoot {
                                 Layout.fillWidth: true
                                 text: root.keyboardLayout.toUpperCase()
                                     + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : "")
-                                    + " · " + root.timeLocale.name
-                                Accessible.name: qsTr("Keyboard: %1. Date and time locale: %2. Message locale: %3.").arg(root.keyboardLayout).arg(root.timeLocale.name).arg(root.locale)
+                                    + " · " + clockFormat.formatLocale.name
+                                Accessible.name: qsTr("Keyboard: %1. Date and time locale: %2. Message locale: %3.").arg(root.keyboardLayout).arg(clockFormat.formatLocale.name).arg(root.locale)
                                 color: theme.subtext1
                                 font.pixelSize: 12
                                 elide: Text.ElideRight

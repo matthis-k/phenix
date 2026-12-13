@@ -139,6 +139,7 @@ pkgs.testers.runNixOSTest {
     # Keep English UI labels but prove the German 24-hour presentation on screen.
     manual.wait_for_text("Sign in", timeout=120)
     manual.wait_for_text("16:[0-5][0-9]", timeout=90)
+    manual.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     manual.fail("test -e /home/demo/phenix-session-user")
     manual.succeed("grep -qx 'LANG=en_US.UTF-8' /etc/locale.conf")
     for category in ("LC_TIME", "LC_MEASUREMENT", "LC_NUMERIC"):
