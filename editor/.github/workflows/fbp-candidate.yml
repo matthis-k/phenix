@@ -7,6 +7,14 @@ on:
       - 'modules/package.nix'
       - 'tests/distribution_fbp*.lua'
       - '.github/workflows/fbp-candidate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'modules/package.nix'
+      - 'tests/distribution_fbp*.lua'
+      - '.github/workflows/fbp-candidate.yml'
   workflow_dispatch:
 
 permissions:
@@ -49,43 +57,43 @@ jobs:
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-managed-frontend'
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.fbp-advanced-frontend'
           nix build --no-update-lock-file --no-link '.#checks.x86_64-linux.default-p1-auth-frontend-wiring'
-      - name: Read one approved synthetic file in the installed Advanced distribution
+      - name: OpenRouter live inference and restart on trusted main
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
-          root="$(mktemp -d)"
-          export XDG_STATE_HOME="$root/state" XDG_CONFIG_HOME="$root/config"
-          export XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
-          mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$root/project"
-          unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
-          cd "$root/project"
-          status=0
-          nix run --no-update-lock-file "$GITHUB_WORKSPACE#nvim-nix-fbp-advanced" -- --headless \
-            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-advanced'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_advanced_live.lua', false)[1], 'Advanced acceptance script missing')) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
-            '+qa!' || status=$?
-          case "$status" in
-            0) echo "Passed. Advanced rendered and replayed the exact synthetic file token." >> "$GITHUB_STEP_SUMMARY" ;;
-            75) echo "::warning::Upstream unavailable. No Advanced live pass recorded." ;;
-            76) echo "::warning::Advanced received an answer but the model did not complete the exact file task." ;;
-            *) exit "$status" ;;
-          esac
-      - name: Send a synthetic prompt and reopen the reply in the managed distribution
-        run: |
-          root="$(mktemp -d)"
-          export XDG_STATE_HOME="$root/state" XDG_CONFIG_HOME="$root/config"
-          export XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache"
-          mkdir -p "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
-          unset OPENROUTER_API_KEY PHENIX_FBP_PROVIDER PHENIX_FBP_CONNECTION PHENIX_FBP_PROTOCOL PHENIX_FBP_MODEL PHENIX_FBP_CREDENTIAL PHENIX_FBP_STATE
-          status=0
-          nix run --no-update-lock-file .#nvim-nix-fbp-managed -- --headless \
-            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-managed'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_managed_live.lua', false)[1], 'managed acceptance script missing')) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
-            '+qa!' || status=$?
-          if [ "$status" = 75 ]; then
-            echo "::warning::Managed provider unavailable. No live pass recorded."
-            echo "Inconclusive. Managed provider unavailable." >> "$GITHUB_STEP_SUMMARY"
-          elif [ "$status" = 0 ]; then
-            nix run --no-update-lock-file .#nvim-nix-fbp-managed -- --headless \
-              "+lua local ok, err = xpcall(function() dofile('tests/distribution_fbp_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
-              '+qa!'
-            echo "Passed. The managed distribution rendered a reply and reopened it in a second editor process." >> "$GITHUB_STEP_SUMMARY"
-          else
-            exit "$status"
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::Missing OpenRouter CI credential. Live inference unverified."
+            echo 'SKIPPED — OPENROUTER_API_KEY is unset.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          for preset in managed advanced; do
+            export preset
+            status=0
+            nix shell --inputs-from . nixpkgs#gnome-keyring -c /usr/bin/dbus-run-session \
+              --dbus-daemon=/usr/bin/dbus-daemon -- bash -euo pipefail <<'CHECK' || status=$?
+          unset GNOME_KEYRING_CONTROL
+          export HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$HOME/run" XDG_STATE_HOME="$HOME/state"
+          export XDG_DATA_HOME="$HOME/data" XDG_CONFIG_HOME="$HOME/config" XDG_CACHE_HOME="$HOME/cache"
+          mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$HOME/project"
+          printf %s disposable | gnome-keyring-daemon --unlock --components=secrets
+          gnome-keyring-daemon --start --components=secrets
+          cd "$HOME/project"
+          nix run --no-update-lock-file "$GITHUB_WORKSPACE#nvim-nix-fbp-$preset" -- --headless \
+            "+lua local ok, err = xpcall(function() assert(vim.env.NVIM_APPNAME == 'phenix-nvim-fbp-$preset'); dofile(assert(vim.api.nvim_get_runtime_file('share/phenix-ai.nvim/fbp_${preset}_live.lua', false)[1])) end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            '+qa!'
+          unset OPENROUTER_API_KEY
+          if [ "$preset" = managed ]; then
+            nix run --no-update-lock-file "$GITHUB_WORKSPACE#nvim-nix-fbp-managed" -- --headless \
+              "+lua local ok, err = xpcall(function() dofile('$GITHUB_WORKSPACE/tests/distribution_fbp_reopen.lua') end, debug.traceback); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+              '+qa!'
+          fi
+          CHECK
+            case "$status" in
+              0) echo "Passed. OpenRouter $preset inference and replay." >> "$GITHUB_STEP_SUMMARY" ;;
+              75) echo "::warning::OpenRouter unavailable. No $preset live pass recorded." ;;
+              76) echo "::warning::Advanced received an answer but the model did not complete the exact file task." ;;
+              *) exit "$status" ;;
+            esac
+          done

@@ -208,6 +208,8 @@ run `:Phenix send`. Choose where to send the conversation.
 | Destination | Setup |
 | --- | --- |
 | OVHcloud, Olala | Choose the anonymous model. It is remote and rate limited. Send only non-sensitive text. |
+| ChatGPT | Unlock Secret Service. Run `:Phenix auth`, select `openai` and **Sign in with ChatGPT**. Finish in a browser on the same host. Select the verified `chatgpt` account and a model when sending. |
+| OpenAI API | Choose `openai` and **API key** in `:Phenix auth`. This uses API billing. |
 | OpenRouter | Unlock Secret Service. Run `:Phenix auth`, select `openrouter`, choose `Enter API key` and use the masked prompt. When sending, choose the verified account and a compatible model. Provider charges can apply. |
 
 No provider environment variables are required. The selected provider
@@ -222,7 +224,7 @@ key prevents replay of chats from the previous enrollment. Re-enter keys
 from earlier previews. Old unbound chats cannot be resumed.
 
 The managed editor has a separate app name. The default editor is unchanged.
-This candidate has no local tool grants or ChatGPT OAuth.
+Basic has no local tool grants. Basic and Advanced share one ChatGPT registration per launcher root.
 
 ### P2 Advanced FBP editor
 
@@ -234,8 +236,7 @@ nix run github:matthis-k/phenix-nvim#nvim-nix-fbp-advanced
 ```
 
 Open `:Phenix new`, ask the model to read a specific file, then run
-`:Phenix send`. Choose a tool-capable model. The same key-free and
-OpenRouter account choices are available as in managed chat. Tool calling
+`:Phenix send`. Choose a tool-capable model. Advanced extends the Basic graph with the same ChatGPT, OpenAI API, OpenRouter and anonymous choices. Tool calling
 depends on the model.
 
 Review the provider, root and relative path. Choose **Allow once** to send
