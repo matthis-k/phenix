@@ -30,6 +30,12 @@ let
     XKB_DEFAULT_MODEL = keyboard.model;
     XKB_DEFAULT_OPTIONS = keyboard.options;
   };
+  greeterEnvironment = config.i18n.extraLocaleSettings // keyboardEnvironment // {
+    PHENIX_GREETER_BUSCTL = "${pkgs.systemd}/bin/busctl";
+    PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON dm.hiddenUsers;
+    LANG = config.i18n.defaultLocale;
+    PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
+  };
   # Cage uses libinput defaults, which disable tapping on most touchpads.
   cage = pkgs.cage.overrideAttrs (old: {
     buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.libinput ];
@@ -54,6 +60,7 @@ let
     phenix-greeter-sessions
     ;
   session = pkgs.writeShellScript "phenix-greetd-session" ''
+    export XDG_SESSION_TYPE=wayland
     exec ${lib.getExe phenix-greeter-sessions} launch ${lib.escapeShellArg sessionDir} ${lib.escapeShellArg defaultSession}
   '';
 in
@@ -93,12 +100,7 @@ in
       }
     ];
 
-    systemd.services.greetd.environment = config.i18n.extraLocaleSettings // keyboardEnvironment // {
-      PHENIX_GREETER_BUSCTL = "${pkgs.systemd}/bin/busctl";
-      PHENIX_GREETER_HIDDEN_USERS = builtins.toJSON config.services.displayManager.hiddenUsers;
-      LANG = config.i18n.defaultLocale;
-      PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
-    };
+    systemd.services.greetd.environment = greeterEnvironment;
 
     security.pam.services.greetd = {
       allowNullPassword = lib.mkForce false;
@@ -118,16 +120,18 @@ in
       greetd = {
         enable = true;
         settings = {
-          default_session.command = lib.escapeShellArgs ([
-            "${pkgs.coreutils}/bin/env"
-          ] ++ lib.mapAttrsToList (name: value: "${name}=${value}") keyboardEnvironment ++ [
-          (lib.getExe cage)
-          "--"
-          (lib.getExe phenix-greeter)
-          (toString session)
-          sessionDir
-          defaultSession
-          ]);
+          default_session.command = lib.escapeShellArgs (
+            [ "${pkgs.coreutils}/bin/env" ]
+            ++ lib.mapAttrsToList (name: value: "${name}=${value}") greeterEnvironment
+            ++ [
+              (lib.getExe cage)
+              "--"
+              (lib.getExe phenix-greeter)
+              (toString session)
+              sessionDir
+              defaultSession
+            ]
+          );
         } // lib.optionalAttrs dm.autoLogin.enable {
           initial_session = {
             user = if dm.autoLogin.user == null then "" else dm.autoLogin.user;
