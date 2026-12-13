@@ -51,7 +51,11 @@ let
     {
       imports = [ greeterModule ];
       fonts.packages = [ pkgs.dejavu_fonts ];
-      virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
+      virtualisation.qemu.options = [
+        "-vga none -device virtio-gpu-pci"
+      ]
+      # Set the review clock at power-on, not through an NTP provider in the guest.
+      ++ pkgs.lib.optional (!autoLoginEnabled) "-rtc base=2026-12-13T15:40:00";
       virtualisation.memorySize = 2048;
 
       users.users.demo = {
@@ -133,7 +137,6 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     manual.wait_for_unit("greetd.service")
     # Keep English UI labels but prove the German 24-hour presentation on screen.
-    manual.succeed("timedatectl set-ntp false; date -s '2026-12-13 16:42:00'")
     manual.wait_for_text("Sign in", timeout=120)
     manual.wait_for_text("16:[0-5][0-9]", timeout=90)
     manual.fail("test -e /home/demo/phenix-session-user")
