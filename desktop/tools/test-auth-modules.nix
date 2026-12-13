@@ -110,11 +110,13 @@ assert !(defaults.systemd.user.services ? phenix-lock);
 assert standalone.services.greetd.enable;
 assert !(standalone.services.greetd.settings ? initial_session);
 assert automatic.services.greetd.settings.initial_session.user == "demo";
-assert lib.hasInfix "phenix-greetd-session" automatic.services.greetd.settings.initial_session.command;
+assert lib.hasInfix "phenix-greetd-session"
+  automatic.services.greetd.settings.initial_session.command;
 assert builtins.all (check: check.assertion) (
   builtins.filter (check: lib.hasInfix "Phenix automatic login" check.message) automatic.assertions
 );
-assert lib.hasInfix "XKB_DEFAULT_LAYOUT=de" standalone.services.greetd.settings.default_session.command;
+assert lib.hasInfix "XKB_DEFAULT_LAYOUT=de"
+  standalone.services.greetd.settings.default_session.command;
 assert builtins.elem "XKB_DEFAULT_LAYOUT=de" standaloneUnit.serviceConfig.Environment;
 assert standalone.services.displayManager.enable;
 assert !standalone.services.xserver.enable;

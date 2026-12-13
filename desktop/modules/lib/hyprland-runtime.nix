@@ -15,7 +15,12 @@ let
     luaVariables = {
       monitors = cfg.monitors;
       keyboard = {
-        inherit (keyboard) layout variant model options;
+        inherit (keyboard)
+          layout
+          variant
+          model
+          options
+          ;
       };
     };
   };

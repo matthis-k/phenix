@@ -33,7 +33,8 @@ let
     LANG = config.i18n.defaultLocale;
     PHENIX_GREETER_FINGERPRINT = if fingerprint then "1" else "0";
     LIBSEAT_BACKEND = "logind";
-  } // config.i18n.extraLocaleSettings;
+  }
+  // config.i18n.extraLocaleSettings;
   inherit (inputs.self.packages.${pkgs.stdenv.hostPlatform.system})
     phenix-greeter
     phenix-greeter-sessions
@@ -54,8 +55,7 @@ in
         assertion =
           !dm.autoLogin.enable
           || (
-            dm.autoLogin.user != null
-            && (config.users.users.${dm.autoLogin.user}.isNormalUser or false)
+            dm.autoLogin.user != null && (config.users.users.${dm.autoLogin.user}.isNormalUser or false)
           );
         message = "Phenix automatic login requires an existing normal user.";
       }
