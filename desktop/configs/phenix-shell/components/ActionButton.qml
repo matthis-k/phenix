@@ -56,7 +56,8 @@ InteractiveButton {
             thickness: control.highlightThickness
             color: control.accentColor
             bgOpacity: control.paintSurface ? control.fillOpacity : 0
-            backgroundRadius: control.roundedHighlight ? Config.styling.shapeRadius : 0
+            // Item.clip clips to a rectangle, not the parent Rectangle's radius.
+            backgroundRadius: Config.styling.shapeRadius
             markerInset: control.roundedHighlight ? Config.spacing.xxs : 0
             bgActive: control.down
                 || (control.fillOnHover && control.hovered)
