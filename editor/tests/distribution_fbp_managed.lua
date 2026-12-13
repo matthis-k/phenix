@@ -1,6 +1,8 @@
 local runtime = require("phenix_nvim.runtime")
-assert(vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
-assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-managed%-acp$"))
+local advanced = vim.env.NVIM_APPNAME == "phenix-nvim-fbp-advanced"
+assert(advanced or vim.env.NVIM_APPNAME == "phenix-nvim-fbp-managed")
+local profile = advanced and "advanced" or "managed"
+assert(require("phenix_nvim.config").get().command:match("/bin/phenix%-fbp%-" .. profile .. "%-acp$"))
 assert(vim.fn.exists(":Phenix") == 2, "missing editor command")
 assert(vim.env.OPENROUTER_API_KEY == nil and vim.env.PHENIX_FBP_CREDENTIAL == nil)
 local done, methods, problem = false, nil, nil
@@ -26,10 +28,18 @@ end
 local caps = await(runtime.capabilities)
 assert(caps.session_operations.list and caps.session_operations.load)
 assert(caps.management.managed_session_selection)
+if advanced then
+  assert(caps.harness == "advanced")
+  local preset = caps.management.advanced
+  assert(preset.approval == "once" and preset.environment == "project" and preset.context_turns == 12)
+  assert(vim.deep_equal(preset.tools, { "history-search", "workspace-list", "workspace-read" }))
+else
+  assert(caps.management.advanced == nil and caps.harness == nil)
+end
 local original_select = vim.ui.select
 local selected = 0
 vim.ui.select = function(items, opts, cb)
-  assert(opts.title == "Phenix chat" and #items == 2)
+  assert(opts.title == (advanced and "Phenix Advanced · project reads ask first" or "Phenix chat") and #items == 2)
   assert(items[1].anonymous == true and items[1].provider_id == "ovhcloud-anonymous")
   assert(items[1].model_id == "Olala-v1.0-mini-7A1B")
   selected = selected + 1
@@ -44,4 +54,4 @@ assert(not listed.partial and #listed.sessions == 1 and listed.sessions[1].sessi
 local loaded = await(function(cb) runtime.resume_session(id, cb) end)
 assert(loaded.session_id == id and runtime.active_session() == id)
 runtime.disconnect()
-print("Managed distribution passed account discovery, key-free session creation, listing and reload")
+print(profile .. " distribution passed account discovery, key-free session creation, listing and reload")
