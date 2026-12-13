@@ -66,7 +66,7 @@ pkgs.testers.runNixOSTest {
         password = "phenixvm";
       };
 
-      services.xserver.xkb.layout = "us";
+      services.xserver.xkb.layout = "de";
       services.displayManager = {
         phenix.enable = true;
         sessionPackages = [ catalog ];
@@ -81,6 +81,7 @@ pkgs.testers.runNixOSTest {
         machine.wait_for_text(machine.succeed("LC_TIME=de_DE.UTF-8 date +%A").strip(), timeout=75)
         machine.wait_for_text("Default desktop", timeout=75)
         machine.wait_for_text("Demo Reviewer", timeout=75)
+        machine.wait_for_text("DE", timeout=75)
     except Exception:
         print(machine.succeed("journalctl -u greetd.service -n 100 --no-pager"))
         raise
