@@ -6,25 +6,22 @@ let
     (lib.nixosSystem {
       system = builtins.currentSystem;
       modules = [
-        (
-          { pkgs, ... }:
-          {
-            system.stateVersion = "26.05";
-            services.displayManager.sessionPackages = [
-              (
-                (pkgs.writeTextDir "share/wayland-sessions/fixture.desktop" ''
-                  [Desktop Entry]
-                  Type=Application
-                  Name=Fixture session
-                  Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
-                '').overrideAttrs
-                (_: {
-                  passthru.providedSessions = [ "fixture" ];
-                })
-              )
-            ];
-          }
-        )
+        ({ pkgs, ... }: {
+          system.stateVersion = "26.05";
+          services.displayManager.sessionPackages = [
+            (
+              (pkgs.writeTextDir "share/wayland-sessions/fixture.desktop" ''
+                [Desktop Entry]
+                Type=Application
+                Name=Fixture session
+                Exec=${lib.getExe' pkgs.coreutils "sleep"} infinity
+              '').overrideAttrs
+              (_: {
+                passthru.providedSessions = [ "fixture" ];
+              })
+            )
+          ];
+        })
       ]
       ++ modules;
     }).config;
@@ -113,9 +110,11 @@ assert standalone.services.greetd.enable;
 assert !(standalone.services.greetd.settings ? initial_session);
 assert initialSession.user == "demo";
 assert lib.hasInfix "phenix-greetd-session" initialSession.command;
-assert builtins.all (check: check.assertion) (
-  builtins.filter (check: lib.hasInfix "Phenix automatic login" check.message) automatic.assertions
-);
+# NixOS assertion messages can assume their assertion failed. Inspect only failures.
+assert
+  !(builtins.any (
+    check: !check.assertion && lib.hasInfix "Phenix automatic login" check.message
+  ) automatic.assertions);
 assert standalone.systemd.services.greetd.environment.XKB_DEFAULT_LAYOUT == "de";
 assert builtins.elem "XKB_DEFAULT_LAYOUT=de" standaloneUnit.serviceConfig.Environment;
 assert standalone.services.displayManager.enable;
