@@ -31,6 +31,9 @@ pkgs.testers.runNixOSTest {
     boot = {
       # Use the host policy instead of the NixOS test default verbosity.
       consoleLogLevel = lib.mkForce bootProfile.boot.consoleLogLevel;
+      # The test driver needs a serial console. Do not let it force the
+      # Plymouth renderer into text mode on the independent graphical output.
+      kernelParams = [ "plymouth.ignore-serial-consoles" ];
       loader = {
         timeout = 8;
         grub = {
@@ -133,8 +136,9 @@ pkgs.testers.runNixOSTest {
     # Verify a real Hyprland session before delivering any keyboard input.
     initial = wait_for_desktop()
     machine.screenshot("02-initial-hyprland")
-    machine.succeed("cat /proc/cmdline")
-    machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager")
+    print("Boot command line:", machine.succeed("cat /proc/cmdline").strip())
+    print("Active consoles:", machine.succeed("cat /sys/class/tty/console/active").strip())
+    print(machine.succeed("journalctl -b -u plymouth-start.service -u plymouth-quit.service --no-pager"))
     machine.succeed("journalctl -b -u plymouth-start.service --no-pager | grep -Eq 'Started .*Plymouth|Finished .*Plymouth'")
     machine.succeed(f"{user} uwsm stop")
     machine.wait_for_text("Sign in", timeout=150)
@@ -167,7 +171,12 @@ pkgs.testers.runNixOSTest {
 
     machine.succeed(f"{user} loginctl lock-session {session}")
     check_locked()
-    machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
+    try:
+        machine.wait_for_file("/run/user/1000/phenix-lock/background.png", timeout=30)
+    except Exception:
+        machine.screenshot("05-hyprland-lock-missing-blur")
+        print(machine.succeed(f"{user} journalctl --user -b -u phenix-lock.service -n 50 --no-pager"))
+        raise
     machine.wait_for_text(r"\b16:[0-5][0-9]\b", timeout=60)
     machine.wait_for_text(r"Sunday,?\s+13\.?\s+December\s+2026", timeout=75)
     machine.screenshot("05-hyprland-lock")
