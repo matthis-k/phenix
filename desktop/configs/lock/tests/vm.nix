@@ -24,6 +24,9 @@ pkgs.testers.runNixOSTest {
       lock = pkgs.writeShellScript "lock-vm-locker" ''
         pidFile="$XDG_RUNTIME_DIR/lock-vm.pid"
         exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
+        export LANG=en_US.UTF-8
+        unset LC_ALL LC_TIME
+        export PHENIX_DEFAULT_TIME_LOCALE="${config.i18n.extraLocaleSettings.LC_TIME}"
         export QT_QPA_PLATFORM=wayland
         export QT_QUICK_BACKEND=software
         export QS_ICON_THEME=Adwaita
@@ -60,6 +63,8 @@ pkgs.testers.runNixOSTest {
       programs.phenix-lock.enable = true;
       # Replay explicitly requests the packaged locker from Sway.
       services.hypridle.enable = false;
+      i18n.defaultLocale = "en_US.UTF-8";
+      i18n.extraLocaleSettings.LC_TIME = "de_DE.UTF-8";
       fonts.packages = [ pkgs.dejavu_fonts ];
       virtualisation.qemu.options = [ "-vga none -device virtio-gpu-pci" ];
       virtualisation.memorySize = 2048;
@@ -116,6 +121,7 @@ pkgs.testers.runNixOSTest {
 
     request_lock()
     machine.wait_for_text("Playing fixture", timeout=60)
+    machine.wait_for_text(machine.succeed("LC_TIME=de_DE.UTF-8 date +%A").strip(), timeout=60)
     # Compare only the artwork. OCR of the small button is unreliable on
     # a bright image, and the password form and media must not affect this check.
     def artwork(name):
