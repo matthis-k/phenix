@@ -172,7 +172,12 @@
                 missing=1
               fi
             done
-            for theme in ${pkgs.lib.escapeShellArgs [ desktopIcons.dark desktopIcons.light ]}; do
+            for theme in ${
+              pkgs.lib.escapeShellArgs [
+                desktopIcons.dark
+                desktopIcons.light
+              ]
+            }; do
               if [ ! -r "${desktopIcons.package}/share/icons/$theme/index.theme" ]; then
                 printf 'missing desktop icon theme: %s\n' "$theme" >&2
                 missing=1
