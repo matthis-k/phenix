@@ -8,36 +8,46 @@ Singleton {
     id: root
 
     readonly property var players: Mpris.players.values
-    readonly property var playing: players.find(player => player.isPlaying) || null
-    property var lastPlaying: null
+    readonly property list<PlayerState> states: registry.states
+    readonly property PlayerState primary: {
+        const playing = states.find(player => player.playing);
+        if (playing) return playing;
+        if (states.includes(registry.lastPlaying)) return registry.lastPlaying;
+        return states.find(player => player.source?.trackTitle) || states[0] || null;
+    }
 
     // Pausing the compact card must not replace it with an idle player.
-    onPlayingChanged: if (playing)
-        lastPlaying = playing
+    readonly property PlayerState playing: states.find(player => player.playing) || null
+    onPlayingChanged: if (playing) registry.lastPlaying = playing
 
-    readonly property var primary: playing || (players.includes(lastPlaying) ? lastPlaying : null) || players.find(player => player.trackTitle) || players[0] || null
+    onPlayersChanged: registry.sync()
+    Component.onCompleted: { registry.ready = true; registry.sync(); }
 
-    function playPause(): bool {
-        const player = root.primary;
-        if (!player?.canTogglePlaying)
-            return false;
-        player.togglePlaying();
-        return true;
+
+    QtObject {
+        id: registry
+        property list<PlayerState> states
+        property PlayerState lastPlaying: null
+        property bool ready: false
+
+        function sync() {
+            if (!ready) return;
+            const previous = Array.from(states);
+            const next = root.players.map(source =>
+                previous.find(state => state.source === source)
+                || factory.createObject(registry, { source }));
+            if (previous.length === next.length && previous.every((state, index) => state === next[index]))
+                return;
+            states = next;
+            for (const state of previous) {
+                if (!next.includes(state)) state.destroy();
+            }
+        }
+
     }
 
-    function next(): bool {
-        const player = root.primary;
-        if (!player?.canGoNext)
-            return false;
-        player.next();
-        return true;
-    }
-
-    function previous(): bool {
-        const player = root.primary;
-        if (!player?.canGoPrevious)
-            return false;
-        player.previous();
-        return true;
+    Component {
+        id: factory
+        PlayerState {}
     }
 }

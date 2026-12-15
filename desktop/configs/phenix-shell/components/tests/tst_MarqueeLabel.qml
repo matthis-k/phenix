@@ -17,6 +17,7 @@ Item {
                 width: 220
                 height: 40
                 clip: true
+                activeFocusOnTab: true
                 property alias marquee: marquee
                 property alias trailing: trailing
                 Shell.MarqueeLabel {
@@ -24,8 +25,8 @@ Item {
                     width: 110
                     y: 8
                     autoplay: true
-                hoverTarget: parent
-                font.pixelSize: 14
+                    hoverTarget: parent
+                    font.pixelSize: 14
                     font.family: "monospace"
                 }
                 Rectangle {
@@ -54,7 +55,9 @@ Item {
             tryVerify(() => title.offset > title.travel / 3, 5000);
             compare(panel.trailing.x, controlX);
             tryVerify(() => title.offset >= title.travel - 0.1, 8000);
-            tryCompare(title, "offset", 0, 1000);
+            wait(500);
+            verify(title.offset >= title.travel - 0.1);
+            tryCompare(title, "offset", 0, 1600);
             tryVerify(() => title.offset > 0, 1500);
             title.text = longTitle.replace("wireless", "external");
             compare(title.offset, 0);
@@ -99,6 +102,24 @@ Item {
             tryCompare(title, "scrolling", false);
             compare(title.offset, 0);
             compare(title.labelItem.elide, Text.ElideRight);
+        }
+
+        function test_keyboardFocusAndReducedMotion() {
+            const panel = createTemporaryObject(fixture, scene);
+            const title = panel.marquee;
+            title.autoplay = false;
+            title.text = "A long label reachable without a mouse";
+            mouseMove(scene, 250, 70);
+            scene.forceActiveFocus();
+            compare(title.scrolling, false);
+            panel.forceActiveFocus(Qt.TabFocusReason);
+            tryCompare(title, "scrolling", true);
+            title.motionEnabled = false;
+            compare(title.scrolling, false);
+            title.motionEnabled = true;
+            scene.forceActiveFocus();
+            compare(title.scrolling, false);
+            compare(title.offset, 0);
         }
 
         function test_rtlAndStyledText() {

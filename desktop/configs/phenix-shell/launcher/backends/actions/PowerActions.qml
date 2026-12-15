@@ -1,7 +1,10 @@
 import QtQml
 import qs.services
+import "../../../services/domains" as Model
 
 QtObject {
+    required property Model.EnergyDomain energy
+
     readonly property var tracer: Logger.scope("backend.actions.power", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.actions.power", { category: "backend" })
 
@@ -11,9 +14,9 @@ QtObject {
             id: "power-profile",
             display: {
                 title: qsTr("Power Mode"),
-                subtitle: PowerService.profileLabel(PowerService.profile),
-                icon: PowerService.profileIconName(PowerService.profile),
-                iconColor: PowerService.profileColor(PowerService.profile)
+                subtitle: energy.profileLabel(energy.profile),
+                icon: energy.profileIconName(energy.profile),
+                iconColor: energy.profileColor(energy.profile)
             },
             match: {
                 aliases: ["powermode", "power-mode", "profile", "power", "energy"]
@@ -24,7 +27,7 @@ QtObject {
                 from: 0,
                 to: 2,
                 step: 1,
-                value: PowerService.profileIndex(PowerService.profile)
+                value: energy.profileIndex(energy.profile)
             },
             behavior: { filterable: true }
         }];

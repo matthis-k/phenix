@@ -1,41 +1,39 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
+import "../../../services/domains" as Model
 
 import qs.services
 import qs.components
 
-ColumnLayout {
+SemanticColumn {
     id: root
-
+    required property Model.NetworkDomain networkState
+    required property Model.TrafficState traffic
+    required property bool forcedDetailed
     property QtObject interactionState: null
     property var connectedNetworks: []
     property int contentWidth: 320
-    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: Config.spacing.rowContentGap
-    property int horizontalPadding: Config.spacing.rowInset
     property int verticalPadding: Config.spacing.itemStack
-    readonly property var activeInterface: {
-        const _ = NetworkInterfaces.revision;
-        return NetworkInterfaces.activeInterface();
-    }
+    readonly property var activeInterface: root.networkState.interfaces.active
 
-    spacing: 0
+    group: SemanticColumn.Flush
 
     DashboardSection {
         id: connectedSection
+        inheritedDetailed: root.forcedDetailed
         Layout.fillWidth: true
         title: qsTr("Current connection")
-        showDetailToggle: NetworkService.hasWiredConnection
+        showDetailToggle: root.networkState.wired.connected
 
         DashboardRowCard {
             Layout.fillWidth: true
-            visible: NetworkService.hasWiredConnection
+            visible: root.networkState.wired.connected
             heading: wiredHeading
 
             DashboardListRow {
@@ -46,34 +44,30 @@ ColumnLayout {
                 fillOpacity: 0.12
                 iconName: "network-wired-symbolic"
                 iconColor: Config.colors.blue
-                title: NetworkService.wiredDeviceName || qsTr("Wired connection")
-                subtitle: NetworkService.connectivity
+                title: root.networkState.wired.deviceName || qsTr("Wired connection")
+                subtitle: root.networkState.connectivityLabel(root.networkState.connectivity)
                 status: qsTr("Connected")
                 statusColor: Config.colors.blue
                 iconSlotWidth: root.iconSlotWidth
                 iconSize: root.itemIconSize
                 titleSize: root.itemTextSize
                 subtitleSize: root.itemSubtextSize
-                horizontalPadding: root.horizontalPadding
                 verticalPadding: root.verticalPadding
-                contentSpacing: root.iconTextGap
+                contentSpacing: Config.spacing.inlineGap
                 accessory: Component {
                     SmallButton {
+                        treatment: ActionButton.Outlined
                         text: qsTr("Disconnect")
                         accessibleName: qsTr("Disconnect wired connection")
-                        onClicked: NetworkService.disconnectWired()
+                        onClicked: root.networkState.wired.disconnect()
                     }
                 }
             }
 
-            ColumnLayout {
-                Layout.fillWidth: true
+            DashboardRowBody {
                 visible: connectedSection.detailed && !!root.activeInterface
-                Layout.leftMargin: root.horizontalPadding
-                Layout.rightMargin: root.horizontalPadding
-                Layout.topMargin: Config.spacing.xxs
-                Layout.bottomMargin: root.verticalPadding
-                spacing: Config.spacing.xxs
+                followsHeader: true
+                followedByAnotherBlock: true
 
                 InfoRow {
                     Layout.fillWidth: true
@@ -89,7 +83,7 @@ ColumnLayout {
                     iconName: "network-server-symbolic"
                     label: qsTr("IPv4")
                     value: root.activeInterface
-                        ? NetworkInterfaces.formatAddresses(root.activeInterface.ipv4)
+                        ? root.networkState.interfaces.formatAddresses(root.activeInterface.ipv4)
                         : ""
                 }
 
@@ -99,7 +93,7 @@ ColumnLayout {
                     iconName: "network-server-symbolic"
                     label: qsTr("IPv6")
                     value: root.activeInterface
-                        ? NetworkInterfaces.formatAddresses(root.activeInterface.ipv6)
+                        ? root.networkState.interfaces.formatAddresses(root.activeInterface.ipv6)
                         : ""
                 }
 
@@ -115,11 +109,12 @@ ColumnLayout {
             }
             NetworkMetricsRow {
                 Layout.fillWidth: true
-                Layout.leftMargin: root.horizontalPadding
-                Layout.rightMargin: root.horizontalPadding
+                Layout.leftMargin: Config.spacing.rowInset
+                Layout.rightMargin: Config.spacing.rowInset
                 Layout.bottomMargin: root.verticalPadding
-                downloadRate: Stats.rxBytesPerSecond
-                uploadRate: Stats.txBytesPerSecond
+                ratesAvailable: root.traffic.physicalRatesAvailable
+                downloadText: root.traffic.formatRate(root.traffic.rxBytesPerSecond)
+                uploadText: root.traffic.formatRate(root.traffic.txBytesPerSecond)
             }
         }
 
@@ -127,27 +122,29 @@ ColumnLayout {
             model: connectedNetworks
 
             delegate: NetworkRow {
+                networkState: root.networkState
+                traffic: root.traffic
+                forcedDetailed: root.forcedDetailed
+                onConnectRequested: (network, password) => root.networkState.wifi.connectSelectedNetwork(network, password)
+                onDisconnectRequested: root.networkState.wifi.disconnectWifi()
                 required property var modelData
                 required property int index
                 Layout.fillWidth: true
                 network: modelData
-                showTrafficMetrics: !NetworkService.hasWiredConnection && index === 0
+                showTrafficMetrics: !root.networkState.wired.connected && index === 0
                 interactionState: root.interactionState
                 contentWidth: root.contentWidth
-                itemSpacing: root.itemSpacing
                 rowHeight: root.rowHeight
                 iconSlotWidth: root.iconSlotWidth
                 itemIconSize: root.itemIconSize
                 itemTextSize: root.itemTextSize
                 itemSubtextSize: root.itemSubtextSize
-                iconTextGap: root.iconTextGap
-                horizontalPadding: root.horizontalPadding
                 verticalPadding: root.verticalPadding
             }
         }
 
         Text {
-            visible: connectedNetworks.length === 0 && !NetworkService.hasWiredConnection
+            visible: connectedNetworks.length === 0 && !root.networkState.wired.connected
             text: qsTr("No current connection")
             color: Config.styling.text2
             font.pixelSize: 12

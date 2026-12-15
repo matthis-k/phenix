@@ -54,7 +54,7 @@ var SWITCH = {
     profile: {
         fields: ["label", "aliases"],
         evidence: ["field-match", ["field-match", { fields: ["breadcrumb"] }], "switch-action"],
-        boost: ["descendant-boost", "switch-aliases"],
+        boost: ["descendant-boost"],
         childVisible: ["has-own-score"],
         tokenFlow: ["consume-switch-pass-rest"],
         takeoverRequest: [],

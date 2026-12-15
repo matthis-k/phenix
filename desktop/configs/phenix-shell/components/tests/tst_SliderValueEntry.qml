@@ -34,6 +34,19 @@ Item {
             verify(editor.activeFocus);
             editor.text = text;
         }
+        function test_rangeShowsRealMaximum() {
+            compare(entry.rangeText, "65% / 150%");
+            slider.to = 190;
+            compare(entry.rangeText, "65% / 190%");
+            entry.readingAvailable = false;
+            compare(entry.rangeText, "65%");
+            entry.readingAvailable = true;
+            slider.to = 100;
+            compare(entry.rangeText, "65%");
+            slider.value = 100;
+            compare(entry.rangeText, "100%");
+            slider.to = 150;
+        }
         function test_enterExactAndOvershoot() {
             change("125");
             keyClick(Qt.Key_Return);

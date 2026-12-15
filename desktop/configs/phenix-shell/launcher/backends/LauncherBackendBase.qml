@@ -91,6 +91,33 @@ QtObject {
         }, opts));
     }
 
+    // A provider has already filtered these children against the scope.
+    // Keep their section even for one match; generic direct expansion can
+    // otherwise promote an individual child when there are residual tokens.
+    function discoveryGroupDto(raw, id, label, children, score, action, icon, options) {
+        const opts = options || {};
+        const replaceQuery = action?.payload?.replaceQuery || "";
+        return root.nodeDto({
+            id: id,
+            kind: "group",
+            label: label,
+            subtitle: opts.subtitle || "",
+            icon: icon || root.helpIcon,
+            children: children,
+            showWhenQueryEmpty: true,
+            behavior: { alwaysExpanded: true },
+            evaluationProfile: EvalProfiles.leafProfile({
+                strategies: [],
+                evidence: ["provider-discovery"],
+                expand: [{ name: "expand-all", args: { maxChildren: opts.maxChildren ?? root.maxResults }, priority: 110 }],
+                retainParent: ["retain-always"]
+            }),
+            actionList: action ? [action] : [],
+            risk: opts.risk,
+            meta: Object.assign({ showSubtitle: opts.showSubtitle === true, recordUsage: opts.recordUsage === true, discovery: { request: raw, score: score }, replaceQuery: replaceQuery }, opts.meta || {})
+        });
+    }
+
     function backendRootDto(children, options) {
         const opts = options || {};
         return Tokenize.makeNode(Object.assign({

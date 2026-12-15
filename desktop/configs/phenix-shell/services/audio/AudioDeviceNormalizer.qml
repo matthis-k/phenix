@@ -10,6 +10,7 @@ QtObject {
 
     property var nodeUtils: null
     property var audioModels: null
+    required property AudioPresentation presentation
     property var allNodes: []
     property var linkGroups: []
     property var defaultSink: null
@@ -30,8 +31,8 @@ QtObject {
             default: isDefault,
             volume: vol,
             muted: muted,
-            iconName: root.nodeUtils.volumeIconName(node, isInput),
-            iconColor: muted ? root.errorColor() : root.textColor(),
+            iconName: root.presentation.deviceIconName(node, isInput),
+            iconColor: root.presentation.levelColor(true, muted, vol),
             statusText: isDefault ? "Default" : `${vol}%`,
             control: {
                 kind: "slider",
@@ -81,8 +82,9 @@ QtObject {
             default: false,
             volume: vol,
             muted: muted,
-            iconName: props["application.icon-name"] || "audio-x-generic-symbolic",
-            iconColor: muted ? root.errorColor() : root.textColor(),
+            iconName: root.presentation.streamIconName(stream),
+            levelIconName: root.presentation.volumeIconName(stream, false),
+            iconColor: root.presentation.levelColor(true, muted, vol),
             statusText: `${vol}%`,
             control: {
                 kind: "slider",
@@ -163,9 +165,6 @@ QtObject {
         root.tracer.trace("rawNodeById.notFound", function() { return { id: id } });
         return null;
     }
-
-    function errorColor() { return Config.styling.critical; }
-    function textColor() { return Config.styling.text0; }
 
     function volumeControl(node) {
         if (!node) return null;

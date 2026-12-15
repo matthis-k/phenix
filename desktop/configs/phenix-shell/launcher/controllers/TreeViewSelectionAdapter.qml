@@ -10,6 +10,7 @@ QtObject {
 
     property var controller: null
     property var resultTreeViews: ({})
+    property var registeredRootKeys: ({})
     property var resultView: null
     property var currentTreeView: null
     property string currentTreeKey: ""
@@ -17,10 +18,11 @@ QtObject {
 
     readonly property bool inTree: currentTreeView !== null && treeVisualRow >= 0
 
-    function registerTreeView(index, treeView) {
+    function registerTreeView(index, treeView, resultKey) {
         if (index < 0 || !treeView) return;
         tracer.debug("registerTreeView", function() { return { index: index, rows: treeView.rows, currentKey: currentTreeKey }; });
         resultTreeViews[index] = treeView;
+        registeredRootKeys[index] = resultKey;
         if (index === (root.controller ? root.controller.selectedIndex : -1) && currentTreeKey)
             root.syncSelection(index, currentTreeKey);
     }
@@ -70,6 +72,24 @@ QtObject {
         return -1;
     }
 
+    function keyAt(treeView, visualRow) {
+        const index = treeView.index(visualRow, 9);
+        return index.valid ? treeView.model.data(index, "display") : "";
+    }
+
+    function visibleKeys(parentIndex, resultKey) {
+        // Do not infer hidden rows before the delegate has registered/layouted.
+        if (registeredRootKeys[parentIndex] !== resultKey) return null;
+        const tree = resultTreeViews[parentIndex];
+        if (!tree || !tree.model || !tree.rows) return null;
+        const keys = new Set();
+        for (let row = 0; row < tree.rows; ++row) {
+            const key = root.keyAt(tree, row);
+            if (key) keys.add(key);
+        }
+        return keys.size ? keys : null;
+    }
+
     function clear() {
         if (currentTreeView && currentTreeView.selectionModel)
             currentTreeView.selectionModel.clearCurrentIndex();
@@ -79,38 +99,24 @@ QtObject {
     }
 
     function enterTree(result, treeView) {
-        if (!result || !treeView || treeView.rows <= 0) return false;
-        currentTreeView = treeView;
-        treeVisualRow = 0;
-        var idx = treeView.index(0, 0);
-        if (!idx.valid)
+        if (!result || !treeView || treeView.rows <= 0 || !controller)
             return false;
-        treeView.selectionModel.setCurrentIndex(idx, ItemSelectionModel.SelectCurrent);
-        return true;
+        const parentIndex = controller.results.indexOf(result);
+        if (parentIndex < 0) return false;
+        for (let row = 0; row < treeView.rows; ++row) {
+            const key = root.keyAt(treeView, row);
+            const idx = treeView.index(row, 0);
+            if (idx.valid && controller.navigation.noteTreeCurrent(parentIndex, treeView, row, key)) {
+                treeView.selectionModel.setCurrentIndex(idx, ItemSelectionModel.SelectCurrent);
+                return true;
+            }
+        }
+        return false;
     }
 
     function moveInTree(delta) {
-        if (!currentTreeView) return false;
-        var newRow = treeVisualRow + delta;
-        if (newRow < 0) {
-            root.clear();
-            return false;
-        }
-        if (newRow >= currentTreeView.rows) {
-            root.clear();
-            if (root.controller && root.controller.results && root.controller.results.length > 0)
-                root.controller.selectedIndex = (root.controller.selectedIndex + 1) % root.controller.results.length;
-            if (root.controller)
-                root.controller.selectedActionIndex = 0;
-            return false;
-        }
-        treeVisualRow = newRow;
-        var idx = currentTreeView.index(newRow, 0);
-        if (!idx.valid) {
-            root.clear();
-            return false;
-        }
-        currentTreeView.selectionModel.setCurrentIndex(idx, ItemSelectionModel.SelectCurrent);
+        if (!currentTreeView || !controller) return false;
+        controller.navigation.moveSelection(delta);
         return true;
     }
 
@@ -133,15 +139,21 @@ QtObject {
                 return false;
             var parentIdx = currentTreeView.model.parent(idx);
             if (parentIdx.valid) {
-                if (typeof currentTreeView.collapseAnimated === "function")
-                    currentTreeView.collapseAnimated(parentIdx.row);
+                const view = currentTreeView;
+                const visualParent = view.rowAtIndex(parentIdx);
+                if (visualParent < 0)
+                    return false;
+                const ancestorKey = root.keyAt(view, visualParent);
+                const parentIndex = controller.selectedIndex;
+                if (typeof view.collapseAnimated === "function")
+                    view.collapseAnimated(visualParent);
                 else
-                    currentTreeView.collapse(parentIdx.row);
-                currentTreeView.selectionModel.setCurrentIndex(parentIdx, ItemSelectionModel.SelectCurrent);
-                treeVisualRow = parentIdx.row;
-                var keyIdx = currentTreeView.index(parentIdx.row, 9);
-                currentTreeKey = keyIdx.valid ? currentTreeView.model.data(keyIdx, "display") : "";
-                tracer.trace("treeCollapseSelected", function() { return { action: "collapseParent", row: treeVisualRow, key: currentTreeKey }; });
+                    view.collapse(visualParent);
+                if (controller.navigation.noteTreeCurrent(parentIndex, view, visualParent, ancestorKey))
+                    view.selectionModel.setCurrentIndex(parentIdx, ItemSelectionModel.SelectCurrent);
+                else
+                    controller.navigation.applyNavigationTarget(null);
+                tracer.trace("treeCollapseSelected", function() { return { action: "collapseParent", row: visualParent, key: ancestorKey }; });
                 return true;
             }
         }

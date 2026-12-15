@@ -59,6 +59,7 @@ Keywords=layout;drawing;
 Actions=open;run;
 [Desktop Action open]
 Name=Special Open
+Icon=document-open-symbolic
 Exec="%s" open
 [Desktop Action run]
 Name=Special Run
@@ -79,7 +80,10 @@ Exec="%s" run
         nested = found["vendor-sample.desktop"]
         assert nested["name"] == 'Test "App"'
         assert nested["keywords"] == ["layout", "drawing"]
-        assert nested["actions"] == [{"id": "open", "name": "Special Open"}, {"id": "run", "name": "Special Run"}]
+        assert nested["actions"] == [
+            {"id": "open", "name": "Special Open", "icon": "document-open-symbolic"},
+            {"id": "run", "name": "Special Run"},
+        ]
 
         def launch(expected, *action, token=""):
             token_file = results.with_suffix(".token")

@@ -18,7 +18,11 @@ Item {
     property bool dragInProgress: false
     property real dragDistance: 0
 
-    readonly property int gripWidth: Config.spacing.xs * 2
+    // Reserve the larger hit area in the tray itself, never over the adjacent
+    // status buttons. Keep the existing thin visual marker.
+    readonly property int minimumGripWidth: Config.spacing.xs * 2
+    readonly property int gripWidth: availableWidth >= Config.spacing.lg
+        ? Config.spacing.lg : minimumGripWidth
     readonly property int dividerWidth: 1
     readonly property real maximumReveal: Math.max(0, Math.min(apps.width, availableWidth - gripWidth - dividerWidth))
     property real reveal: dragInProgress
@@ -185,6 +189,7 @@ Item {
                         Icon {
                             anchors.centerIn: parent
                             iconName: "application-x-executable-symbolic"
+                            useBuiltInGlyph: false
                             source: button.modelData.icon || undefined
                             monochrome: !button.modelData.icon
                                 || /-symbolic(?:\.[a-z]+)?(?:[?#].*)?$/i.test(String(button.modelData.icon))

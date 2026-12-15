@@ -1,6 +1,8 @@
 pragma Singleton
 import QtQml
+import "../components/StyleSelection.js" as Styles
 import QtQuick
+import "../style/Phenix/Style" as SharedStyle
 import QtCore
 import Quickshell
 import Quickshell.Io
@@ -12,6 +14,26 @@ Singleton {
     id: root
 
     PhenixTheme { id: sharedTheme }
+
+    readonly property SharedStyle.Tones controlTones: SharedStyle.Tones {
+        backdrop: root.styling.bg0
+        window: root.styling.bg1
+        card: root.styling.bg2
+        control: root.styling.bg3
+        groove: root.styling.bg5
+        accent: root.styling.primaryAccent
+        paletteColors: root.paletteColors
+        text: root.styling.text0
+    }
+
+    SharedStyle.ThemeBinding {
+        tones: root.controlTones
+        motion: root.motion.palette
+        radius: root.controlMetrics.outerRadius
+        controlHeight: root.controlMetrics.hitHeight
+        unit: sharedTheme.unit
+        density: styleState.density
+    }
 
     readonly property QtObject controlTheme: QtObject {
         readonly property int unit: root.spacing.unit
@@ -120,47 +142,24 @@ Singleton {
         };
     }
 
-    readonly property QtObject spacing: QtObject {
-        readonly property int unit: sharedTheme.unit
-        readonly property string density: styleState.density
-        readonly property bool compact: density === "compact"
-        readonly property bool roomy: density === "roomy"
-        readonly property int xxs: unit        // 4px - tight inline
-        readonly property int xs: unit * 2     // 8px - default padding
-        readonly property int sm: unit * 3     // 12px - medium component gap
-        readonly property int md: unit * 4     // 16px - standard section
-        readonly property int lg: unit * 6     // 24px - large section break
-        readonly property int xl: unit * 8     // 32px - panel margin
-        readonly property int xxl: unit * 12   // 48px - page-level gap
-        readonly property int xxxl: unit * 16  // 64px - layout boundary
-
-        // Choose by relationship: paired text < inline controls < sections.
-        readonly property int textPair: xxs
-        readonly property int inlineGap: compact ? xxs : roomy ? sm : xs
-        readonly property int rowInset: inlineGap
-        readonly property int rowContentGap: inlineGap + unit
-        readonly property int itemStack: xxs
-        readonly property int sectionInset: inlineGap
-        readonly property int sectionContent: inlineGap
-        readonly property int sectionGap: compact ? sm : roomy ? lg : md
-        readonly property int panelInset: sectionGap
-        readonly property int launcherInset: rowContentGap
-        readonly property int statusGroup: xxs
-    }
+    readonly property SharedStyle.LayoutMetrics spacing: SharedStyle.PhenixConfig.layout
 
     // Geometry shared by native controls. The hit box is larger than
     // the painted track, so a change in shape does not shrink the target.
     readonly property QtObject controlMetrics: QtObject {
         readonly property int hitHeight: Math.max(24, Math.min(36, 4 * Math.round(styleState.controlHeight / 4)))
         readonly property real padding: 0
-        readonly property real trackHeight: hitHeight - spacing.unit * 2
+        readonly property real switchTrackHeight: spacing.switchTrackHeight(hitHeight)
+        readonly property real sliderBodyHeight: spacing.sliderBodyHeight(hitHeight)
+        readonly property int sliderNaturalLength: spacing.sliderNaturalLength
+        readonly property int sliderMaximumLength: spacing.sliderMaximumLength
         readonly property real trackGap: spacing.unit
         readonly property real markerWidth: spacing.unit
         readonly property real outerRadius: 4 * Math.round(Math.max(0, styleState.radius) / 4)
         readonly property real innerRadius: outerRadius / 3
         readonly property real markerRadius: outerRadius / 4
-        readonly property int switchWidth: Math.min(56, hitHeight * 2)
-        readonly property real thumbInset: spacing.unit / 2
+        // Preserve the full clickable width independently of the shorter track.
+        readonly property int switchHitWidth: Math.min(56, hitHeight * 2)
         readonly property real thinTrackHeight: spacing.unit
         readonly property real thinTrackRadius: Math.min(outerRadius, thinTrackHeight / 2)
     }
@@ -287,10 +286,7 @@ Singleton {
             function calc(baseDurationSeconds) {
                 return baseDurationSeconds * 1000 * (duration_multiplier || 0);
             }
-            readonly property int micro: enabled ? calc(0.10) : 0
-            readonly property int short: enabled ? calc(0.16) : 0
-            readonly property int medium: enabled ? calc(0.22) : 0
-            readonly property int long: enabled ? calc(0.32) : 0
+
         }
     }
 
@@ -384,6 +380,10 @@ Singleton {
         property bool rounded: styleState.rounded
         property alias radius: styleState.radius
         readonly property int shapeRadius: root.controlMetrics.outerRadius
+        function nestedRadius(outerRadius, horizontalInset, verticalInset = horizontalInset) {
+            return Styles.nestedRadius(outerRadius, horizontalInset, verticalInset);
+        }
+
         property alias density: styleState.density
         property alias controlHeight: styleState.controlHeight
         property int margin: styleState.margin
@@ -394,10 +394,22 @@ Singleton {
     readonly property Palette palette: styling
 
     readonly property QtObject motion: QtObject {
-        readonly property int micro: behaviour.animation.micro
-        readonly property int short: behaviour.animation.short
-        readonly property int medium: behaviour.animation.medium
-        readonly property int long: behaviour.animation.long
+        readonly property SharedStyle.MotionPalette palette: SharedStyle.MotionPalette {
+            durationScale: behaviour.animation.duration_multiplier
+            marquee: ({
+                startPauseMs: envNumber("PHENIX_MARQUEE_START_PAUSE_MS"),
+                endPauseMs: envNumber("PHENIX_MARQUEE_END_PAUSE_MS"),
+                pixelsPerSecond: envNumber("PHENIX_MARQUEE_PIXELS_PER_SECOND")
+            })
+            function envNumber(name) {
+                const value = Quickshell.env(name);
+                return value?.trim() ? Number(value) : undefined;
+            }
+        }
+        readonly property int micro: palette.duration(SharedStyle.MotionPalette.Feedback)
+        readonly property int short: palette.duration(SharedStyle.MotionPalette.Change)
+        readonly property int medium: palette.duration(SharedStyle.MotionPalette.Disclosure)
+        readonly property int long: palette.duration(SharedStyle.MotionPalette.Panel)
     }
 
     readonly property alias colors: colorsObj

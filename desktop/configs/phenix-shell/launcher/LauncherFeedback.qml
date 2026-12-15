@@ -23,7 +23,7 @@ Item {
     Accessible.role: Accessible.StaticText
     Accessible.name: showLoading ? qsTr("Searching") : qsTr("No results")
 
-    ColumnLayout {
+    SemanticColumn {
         id: content
 
         anchors {
@@ -31,12 +31,10 @@ Item {
             right: parent.right
             verticalCenter: parent.verticalCenter
         }
-        spacing: Config.spacing.xs
 
-        RowLayout {
+        SemanticRow {
             Layout.alignment: Qt.AlignHCenter
             visible: root.showLoading
-            spacing: Config.spacing.xs
 
             BusyIndicator {
                 running: root.showLoading

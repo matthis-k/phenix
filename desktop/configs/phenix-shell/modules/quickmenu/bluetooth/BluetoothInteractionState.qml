@@ -3,6 +3,7 @@ import qs.services
 
 QtObject {
     id: root
+    required property var deviceKeyFn
 
     readonly property var tracer: Logger.scope("quickmenu.bluetoothInteractionState", { category: "quickmenu" })
     readonly property var prof: Profiler.scope("quickmenu.bluetoothInteractionState", { category: "quickmenu" })
@@ -16,7 +17,7 @@ QtObject {
     readonly property bool interactionLocked: interactiveDeviceKey !== ""
 
     function deviceKey(device) {
-        return BluetoothService.deviceKey(device);
+        return deviceKeyFn(device);
     }
 
     function applyFrozenOrder(devices) {

@@ -1,0 +1,45 @@
+module Phenix.Style
+Surface 1.0 Surface.qml
+ControlGroup 1.0 ControlGroup.qml
+singleton Metrics 1.0 Metrics.qml
+Tones 1.0 Tones.qml
+CatppuccinTones 1.0 CatppuccinTones.qml
+singleton PhenixConfig 1.0 PhenixConfig.qml
+SpaceColumn 1.0 SpaceColumn.qml
+LayoutMetrics 1.0 LayoutMetrics.qml
+SemanticRow 1.0 SemanticRow.qml
+SemanticColumn 1.0 SemanticColumn.qml
+SemanticGrid 1.0 SemanticGrid.qml
+MarqueeLabel 1.0 MarqueeLabel.qml
+MotionPalette 1.0 MotionPalette.qml
+MotionNumberBehavior 1.0 MotionNumberBehavior.qml
+DisclosureFrame 1.0 DisclosureFrame.qml
+MotionColorBehavior 1.0 MotionColorBehavior.qml
+SectionCard 1.0 SectionCard.qml
+ActionRow 1.0 ActionRow.qml
+ActionList 1.0 ActionList.qml
+RadialMenu 1.0 RadialMenu.qml
+RadialSurface 1.0 RadialSurface.qml
+RadialGeometry 1.0 RadialGeometry.js
+PopupPlacement 1.0 PopupPlacement.js
+RadialChoiceWedge 1.0 RadialChoiceWedge.qml
+ValueSlider 1.0 ValueSlider.qml
+TooltipBubble 1.0 TooltipBubble.qml
+FocusRows 1.0 FocusRows.js
+PlainButton 1.0 PlainButton.qml
+PlainTextField 1.0 PlainTextField.qml
+PasswordField 1.0 PasswordField.qml
+FieldEndSurface 1.0 FieldEndSurface.qml
+FilterComboBox 1.0 FilterComboBox.qml
+JoinedSurface 1.0 JoinedSurface.qml
+JoinedRow 1.0 JoinedRow.qml
+ClockFormat 1.0 ClockFormat.qml
+SessionConfirmation 1.0 SessionConfirmation.qml
+AuthSidebar 1.0 AuthSidebar.qml
+AuthInputStatus 1.0 AuthInputStatus.qml
+ThemeBinding 1.0 ThemeBinding.qml
+ControlTheme 1.0 ControlTheme.qml
+Intent 1.0 Intent.qml
+IntentBinding 1.0 IntentBinding.qml
+SearchField 1.0 SearchField.qml
+ToggleIntent 1.0 ToggleIntent.qml

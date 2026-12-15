@@ -1,8 +1,11 @@
 import QtQml
 import qs.services
 import "../../logic/EvaluationProfiles.js" as EvalProfiles
+import "../../../services/domains" as Model
 
 QtObject {
+    required property Model.NotificationsDomain notifications
+
     readonly property var tracer: Logger.scope("backend.actions.notifications", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.actions.notifications", { category: "backend" })
 
@@ -27,11 +30,11 @@ QtObject {
                     display: {
                         title: qsTr("Do Not Disturb"),
                         icon: "notifications-disabled-symbolic",
-                        iconColor: NotificationCenter.doNotDisturbEnabled ? Config.styling.warning : Config.styling.text1
+                        iconColor: notifications.checked ? Config.styling.warning : Config.styling.text1
                     },
                     match: { aliases: ["dnd", "do not disturb"] },
                     template: "switch",
-                    switchState: NotificationCenter.doNotDisturbEnabled,
+                    switchState: notifications.checked,
                     switchActions: {
                         toggle: {
                             id: "toggle",

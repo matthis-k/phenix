@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import qs.services
 import qs.components
 
-ColumnLayout {
+SemanticColumn {
     id: root
 
     required property var matches
@@ -13,7 +13,6 @@ ColumnLayout {
     signal destinationSelected(var destination)
     signal browseCountry(var destination)
 
-    spacing: Config.spacing.xs
 
     DashboardScrollArea {
         Layout.fillWidth: true

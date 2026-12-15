@@ -17,6 +17,7 @@ def run(shell, runner):
         launcher = work / "qs" / "launcher"
         shutil.copytree(shell / "launcher", launcher)
         shutil.copytree(HERE / "Quickshell", work / "Quickshell")
+        shutil.copytree(shell / "style/Phenix/Style", work / "qs/style/Phenix/Style")
         shutil.copytree(HERE / "fixture-services", work / "qs" / "services")
 
         # Quickshell's native imports resolve .qml singleton files; plain Qt
@@ -41,13 +42,7 @@ def run(shell, runner):
                 entries = [e for e in singleton_entries if e.split()[1] not in registered]
                 qmldir.write_text("\n".join(filter(None, [current.rstrip(), *entries])) + "\n")
 
-        source = (shell / "launcher" / "Launcher.qml").read_text()
-        match = re.search(r'^([ ]*)TextField \{\n\1[ ]+id: input\b', source, re.MULTILINE)
-        if not match:
-            raise RuntimeError("Launcher TextField ID changed; update the test fixture")
-        end = source.index("\n" + match[1] + "}\n", match.end()) + len(match[1]) + 3
-        code = (HERE / "tst_LauncherTyping.qml.in").read_text().replace(
-            "@@LAUNCHER_INPUT@@", source[match.start():end])
+        code = (HERE / "tst_LauncherTyping.qml.in").read_text()
         test = work / "tst_LauncherTyping.qml"
         test.write_text(code)
         env = os.environ | {"XDG_CACHE_HOME": str(work / "cache"),

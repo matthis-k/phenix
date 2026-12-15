@@ -33,7 +33,7 @@ QtObject {
             return false;
         }
         var row = root.controller.findTreeRowData(key);
-        if (!row) return false;
+        if (!root.controller.navigation.isRowSelectable(row)) return false;
         var parent = root.controller.findParentResultByKey(key);
         var target = Object.assign({}, row, {
             source: row.source || (parent ? parent.source || parent.backendId : ""),
@@ -50,6 +50,8 @@ QtObject {
         }
         if (root.controller.actions && typeof root.controller.actions.activateWithConfirmation === "function") {
             return root.controller.actions.activateWithConfirmation(target, function() {
+                if (target.metadata?.providerNonce !== undefined)
+                    return root.controller.actions.executeRecipeSlot(target, "activate").close === true;
                 return root.controller.applyIntent(target, target.enter);
             });
         }

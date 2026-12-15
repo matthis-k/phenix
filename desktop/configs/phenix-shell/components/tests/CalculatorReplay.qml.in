@@ -12,7 +12,7 @@ ShellRoot {
     readonly property string nested: "(2*7+)+(1-7)*"
     property int step: 0
     TestEvent { id: input }
-    Launcher.Launcher { id: launcher }
+    Launcher.LiveLauncher { id: launcher }
 
     function fail(message) {
         console.error("CALCULATOR_FAIL", message);

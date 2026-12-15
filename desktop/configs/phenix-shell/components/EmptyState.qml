@@ -27,20 +27,17 @@ Item {
             implicitSize: 28
         }
 
-        Text {
+        SemanticLabel {
+            role: SemanticLabel.Heading
             Layout.alignment: Qt.AlignHCenter
             text: root.title
-            color: Config.styling.text0
-            font.pixelSize: 16
-            font.bold: true
         }
 
-        Text {
+        SemanticLabel {
+            role: SemanticLabel.Caption
             Layout.alignment: Qt.AlignHCenter
             visible: text !== ""
             text: root.description
-            color: Config.styling.text2
-            font.pixelSize: 12
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
         }

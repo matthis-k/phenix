@@ -12,7 +12,6 @@ DashboardRowCard {
     required property var device
     property QtObject interactionState: null
     property int contentWidth: 320
-    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
@@ -22,32 +21,22 @@ DashboardRowCard {
     property int horizontalPadding: Config.spacing.rowInset
     property int verticalPadding: Config.spacing.itemStack
 
+    readonly property string currentAction: presentation.actionKey
     readonly property bool hasDevice: !!root.device
-    readonly property string rowKey: root.interactionState && root.device
-        ? String(root.interactionState.deviceKey(root.device) || "")
-        : ""
-    readonly property bool interactionExpanded: root.interactionState && root.rowKey !== ""
-        ? root.interactionState.interactiveDeviceKey === root.rowKey
-        : false
-    readonly property bool forcedDetailed: DashboardPresentation.detailed
+    required property bool forcedDetailed
     readonly property bool localDetailed: root.interactionState && root.hasDevice
         ? root.interactionState.detailsExpandedFor(root.device)
         : false
     readonly property bool detailed: root.forcedDetailed || root.localDetailed
-    readonly property bool detailExpanded: root.interactionExpanded || root.detailed
-    readonly property bool isConnecting: root.hasDevice
-        && BluetoothService.deviceStatusLabel(root.device) === "Connecting"
-    readonly property bool isDisconnecting: root.hasDevice
-        && BluetoothService.deviceStatusLabel(root.device) === "Disconnecting"
-    readonly property bool isPairing: root.hasDevice && !!root.device.pairing
+    required property var presentation
+    signal activateRequested()
+    signal trustRequested()
+    signal forgetRequested()
+
+    onDeviceChanged: forgetButton?.cancelConfirmation()
 
     implicitWidth: root.contentWidth
     height: implicitHeight
-
-    onHasDeviceChanged: {
-        if (!root.hasDevice && root.interactionExpanded && root.interactionState)
-            root.interactionState.unlockInteraction();
-    }
 
     function toggleLocalDetails() {
         if (root.forcedDetailed)
@@ -71,34 +60,13 @@ DashboardRowCard {
         iconColor: root.hasDevice && root.device.connected
             ? Config.colors.blue
             : Config.styling.text0
-        title: root.hasDevice
-            ? BluetoothService.displayName(root.device)
-            : qsTr("Unavailable")
-        subtitle: root.hasDevice
-            ? (root.detailed
-                ? [BluetoothService.deviceTypeLabel(root.device), root.device.batteryAvailable
-                    ? BluetoothService.batteryLabel(root.device) : ""].filter(Boolean).join(" · ")
-                : (root.device.connected && root.device.batteryAvailable
-                    ? BluetoothService.batteryLabel(root.device) : ""))
-            : qsTr("Device unavailable")
-        status: root.hasDevice
-            ? root.device.connected
-                ? qsTr("Connected")
-                : root.isConnecting
-                    ? qsTr("Connecting")
-                    : root.isDisconnecting
-                        ? qsTr("Disconnecting")
-                        : root.isPairing
-                            ? qsTr("Pairing")
-                            : root.device.paired
-                                ? qsTr("Paired")
-                                : qsTr("Available")
-            : qsTr("Unavailable")
-        statusColor: root.hasDevice && root.device.connected
-            ? Config.colors.blue
-            : root.isConnecting || root.isDisconnecting || root.isPairing
-                ? Config.colors.yellow
-                : Config.styling.text1
+        title: root.presentation.title
+        subtitle: root.detailed ? (root.presentation.fullSubtitle ?? root.presentation.subtitle) : root.presentation.subtitle
+        status: root.presentation.status
+        statusColor: {
+            if (root.presentation.waiting) return Config.colors.yellow;
+            return root.device?.connected ? Config.colors.blue : Config.styling.text1;
+        }
         iconSlotWidth: root.iconSlotWidth
         iconSize: root.itemIconSize
         titleSize: root.itemTextSize
@@ -107,100 +75,59 @@ DashboardRowCard {
         verticalPadding: root.verticalPadding
         contentSpacing: root.iconTextGap
         accessory: Component {
-            DashboardDetailToggle {
-                detailed: root.detailed
-                forcedDetailed: root.forcedDetailed
-                localDetailed: root.localDetailed
-                subject: root.hasDevice
-                    ? BluetoothService.displayName(root.device)
-                    : qsTr("Bluetooth device")
-                onToggleRequested: root.toggleLocalDetails()
+            SemanticRow {
+                group: SemanticRow.Compact
+                SmallButton {
+                    treatment: root.device?.connected || root.device?.pairing
+                        ? ActionButton.Outlined : ActionButton.Tonal
+                    accentColor: Config.styling.bluetooth
+                    enabled: root.presentation.canActivate
+                    text: root.presentation.action
+                    activationContext: [root.device, root.currentAction]
+                    onStableClicked: root.activateRequested()
+                }
+                DashboardDetailToggle {
+                    detailed: root.detailed
+                    forcedDetailed: root.forcedDetailed
+                    localDetailed: root.localDetailed
+                    subject: root.presentation.detailTitle
+                    onToggleRequested: root.toggleLocalDetails()
+                }
             }
         }
 
-        onClicked: {
-            if (root.interactionExpanded && root.interactionState)
-                root.interactionState.unlockInteraction();
-            else if (root.hasDevice && root.interactionState)
-                root.interactionState.lockInteractionFor(root.device);
-        }
+        onClicked: root.toggleLocalDetails()
     }
 
     Expander {
         id: details
         Layout.fillWidth: true
-        expanded: root.detailExpanded
-        slideDistance: Config.spacing.sm
+        expanded: root.detailed
+        restoreFocusTo: header
 
-        ColumnLayout {
+        DashboardRowBody {
             width: parent.width
             height: implicitHeight
-            spacing: Config.spacing.xxs
 
             Text {
                 Layout.fillWidth: true
-                Layout.leftMargin: root.horizontalPadding
-                Layout.rightMargin: root.horizontalPadding
-                Layout.topMargin: root.horizontalPadding
-                Layout.bottomMargin: root.interactionExpanded ? 0 : root.horizontalPadding
-                visible: root.detailed && root.hasDevice
-                text: {
-                    if (!root.hasDevice)
-                        return "";
-                    const device = root.device;
-                    const flags = [
-                        device.connected && device.paired ? qsTr("Paired") : "",
-                        device.bonded ? qsTr("Bonded") : "",
-                        device.trusted ? qsTr("Trusted") : "",
-                        device.wakeAllowed ? qsTr("Wake allowed") : "",
-                        device.blocked ? qsTr("Blocked") : ""
-                    ].filter(Boolean);
-                    return [
-                        device.address ? qsTr("Address: %1").arg(device.address) : "",
-                        device.adapter ? qsTr("Adapter: %1").arg(device.adapter.name || device.adapter.adapterId) : "",
-                        flags.join(" · ")
-                    ].filter(Boolean).join("\n");
-                }
+                visible: details.presenting && root.hasDevice
+                text: root.presentation.detail
                 color: Config.styling.text2
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
             }
 
-            RowLayout {
+            SemanticRow {
+                group: SemanticRow.Compact
                 Layout.fillWidth: true
-                Layout.leftMargin: root.horizontalPadding
-                Layout.rightMargin: root.horizontalPadding
-                Layout.topMargin: root.detailed ? 0 : root.horizontalPadding
-                Layout.bottomMargin: root.horizontalPadding
                 Layout.preferredHeight: 32
-                visible: root.interactionExpanded
-                spacing: root.itemSpacing
+                visible: details.presenting && root.hasDevice
+                    && (root.device.paired || root.device.bonded || root.device.trusted)
 
                 SmallButton {
-                    Layout.fillWidth: true
-                    text: root.hasDevice && root.device.connected
-                        ? qsTr("Disconnect")
-                        : root.hasDevice && !root.device.paired
-                            ? (root.device.pairing ? qsTr("Cancel Pair") : qsTr("Pair"))
-                            : qsTr("Connect")
-                    onClicked: {
-                        if (!root.hasDevice) {
-                            if (root.interactionState)
-                                root.interactionState.unlockInteraction();
-                            return;
-                        }
-
-                        if (root.device.connected)
-                            BluetoothService.disconnectDevice(root.device);
-                        else if (!root.device.paired)
-                            BluetoothService.pairOrCancelDevice(root.device);
-                        else
-                            BluetoothService.connectDevice(root.device);
-                    }
-                }
-
-                SmallButton {
-                    visible: root.detailed
+                    treatment: ActionButton.Outlined
+                    visible: details.presenting
                         && root.hasDevice
                         && (root.device.paired || root.device.bonded || root.device.trusted)
                     text: root.hasDevice && root.device.trusted
@@ -208,12 +135,14 @@ DashboardRowCard {
                         : qsTr("Trust")
                     onClicked: {
                         if (root.hasDevice)
-                            BluetoothService.toggleTrusted(root.device);
+                            root.trustRequested();
                     }
                 }
 
                 ConfirmSmallButton {
-                    visible: root.detailed
+                    id: forgetButton
+                    treatment: ActionButton.Outlined
+                    visible: details.presenting
                         && root.hasDevice
                         && (root.device.paired || root.device.bonded)
                     text: qsTr("Forget")
@@ -225,7 +154,7 @@ DashboardRowCard {
                             return;
                         }
 
-                        BluetoothService.forgetDevice(root.device);
+                        root.forgetRequested();
                         if (root.interactionState)
                             root.interactionState.unlockInteraction();
                     }

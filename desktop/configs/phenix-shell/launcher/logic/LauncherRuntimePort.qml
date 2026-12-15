@@ -26,6 +26,11 @@ QtObject {
         return true;
     }
 
+    function dispatchProviderAction(target, action) {
+        return controller && typeof controller.dispatchProviderAction === "function"
+            && controller.dispatchProviderAction(target, action);
+    }
+
     function backendFor(id) {
         var backends = controller && controller.backends || [];
         for (var i = 0; i < backends.length; i += 1) {

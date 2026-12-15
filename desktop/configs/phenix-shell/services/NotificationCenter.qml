@@ -73,8 +73,39 @@ Singleton {
             notification.dismiss();
     }
 
+    function canInvokeAction(action) {
+        return !!action && (typeof action.invokeWithActivationToken === "function"
+            || typeof action.invoke === "function");
+    }
+
+    function presentationActions(notification) {
+        const actions = (notification?.actions || []).filter(root.canInvokeAction);
+        const defaultAction = actions.find(action => action.identifier === "default");
+        const named = actions.filter(action => action.identifier !== "default");
+        const describe = (action, isDefault) => ({
+            action: action,
+            text: action.text || (isDefault ? qsTr("Open") : qsTr("Notification action")),
+            isDefault: isDefault
+        });
+        const rows = named.map(action => describe(action, false));
+        if (defaultAction) {
+            const row = describe(defaultAction, true);
+            // Keep distinct named actions even when the app reuses a label.
+            if (rows.some(namedRow => namedRow.text === row.text))
+                row.text = qsTr("Default: %1").arg(row.text);
+            rows.unshift(row);
+        }
+        return rows;
+    }
+
+    function isCurrentAction(notification, action) {
+        return !!notification && root.canInvokeAction(action)
+            && root.notifications.includes(notification)
+            && Array.prototype.includes.call(notification.actions, action);
+    }
+
     function invokeAction(notification, action, nativeWindow) {
-        if (!notification || !action)
+        if (!root.isCurrentAction(notification, action))
             return;
 
         if (typeof action.invokeWithActivationToken !== "function") {
@@ -83,19 +114,10 @@ Singleton {
         }
 
         DesktopActivation.request(nativeWindow, notification.desktopEntry || "", token => {
-            if (action)
+            // The token may arrive after the card or its action has disappeared.
+            if (root.isCurrentAction(notification, action))
                 action.invokeWithActivationToken(token);
         });
-    }
-
-    function invokeDefaultAction(notification, nativeWindow) {
-        if (!notification) {
-            root.tracer.warn("invokeDefaultAction.nullNotification");
-            return;
-        }
-
-        const action = notification.actions.find(item => item.identifier === "default");
-        root.invokeAction(notification, action, nativeWindow);
     }
 
     function urgencyColor(notification) {

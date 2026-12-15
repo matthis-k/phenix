@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import Quickshell
+import "../../../services/domains" as Model
 
 import qs.services
 import qs.components
@@ -9,19 +10,24 @@ import qs.animations as Animations
 
 DashboardRowCard {
     id: rowRoot
+    required property Model.NetworkDomain networkState
+    required property Model.TrafficState traffic
+    readonly property var presentation: rowRoot.networkState.wifi.describeNetwork(network)
     heading: header
+
+    signal connectRequested(var selectedNetwork, string password)
+    signal disconnectRequested()
 
     required property var network
     property var interactionState: null
     property int contentWidth: 320
     property bool showTrafficMetrics: false
-    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: Config.spacing.rowContentGap
+    property int iconTextGap: Config.spacing.inlineGap
     property int horizontalPadding: Config.spacing.rowInset
     property int verticalPadding: Config.spacing.itemStack
 
@@ -32,16 +38,20 @@ DashboardRowCard {
     readonly property bool interactionExpanded: rowRoot.interactionState && rowRoot.rowKey !== ""
         ? rowRoot.interactionState.interactiveNetworkKey === rowRoot.rowKey
         : false
-    readonly property bool forcedDetailed: DashboardPresentation.detailed
+    required property bool forcedDetailed
     readonly property bool localDetailed: rowRoot.interactionState && rowRoot.hasNetwork
         ? rowRoot.interactionState.detailsExpandedFor(rowRoot.network)
         : false
     readonly property bool detailed: rowRoot.forcedDetailed || rowRoot.localDetailed
-    readonly property bool detailExpanded: rowRoot.interactionExpanded || rowRoot.detailed
-    readonly property var activeInterface: {
-        const _ = NetworkInterfaces.revision;
-        return NetworkInterfaces.activeInterface();
+    // Retain diagnostic text through a collapse. Password/action controls
+    // still follow the live interaction state, not this presentation flag.
+    property bool heldDiagnostics: detailed
+    onDetailedChanged: {
+        if (detailed || details.progress <= 0 || interactionExpanded)
+            heldDiagnostics = detailed;
     }
+    readonly property bool detailExpanded: rowRoot.interactionExpanded || rowRoot.detailed
+    readonly property var activeInterface: rowRoot.networkState.interfaces.active
     readonly property bool showPasswordInput: rowRoot.interactionExpanded && rowRoot.interactionState
         ? !!rowRoot.interactionState.interactiveShowPasswordInput
         : false
@@ -82,8 +92,8 @@ DashboardRowCard {
         if (network.connected)
             return;
 
-        if (NetworkService.isOpenNetwork(network) || !NetworkService.securityNeedsPsk(network.security)) {
-            NetworkService.connectToNetwork(network.ssid, "");
+        if (!rowRoot.networkState.wifi.needsPassword(network)) {
+            rowRoot.connectRequested(network, "");
             return;
         }
 
@@ -95,18 +105,18 @@ DashboardRowCard {
             return;
         }
 
-        NetworkService.connectToNetwork(
-            network.ssid,
+        rowRoot.connectRequested(
+            network,
             rowRoot.interactionState ? rowRoot.interactionState.interactivePasswordText : "");
     }
 
     Connections {
-        target: NetworkService
+        target: rowRoot.networkState.wifi
 
         function onConnectedSsidChanged() {
             if (rowRoot.interactionExpanded
                     && rowRoot.hasNetwork
-                    && NetworkService.connectedSsid === rowRoot.network.ssid
+                    && rowRoot.networkState.wifi.connectedSsid === rowRoot.network.ssid
                     && rowRoot.interactionState) {
                 rowRoot.interactionState.interactiveErrorText = "";
                 rowRoot.interactionState.interactivePasswordText = "";
@@ -122,23 +132,13 @@ DashboardRowCard {
         active: !!rowRoot.network?.connected
         accentColor: active ? Config.colors.blue : Config.styling.activeIndicator
         fillOpacity: active ? 0.12 : Config.behaviour.hoverBgOpacity
-        iconName: NetworkService.wifiIconName(rowRoot.network)
+        iconName: rowRoot.networkState.wifi.wifiIconName(rowRoot.network)
         iconColor: rowRoot.hasNetwork && rowRoot.network.connected
-            ? Config.styling.good
+            ? rowRoot.networkState.wifi.accent
             : Config.styling.text1
-        title: rowRoot.hasNetwork
-            ? (rowRoot.network.ssid || qsTr("Hidden network"))
-            : qsTr("Unavailable")
-        subtitle: rowRoot.hasNetwork
-            ? `${rowRoot.securityLabel(rowRoot.network)} | ${rowRoot.network.strength || Math.round((rowRoot.network.signalStrength || 0) * 100)}%`
-            : qsTr("Network unavailable")
-        status: rowRoot.hasNetwork && rowRoot.network.connected
-            ? qsTr("Connected")
-            : rowRoot.hasNetwork
-                && NetworkService.securityNeedsPsk(rowRoot.network.security)
-                && !NetworkService.isOpenNetwork(rowRoot.network)
-                ? qsTr("Secured")
-                : qsTr("Available")
+        title: rowRoot.presentation.title
+        subtitle: rowRoot.presentation.subtitle
+        status: rowRoot.presentation.status
         statusColor: rowRoot.hasNetwork && rowRoot.network.connected
             ? Config.colors.blue
             : Config.styling.text1
@@ -173,156 +173,148 @@ DashboardRowCard {
         id: details
         Layout.fillWidth: true
         expanded: rowRoot.detailExpanded
-        slideDistance: Config.spacing.sm
+        restoreFocusTo: header
+        onProgressChanged: {
+            if (progress <= 0 && !rowRoot.detailed)
+                rowRoot.heldDiagnostics = false;
+        }
 
-        Item {
+        DashboardRowBody {
             width: parent.width
             height: implicitHeight
-            implicitHeight: detailsColumn.implicitHeight + horizontalPadding * 2
 
-            ColumnLayout {
-                id: detailsColumn
-                anchors.fill: parent
-                anchors.margins: horizontalPadding
-                spacing: Config.spacing.xxs
+            NetworkRadioSummary {
+                wifi: rowRoot.networkState.wifi
+                Layout.fillWidth: true
+                network: rowRoot.network
+            }
 
-                NetworkRadioSummary {
-                    Layout.fillWidth: true
-                    network: rowRoot.network
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected && !!rowRoot.activeInterface
+                iconName: "network-server-symbolic"
+                label: qsTr("Interface")
+                value: rowRoot.activeInterface ? rowRoot.activeInterface.name : ""
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected
+                    && !!rowRoot.activeInterface && rowRoot.activeInterface.mac !== ""
+                iconName: "network-server-symbolic"
+                label: qsTr("Interface MAC")
+                value: rowRoot.activeInterface ? rowRoot.activeInterface.mac : ""
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected && !!rowRoot.activeInterface
+                iconName: "dialog-information-symbolic"
+                label: qsTr("Link state / MTU")
+                value: rowRoot.activeInterface
+                    ? `${rowRoot.activeInterface.state} · ${rowRoot.activeInterface.mtu}`
+                    : ""
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected
+                    && !!rowRoot.activeInterface && rowRoot.activeInterface.ipv4.length > 0
+                iconName: "network-server-symbolic"
+                label: qsTr("IPv4")
+                value: rowRoot.activeInterface
+                    ? rowRoot.networkState.interfaces.formatAddresses(rowRoot.activeInterface.ipv4)
+                    : ""
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected
+                    && !!rowRoot.activeInterface && rowRoot.activeInterface.ipv6.length > 0
+                iconName: "network-server-symbolic"
+                label: qsTr("IPv6")
+                value: rowRoot.activeInterface
+                    ? rowRoot.networkState.interfaces.formatAddresses(rowRoot.activeInterface.ipv6)
+                    : ""
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected
+                iconName: "network-transmit-receive-symbolic"
+                label: qsTr("Connectivity")
+                value: rowRoot.networkState.connectivityLabel(rowRoot.networkState.connectivity)
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && rowRoot.network.connected
+                    && rowRoot.networkState.interfaces.lastError !== ""
+                iconName: "dialog-warning-symbolic"
+                label: qsTr("Diagnostics")
+                value: rowRoot.networkState.interfaces.lastError
+                valueColor: Config.styling.warning
+            }
+
+            InfoRow {
+                Layout.fillWidth: true
+                visible: rowRoot.heldDiagnostics && String(rowRoot.network.bssid || "") !== ""
+                iconName: "network-server-symbolic"
+                label: qsTr("BSSID")
+                value: String(rowRoot.network.bssid || "")
+            }
+
+            PlainTextField {
+                id: passwordField
+                implicitHeight: 32
+                Layout.fillWidth: true
+                visible: rowRoot.showPasswordInput
+                text: rowRoot.passwordText
+                placeholderText: qsTr("Wi-Fi password")
+                echoMode: TextInput.Password
+                onTextEdited: {
+                    if (rowRoot.interactionExpanded)
+                        rowRoot.interactionState.interactivePasswordText = text;
                 }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected && !!rowRoot.activeInterface
-                    iconName: "network-server-symbolic"
-                    label: qsTr("Interface")
-                    value: rowRoot.activeInterface ? rowRoot.activeInterface.name : ""
+                onAccepted: {
+                    if (rowRoot.interactionExpanded)
+                        rowRoot.attemptConnect();
                 }
+            }
 
-                InfoRow {
+            Text {
+                Layout.fillWidth: true
+                visible: rowRoot.errorText !== ""
+                text: rowRoot.errorText
+                color: Config.styling.critical
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+
+            SemanticRow {
+                group: SemanticRow.Compact
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? 32 : 0
+                implicitHeight: visible ? 32 : 0
+                visible: rowRoot.interactionExpanded
+
+                SmallButton {
+                    treatment: rowRoot.network?.connected ? ActionButton.Outlined : ActionButton.Tonal
                     Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected
-                        && !!rowRoot.activeInterface && rowRoot.activeInterface.mac !== ""
-                    iconName: "network-server-symbolic"
-                    label: qsTr("Interface MAC")
-                    value: rowRoot.activeInterface ? rowRoot.activeInterface.mac : ""
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected && !!rowRoot.activeInterface
-                    iconName: "dialog-information-symbolic"
-                    label: qsTr("Link state / MTU")
-                    value: rowRoot.activeInterface
-                        ? `${rowRoot.activeInterface.state} · ${rowRoot.activeInterface.mtu}`
-                        : ""
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected
-                        && !!rowRoot.activeInterface && rowRoot.activeInterface.ipv4.length > 0
-                    iconName: "network-server-symbolic"
-                    label: qsTr("IPv4")
-                    value: rowRoot.activeInterface
-                        ? NetworkInterfaces.formatAddresses(rowRoot.activeInterface.ipv4)
-                        : ""
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected
-                        && !!rowRoot.activeInterface && rowRoot.activeInterface.ipv6.length > 0
-                    iconName: "network-server-symbolic"
-                    label: qsTr("IPv6")
-                    value: rowRoot.activeInterface
-                        ? NetworkInterfaces.formatAddresses(rowRoot.activeInterface.ipv6)
-                        : ""
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected
-                    iconName: "network-transmit-receive-symbolic"
-                    label: qsTr("Connectivity")
-                    value: NetworkService.connectivity
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && rowRoot.network.connected
-                        && NetworkInterfaces.lastError !== ""
-                    iconName: "dialog-warning-symbolic"
-                    label: qsTr("Diagnostics")
-                    value: NetworkInterfaces.lastError
-                    valueColor: Config.styling.warning
-                }
-
-                InfoRow {
-                    Layout.fillWidth: true
-                    visible: rowRoot.detailed && String(rowRoot.network.bssid || "") !== ""
-                    iconName: "network-wireless-symbolic"
-                    label: qsTr("BSSID")
-                    value: String(rowRoot.network.bssid || "")
-                }
-
-                PlainTextField {
-                    id: passwordField
-                    theme: Config.controlTheme
-                    implicitHeight: 32
-                    Layout.fillWidth: true
-                    visible: rowRoot.showPasswordInput
-                    text: rowRoot.passwordText
-                    placeholderText: qsTr("Wi-Fi password")
-                    echoMode: TextInput.Password
-                    color: Config.styling.text0
-                    placeholderTextColor: Config.styling.text2
-                    selectedTextColor: Config.styling.selectionText
-                    selectionColor: Config.styling.selectionBackgroundActive
-                    onTextChanged: {
-                        if (rowRoot.interactionState)
-                            rowRoot.interactionState.interactivePasswordText = text;
-                    }
-                    onAccepted: rowRoot.attemptConnect()
-
-
-                }
-
-                Text {
-                    Layout.fillWidth: true
-                    visible: rowRoot.errorText !== ""
-                    text: rowRoot.errorText
-                    color: Config.styling.critical
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: visible ? 32 : 0
-                    implicitHeight: visible ? 32 : 0
-                    visible: rowRoot.interactionExpanded
-                    spacing: itemSpacing
-
-                    PlainButton {
-                        theme: Config.controlTheme
-                        Layout.fillWidth: true
-                        implicitHeight: 28
-                        text: rowRoot.hasNetwork && rowRoot.network.connected
-                            ? qsTr("Disconnect")
-                            : qsTr("Connect")
-                        onClicked: {
-                            if (!rowRoot.hasNetwork) {
-                                if (rowRoot.interactionState)
-                                    rowRoot.interactionState.unlockInteraction();
-                                return;
-                            }
-
-                            if (rowRoot.network.connected)
-                                NetworkService.disconnectWifi();
-                            else
-                                rowRoot.attemptConnect();
+                    text: rowRoot.hasNetwork && rowRoot.network.connected
+                        ? qsTr("Disconnect")
+                        : qsTr("Connect")
+                    onClicked: {
+                        if (!rowRoot.hasNetwork) {
+                            if (rowRoot.interactionState)
+                                rowRoot.interactionState.unlockInteraction();
+                            return;
                         }
+
+                        if (rowRoot.network.connected)
+                            rowRoot.disconnectRequested();
+                        else
+                            rowRoot.attemptConnect();
                     }
                 }
             }
@@ -335,17 +327,10 @@ DashboardRowCard {
         Layout.leftMargin: rowRoot.horizontalPadding
         Layout.rightMargin: rowRoot.horizontalPadding
         Layout.bottomMargin: rowRoot.verticalPadding
-        downloadRate: Stats.rxBytesPerSecond
-        uploadRate: Stats.txBytesPerSecond
-        showSignal: true
-        signalStrength: Number(rowRoot.network?.signalStrength || 0)
+        ratesAvailable: rowRoot.traffic.physicalRatesAvailable
+        downloadText: rowRoot.traffic.formatRate(rowRoot.traffic.rxBytesPerSecond)
+        uploadText: rowRoot.traffic.formatRate(rowRoot.traffic.txBytesPerSecond)
     }
 
-    function securityLabel(network) {
-        if (!network)
-            return qsTr("Unknown");
-        if (NetworkService.isOpenNetwork(network))
-            return qsTr("Open");
-        return network.security;
-    }
+
 }

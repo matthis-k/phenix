@@ -13,8 +13,16 @@ QtObject {
             // The provider already matched the consumed scope and residual
             // terms; aggregate evidence preserves its calibrated score.
             var effective = indexes.length ? 1 - Math.pow(1-score,1/indexes.length) : score;
-            return [Evidence.evidence("provider-discovery",{field:"provider-discovery",text:node.label,nodeId:node.id},
-                "provider-match",effective,1,[],"resolved scoped discovery",{tokenIndexes:indexes})];
+            // Emit one explicit claim per token. A destination named Germany
+            // has already matched its provider scope even though its title
+            // does not spell out the words "vpn connect".
+            const field = { field: "provider-discovery", text: node.label, nodeId: node.id };
+            function claim(index) {
+                return Evidence.evidence("provider-discovery", field, "provider-match",
+                    effective, 1, [], "resolved scoped discovery",
+                    index === undefined ? {} : { tokenIndex: index });
+            }
+            return indexes.length ? indexes.map(claim) : [claim()];
         });
     }
 }

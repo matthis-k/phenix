@@ -64,15 +64,16 @@ Singleton {
         return "disabled";
     }
 
-    readonly property string iconName: {
-        if (hasWiredConnection)
-            return "network-wired-symbolic";
-        if (!wifiHardwareEnabled)
+    readonly property string iconName: hasWiredConnection ? "network-wired-symbolic" : wifiStatusIconName
+
+    // A Wi-Fi control still describes the radio when Ethernet owns the main status icon.
+    readonly property string wifiStatusIconName: {
+        if (!networkingEnabled || !wifiHardwareEnabled || !wifiEnabled)
             return "network-wireless-disabled-symbolic";
         const connected = root.connectedNetwork;
         if (connected)
             return root.wifiIconName(connected);
-        return wifiEnabled ? "network-wireless-offline-symbolic" : "network-wireless-disabled-symbolic";
+        return "network-wireless-offline-symbolic";
     }
 
     readonly property color iconColor: connected ? Config.styling.primaryAccent : Config.styling.text1
@@ -155,6 +156,10 @@ Singleton {
 
     function securityLabel(network) {
         return networkPresentation.securityLabel(network);
+    }
+
+    function connectivityLabel(state) {
+        return networkPresentation.connectivityLabel(state);
     }
 
     function wifiChannel(frequency) {

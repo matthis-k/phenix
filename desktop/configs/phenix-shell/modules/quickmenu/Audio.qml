@@ -1,5 +1,8 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
@@ -7,132 +10,112 @@ import "audio"
 
 DashboardPage {
     id: root
-    readonly property int mediaPlayerCount: MediaPlayback.players.length
-    readonly property var activePlayer: MediaPlayback.primary
+    required property Model.AudioDomain domain
 
-
-    title: qsTr("Audio")
-    accentRole: "audio"
+    title: domain.pageTitle
+    accentColor: domain.accent
     scrollable: true
-
     property string expandedStreamKey: ""
-
     readonly property int contentWidth: width > 0 ? width : 360
-    readonly property int itemSpacing: Config.spacing.itemStack
     readonly property int actionHeight: 32
     readonly property int iconSlotWidth: 28
     readonly property int iconSize: 20
     readonly property int itemIconSize: 22
     readonly property int itemTextSize: 14
     readonly property int itemSubtextSize: 12
-    readonly property int iconTextGap: Config.spacing.rowContentGap
-    readonly property int horizontalPadding: Config.spacing.rowInset
-    readonly property int verticalPadding: Config.spacing.rowInset
     readonly property int sliderHeight: 28
     readonly property int sliderWidth: 100
 
-    AudioDashboardObservation {
-        id: outputObservation
-        key: "audio-output"
-        presentationMode: root.presentationMode
-        entries: AudioService.outputEntries
+    component DeviceSection: AudioDeviceSection {
+        id: section
+        required property var devices
+        title: devices.title
+        deviceCount: devices.entries.length
+        entries: detailed ? devices.entries : devices.compactEntries
+        emptyText: devices.emptyText
+        contentWidth: root.contentWidth
+        onMakeDefaultRequested: deviceId => root.domain.makeDefault(section.isInput, deviceId)
+        onMuteRequested: deviceId => root.domain.toggleMute(deviceId)
+        onVolumeRequested: (deviceId, value) => root.domain.setVolume(deviceId, value)
     }
 
-    AudioDashboardObservation {
-        id: inputObservation
-        key: "audio-input"
-        presentationMode: root.presentationMode
-        entries: AudioService.inputEntries
-    }
+    DeviceSection {
 
-    readonly property var applicationStreams: {
-        const sourceEntries = outputObservation.allEntries;
-        const seen = {};
-        const result = [];
-        sourceEntries.forEach(entry => {
-            (entry.streams || []).forEach(stream => {
-                const key = String(stream.id || stream.name || "");
-                if (seen[key])
-                    return;
-                seen[key] = true;
-                result.push(stream);
-            });
-        });
-        return result;
-    }
-
-    AudioDeviceSection {
-        id: outputSection
+        inheritedDetailed: root.detailed
         objectName: "audioOutputSection"
-        title: qsTr("Output")
-        deviceCount: outputObservation.allEntries.length
-        entries: outputSection.detailed
-            ? outputObservation.allEntries
-            : outputObservation.visibleEntries
-        isInput: false
-        emptyText: qsTr("No output devices found")
-        contentWidth: root.contentWidth
+        devices: root.domain.outputs
     }
 
-    AudioDeviceSection {
-        id: inputSection
-        title: qsTr("Input")
-        deviceCount: inputObservation.allEntries.length
-        entries: inputSection.detailed
-            ? inputObservation.allEntries
-            : inputObservation.visibleEntries
+    DeviceSection {
+
+        inheritedDetailed: root.detailed
+        devices: root.domain.inputs
         isInput: true
-        emptyText: qsTr("No input devices found")
-        contentWidth: root.contentWidth
     }
 
     DashboardSection {
+
+        inheritedDetailed: root.detailed
         Layout.fillWidth: true
-        title: qsTr("Media players")
-        visible: MediaPlayback.players.length > 0
+        title: root.domain.playback.sectionTitle
+        visible: root.domain.playback.entries.length > 0
+
+        SnapshotListModel {
+            id: players
+            items: root.domain.playback.entries
+        }
 
         Repeater {
-            model: MediaPlayback.players
+            model: players.model
 
             delegate: MediaPlayerCard {
-                required property var modelData
+                required property var payload
                 Layout.fillWidth: true
-                player: modelData
+                playback: payload.playback ?? null
                 monitoring: root.visible
             }
         }
     }
 
     DashboardSection {
+
+        inheritedDetailed: root.detailed
         Layout.fillWidth: true
-        title: qsTr("Application streams")
-        visible: root.applicationStreams.length > 0
+        title: root.domain.streamsTitle
+        visible: root.domain.applicationStreams.length > 0
+
+        SnapshotListModel {
+            id: streams
+            items: root.domain.applicationStreams
+            keyOf: root.domain.streamKey
+        }
 
         Repeater {
-            model: root.applicationStreams
+            model: streams.model
 
             delegate: AudioStreamRow {
-                required property var modelData
+                required property string key
+                required property var payload
                 Layout.fillWidth: true
-                stream: modelData
-                sinks: AudioService.outputEntries
+                stream: payload
+                routes: root.domain.routes
+                observedRouteId: root.domain.selectedRouteId(payload)
+                onOutputRequested: outputId => root.domain.moveStream(payload.id, outputId)
+                onMuteRequested: root.domain.toggleMute(payload.id)
+                onVolumeRequested: value => root.domain.setVolume(payload.id, value)
                 contentWidth: root.contentWidth
-                itemSpacing: root.itemSpacing
                 actionHeight: root.actionHeight
                 iconSlotWidth: root.iconSlotWidth
                 iconSize: root.iconSize
                 itemIconSize: root.itemIconSize
                 itemTextSize: root.itemTextSize
                 itemSubtextSize: root.itemSubtextSize
-                iconTextGap: root.iconTextGap
-                horizontalPadding: root.horizontalPadding
-                verticalPadding: root.verticalPadding
+
                 sliderHeight: root.sliderHeight
                 sliderWidth: root.sliderWidth
                 forcedDetailed: root.detailed
-                localDetailed: root.expandedStreamKey === String(modelData.id || modelData.name || "")
+                localDetailed: root.expandedStreamKey === key
                 onToggleDetailsRequested: {
-                    const key = String(modelData.id || modelData.name || "");
                     root.expandedStreamKey = root.expandedStreamKey === key ? "" : key;
                 }
             }

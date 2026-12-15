@@ -22,13 +22,11 @@ Item {
 
     property var coordinator: null
     property int animationMode: TransitionPolicy.Mode.Full
-    property int spacing: 0
     property int estimatedRowHeight: 56
 
     default property alias contentData: contentHost.data
 
     readonly property real measuredContentHeight: Math.max(contentHost.childrenRect.height, root.estimatedRowHeight)
-    readonly property real fullHeight: root.measuredContentHeight + root.spacing
     readonly property bool activelyReordering: root.movementKind === "reorder" || root.movementKind === "resurrect"
 
     TransitionPolicy { id: policy }
@@ -93,12 +91,12 @@ Item {
     }
 
     Component.onCompleted: root.reportMeasuredHeight()
-    onFullHeightChanged: Qt.callLater(root.reportMeasuredHeight)
+    onMeasuredContentHeightChanged: Qt.callLater(root.reportMeasuredHeight)
 
     function reportMeasuredHeight() {
         if (!root.coordinator || !root.key)
             return;
         if (typeof root.coordinator.updateMeasuredHeight === "function")
-            root.coordinator.updateMeasuredHeight(root.key, root.fullHeight);
+            root.coordinator.updateMeasuredHeight(root.key, root.measuredContentHeight);
     }
 }

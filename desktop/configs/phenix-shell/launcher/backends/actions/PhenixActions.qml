@@ -64,6 +64,7 @@ QtObject {
                     },
                     match: { aliases: ["dev", "devmode", "dev-mode"] },
                     template: "switch",
+                    behavior: { requireSwitchSubject: true },
                     switchState: isDevMode(),
                     switchActions: {
                         toggle: {

@@ -44,9 +44,11 @@ Rectangle {
         screenState: root.screenState
     }
 
-    StatusStrip {
+    FeatureStatusStrip {
         id: right
-        objectName: "statusIconGroup"
+        features: ShellDomains
+        summary: DashboardDomains.overview
+        screenState: root.screenState
         anchors {
             top: parent.top
             bottom: parent.bottom
@@ -56,31 +58,13 @@ Rectangle {
         requestedStyle: Config.bar.statusIndicatorStyle
         shapeRadius: Config.styling.shapeRadius
         unit: Config.spacing.unit
-        color: Config.styling.bg3
+        joinsPanel: root.rightExpanded
+        color: Config.controlTones.control
         clip: true
 
         Animations.PanelBehavior on width {
             duration: root.transitionMs
         }
 
-        NetworkIcon {
-            screenState: root.screenState
-            leadingEdge: true
-            stripRadius: right.radius
-            indicatorStyle: right.effectiveStyle
-        }
-
-        BluetoothIcon    { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
-        AudioIcon        { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
-        NotificationIcon { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
-        EnergyIcon       { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
-        StatsIcon        { screenState: root.screenState; indicatorStyle: right.effectiveStyle }
-
-        OverviewIcon {
-            screenState: root.screenState
-            trailingEdge: true
-            stripRadius: right.radius
-            indicatorStyle: right.effectiveStyle
-        }
     }
 }

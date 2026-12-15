@@ -5,11 +5,17 @@ import "logic/"
 import "logic/RoutingTree.js" as RoutingTree
 import "controllers" as Controllers
 import "policies" as P
+import "../services/domains" as Model
 
 Item {
     readonly property var tracer: Logger.scope("launcher.controller", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher.controller", { category: "launcher" })
     id: root
+
+    required property Model.FeatureSet features
+    required property QtObject sessionCommands
+    property var dashboardCommands: null
+    property var runScreenshot: null
 
     PolicyResolver {
         id: defaultPolicyResolver
@@ -19,6 +25,8 @@ Item {
     property var policyResolver: defaultPolicyResolver
     property alias query: searchSession.query
     property var backends: []
+    property alias providerExtensions: searchSession.providerExtensions
+    property alias reservedProviderScopes: searchSession.reservedProviderScopes
     property alias results: navigation.results
     property var routingTree: RoutingTree.makeTree()
     property alias selectedIndex: navigation.selectedIndex
@@ -38,7 +46,10 @@ Item {
     property alias lastDirective: navigation.lastDirective
     property alias lastEvaluatedRoot: navigation.lastEvaluatedRoot
     property alias asyncBackendQueries: searchSession.asyncBackendQueries
+    property bool acceptsActions: true
     property alias resultsQuery: navigation.resultsQuery
+    property int _resultsRevision: -1
+    readonly property bool resultsCurrent: _resultsRevision === queryRevision && resultsQuery === query
     property bool debugEnabled: false
     property string lastAsyncVisualJson: ""
     property alias pendingConfirmId: actions.pendingConfirmId
@@ -101,6 +112,10 @@ Item {
 
     Controllers.LauncherActionController {
         id: actions
+        features: root.features
+        sessionCommands: root.sessionCommands
+        dashboardCommands: root.dashboardCommands
+        runScreenshot: root.runScreenshot
         controller: root
     }
 
@@ -157,7 +172,7 @@ Item {
             output.evaluation.queryRevision = revision;
             lastEvaluation = output.evaluation;
         }
-        setResults(rows, text);
+        setResults(rows, text, revision);
     }
 
     property alias navigation: navigation
@@ -173,8 +188,11 @@ Item {
     function isRowSelectable(row) { return navigation.isRowSelectable(row); }
     function selectedResult() { return navigation.selectedResult(); }
     function rowKey(row) { return navigation.rowKey(row); }
-    function setResults(newResults, sourceQuery) { navigation.setResults(newResults, sourceQuery); }
-    function registerResultTreeView(index, treeView) { navigation.registerResultTreeView(index, treeView); }
+    function setResults(newResults, sourceQuery, revision = queryRevision) {
+        navigation.setResults(newResults, sourceQuery);
+        _resultsRevision = revision;
+    }
+    function registerResultTreeView(index, treeView, resultKey) { navigation.registerResultTreeView(index, treeView, resultKey); }
     function navigationTargets() { return navigation.navigationTargets(); }
     function resolveTreeViewAtIndex(index) { return navigation.resolveTreeViewAtIndex(index); }
     function applyNavigationTarget(target) { navigation.applyNavigationTarget(target); }
@@ -245,6 +263,9 @@ Item {
     function triggerAsyncBackends(text, currentGeneration) { tracer.trace("triggerAsyncBackends", function() { return { text: text, gen: currentGeneration }; }); searchSession.triggerAsyncBackends(text, currentGeneration); }
     function hasPendingAsyncBackends() { return searchSession.hasPendingAsyncBackends(); }
     function reset() { tracer.info("reset", function() { return {}; }); resetRequested(); }
+    function dispatchProviderAction(target, action) {
+        return root.acceptsActions && root.resultsCurrent && searchSession.dispatchProviderAction(target, action);
+    }
     function backendId(backend) { return backend ? backend.backendId || "" : ""; }
 
     // Activation/action façade

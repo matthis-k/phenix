@@ -84,6 +84,10 @@ QtObject {
             return outcome(false, false, "activation-blocked");
 
         try {
+            if (String(target.source || "").indexOf("provider:") === 0) {
+                var dispatched = root.runtime.dispatchProviderAction(target, action);
+                return outcome(dispatched, dispatched, dispatched ? "" : "provider-action-rejected");
+            }
             if (action.intent) {
                 if (!root.legacyIntentExecutor)
                     return outcome(false, false, "missing-legacy-intent-port");
@@ -154,8 +158,11 @@ QtObject {
     }
 
     function resolveAction(target, args) {
+        var providerRow = String(target.source || "").indexOf("provider:") === 0;
         if (args.action && args.action !== "default")
-            return actionById(target, args.action) || { id: args.action };
+            return actionById(target, args.action) || (providerRow ? null : { id: args.action });
+        if (providerRow)
+            return (target.actions || []).find(function(action) { return action.default; }) || null;
 
         if (target.switchActions) {
             var toggleAction = resolveSwitchToggleAction(target);

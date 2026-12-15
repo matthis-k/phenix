@@ -6,12 +6,35 @@ Item {
     required property string displayText
     required property color ink
     property int fontSize: 12
+    property int minimumValueWidth: 0
+    property string unitSuffix: "%"
+    property bool readingAvailable: true
+    readonly property real maximum: Math.max(slider.from, slider.to)
+    readonly property bool showLimit: unitSuffix !== "%" || maximum !== 100
+    readonly property string limitText: maximum.toLocaleString(Qt.locale(), "f", 0) + unitSuffix
+    readonly property string rangeText: readingAvailable && showLimit
+        ? qsTr("%1 / %2").arg(displayText).arg(limitText) : displayText
     property bool editing: false
+    property var adjustmentTarget: null
+    onAdjustmentTargetChanged: {
+        if (!editing) return;
+        editing = false;
+        if (enabled)
+            forceActiveFocus();
+    }
     signal valueEntered(real value)
 
+    FontMetrics {
+        id: metrics
+        font.pixelSize: root.fontSize
+        font.bold: true
+    }
+    implicitWidth: Math.max(minimumValueWidth, Math.ceil(Math.max(
+        metrics.advanceWidth(rangeText),
+        metrics.advanceWidth(showLimit ? qsTr("%1 / %2").arg(limitText).arg(limitText) : limitText))))
     implicitHeight: slider.height
     Accessible.role: Accessible.Button
-    Accessible.name: qsTr("Edit %1").arg(displayText)
+    Accessible.name: readingAvailable ? qsTr("Edit %1. Maximum %2.").arg(displayText).arg(limitText) : displayText
     Accessible.onPressAction: beginEdit()
     activeFocusOnTab: enabled
     Keys.onReturnPressed: beginEdit()
@@ -26,6 +49,7 @@ Item {
     }
 
     function finishEdit() {
+        if (!editing || !enabled) return;
         const input = editor.text.trim();
         let number = NaN;
         try {
@@ -48,7 +72,7 @@ Item {
         visible: !root.editing
         horizontalAlignment: Text.AlignRight
         verticalAlignment: Text.AlignVCenter
-        text: root.displayText
+        text: root.rangeText
         color: root.ink
         font.pixelSize: root.fontSize
         font.bold: true

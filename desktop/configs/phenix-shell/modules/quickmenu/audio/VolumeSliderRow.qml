@@ -6,8 +6,10 @@ import qs.components
 Item {
     id: root
 
+    signal muteRequested
+    signal volumeRequested(real value)
+
     required property var entry
-    property bool isInput: false
     property int sliderHeight: 24
     property int sliderWidth: 100
     property int iconSlotWidth: 28
@@ -21,20 +23,19 @@ Item {
 
     AudioLevelSlider {
         anchors.fill: parent
-        iconName: root.entry ? root.entry.iconName : "audio-volume-muted-symbolic"
-        iconAccessibleName: root.isInput
-            ? (root.entry?.muted ? qsTr("Unmute input") : qsTr("Mute input"))
-            : (root.entry?.muted ? qsTr("Unmute output") : qsTr("Mute output"))
-        iconColor: root.entry && root.entry.muted ? Config.styling.critical : Config.styling.text0
+        iconName: root.entry?.levelIconName ?? (root.entry?.muted ? "audio-volume-muted-symbolic" : "audio-volume-high-symbolic")
+        iconAccessibleName: root.entry?.muted ? qsTr("Unmute %1").arg(root.entry.name)
+            : qsTr("Mute %1").arg(root.entry?.name ?? "")
+        muted: !!root.entry?.muted
         valueText: `${root.volume}%`
         from: 0
         to: 100
         value: root.volume
         stepSize: 1
         enabled: !!root.entry
-        accentColor: root.entry && root.entry.muted ? Config.styling.critical : Config.colors.blue
+        accentColor: root.entry?.iconColor ?? Config.styling.text1
         iconSize: root.iconSize
-        onIconClicked: AudioService.toggleMuteById(root.entry.id)
-        onValueModified: value => AudioService.setVolumeById(root.entry.id, value)
+        onIconClicked: root.muteRequested()
+        onValueModified: value => root.volumeRequested(value)
     }
 }

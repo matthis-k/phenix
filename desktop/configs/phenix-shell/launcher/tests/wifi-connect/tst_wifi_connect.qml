@@ -28,6 +28,8 @@ TestCase {
         function isOpenNetwork(item) { return item.security === "Open"; }
         function securityLabel(item) { return item.security; }
         function wifiIconName(item) { return "network-wireless-symbolic"; }
+        readonly property string accent: "#89b4fa"
+        readonly property string wifiStatusIconName: "network-wireless-symbolic"
     }
     QtObject {
         id: session
@@ -42,7 +44,8 @@ TestCase {
     QtObject {
         id: screen
         property string pending: ""
-        function openWifiNetwork(id) { pending = id; }
+        property int opened: 0
+        function openWifiNetwork(id) { pending = id; opened += 1; }
     }
 
     NetworkView.NetworkInteractionState {
@@ -74,7 +77,12 @@ TestCase {
         allowNetworkAccess: true
     }
 
-    Actions.NetworkActions { id: networkActions }
+    Actions.NetworkActions {
+        id: networkActions
+        wifi: service
+        vpn: QtObject { property bool connected: false; property var destinations: [] }
+        bluetooth: QtObject { property bool checked: false }
+    }
     Backend.TreeBackendBase {
         id: desktopActions
         backendId: "desktop-actions"
@@ -108,10 +116,28 @@ TestCase {
         compare(radio.switchActions.toggle.payload.op, "toggleWifi");
         compare(radio.actions.find(action => action.default).payload.op, "toggleWifi");
         const actions = searchWithDesktop("wifi ");
-        compare(actions.rows.map(row => row.title), ["Connect to Wi-Fi","Toggle Wi-Fi","Turn Wi-Fi on","Turn Wi-Fi off"]);
+        compare(actions.rows.map(row => row.title), ["Connect to Wi-Fi","Wi-Fi Settings","Toggle Wi-Fi","Turn Wi-Fi on","Turn Wi-Fi off"]);
         const child = actions.rows.find(row => row.title === "Connect to Wi-Fi");
         compare(child.metadata.replaceQuery, "wifi connect ");
         compare(service.scans, 0);
+    }
+
+    function test_connect_group_opens_quick_settings_without_joining() {
+        session.query = "wifi con";
+        picker.launcherOpen = true;
+        const before = screen.opened;
+        const parent = search(session.query).rows[0];
+        verify(parent.metadata.explicitSelection);
+        verify(parent.children.length > 1);
+        verify(parent.children.every(child => child.metadata.explicitSelection));
+        compare(parent.actions[0].payload, {service:"dashboard", tab:"wifi"});
+        const settings = search("wifi settings").rows;
+        compare(settings.map(row => row.title), ["Wi-Fi Settings"]);
+        compare(settings[0].actions[0].payload, parent.actions[0].payload);
+        compare(settings[0].children.length, 0);
+        verify(!settings[0].switchActions);
+        compare(screen.opened, before);
+        compare(service.connectedId, "");
     }
 
     function test_action_matches_win_over_ssids_and_fallback_has_a_penalty() {
@@ -126,16 +152,67 @@ TestCase {
         compare(searchWithDesktop("wifi dis").rows.map(row => row.title), ["Turn Wi-Fi off"]);
         compare(searchWithDesktop("wifi off").rows.map(row => row.title), ["Turn Wi-Fi off"]);
         compare(searchWithDesktop("wifi turn on").rows.map(row => row.title), ["Turn Wi-Fi on"]);
-        compare(searchWithDesktop("wifi con").rows.map(row => row.title), ["Connect to Wi-Fi"]);
+        const early = searchWithDesktop("wifi con").rows[0];
+        compare(early.nodeId, "wifi-connect:networks");
+        compare(early.children.map(row => row.nodeId),
+            searchWithDesktop("wifi con ").rows[0].children.map(row => row.nodeId));
         const implicit = searchWithDesktop("wifi office");
         const explicit = searchWithDesktop("wifi connect office");
-        compare(implicit.rows.map(row => row.title), ["office"]);
-        compare(explicit.rows.map(row => row.title), ["office"]);
+        compare(implicit.rows.map(row => row.title), ["Connect to Wi-Fi"]);
+        compare(explicit.rows.map(row => row.title), ["Connect to Wi-Fi"]);
         compare(implicit.rows[0].id, explicit.rows[0].id);
-        verify(implicit.rows[0].score < explicit.rows[0].score);
-        compare(searchWithDesktop("wifi connect off").rows.map(row => row.title), ["off", "office"]);
-        compare(searchWithDesktop("wifi on the bus").rows.map(row => row.title), ["On the bus"]);
+        compare(implicit.rows[0].children.map(row => row.title), ["office"]);
+        compare(explicit.rows[0].children.map(row => row.title), ["office"]);
+        compare(implicit.rows[0].children[0].id, explicit.rows[0].children[0].id);
+        verify(implicit.rows[0].children[0].score < explicit.rows[0].children[0].score);
+        compare(searchWithDesktop("wifi connect off").rows[0].children.map(row => row.title), ["off", "office"]);
+        compare(searchWithDesktop("wifi on the bus").rows[0].children.map(row => row.title), ["On the bus"]);
         compare(service.scans, 0);
+    }
+
+    function test_abbreviated_connect_keeps_filtering_and_full_name_is_accessible() {
+        service.networks = service.networks.concat([
+            {id:"studio",ssid:"Studio",security:"Open"},
+            {id:"literal-settings",ssid:"Settings",security:"Open"}
+        ]);
+        const complete = searchWithDesktop("wifi connect studio").rows[0];
+        compare(complete.children.map(row => row.title), ["Studio"]);
+        const abbreviated = searchWithDesktop("wifi con studio ").rows[0];
+        compare(abbreviated.id, complete.id);
+        compare(abbreviated.children.map(row => row.nodeId), complete.children.map(row => row.nodeId));
+        compare(searchWithDesktop("wifi settings ").rows[0].title, "Wi-Fi Settings");
+        compare(searchWithDesktop("wifi connect settings").rows[0].children.map(row => row.title), ["Settings"]);
+    }
+
+    function test_connect_step_wins_without_hiding_precise_shortcut() {
+        service.networks = service.networks.concat([
+            {id:"literal",ssid:"Con Studio",security:"Open", signalStrength:1},
+            {id:"studio",ssid:"Studio",security:"WPA2", signalStrength:0.1}
+        ]);
+        const grouped = searchWithDesktop("wifi con studio").rows[0];
+        compare(grouped.nodeId, "wifi-connect:networks");
+        verify(grouped.metadata.explicitSelection);
+        compare(grouped.children.map(row => row.title), ["Studio", "Con Studio"]);
+        compare(grouped.children.map(row => row.metadata.queryPath), ["abbreviated-connect", "shortcut"]);
+        verify(grouped.children[0].metadata.pathPenalty < grouped.children[1].metadata.pathPenalty);
+        compare(search("wifi con studio ").rows[0].children.map(row => row.id), grouped.children.map(row => row.id));
+        compare(search("wifi studio").rows[0].children.filter(row => row.title === "Studio")[0].metadata.queryPath, "shortcut");
+        compare(search("wifi connect con studio").rows[0].children.map(row => row.title), ["Con Studio"]);
+
+        // The precedence belongs to the provider's cost policy, not the
+        // parser. The opposite policy uses the same competing paths.
+        const initial = picker.pathPolicy;
+        try {
+            picker.pathPolicy = { abbreviatedStep: 0.19, skippedStep: 0.01 };
+            compare(search("wifi con studio").rows[0].children.map(row => row.title), ["Con Studio", "Studio"]);
+        } finally {
+            picker.pathPolicy = initial;
+        }
+
+        service.networks = service.networks.filter(network => network.id !== "studio");
+        const only = search("wifi con studio").rows[0].children;
+        compare(only.map(row => row.title), ["Con Studio"]);
+        compare(only[0].actions[0].payload.networkId, "literal");
     }
 
     function test_radio_state_updates_without_a_scan() {
@@ -148,18 +225,42 @@ TestCase {
         service.wifiEnabled = true;
     }
 
+    function test_connect_has_one_expandable_section_with_four_networks() {
+        service.networks = service.networks.concat({id:"workshop", ssid:"Workshop", security:"WPA2"});
+        const result = searchWithDesktop("wifi connect");
+        compare(result.rows.map(row => row.title), ["Connect to Wi-Fi"]);
+        const group = result.rows[0];
+        verify(group.alwaysExpanded);
+        verify(group.expandable);
+        compare(group.actions.map(action => action.id), ["open-wifi-settings"]);
+        compare(group.children.map(row => row.title), ["Guest", "Wi-Fi SSID 1", "Wi-Fi SSID 2", "Workshop"]);
+        verify(group.children.every(row => row.depth === group.depth + 1));
+    }
+
     function test_search_engine_publishes_scoped_results() {
         const all = search("wifi connect");
-        verify(all.rows.some(row => row.title === "Wi-Fi SSID 1"), JSON.stringify(all.rows.map(row => row.title)));
-        const current = all.rows.find(row => row.title === "Guest");
+        const allNetworks = all.rows[0].children;
+        verify(allNetworks.some(row => row.title === "Wi-Fi SSID 1"), JSON.stringify(allNetworks.map(row => row.title)));
+        const current = allNetworks.find(row => row.title === "Guest");
         verify(current !== undefined);
         compare(Logic.Rows.isSelectable(current, all.query), false);
+        compare(current.metadata.statusHint, "Connected");
+        compare(current.actions.length, 0);
         const filtered = search("wifi connect SSID 2");
-        compare(filtered.rows.map(row => row.title), ["Wi-Fi SSID 2"]);
-        compare(filtered.rows[0].metadata.recordUsage, false);
+        compare(filtered.rows[0].id, all.rows[0].id);
+        const matching = filtered.rows[0].children;
+        compare(matching.map(row => row.title), ["Wi-Fi SSID 2"]);
+        compare(matching[0].metadata.recordUsage, false);
+        compare(matching[0].metadata.actionHint, "Connect…");
+        compare(matching[0].actions[0].label, "Open network setup");
         const missing = search("wifi connect unknown-name");
-        compare(missing.rows.map(row => row.title), ["No matching Wi-Fi networks"]);
-        compare(Logic.Rows.isSelectable(missing.rows[0], missing.query), false);
+        const statuses = missing.rows[0].children;
+        compare(statuses.map(row => row.title), ["No matching Wi-Fi networks"]);
+        compare(Logic.Rows.isSelectable(statuses[0], missing.query), false);
+        service.scanning = true;
+        compare(search("wifi connect unknown-name").rows[0].children[0].title, "Looking for Wi-Fi networks…");
+        service.wifiAvailable = false;
+        compare(search("wifi connect").rows[0].children[0].title, "Wi-Fi is unavailable or turned off");
         compare(search("vpn connect").rows.length, 0);
     }
 
@@ -205,14 +306,20 @@ TestCase {
         compare(Routes.routeQuery(session.routingTree, "vpn connect").endpoints.length, 0);
     }
 
+    function networksFor(query) {
+        const group = rootFor(query).children[0];
+        compare(group.id, "wifi-connect:networks");
+        return group.children;
+    }
+
     function test_results_and_deduplication() {
-        compare(rootFor("wifi connect").children.map(x => x.label), ["Guest", "Wi-Fi SSID 1", "Wi-Fi SSID 2"]);
-        const rows = rootFor("wifi connect ssiD 1").children;
+        compare(networksFor("wifi connect").map(x => x.label), ["Guest", "Wi-Fi SSID 1", "Wi-Fi SSID 2"]);
+        const rows = networksFor("wifi connect ssiD 1");
         compare(rows.length, 1);
         compare(rows[0].actionList[0].payload.networkId, "open-1");
-        compare(rootFor("wifi connect not-here").children[0].actionList.length, 0);
+        compare(networksFor("wifi connect not-here")[0].actionList.length, 0);
         service.networks = [{id:"new-aps", ssid:"Wi-Fi SSID 1", security:"Open", signalStrength:0.9}];
-        compare(rootFor("wifi connect ssid 1").children[0].id, rows[0].id);
+        compare(networksFor("wifi connect ssid 1")[0].id, rows[0].id);
     }
 
     function test_no_scans_on_typing_and_close_stops_polling() {
@@ -249,27 +356,27 @@ TestCase {
     function test_streaming_updates_keep_current_query() {
         session.query = "wifi connect ssid 3";
         picker.launcherOpen = true;
-        compare(rootFor(session.query).children[0].actionList.length, 0);
+        compare(networksFor(session.query)[0].actionList.length, 0);
         service.networks = service.networks.concat({id:"later", ssid:"Wi-Fi SSID 3", security:"Open"});
         tryCompare(session, "refreshes", 1);
-        compare(rootFor(session.query).children[0].actionList[0].payload.networkId, "later");
+        compare(networksFor(session.query)[0].actionList[0].payload.networkId, "later");
         compare(service.connectedId, "");
     }
 
     function test_explicit_selection_open_vs_secure_and_stale() {
         session.query = "wifi connect";
         picker.launcherOpen = true;
-        const open = rootFor("wifi connect ssid 1").children[0];
-        const secured = rootFor("wifi connect ssid 2").children[0];
+        const open = networksFor("wifi connect ssid 1")[0];
+        const secured = networksFor("wifi connect ssid 2")[0];
         compare(service.connectedId, "");
-        picker.activate(open, open.actionList[0]);
+        verify(picker.activate(open, open.actionList[0]));
         compare(service.connectedId, "open-1");
-        picker.activate(secured, secured.actionList[0]);
+        verify(picker.activate(secured, secured.actionList[0]));
         compare(screen.pending, "office");
         compare(service.connectedId, "open-1");
         service.connectedId = "";
         service.networks = [];
-        picker.activate(open, open.actionList[0]);
+        verify(!picker.activate(open, open.actionList[0]));
         compare(service.connectedId, "");
     }
 }

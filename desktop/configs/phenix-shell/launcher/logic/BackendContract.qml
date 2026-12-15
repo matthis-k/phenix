@@ -47,6 +47,10 @@ Singleton {
                     : true;
             },
 
+            pendingExactFileCheck: function(raw) {
+                return typeof source.pendingExactFileCheck === "function" && source.pendingExactFileCheck(raw);
+            },
+
             rootNode: function(query, context) {
                 return source.rootNode(query, context);
             },
@@ -94,8 +98,9 @@ Singleton {
             activate: function(result, action) {
                 if (typeof source.activate !== "function")
                     return false;
-                source.activate(result, action);
-                return true;
+                // Legacy handlers return void; an explicit false means the
+                // live target was rejected and must not be reported as run.
+                return source.activate(result, action) !== false;
             }
         };
     }

@@ -42,7 +42,7 @@ ShellRoot {
             anchors.fill: parent
 
             Background.Window { id: backdrop; anchors.fill: parent }
-            Dashboard.Window { id: dashboard; anchors.fill: parent; anchors.topMargin: 37; z: 2; shellScreenState: state }
+            Dashboard.LiveWindow { id: dashboard; anchors.fill: parent; anchors.topMargin: 37; z: 2; shellScreenState: state }
 
             Item {
                 anchors.left: parent.left
@@ -129,7 +129,8 @@ ShellRoot {
             || !named("vpnDestination:group-P2P") || !named("vpnDestination:group-Double_VPN")))
             return "Groups did not replace the map with advertised groups";
         if (step === 13 && (VpnService.busy || named("vpnPrimaryAction")?.text !== "Switch"
-            || named("vpnLocation")?.text !== "Dedicated IP → P2P"))
+            || !named("vpnLocation")?.text.includes("Dedicated IP")
+            || named("vpnProposedDestination")?.text !== "Switch to P2P?"))
             return "Dedicated IP was switched away without confirmation";
         if (step === 14 && (NordVPN.observedArguments.join("|") !== "P2P" || !NordVPN.busy))
             return "Confirmed group switch did not use the exact group";

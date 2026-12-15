@@ -80,7 +80,8 @@ ListView {
         onActivated: function(rank) {
             if (!root.controller)
                 return;
-            root.controller.selectedIndex = rank;
+            if (!root.controller.navigation.selectRoot(rank))
+                return;
             var result = root.controller._handleActivationWithConfirm();
             if (result && result.closeRequested)
                 root.closeRequested();

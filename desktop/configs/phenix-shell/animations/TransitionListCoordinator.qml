@@ -17,6 +17,8 @@ QtObject {
 
     property real contentHeight: 0
     property real estimatedRowHeight: 60
+    property real rowSpacing: 0
+    onRowSpacingChanged: Qt.callLater(root.recomputeTargets)
 
     property int snapshotSerial: 0
     property var lastOperations: []
@@ -193,6 +195,7 @@ QtObject {
         let y = 0;
         for (let i = 0; i < rows.length; i += 1) {
             const row = rows[i];
+            if (i > 0) y += root.rowSpacing;
             const item = makeLiveItem(row, i, y);
             visualModel.append(item);
             y += item.targetHeight;
@@ -418,7 +421,7 @@ QtObject {
                 continue;
             if (item.rank >= rank)
                 break;
-            y += positiveOr(item.targetHeight, item.visualHeight || root.estimatedRowHeight);
+            y += positiveOr(item.targetHeight, item.visualHeight || root.estimatedRowHeight) + root.rowSpacing;
         }
         return y;
     }
@@ -444,6 +447,7 @@ QtObject {
             const item = visualModel.get(idx);
             const h = positiveOr(item.measuredHeight, item.targetHeight || root.estimatedRowHeight);
 
+            if (order > 0) y += root.rowSpacing;
             visualModel.setProperty(idx, "targetRank", order);
             visualModel.setProperty(idx, "targetY", y);
             visualModel.setProperty(idx, "targetHeight", h);

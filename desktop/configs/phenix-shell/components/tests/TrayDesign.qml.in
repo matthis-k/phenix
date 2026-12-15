@@ -314,8 +314,8 @@ ShellRoot {
                     && Math.sign(named("trayTitle:2").mapToItem(null, 0, 0).x - second) !== panel.direction)
                     return "Deeper submenu changed direction";
                 const row = named("trayMenu:Devices") || named("trayMenu:Workstation");
-                const chevron = walk(row, item => item.objectName === "traySubmenuChevron");
-                if (chevron?.iconName !== "go-next-symbolic") return "Submenu chevron did not point right";
+                const chevron = walk(row, item => item.objectName === "submenuChevron" && item.visible);
+                if (chevron?.text !== "›") return "Submenu chevron did not point right";
             }
         }
         const tray = named("inlineTray");
@@ -356,7 +356,7 @@ ShellRoot {
         if (step === 4 && (!named("trayMenu:Devices") || !named("trayMenu:Workstation")))
             return "Child column did not keep its parent";
         if (step === 5 && (!named("trayMenu:Synchronize on metered networks")?.menuCheckable
-            || named("trayMenu:Synchronize on metered networks")?.status !== "✓"))
+            || named("trayMenu:Synchronize on metered networks")?.checkMark !== "✓"))
             return "Deep submenu checkbox missing";
         if (step === 6 && (!named("trayMenu:Projects") || named("trayMenu:Pause synchronization")))
             return "Hovering a sibling did not replace only the downstream branch";
@@ -429,8 +429,8 @@ ShellRoot {
                         if (!root.named("trayMenu:Disconnect")) return root.fail("Right-click failed to open exported menu");
                         root.named("inlineTray").closeMenu();
                         root.click("trayApp:syncthing");
-                        if (root.named("trayMenu:Paused")?.status !== ""
-                            || root.named("trayMenu:Automatic discovery")?.status !== "●")
+                        if (root.named("trayMenu:Paused")?.checkMark !== ""
+                            || root.named("trayMenu:Automatic discovery")?.checkMark !== "●")
                             return root.fail("Initial checkbox/radio states are incorrect");
                         root.click("trayMenu:View transfer log");
                         if (root.triggerCount !== 1 || !root.named("trayPanel"))

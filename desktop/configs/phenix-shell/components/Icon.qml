@@ -3,6 +3,7 @@ import QtQuick.Controls.Basic as Basic
 import Quickshell
 import Quickshell.Widgets
 import qs.services
+import "BuiltInGlyphs.js" as BuiltInGlyphs
 
 Item {
     id: root
@@ -17,16 +18,22 @@ Item {
 
     readonly property bool hasImplicitSize: implicitSize >= 0
     readonly property bool hasIconName: iconName !== "" || fallbackIconName !== ""
-    readonly property var iconPath: hasIconName
-        ? (iconName ? Quickshell.iconPath(iconName, true) : "")
+    readonly property var iconPath: source === undefined && !builtInAsset && wifiSignalLevel < 0 && hasIconName
+        ? (iconName.startsWith("/") ? Qt.resolvedUrl(iconName)
+            : iconName ? Quickshell.iconPath(iconName, true) : "")
             || (fallbackIconName ? Quickshell.iconPath(fallbackIconName, true) : "")
         : undefined
-    readonly property var resolvedSource: root.source !== undefined ? root.source : root.iconPath
-    readonly property bool hasResolvedSource: root.resolvedSource !== undefined
-        && root.resolvedSource !== null
-        && root.resolvedSource !== ""
+    property bool useBuiltInGlyph: true
+    readonly property int wifiSignalLevel: useBuiltInGlyph && source === undefined
+        ? BuiltInGlyphs.wifiLevel(iconName) : -1
+    readonly property string builtInAsset: useBuiltInGlyph && source === undefined
+        ? BuiltInGlyphs.asset(iconName) : ""
+    readonly property var resolvedSource: source !== undefined ? source : builtInAsset
+        ? Qt.resolvedUrl("../assets/status/" + builtInAsset + ".svg") : iconPath
+    readonly property bool hasResolvedSource: wifiSignalLevel < 0 && resolvedSource !== undefined
+        && resolvedSource !== null && resolvedSource !== ""
     readonly property bool tinted: root.color !== null
-        && (root.color !== undefined || root.monochrome)
+        && (root.color !== undefined || root.monochrome || root.builtInAsset !== "")
     readonly property color tint: root.color !== undefined && root.color !== null
         ? root.color
         : Config.styling.text1
@@ -39,6 +46,17 @@ Item {
 
     implicitWidth: hasImplicitSize ? implicitSize : Math.max(16, parent ? parent.height : icon.implicitWidth)
     implicitHeight: hasImplicitSize ? implicitSize : Math.max(16, parent ? parent.height : icon.implicitHeight)
+
+    Loader {
+        anchors.centerIn: parent
+        width: root.hasImplicitSize ? Math.min(root.implicitSize, root.width, root.height) : root.width
+        height: root.hasImplicitSize ? Math.min(root.implicitSize, root.width, root.height) : root.height
+        active: root.wifiSignalLevel >= 0
+        sourceComponent: WifiSignalGlyph {
+            level: root.wifiSignalLevel
+            tint: root.tint
+        }
+    }
 
     IconImage {
         id: icon

@@ -6,7 +6,7 @@ tests=$(cd "$(dirname "$0")" && pwd)
 launcher=$(dirname "$tests")
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch"/{logic,policies,backends/actions,backends/tree,network,tests,imports/Quickshell,imports/qs/services}
+mkdir -p "$scratch"/{logic,policies,backends/actions,backends/tree,providers,network,tests,imports/Quickshell,imports/qs/services}
 cp "$launcher"/logic/*.{qml,js} "$scratch/logic/"
 # Quickshell's directory loader imports singleton files by filename. In
 # stock Qt resolve the same types with qmldir while leaving their code intact.
@@ -24,6 +24,7 @@ cp "$launcher/PolicyRegistry.qml" "$scratch/"
 printf 'singleton PolicyRegistry 1.0 PolicyRegistry.qml\n' > "$scratch/qmldir"
 cp "$launcher"/policies/*.qml "$scratch/policies/"
 cp "$launcher"/backends/{CalculatorBackend,LauncherBackendBase,WifiConnectBackend,TreeBackendBase}.qml "$scratch/backends/"
+cp "$launcher"/providers/{Arithmetic.js,CalculatorProvider.qml} "$scratch/providers/"
 cp "$launcher"/backends/tree/*.qml "$scratch/backends/tree/"
 cp "$launcher"/backends/actions/NetworkActions.qml "$scratch/backends/actions/"
 cp "$launcher/../modules/quickmenu/network/NetworkInteractionState.qml" "$scratch/network/"

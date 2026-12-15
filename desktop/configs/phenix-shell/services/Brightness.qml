@@ -44,7 +44,8 @@ Singleton {
         return "display-brightness-high-symbolic";
     }
 
-    readonly property color iconColor: available ? Config.styling.primaryAccent : Config.styling.text2
+    readonly property color iconColor: !available ? Config.styling.text2
+        : percent > 0 ? Config.colors.yellow : Config.styling.text1
 
     readonly property string state: {
         if (!available) return "unavailable";

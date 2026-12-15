@@ -1,28 +1,56 @@
 import QtQuick
 import QtQuick.Controls.Basic as Controls
+import "../style/Phenix/Style" as UI
 
 Controls.Button {
     id: control
 
+    readonly property bool participatesInJoinedRow: true
+    property bool joinsLeft: parent?.hasNeighbor?.(control, -1) ?? false
+    property bool joinsRight: parent?.hasNeighbor?.(control, 1) ?? false
+
     required property var theme
-    required property color accent
-    required property string iconName
-    property string fallbackIconName: ""
+    required property UI.Intent intent
+    required property UI.SessionConfirmation coordinator
+    property bool blocked: false
+    readonly property string operation: intent.key
+    readonly property color accent: intent.accent
+    readonly property bool confirming: feedback.armed
+    signal requested(string operation)
 
     implicitWidth: 44
     implicitHeight: 44
+    text: intent.label
+    visible: intent.visible
+    enabled: feedback.available
     hoverEnabled: true
     padding: 0
-    Accessible.name: text
+    autoRepeat: false
+    Keys.forwardTo: [feedback]
+    Accessible.name: feedback.accessibleName
+    Accessible.description: feedback.accessibleDescription
+    readonly property string actionTooltip: feedback.tooltip
 
-    contentItem: SessionActionIcon {
-        tint: control.accent
-        iconName: control.iconName
-        fallbackIconName: control.fallbackIconName
+    UI.IntentBinding {
+        id: feedback
+        button: control
+        intent: control.intent
+        coordinator: control.coordinator
+        blocked: control.blocked
+        onRequested: operation => control.requested(operation)
     }
 
-    background: Rectangle {
-        color: control.down ? control.theme.surface2 : control.hovered ? Qt.tint(control.theme.surface0, Qt.alpha(control.accent, 0.12)) : control.theme.surface0
+    contentItem: SessionActionIcon {
+        objectName: "sessionActionGlyph"
+        tint: control.accent
+        iconName: feedback.displayIcon
+        fallbackIconName: feedback.fallbackIcon
+    }
+
+    background: JoinedSurface {
+        joinsLeft: control.joinsLeft
+        joinsRight: control.joinsRight
+        color: control.down ? control.theme.surface2 : (control.confirming || control.hovered) ? Qt.tint(control.theme.surface0, Qt.alpha(control.accent, 0.12)) : control.theme.surface0
         radius: control.theme.radius
         border.width: control.visualFocus ? 2 : 0
         border.color: control.accent
@@ -32,20 +60,21 @@ Controls.Button {
             anchors.horizontalCenter: parent.horizontalCenter
             width: parent.width - Math.min(20, parent.width / 4)
             height: 2
-            radius: 1
+            radius: Math.min(control.theme.radius, height / 2)
             color: control.accent
-            visible: control.down || control.hovered || control.visualFocus
+            visible: control.confirming || control.down || control.hovered || control.visualFocus
         }
     }
 
     Controls.ToolTip {
+        id: tooltip
         objectName: "lockPowerTooltip"
         // A locked session must never rely on a separate native popup surface.
         popupType: Controls.Popup.Item
         parent: control
         x: Math.round((control.width - width) / 2)
         y: -height - control.theme.unit * 2
-        margins: 0
+        margins: control.theme.unit * 2
 
         onOpened: {
             const gap = control.theme.unit * 2;
@@ -55,12 +84,12 @@ Controls.Button {
             else
                 y = -height - gap;
         }
-        delay: 500
+        delay: 420
         padding: control.theme.unit * 2
-        text: control.text
+        text: control.actionTooltip
         visible: control.visible && control.enabled && !control.down && (control.hovered || control.visualFocus)
         contentItem: Text {
-            text: control.text
+            text: tooltip.text
             textFormat: Text.PlainText
             color: control.theme.text
             font.pixelSize: 12

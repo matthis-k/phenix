@@ -64,15 +64,13 @@ QtObject {
     }
 
     function connectivityLabel(connectivity) {
-        if (connectivity === "full")
-            return "Connected";
-        if (connectivity === "portal")
-            return "Captive portal";
-        if (connectivity === "limited")
-            return "Limited";
-        if (connectivity === "none")
-            return "No internet";
-        return connectivity;
+        switch (connectivity) {
+        case "full": return qsTr("Internet available");
+        case "portal": return qsTr("Sign-in required");
+        case "limited": return qsTr("Limited connectivity");
+        case "none": return qsTr("No internet");
+        default: return qsTr("Connectivity unavailable");
+        }
     }
 
 }

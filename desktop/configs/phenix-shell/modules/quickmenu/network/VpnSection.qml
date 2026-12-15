@@ -3,9 +3,12 @@ import QtQuick.Layouts
 import QtQuick.Controls.Basic
 import qs.services
 import qs.components
+import "../../../services/domains" as Model
 
-ColumnLayout {
+SemanticColumn {
     id: root
+    required property Model.VpnDomain vpnState
+    required property Model.TrafficState traffic
 
     property var tabSwipeTarget: null
     property bool pickerOpen: false
@@ -66,7 +69,7 @@ ColumnLayout {
     }
 
     Keys.onPressed: event => {
-        if (!pickerOpen || searchOpen || VpnService.busy)
+        if (!pickerOpen || searchOpen || root.vpnState.busy)
             return;
         const chord = Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier;
         if (event.key === Qt.Key_F && event.modifiers === Qt.ControlModifier) {
@@ -85,33 +88,25 @@ ColumnLayout {
         const query = locationSearch.trim().toLowerCase();
         if (!query)
             return [];
-        return VpnService.destinations.filter(d => (d.label + " " + d.subtext).toLowerCase().includes(query)
+        return root.vpnState.destinations.filter(d => (d.label + " " + d.subtext).toLowerCase().includes(query)
             || String(d.value || "").replace(/_/g, " ").toLowerCase().includes(query));
     }
-    readonly property bool failedConnect: !VpnService.busy && VpnService.currentOperationKind === "connect"
-        && VpnService.currentOperationLastError !== ""
-    readonly property var activeDestination: VpnService.destinations.find(d =>
-        d.kind === "country" && locationKey(d.name) === locationKey(VpnService.country))
+    readonly property bool failedConnect: vpnState.failedConnect
+    readonly property var activeDestination: vpnState.activeDestination
     readonly property var retryTarget: failedConnect && lastRequested
-        && locationKey(lastRequested.id === "fastest" ? "fastest" : targetLabel(lastRequested))
-            === locationKey(VpnService.currentOperationTarget) ? lastRequested : null
-    readonly property string effectiveId: VpnService.connecting ? lastRequested?.id || ""
-        : VpnService.connected ? activeDestination?.id || "" : ""
+        && root.vpnState.locationKey(lastRequested.id === "fastest" ? "fastest" : targetLabel(lastRequested))
+            === root.vpnState.locationKey(root.vpnState.currentOperationTarget) ? lastRequested : null
+    readonly property string effectiveId: root.vpnState.connecting ? lastRequested?.id || ""
+        : root.vpnState.connected ? activeDestination?.id || "" : ""
     readonly property string actionText: pendingSwitch ? qsTr("Switch") : retryTarget ? qsTr("Retry")
-        : VpnService.requested ? qsTr("Disconnect") : qsTr("Connect")
-    readonly property string currentLocation: VpnService.currentOperationTarget === "fastest"
-        ? qsTr("Fastest server") : VpnService.currentOperationTarget.replace(/_/g, " ")
-    readonly property var groups: VpnService.destinations.filter(d => d.kind === "group")
+        : root.vpnState.requested ? qsTr("Disconnect") : qsTr("Connect")
+    readonly property string operationLocation: vpnState.operationLocation
+    readonly property var groups: vpnState.groups.slice()
         .sort((a, b) => Number(isDedicated(b)) - Number(isDedicated(a)) || a.label.localeCompare(b.label))
 
-    spacing: Config.spacing.xs
-
-    function locationKey(value) {
-        return String(value || "").replace(/_/g, " ").trim().toLowerCase();
-    }
 
     function isDedicated(destination) {
-        return destination.kind === "group" && locationKey(destination.value) === "dedicated ip";
+        return destination.kind === "group" && root.vpnState.locationKey(destination.value) === "dedicated ip";
     }
 
     function targetLabel(destination) {
@@ -119,46 +114,45 @@ ColumnLayout {
     }
 
     function choose(destination, confirmed = false) {
-        if (!destination || !VpnService.available || (VpnService.busy && !VpnService.managed)) return;
-        if (VpnService.onDedicatedIp && !isDedicated(destination) && !confirmed) {
+        if (!destination || !root.vpnState.available || (root.vpnState.busy && !root.vpnState.managed)) return;
+        if (root.vpnState.onDedicatedIp && !isDedicated(destination) && !confirmed) {
             pendingSwitch = destination;
             return;
         }
         const sameCity = destination.kind === "city" && destination.id === activeDestination?.id
-            && locationKey(destination.city) === locationKey(VpnService.city);
-        if (VpnService.connected && (VpnService.onDedicatedIp ? isDedicated(destination) : sameCity))
+            && root.vpnState.locationKey(destination.city) === root.vpnState.locationKey(root.vpnState.city);
+        if (root.vpnState.connected && (root.vpnState.onDedicatedIp ? isDedicated(destination) : sameCity))
             return;
 
-        if (VpnService.connect(destination.id, destination.city)) {
+        if (root.vpnState.connect(destination.id, destination.city)) {
             lastRequested = destination;
             pendingSwitch = null;
             closeSearch();
         }
     }
 
-    RowLayout {
+    SemanticRow {
         Layout.fillWidth: true
-        spacing: 8
 
         Icon {
             implicitSize: 20
-            iconName: VpnService.iconName
-            color: VpnService.iconColor
+            iconName: root.vpnState.glyph
+            color: root.vpnState.accent
         }
 
-        ColumnLayout {
+        SemanticColumn {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            spacing: 2
+            group: SemanticColumn.TextPair
 
             Text {
                 Layout.fillWidth: true
                 objectName: "vpnStatus"
-                text: VpnService.managed ? VpnService.statusText
-                    : VpnService.connecting ? qsTr("Connecting…")
-                    : VpnService.busy ? qsTr("Working…")
-                    : VpnService.connected ? qsTr("Connected") : qsTr("Not connected")
-                color: VpnService.iconColor
+                text: root.vpnState.managed ? root.vpnState.statusText
+                    : root.vpnState.connecting ? qsTr("Connecting…")
+                    : root.vpnState.busy ? qsTr("Working…")
+                    : root.vpnState.connected ? qsTr("Connected") : qsTr("Not connected")
+                color: root.vpnState.accent
                 font.pixelSize: 13
                 font.bold: true
                 elide: Text.ElideRight
@@ -169,12 +163,10 @@ ColumnLayout {
                 Layout.minimumWidth: 0
                 motionEnabled: Config.behaviour.animation.enabled
                 objectName: "vpnLocation"
-                text: VpnService.connecting ? root.currentLocation
-                    : root.pendingSwitch ? qsTr("Dedicated IP → %1").arg(root.targetLabel(root.pendingSwitch))
-                    : root.retryTarget ? root.currentLocation
-                    : VpnService.managed && VpnService.statusDetail ? VpnService.statusDetail
-                    : VpnService.connected ? [VpnService.onDedicatedIp ? qsTr("Dedicated IP") : "", VpnService.city,
-                        VpnService.country].filter(Boolean).join(", ")
+                text: root.vpnState.connected ? [root.vpnState.onDedicatedIp ? qsTr("Dedicated IP") : "", root.vpnState.city,
+                        root.vpnState.country].filter(Boolean).join(", ")
+                    : root.vpnState.connecting || root.retryTarget ? root.operationLocation
+                    : root.vpnState.managed && root.vpnState.statusDetail ? root.vpnState.statusDetail
                     : qsTr("Fastest server")
                 color: Config.styling.text1
                 font.pixelSize: 12
@@ -183,30 +175,33 @@ ColumnLayout {
 
         SmallButton {
             objectName: "vpnPrimaryAction"
-            visible: !VpnService.busy || VpnService.managed
+            visible: !root.vpnState.busy || root.vpnState.managed
             text: root.actionText
-            backgroundColor: Config.styling.bg3
-            enabled: VpnService.available
+            treatment: root.pendingSwitch || root.retryTarget || !root.vpnState.requested
+                ? ActionButton.Tonal : ActionButton.Outlined
+            enabled: root.vpnState.available
             onClicked: {
                 if (root.pendingSwitch)
                     root.choose(root.pendingSwitch, true);
                 else if (root.retryTarget)
-                    root.choose(root.retryTarget);
-                else if (VpnService.managed || VpnService.requested)
-                    VpnService.toggle();
+                    root.choose(root.retryTarget, true);
+                else if (root.vpnState.managed || root.vpnState.requested)
+                    root.vpnState.toggle();
                 else
-                    root.choose(VpnService.destinations[0]);
+                    root.choose(root.vpnState.destinations[0]);
             }
         }
 
         SmallButton {
-            visible: VpnService.needsSignIn
+            visible: root.vpnState.needsSignIn
+            treatment: ActionButton.Tonal
             text: qsTr("Sign in")
-            onClicked: VpnService.signIn()
+            onClicked: root.vpnState.signIn()
         }
 
         SmallButton {
             objectName: "vpnCancelSwitch"
+            treatment: ActionButton.Outlined
             visible: !!root.pendingSwitch
             text: qsTr("Cancel")
             onClicked: root.pendingSwitch = null
@@ -214,17 +209,18 @@ ColumnLayout {
 
         DashboardIconButton {
             objectName: "vpnOpenSearch"
-            visible: !root.searchOpen && (!VpnService.busy || VpnService.managed) && !root.pendingSwitch
+            visible: !root.searchOpen && (!root.vpnState.busy || root.vpnState.managed) && !root.pendingSwitch
             implicitWidth: 32
             implicitHeight: 30
             iconName: "system-search-symbolic"
             accessibleName: qsTr("Search countries or groups")
-            toolTipText: accessibleName
+            accessibleDescription: qsTr("Type a country or press Ctrl+F")
+            toolTipText: qsTr("Search countries or groups (Ctrl+F)")
             onClicked: root.openSearch("")
         }
 
         BusyIndicator {
-            running: VpnService.busy
+            running: root.vpnState.busy
             visible: running
             Layout.preferredWidth: 26
             Layout.preferredHeight: 26
@@ -232,26 +228,37 @@ ColumnLayout {
         }
     }
 
+    SemanticLabel {
+        Layout.fillWidth: true
+        visible: !!root.pendingSwitch
+        objectName: "vpnProposedDestination"
+        text: root.pendingSwitch ? qsTr("Switch to %1?").arg(root.targetLabel(root.pendingSwitch)) : ""
+        textFormat: Text.PlainText
+        wrapMode: Text.Wrap
+    }
+
     Text {
         Layout.fillWidth: true
         objectName: "vpnError"
-        visible: !VpnService.busy && VpnService.currentOperationLastError !== ""
-        text: VpnService.currentOperationLastError
+        visible: !root.vpnState.busy && root.vpnState.currentOperationLastError !== ""
+        text: root.vpnState.connected && root.retryTarget
+            ? qsTr("%1: %2").arg(root.targetLabel(root.retryTarget)).arg(root.vpnState.currentOperationLastError)
+            : root.vpnState.currentOperationLastError
+        textFormat: Text.PlainText
         color: Config.styling.critical
         wrapMode: Text.Wrap
         font.pixelSize: 12
     }
 
-    ColumnLayout {
+    SemanticColumn {
         Layout.fillWidth: true
         visible: root.pickerOpen
-        enabled: (!VpnService.busy || VpnService.managed) && !root.pendingSwitch
-        spacing: Config.spacing.xs
+        enabled: (!root.vpnState.busy || root.vpnState.managed) && !root.pendingSwitch
 
-        RowLayout {
+        SemanticRow {
             visible: root.searchOpen
             Layout.fillWidth: true
-            spacing: 4
+            group: SemanticRow.Compact
 
             TextField {
                 id: search
@@ -269,7 +276,7 @@ ColumnLayout {
                 onAccepted: if (root.matches.length > 0) root.choose(root.matches[0])
 
                 background: Rectangle {
-                    color: Config.styling.bg3
+                    color: Config.controlTones.control
                     border.color: search.activeFocus ? Config.styling.primaryAccent : Config.styling.bg5
                     border.width: 1
                 }
@@ -286,10 +293,17 @@ ColumnLayout {
             }
         }
 
-        RowLayout {
+        SemanticLabel {
+            Layout.fillWidth: true
+            visible: !root.searchOpen && !root.focusedCountry && !root.showGroups
+            role: SemanticLabel.Caption
+            text: qsTr("Type a country or press Ctrl+F to search.")
+            wrapMode: Text.Wrap
+        }
+
+        ControlGroup {
             visible: !root.searching && !root.focusedCountry
             Layout.fillWidth: true
-            spacing: Config.spacing.xxs
 
             SmallButton {
                 Layout.fillWidth: true
@@ -321,12 +335,10 @@ ColumnLayout {
                 }
             }
 
-            Text {
+            SemanticLabel {
+                role: SemanticLabel.Heading
                 Layout.fillWidth: true
                 text: root.focusedCountry?.label || ""
-                color: Config.styling.text0
-                font.pixelSize: 13
-                font.bold: true
                 elide: Text.ElideRight
             }
         }
@@ -339,6 +351,20 @@ ColumnLayout {
         }
 
         Loader {
+            id: cityLookup
+            active: cityPicker.active
+            visible: false
+            sourceComponent: root.vpnState.cityLookupComponent
+
+            Binding {
+                target: cityLookup.item
+                property: "country"
+                value: root.focusedCountry?.value ?? ""
+                when: !!cityLookup.item
+            }
+        }
+
+        Loader {
             id: cityPicker
             Layout.fillWidth: true
             active: root.pickerOpen && !!root.focusedCountry
@@ -346,9 +372,10 @@ ColumnLayout {
             sourceComponent: Component {
                 VpnCityList {
                     country: root.focusedCountry
-                    selectedId: VpnService.connecting ? root.lastRequested?.rowId || ""
-                        : VpnService.connected && root.activeDestination?.id === country?.id
-                            ? "city-" + root.locationKey(VpnService.city) : ""
+                    directory: cityLookup.item
+                    selectedId: root.vpnState.connecting ? root.lastRequested?.rowId || ""
+                        : root.vpnState.connected && root.activeDestination?.id === country?.id
+                            ? "city-" + root.vpnState.locationKey(root.vpnState.city) : ""
                     tabSwipeTarget: root.tabSwipeTarget
                     onLocationSelected: destination => root.choose(destination)
                 }
@@ -366,14 +393,14 @@ ColumnLayout {
     Component {
         id: countryMap
         VpnCountryMap {
-            destinations: VpnService.destinations
+            destinations: root.vpnState.destinations
             selectedId: root.effectiveId
             focusedCountry: root.focusedCountry
             cityDestinations: cityPicker.item?.destinations || []
-            currentCity: VpnService.connecting ? root.lastRequested?.city || ""
-                : root.activeDestination?.id === root.focusedCountry?.id && VpnService.connected ? VpnService.city : ""
-            cityConnected: VpnService.connected && !VpnService.connecting
-            connectedCountry: VpnService.connected ? VpnService.country : ""
+            currentCity: root.vpnState.connecting ? root.lastRequested?.city || ""
+                : root.activeDestination?.id === root.focusedCountry?.id && root.vpnState.connected ? root.vpnState.city : ""
+            cityConnected: root.vpnState.connected && !root.vpnState.connecting
+            connectedCountry: root.vpnState.connected ? root.vpnState.country : ""
             onCountrySelected: destination => root.choose(destination)
             onCitySelected: destination => root.choose(destination)
             onBrowseCountry: destination => root.browse(destination)
@@ -385,7 +412,7 @@ ColumnLayout {
         VpnDestinationList {
             matches: root.searching ? root.matches : root.groups
             emptyText: root.searching ? qsTr("No matching destinations") : qsTr("No server groups reported")
-            selectedId: VpnService.onDedicatedIp
+            selectedId: root.vpnState.onDedicatedIp
                 ? root.groups.find(d => root.isDedicated(d))?.id || "" : root.effectiveId
             tabSwipeTarget: root.tabSwipeTarget
             onDestinationSelected: destination => root.choose(destination)
@@ -393,27 +420,28 @@ ColumnLayout {
         }
     }
 
-    Text {
+    SemanticLabel {
+        role: SemanticLabel.Caption
         Layout.fillWidth: true
-        visible: root.detailed && VpnService.connected && text !== ""
-        text: [VpnService.server, VpnService.technology, VpnService.protocol].filter(Boolean).join(" · ")
-        color: Config.styling.text1
-        font.pixelSize: 11
+        visible: root.detailed && root.vpnState.connected && text !== ""
+        text: [root.vpnState.server, root.vpnState.technology, root.vpnState.protocol].filter(Boolean).join(" · ")
         elide: Text.ElideRight
     }
 
     SmallButton {
-        visible: VpnService.needsSignIn
+        visible: root.vpnState.needsSignIn
         objectName: "vpn-sign-in"
+        treatment: ActionButton.Tonal
         text: qsTr("Sign in")
-        onClicked: VpnService.signIn()
+        onClicked: root.vpnState.signIn()
     }
 
     NetworkMetricsRow {
         Layout.fillWidth: true
-        visible: root.detailed && VpnService.connected
-        downloadRate: Stats.vpnRxBytesPerSecond
-        uploadRate: Stats.vpnTxBytesPerSecond
+        visible: root.detailed && root.vpnState.connected
+        ratesAvailable: root.traffic.vpnRatesAvailable
+        downloadText: root.traffic.formatRate(root.traffic.vpnRxBytesPerSecond)
+        uploadText: root.traffic.formatRate(root.traffic.vpnTxBytesPerSecond)
         accentColor: Config.colors.mauve
     }
 }

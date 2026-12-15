@@ -1,8 +1,12 @@
 import QtQml
 import qs.services
 import "../../logic/EvaluationProfiles.js" as EvalProfiles
+import "../../../services/domains" as Model
 
 QtObject {
+    required property Model.AudioDomain audio
+    required property Model.EnergyDomain energy
+
     readonly property var tracer: Logger.scope("backend.actions.audio", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.actions.audio", { category: "backend" })
 
@@ -16,8 +20,8 @@ QtObject {
             id: "audio",
             display: {
                 title: qsTr("Audio"),
-                icon: AudioService.outputIconName,
-                iconColor: AudioService.outputMuted ? Config.styling.critical : Config.styling.secondaryAccent
+                icon: audio.glyph,
+                iconColor: audio.accent
             },
             match: {
                 aliases: ["audio", "sound", "volume", "mute"],
@@ -25,14 +29,14 @@ QtObject {
             },
             template: "flat-action-group",
             behavior: { filterChildren: true, selectable: false },
-            children: AudioService.outputDeviceEntries().map(function(entry) {
+            children: audio.outputs.entries.map(function(entry) {
                 return {
                     id: "sink-" + entry.id,
                     display: {
                         title: entry.name,
                         subtitle: entry.default ? qsTr("Default output") : qsTr("Output"),
                         icon: entry.iconName,
-                        iconColor: entry.muted ? Config.styling.critical : Config.styling.secondaryAccent
+                        iconColor: entry.iconColor
                     },
                     match: {
                         aliases: ["sink", "output", "speaker", entry.name],
@@ -50,7 +54,7 @@ QtObject {
     }
 
     function streamChildren(outputId) {
-        var streams = AudioService.streamEntriesForOutput(outputId);
+        var streams = audio.streamEntriesForOutput(outputId);
         return streams.length > 0 ? [{
             id: "streams",
             display: {
@@ -73,12 +77,17 @@ QtObject {
                         title: stream.name,
                         subtitle: stream.volume + "%",
                         icon: stream.iconName,
-                        iconColor: stream.muted ? Config.styling.critical : Config.styling.secondaryAccent
+                        iconColor: stream.iconColor
                     },
                     match: {
                         aliases: ["stream", "volume", stream.name],
                         fields: { subtitle: false }
                     },
+                    // A stream name is also often an installed app name.
+                    // Expose its control only with audio context or in an
+                    // explicitly browsed group (empty residual query).
+                    behavior: { requiredSearchContext: ["audio", "sound", "volume", "mute", "unmute",
+                        "silence", "audible", "stream", "streams", "output", "sink", "speaker", "speakers"] },
                     switchState: stream.muted,
                     control: stream.control,
                     switchActions: muteActions(stream.switchActions, stream.id, stream.name)
@@ -131,9 +140,9 @@ QtObject {
             id: "brightness",
             display: {
                 title: qsTr("Brightness"),
-                subtitle: Brightness.available ? qsTr("Screen brightness") : qsTr("Backlight unavailable"),
+                subtitle: energy.brightness.available ? qsTr("Screen brightness") : qsTr("Backlight unavailable"),
                 icon: "display-brightness-symbolic",
-                iconColor: Brightness.available ? Config.styling.primaryAccent : Config.styling.text2
+                iconColor: energy.brightness.accent
             },
             match: {
                 aliases: ["brightness", "backlight", "screen"],
@@ -145,9 +154,9 @@ QtObject {
                 id: "brightness-volume",
                 display: {
                     title: qsTr("Brightness"),
-                    subtitle: Brightness.available ? (Brightness.percent + "%") : qsTr("Unavailable"),
+                    subtitle: energy.brightness.available ? (energy.brightness.value + "%") : qsTr("Unavailable"),
                     icon: "display-brightness-symbolic",
-                    iconColor: Brightness.available ? Config.styling.primaryAccent : Config.styling.text2
+                    iconColor: energy.brightness.accent
                 },
                 match: {
                     aliases: ["brightness", "level", "slider"],
@@ -159,7 +168,7 @@ QtObject {
                     from: 0,
                     to: 100,
                     step: 5,
-                    value: Brightness.percent
+                    value: energy.brightness.value
                 }
             }]
         };

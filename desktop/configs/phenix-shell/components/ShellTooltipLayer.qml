@@ -11,7 +11,7 @@ PanelWindow {
     required property string tooltipTitle
     required property string tooltipDetail
     required property Component tooltipContent
-    required property color tooltipAccent
+    property var tooltipAccent: undefined
     required property real tooltipGap
 
     readonly property var placement: {
@@ -47,10 +47,11 @@ PanelWindow {
     ShellTooltipBubble {
         id: bubble
         anchors.fill: parent
+        paletteAnchor: root.anchorItem
         title: tooltipTitle
         detail: tooltipDetail
         contentComponent: tooltipContent
-        accent: tooltipAccent
+        preferredAccent: tooltipAccent
         maximumWidth: Math.min(288, Math.max(1, (panel?.screen?.width ?? 288) - 2 * tooltipGap))
     }
 }

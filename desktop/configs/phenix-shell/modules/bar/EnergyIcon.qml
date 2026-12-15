@@ -2,23 +2,19 @@ import QtQuick
 import QtQuick.Layouts
 import qs.components
 import qs.services
+import "../../services/domains" as Model
 
 StatusIcon {
     id: root
-    visible: PowerService.hasBattery
+    required property Model.EnergyDomain domain
+    visible: root.domain.hasBattery
 
-    statusGlyph: PowerService.charging ? "battery-charge"
-        : "battery-" + Math.min(4, Math.max(0, Math.ceil((PowerService.batteryPercent || 0) / 25)))
     label: qsTr("Battery and Power")
-    iconName: PowerService.iconName
-    readonly property string chargeState: PowerService.charging
-        ? PowerService.formatDuration(PowerService.timeToFull, qsTr("Full in ")) || qsTr("Charging")
-        : PowerService.onBattery
-            ? PowerService.formatDuration(PowerService.timeToEmpty, qsTr("Empty in ")) || qsTr("On battery")
-            : qsTr("Plugged in")
-    readonly property string profileName: PowerService.profileLabel(PowerService.profile)
-    hoverStatus: qsTr("%1% · %2").arg(PowerService.batteryPercent).arg(chargeState) + "\n" + profileName
-    toolTipContent: PowerService.hasBattery ? chargeSummary : null
+    iconName: root.domain.glyph
+    readonly property string chargeState: root.domain.chargeState
+    readonly property string profileName: root.domain.profileLabel(root.domain.profile)
+    hoverStatus: root.domain.hoverStatus
+    toolTipContent: root.domain.hasBattery ? chargeSummary : null
 
     Component {
         id: chargeSummary
@@ -28,9 +24,9 @@ StatusIcon {
 
             TooltipGauge {
                 Layout.fillWidth: true
-                percent: PowerService.batteryPercent
+                percent: root.domain.batteryPercent
                 label: root.chargeState
-                accent: PowerService.iconColor
+                accent: root.domain.batteryAccent
             }
 
             Text {
@@ -43,5 +39,6 @@ StatusIcon {
             }
         }
     }
+    iconColor: domain.accent
     tabName: "energy"
 }

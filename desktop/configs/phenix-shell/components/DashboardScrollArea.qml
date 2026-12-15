@@ -7,6 +7,7 @@ ScrollView {
     id: root
 
     property int contentSpacing: -1
+    property bool compactContent: false
     property bool forwardHorizontalWheel: true
     property var tabSwipeTarget: null
     default property alias content: contentColumn.data
@@ -39,6 +40,7 @@ ScrollView {
     SemanticColumn {
         id: contentColumn
         width: root.availableWidth
+        group: root.compactContent ? SemanticColumn.Compact : SemanticColumn.Content
         gapOverride: root.contentSpacing
     }
 }

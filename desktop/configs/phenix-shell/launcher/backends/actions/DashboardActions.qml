@@ -1,47 +1,43 @@
 import QtQml
 import qs.services
 import "../../logic/EvaluationProfiles.js" as EvalProfiles
+import "../../../services/domains" as Model
 
 QtObject {
+    required property Model.DashboardNavigation navigation
+
     readonly property var tracer: Logger.scope("backend.actions.dashboard", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.actions.dashboard", { category: "backend" })
 
-    property var shellScreenState: null
-
-    function titleForTab(tab) { return tab === "wifi" ? "Wi-Fi" : tab; }
-    function iconForTab(tab) {
-        switch (tab) {
-        case "overview": return "view-grid-symbolic";
-        case "audio": return AudioService.outputIconName;
-        case "notifications": return NotificationCenter.doNotDisturbEnabled ? "notifications-disabled-symbolic" : "notifications-symbolic";
-        case "bluetooth": return BluetoothService.iconName;
-        case "wifi": return NetworkService.iconName;
-        case "energy": return PowerService.iconName;
-        case "stats": return "utilities-system-monitor-symbolic";
-        default: return "view-grid-symbolic";
-        }
-    }
-    function colorForTab(tab) {
-        switch (tab) {
-        case "audio": return AudioService.outputMuted ? Config.styling.critical : (AudioService.outputVolume === 0 ? Config.styling.warning : Config.styling.text0);
-        case "notifications": return NotificationCenter.hasCritical ? Config.styling.critical : (NotificationCenter.doNotDisturbEnabled ? Config.styling.warning : Config.styling.text0);
-        case "bluetooth": return BluetoothService.enabled ? Config.styling.bluetooth : Config.styling.critical;
-        case "energy": return PowerService.iconColor;
-        case "stats": return Stats.presentation.color;
-        case "overview": return Config.styling.primaryAccent;
-        default: return Config.styling.text0;
-        }
+    function tabAction(tab) {
+        return { service: "dashboard", tab: tab };
     }
 
-    function roots(context) {
+    // Only providers that opt into a direct settings query register here.
+    // These are navigation results, not radio or device controls.
+    readonly property var directSettings: [
+        { tab: "bluetooth", names: ["bluetooth", "bt"], label: qsTr("Bluetooth Settings") }
+    ]
+
+    function directSettingsMatch(query) {
+        const text = String(query || "").trim().toLowerCase().replace(/\s+/g, " ");
+        if (!text.endsWith(" settings")) return null;
+        const subject = text.slice(0, -" settings".length);
+        const page = directSettings.find(entry => entry.names.includes(subject));
+        if (!page || !navigation.tabOrder.includes(page.tab)) return null;
+        return { tab: page.tab, label: page.label, icon: navigation.navigationGlyph(page.tab),
+            payload: tabAction(page.tab) };
+    }
+
+    function roots() {
         tracer.trace("roots", function() { return {}; });
-        const tabs = DashboardPresentation.tabOrder;
+        const tabs = navigation.tabOrder;
         return [{
             id: "dashboard",
             display: {
                 title: qsTr("Dashboard"),
-                icon: iconForTab("overview"),
-                iconColor: colorForTab("overview")
+                icon: navigation.navigationGlyph("overview"),
+                iconColor: navigation.byRole.overview.accent
             },
             match: {
                 aliases: ["db", "dashboard"],
@@ -49,16 +45,16 @@ QtObject {
             },
             template: "flat-action-group",
             behavior: { filterChildren: true },
-            action: { service: "dashboard", tab: "overview" },
+            action: tabAction("overview"),
             children: tabs.map(function(tab) {
                 return {
                     id: tab,
                     display: {
-                        title: titleForTab(tab),
-                        icon: iconForTab(tab),
-                        iconColor: colorForTab(tab)
+                        title: navigation.searchLabel(tab),
+                        icon: navigation.navigationGlyph(tab),
+                        iconColor: navigation.byRole[tab]?.accent ?? Config.styling.text0
                     },
-                    action: { service: "dashboard", tab: tab }
+                    action: tabAction(tab)
                 };
             })
         }];

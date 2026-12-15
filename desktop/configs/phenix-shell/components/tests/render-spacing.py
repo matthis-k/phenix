@@ -27,7 +27,6 @@ def adapt_window(path, launcher=False):
     text = replace_once(text, "        if (WlrLayershell)\n            WlrLayershell.layer = WlrLayer.Overlay;\n")
     if not launcher:
         text = replace_once(text, "    mask: Region {\n        item: inputSurface\n    }\n")
-        text = replace_once(text, "screen ? screen.height : 720", "root.height")
         text = replace_once(text, "    Component.onCompleted: {\n    }\n")
     path.write_text(text)
 
@@ -87,27 +86,26 @@ esac
 def add_preview_audio(config):
     """Populate the default output control without opening a PipeWire session."""
     audio = config / "services/AudioService.qml"
-    audio.write_text(replace_once(audio.read_text(),
+    source = replace_once(audio.read_text(),
         "    readonly property var defaultSink: Pipewire.defaultAudioSink",
         """    readonly property var defaultSink: QtObject {
         readonly property int id: 501
         readonly property string nickname: "Speakers"
+        readonly property bool isSink: true
+        readonly property bool isStream: false
         readonly property var audio: QtObject {
             property real volume: 0.65
             property bool muted: false
             signal volumesChanged
             onVolumeChanged: volumesChanged()
         }
-    }"""))
-
-    source = replace_once(audio.read_text(),
-        "root.normalizer.outputDeviceEntries() : []",
-        "(defaultSink ? [root.normalizer.normalizeDevice(defaultSink, false)] : []) : []")
-    start = source.index("    function toggleMuteById(")
-    before, tail = source[:start], source[start:]
-    tail = tail.replace("const node = root.pipewireQuery.rawNodeById(id);",
-                        "const node = String(id) === String(root.defaultSink.id) ? root.defaultSink : null;", 1)
-    audio.write_text(before + tail)
+    }""")
+    source = replace_once(source,
+        "root.audioModels.collectNodes(Pipewire.nodes.values || [])",
+        "[root.defaultSink]")
+    audio.write_text(replace_once(source, """    PwObjectTracker {
+        objects: root.allNodes
+    }""", "    // QtObject fixtures do not use the PipeWire object tracker."))
 
 
 def add_preview_icons(config, icon_root):
@@ -120,14 +118,13 @@ def add_preview_icons(config, icon_root):
         raise ValueError(f"No SVG icons found under {icon_root}")
     icon = config / "components/Icon.qml"
     source = icon.read_text()
-    start = source.index("    readonly property var iconPath:")
-    end = source.index("    readonly property var resolvedSource:", start)
-    names = """    readonly property var previewIcons: (""" + json.dumps(candidates) + """)
-    readonly property var iconPath: hasIconName
-        ? (previewIcons[iconName] || previewIcons[fallbackIconName] || "")
-        : undefined
-"""
-    icon.write_text(source[:start] + names + source[end:])
+    # Substitute only the theme lookup. Exercise the real built-in resolver.
+    marker = "    readonly property var iconPath:"
+    names = "    readonly property var previewIcons: (" + json.dumps(candidates) + ")\n"
+    source = replace_once(source, marker, names + marker)
+    source = replace_once(source, "Quickshell.iconPath(iconName, true)", "previewIcons[iconName]")
+    source = replace_once(source, "Quickshell.iconPath(fallbackIconName, true)", "previewIcons[fallbackIconName]")
+    icon.write_text(source)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -166,6 +163,37 @@ def main():
         shutil.copyfile(Path(__file__).with_name(fixture), config / "shell.qml")
         fixture_bin = add_preview_data(config, tmp)
         if args.geometry:
+            network = config / "services/NetworkService.qml"
+            network.write_text(replace_once(network.read_text(),
+                "    function setWifiEnabled(enabled) {", """    property var previewWifiRequests: []
+    function setWifiEnabled(enabled) {
+        previewWifiRequests = previewWifiRequests.concat([enabled]);
+        wifiEnabled = enabled;
+    }
+
+    function realSetWifiEnabledIsNeverCalled(enabled) {"""))
+            power = config / "services/PowerService.qml"
+            power.write_text(replace_once(power.read_text(),
+                "readonly property var battery: ({ isLaptopBattery: true, percentage: 0.76, timeToEmpty: 16920, iconName: 'battery-level-80-symbolic' })",
+                """readonly property var battery: QtObject {
+        property bool isLaptopBattery: true
+        property real percentage: 0.76
+        property bool previewCharging: false
+        readonly property int state: previewCharging ? UPowerDeviceState.Charging : UPowerDeviceState.Discharging
+        readonly property string iconName: "preview-host-theme-icon-symbolic"
+        readonly property int timeToEmpty: 16920
+        readonly property int timeToFull: 3300
+    }"""))
+            session = config / "services/SessionController.qml"
+            qml = replace_once(session.read_text(), "    function execute(operation) {",
+                               """    property var previewExecutions: []
+    function execute(operation) {
+        previewExecutions = [...previewExecutions, operation];
+        return true;
+    }
+
+    function realExecuteIsNeverCalled(operation) {""")
+            session.write_text(qml)
             brightness = config / "services/Brightness.qml"
             brightness.write_text(replace_once(brightness.read_text(),
                 "    function setPercent(targetPercent) {", """    property var previewReleases: []
@@ -193,6 +221,11 @@ def main():
             expected = [f"overview-{height}-{mode}.png" for height, mode in
                         ((1080, "overview"), (1080, "detailed"), (768, "overview"),
                          (480, "overview"), (360, "overview"))]
+        if args.geometry:
+            expected += ["overview-power-confirm.png", "battery-overview-charging.png", "battery-detail-charging.png"]
+            log_text = (out / "quickshell.log").read_text()
+            if "agree at low, charging, full and absent" not in log_text or "share five level glyphs" not in log_text:
+                raise RuntimeError("Status glyph replay did not reach its final checkpoint")
         if args.calculator:
             expected = [f"{i:02}.png" for i in range(1, 11)]
         missing = [name for name in expected if not (out / name).is_file()]

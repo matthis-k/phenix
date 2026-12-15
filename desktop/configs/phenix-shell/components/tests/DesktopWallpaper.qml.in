@@ -4,6 +4,7 @@ import QtQuick.Window as Desktop
 import QtTest
 import Quickshell
 import qs.services
+import "media" as Media
 import "modules/background" as Background
 import "modules/bar" as Bar
 import "modules/quickmenu" as Dashboard
@@ -30,6 +31,7 @@ ShellRoot {
 
     QtObject {
         id: media
+        readonly property string dbusName: "org.mpris.MediaPlayer2.wallpaper"
         property bool isPlaying: true
         property string trackTitle: "A Walk"
         property string trackArtist: "Tycho"
@@ -65,7 +67,7 @@ ShellRoot {
             anchors.fill: parent
 
             Background.Window { id: backdrop; anchors.fill: parent }
-            Dashboard.Window { id: dashboard; anchors.fill: parent; anchors.topMargin: topBar.height; shellScreenState: state; z: 2 }
+            Dashboard.LiveWindow { id: dashboard; anchors.fill: parent; anchors.topMargin: topBar.height; shellScreenState: state; z: 2 }
 
             Item {
                 id: topBar
@@ -130,7 +132,7 @@ ShellRoot {
     }
 
     Component.onCompleted: {
-        MediaPlayback.players = [media];
+        Media.PrimaryMprisPlayer.players = [media];
         DashboardPresentation.setMode("overview");
         capture.start();
     }

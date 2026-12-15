@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.components
 import qs.services
+import "../style/Phenix/Style" as Style
 
 DashboardScrollArea {
     id: root
@@ -28,20 +29,17 @@ DashboardScrollArea {
 
     function focusRow(button) {
         button.forceActiveFocus(Qt.TabFocusReason);
-        const viewport = contentItem;
+        const viewport = contentItem as Flickable;
         if (!viewport) return;
         const top = button.mapToItem(viewport.contentItem, 0, 0).y;
-        const bottom = top + button.height;
-        if (top < viewport.contentY)
-            viewport.contentY = top;
-        else if (bottom > viewport.contentY + viewport.height)
-            viewport.contentY = bottom - viewport.height;
+        viewport.contentY = Style.FocusRows.scrollOffset(top, button.height, viewport.contentY,
+            viewport.height, viewport.contentHeight, viewport.originY);
     }
 
     function focusBoundary(last) {
-        const rows = enabledRows();
-        if (!rows.length) return false;
-        focusRow(rows[last ? rows.length - 1 : 0]);
+        const row = Style.FocusRows.boundary(enabledRows(), last);
+        if (!row) return false;
+        focusRow(row);
         return true;
     }
 
@@ -53,11 +51,8 @@ DashboardScrollArea {
     }
 
     function focusAdjacent(current, delta) {
-        const rows = enabledRows();
-        if (!rows.length) return;
-        const index = rows.indexOf(current);
-        if (index >= 0)
-            focusRow(rows[(index + delta + rows.length) % rows.length]);
+        const row = Style.FocusRows.adjacent(enabledRows(), current, delta);
+        if (row) focusRow(row);
     }
 
     // Keep parent openers alive as long as a child is shown; the provider owns those handles.
@@ -69,7 +64,7 @@ DashboardScrollArea {
     ColumnLayout {
         id: entriesColumn
         Layout.fillWidth: true
-        spacing: Config.spacing.xxs
+        spacing: 0
 
         Repeater {
             id: repeater
@@ -78,67 +73,66 @@ DashboardScrollArea {
             delegate: Loader {
                 id: row
                 required property var modelData
+                required property int index
 
                 Layout.fillWidth: true
                 sourceComponent: modelData.isSeparator ? separator : action
 
                 Component {
                     id: separator
-                    Rectangle {
-                        implicitHeight: 1
-                        color: Config.styling.bg4
+                    Item {
+                        implicitHeight: Config.spacing.xxs * 2 + 1
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 1
+                            color: Config.styling.bg4
+                        }
                     }
                 }
 
                 Component {
                     id: action
-                    DashboardListRow {
+                    Style.ActionRow {
                         id: button
                         readonly property var entry: row.modelData
                         readonly property bool menuCheckable: entry.buttonType !== QsMenuButtonType.None
                         readonly property bool selected: menuCheckable && entry.checkState !== Qt.Unchecked
 
-                        objectName: "trayMenu:" + title
-                        minimumRowHeight: 31
-                        verticalPadding: 2
-                        titleSize: 13
-                        title: entry.text
+                        objectName: "trayMenu:" + text
+                        joinsAbove: row.index > 0 && !root.entries[row.index - 1]?.isSeparator
+                        joinsBelow: row.index + 1 < root.entries.length && !root.entries[row.index + 1]?.isSeparator
+                        cornerRadius: Config.styling.nestedRadius(Config.styling.shapeRadius, Config.spacing.xs)
+                        minimumTarget: 31
+                        text: entry.text
                         enabled: entry.enabled
-                        active: root.currentChild === entry
-                        opacity: enabled ? 1 : 0.48
-                        iconSource: entry.icon || ""
-                        tintIconSource: String(iconSource).includes("-symbolic")
-                        iconSlotWidth: 18
-                        iconSize: 15
-                        status: !selected ? "" : entry.checkState === Qt.PartiallyChecked ? "−"
+                        branchActive: root.currentChild === entry
+                        checkMark: !selected ? "" : entry.checkState === Qt.PartiallyChecked ? "−"
                             : entry.buttonType === QsMenuButtonType.RadioButton ? "●" : "✓"
-                        statusColor: Config.styling.primaryAccent
-                        Accessible.role: Accessible.MenuItem
-                        Accessible.checkable: menuCheckable
-                        Accessible.checked: selected
-                        accessibleName: title
-                        accessibleDescription: entry.hasChildren ? qsTr("Open submenu") : ""
-
-                        accessory: entry.hasChildren ? details : null
+                        checkable: menuCheckable
+                        observedChecked: menuCheckable ? selected : undefined
+                        submenu: entry.hasChildren
+                        leading: entry.icon ? providerIcon : null
+                        submenuChevron: "›" // Independent of the actual cascade direction.
 
                         Component {
-                            id: details
+                            id: providerIcon
                             Icon {
-                                implicitSize: 14
-                                objectName: "traySubmenuChevron"
-                                iconName: "go-next-symbolic"
-                                color: Config.styling.text1
+                                implicitSize: 15
+                                width: implicitSize; height: implicitSize
+                                source: button.entry.icon
+                                monochrome: String(source).includes("-symbolic")
                             }
                         }
 
                         Timer {
                             interval: 220
                             running: root.cascades && button.enabled && button.visible && button.hovered && button.entry.hasChildren
-                            onTriggered: root.openSubmenu(button.entry, button.title, button.mapToItem(root, 0, 0).y, false)
+                            onTriggered: root.openSubmenu(button.entry, button.text, button.mapToItem(root, 0, 0).y, false)
                         }
 
                         function openChild(byKey) {
-                            root.openSubmenu(entry, title, mapToItem(root, 0, 0).y, byKey);
+                            root.openSubmenu(entry, text, mapToItem(root, 0, 0).y, byKey);
                         }
 
                         Keys.onUpPressed: event => { event.accepted = true; root.focusAdjacent(button, -1); }
@@ -152,14 +146,6 @@ DashboardScrollArea {
                         Keys.onRightPressed: event => {
                             if (entry.hasChildren) { event.accepted = true; openChild(true); }
                         }
-                        Keys.onReturnPressed: event => {
-                            event.accepted = true;
-                            if (!event.isAutoRepeat) {
-                                if (entry.hasChildren) openChild(true);
-                                else root.trigger(entry);
-                            }
-                        }
-
                         onClicked: {
                             if (entry.hasChildren) openChild(visualFocus);
                             else root.trigger(entry);

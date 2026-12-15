@@ -4,6 +4,10 @@ import "../../logic/EvaluationProfiles.js" as EvalProfiles
 import "../../logic/WifiConnectQuery.js" as WifiQuery
 
 QtObject {
+    required property QtObject wifi
+    required property QtObject vpn
+    required property QtObject bluetooth
+
     id: root
 
     readonly property var tracer: Logger.scope("backend.actions.network", { category: "backend" })
@@ -35,15 +39,13 @@ QtObject {
             id: "wifi",
             display: {
                 title: qsTr("Wi-Fi"),
-                icon: !NetworkService.wifiEnabled
-                    ? "network-wireless-offline-symbolic"
-                    : "network-wireless-symbolic",
-                iconColor: NetworkService.connected ? Config.styling.good
-                    : (NetworkService.wifiEnabled ? Config.styling.warning : Config.styling.text1)
+                icon: wifi.wifiStatusIconName,
+                iconColor: wifi.accent
             },
             match: { aliases: ["wifi", "wi-fi"] },
             template: "switch",
-            switchState: NetworkService.wifiEnabled,
+            behavior: { requireSwitchSubject: true },
+            switchState: wifi.wifiEnabled,
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,
                     { service: "network", op: "toggleWifi" },
@@ -65,17 +67,18 @@ QtObject {
             id: "vpn",
             display: {
                 title: qsTr("VPN"),
-                subtitle: VpnService.connected && VpnService.country ? VpnService.country : "",
+                subtitle: vpn.connected && vpn.country ? vpn.country : "",
                 icon: "network-vpn-symbolic",
-                iconColor: VpnService.iconColor
+                iconColor: vpn.iconColor
             },
             match: {
                 aliases: ["vpn", "connect to"],
                 evaluationProfile: EvalProfiles.switchProfile()
             },
             template: "switch",
-            switchState: VpnService.requested ?? (VpnService.connected || VpnService.connecting),
+            switchState: vpn.requested ?? (vpn.connected || vpn.connecting),
             behavior: {
+                requireSwitchSubject: true,
                 filterChildren: true,
                 depthPenalty: 1,
                 exploration: { descend: false },
@@ -110,12 +113,13 @@ QtObject {
             id: "bluetooth",
             display: {
                 title: qsTr("Bluetooth"),
-                icon: BluetoothService.iconName,
-                iconColor: BluetoothService.enabled ? Config.styling.bluetooth : Config.styling.text1
+                icon: bluetooth.glyph,
+                iconColor: bluetooth.checked ? Config.styling.bluetooth : Config.styling.text1
             },
             match: { aliases: ["bt", "bluetooth"] },
             template: "switch",
-            switchState: BluetoothService.enabled,
+            behavior: { requireSwitchSubject: true },
+            switchState: bluetooth.checked,
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,
                     { service: "bluetooth", op: "toggle" },
@@ -123,17 +127,17 @@ QtObject {
                 on: switchAction("on", qsTr("Turn on"), true,
                     { service: "bluetooth", op: "setEnabled", enabled: true },
                     ["on", "enable", "start"],
-                    { title: qsTr("Turn Bluetooth on"), subtitle: qsTr("Enable Bluetooth devices"), icon: BluetoothService.iconName }),
+                    { title: qsTr("Turn Bluetooth on"), subtitle: qsTr("Enable Bluetooth devices"), icon: bluetooth.glyph }),
                 off: switchAction("off", qsTr("Turn off"), false,
                     { service: "bluetooth", op: "setEnabled", enabled: false },
                     ["off", "disable", "stop"],
-                    { title: qsTr("Turn Bluetooth off"), subtitle: qsTr("Disable Bluetooth devices"), icon: BluetoothService.iconName })
+                    { title: qsTr("Turn Bluetooth off"), subtitle: qsTr("Disable Bluetooth devices"), icon: bluetooth.glyph })
             }
         };
     }
 
     function vpnChildren() {
-        return (VpnService.destinations || []).slice().sort(function(a, b) {
+        return (vpn.destinations || []).slice().sort(function(a, b) {
             return root.vpnDestinationRank(a) - root.vpnDestinationRank(b)
                 || String(a.label || a.name || "").localeCompare(String(b.label || b.name || ""));
         }).map(function(destination) {
@@ -153,6 +157,7 @@ QtObject {
                     evaluationProfile: EvalProfiles.switchProfile()
                 },
                 template: "switch",
+                behavior: { requireSwitchSubject: true },
                 switchState: active,
                 switchActions: {
                     on: switchAction("on", qsTr("Connect"), true,
@@ -169,9 +174,9 @@ QtObject {
     }
 
     function vpnDestinationActive(destination) {
-        if (!VpnService.connected || destination.kind !== "country")
+        if (!vpn.connected || destination.kind !== "country")
             return false;
-        return normalize(destination.value) === normalize(VpnService.country);
+        return normalize(destination.value) === normalize(vpn.country);
     }
 
     function vpnDestinationSubtitle(destination) {

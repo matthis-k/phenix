@@ -1,17 +1,21 @@
 import QtQuick
 import QtQuick.Layouts
 
-import qs.services
 import qs.components
 
 Item {
     id: root
+    objectName: "audioDevice:" + entry.id
 
     required property var entry
     property bool isInput: false
     property int contentWidth: 360
 
-    readonly property var node: root.entry ? root.entry.raw : null
+    signal makeDefaultRequested
+    signal muteRequested
+    signal volumeRequested(real value)
+
+    readonly property bool available: !!entry?.raw
 
     implicitWidth: root.contentWidth
     implicitHeight: deviceCard.implicitHeight
@@ -22,26 +26,19 @@ Item {
         anchors.fill: parent
         title: root.entry.name
         iconName: root.entry.iconName
-        iconColor: root.entry.default && !root.isInput ? AudioService.outputIconColor : root.entry.iconColor
         valueText: `${root.entry.volume}%`
         from: 0
         to: 100
         value: root.entry.volume
         stepSize: 1
-        iconEnabled: !!root.node
+        iconEnabled: root.available
         muted: root.entry.muted
-        defaultActionAvailable: !!root.node && !root.entry.default
-        onMakeDefaultRequested: {
-            if (root.isInput)
-                AudioService.setDefaultInput(root.entry.id);
-            else
-                AudioService.setDefaultOutput(root.entry.id);
-        }
+        defaultActionAvailable: root.available && !root.entry.default
+        onMakeDefaultRequested: root.makeDefaultRequested()
         sliderEnabled: !!root.entry && !root.entry.muted
-        accentColor: root.entry.default && !root.isInput ? DashboardPresentation.accentFor("audio")
-            : root.entry.muted ? Config.styling.critical : Config.colors.blue
+        accentColor: root.entry.iconColor
         showDefaultBadge: root.entry.default
-        onIconClicked: AudioService.toggleMuteById(root.entry.id)
-        onValueModified: value => AudioService.setVolumeById(root.entry.id, value)
+        onIconClicked: root.muteRequested()
+        onValueModified: value => root.volumeRequested(value)
     }
 }

@@ -144,6 +144,12 @@ Singleton {
             }
         }
 
+        // A shared verb can refine a radio or mode only if that particular
+        // subject also matched. A parent namespace is not subject evidence.
+        if (behavior.requireSwitchSubject && ownEvidence.some(e => e.field === "action")
+                && !ownEvidence.some(e => ["label", "aliases", "semantic", "provider-discovery"].includes(e.field)))
+            ownEvidence = ownEvidence.filter(e => e.field !== "action");
+
         if (ownEvidence.length > 0) {
             var tokenDedup = profile.tokenDedup || "best-per-token";
             if (tokenDedup === "best-per-token")
@@ -256,7 +262,8 @@ Singleton {
             });
         }, boostTimings).value) || 0;
 
-        var finalScore = Tokenize.clamp(Math.max(own.value, inheritedScore, descendantBoost));
+        var baseScore = Tokenize.clamp(Math.max(own.value, inheritedScore, descendantBoost));
+        var finalScore = baseScore;
         tracer.trace("score", function() { return { nodeId: node.id, own: own.value, inherited: inheritedScore, descendant: descendantBoost, final: finalScore, visible: own.visible }; });
 
         var actionAliasBoost = 0;
@@ -268,8 +275,11 @@ Singleton {
                     actionAliasBoost = aliasBoostVal;
             }
         }
+        // An action alias can refine an existing match; its unweighted
+        // similarity must not compete as a standalone score.
         if (actionAliasBoost > 0)
-            finalScore = Tokenize.clamp(finalScore + own.value * 0.15 * actionAliasBoost);
+            finalScore = Tokenize.clamp(baseScore + own.value * 0.15 * actionAliasBoost);
+        var switchBonus = finalScore - baseScore;
 
         var retained = evaluatedChildren.filter(function(c) { return c.candidate || c.visible || ctx.showHidden; });
         var bestChildMatchDepth = 9999;
@@ -335,7 +345,8 @@ Singleton {
                 breakdown: [
                     { source: "own", value: own.value, reason: { code: "own_evidence", text: "Own evidence score" } },
                     { source: "inherited", value: inheritedScore, reason: { code: "inherited_evidence", text: "Inherited evidence score" } },
-                    { source: "descendant", value: descendantBoost, reason: { code: "descendant_boost", text: "Descendant boost" } }
+                    { source: "descendant", value: descendantBoost, reason: { code: "descendant_boost", text: "Descendant boost" } },
+                    { source: "switch-aliases", value: switchBonus, reason: { code: "switch_alias_bonus", text: "Bounded switch-alias bonus after the base score" } }
                 ]
             };
         }
@@ -384,8 +395,8 @@ Singleton {
                     { name: "inheritedScore", priority: 0, enabled: true, returned: { value: inheritedScore, reasons: [{ code: "score_inherited", text: "Inherited score: " + inheritedScore }] }, effect: "combined", reasons: [] },
                     { name: "descendantBoost", priority: 0, enabled: true, returned: { value: descendantBoost, reasons: [{ code: "score_descendant", text: "Descendant boost: " + descendantBoost }] }, effect: "combined", reasons: [] }
                 ],
-                aggregate: { strategy: "max", inputCount: 3, result: finalScore, reasons: [{ code: "max_score", text: "Final score is max of own/inherited/descendant" }] },
-                final: { value: finalScore, reasons: [{ code: "score_final", text: "Final score: " + finalScore }] }
+                aggregate: { strategy: "max", inputCount: 3, result: baseScore, reasons: [{ code: "max_score", text: "Base score is max of own/inherited/descendant" }] },
+                final: { value: finalScore, reasons: [{ code: "score_final", text: "Base score plus switch-alias bonus: " + finalScore }] }
             };
             ctx._policyTrace[node.id].tokenFlow = {
                 kind: "tokenFlow",

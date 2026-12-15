@@ -1,6 +1,7 @@
 pragma Singleton
 
 import QtQuick
+import "../style/Phenix/Style" as SharedStyle
 import "../theme" as Shared
 
 QtObject {
@@ -9,17 +10,15 @@ QtObject {
     // Only the presentation tokens consumed by the packaged shared controls.
     // The locker has no dependency on interactive shell services or user config.
     readonly property Shared.PhenixTheme colors: Shared.PhenixTheme {}
-    readonly property QtObject spacing: QtObject {
-        readonly property int xxs: config.colors.unit
-        readonly property int xs: config.colors.unit * 2
-        readonly property int sm: config.colors.unit * 3
-        readonly property int md: config.colors.unit * 4
-        readonly property int lg: config.colors.unit * 6
-    }
+    readonly property SharedStyle.Tones controlTones: colors.controlTones
+    readonly property SharedStyle.LayoutMetrics spacing: SharedStyle.PhenixConfig.layout
     readonly property QtObject controlMetrics: QtObject {
         readonly property int hitHeight: config.colors.controlHeight
         readonly property real padding: 0
         readonly property real trackHeight: hitHeight - config.spacing.xs
+        readonly property real sliderBodyHeight: spacing.sliderBodyHeight(hitHeight)
+        readonly property int sliderNaturalLength: spacing.sliderNaturalLength
+        readonly property int sliderMaximumLength: spacing.sliderMaximumLength
         readonly property real trackGap: config.spacing.xxs
         readonly property real markerWidth: config.spacing.xxs
         readonly property real outerRadius: config.colors.radius
@@ -49,10 +48,11 @@ QtObject {
         }
     }
     readonly property QtObject motion: QtObject {
-        readonly property int micro: 0
-        readonly property int short: 0
-        readonly property int medium: 0
-        readonly property int long: 0
+        readonly property SharedStyle.MotionPalette palette: SharedStyle.MotionPalette { reducedMotion: true }
+        readonly property int micro: palette.duration(SharedStyle.MotionPalette.Feedback)
+        readonly property int short: palette.duration(SharedStyle.MotionPalette.Change)
+        readonly property int medium: palette.duration(SharedStyle.MotionPalette.Disclosure)
+        readonly property int long: palette.duration(SharedStyle.MotionPalette.Panel)
     }
 
     function colorWithOpacity(color: color, opacity: real): color {

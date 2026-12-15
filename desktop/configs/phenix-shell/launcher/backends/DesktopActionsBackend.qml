@@ -2,10 +2,16 @@ import QtQml
 import Quickshell
 import qs.services
 import "actions" as Actions
+import "../providers" as Providers
+import "../logic/SystemActionCommands.js" as SystemCommands
+import "../../services/domains" as Model
 import "../logic/EvaluationProfiles.js" as EvalProfiles
+import "../logic/VpnConnectQuery.js" as VpnQuery
 
 TreeBackendBase {
     id: root
+    required property Model.FeatureSet features
+    required property Model.DashboardNavigation dashboardNavigation
 
     // Injected by the visible launcher to acquire an activation token.
     property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
@@ -14,6 +20,7 @@ TreeBackendBase {
     readonly property var prof: Profiler.scope("backend.desktopActions", { category: "backend" })
 
     property var shellScreenState: null
+    property var vpnPathPolicy: VpnQuery.defaultPathPolicy
     category: qsTr("Desktop Actions")
     backendId: "desktop-actions"
     name: qsTr("Desktop Actions")
@@ -23,7 +30,7 @@ TreeBackendBase {
     priority: 120
     maxResults: 8
     dynamicCompositeRoot: false
-    scopedRootProvider: vpnScopeRoot
+    scopedRootProvider: scopeRoot
     routes: [
         { pattern: "^[vV][pP][nN](?:$|\\s.*)", priority: 121, combine: "exclusive", afterEmpty: "stop" },
         { prefix: ":", priority: 120, combine: "exclusive", afterEmpty: "fallthrough" },
@@ -32,82 +39,149 @@ TreeBackendBase {
 
     property QtObject phenixActions: Actions.PhenixActions {}
     property QtObject sessionActions: Actions.SessionActions {}
-    property QtObject screenshotActions: Actions.ScreenshotActions {}
-    property QtObject dashboardActions: Actions.DashboardActions { shellScreenState: root.shellScreenState }
-    property QtObject networkActions: Actions.NetworkActions {}
-    property QtObject audioActions: Actions.AudioActions {}
-    property QtObject powerActions: Actions.PowerActions {}
-    property QtObject notificationActions: Actions.NotificationActions {}
+    property Providers.SystemActionsProvider systemActions: Providers.SystemActionsProvider {
+        availableTabs: root.dashboardNavigation.tabOrder
+        brightnessAvailable: root.features.energy.brightness.available
+        audioApplications: root.features.audio.revision >= 0
+            ? root.features.audio.applicationStreamGroups?.() ?? [] : []
+    }
+    property QtObject screenshotActions: Actions.ScreenshotActions { choices: root.systemActions.screenshotChoices }
+    property QtObject dashboardActions: Actions.DashboardActions { navigation: root.dashboardNavigation }
+    property QtObject networkActions: Actions.NetworkActions { wifi: root.features.network.wifi; vpn: root.features.network.vpn; bluetooth: root.features.bluetooth }
+    property QtObject bluetoothDevices: Actions.BluetoothDeviceResults { host: root; bluetooth: root.features.bluetooth }
+    property QtObject audioActions: Actions.AudioActions { audio: root.features.audio; energy: root.features.energy }
+    property QtObject powerActions: Actions.PowerActions { energy: root.features.energy }
+    property QtObject notificationActions: Actions.NotificationActions { notifications: root.features.notifications }
 
-    Connections { target: AudioService; function on_RevisionChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: VpnService; ignoreUnknownSignals: true; function onRequestedChanged() { root.invalidateCompositeRootCache(); } function onConnectedChanged() { root.invalidateCompositeRootCache(); } function onConnectingChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: BluetoothService; function on_RevisionChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: PowerService; function onProfileChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: NotificationCenter; function onDoNotDisturbEnabledChanged() { root.invalidateCompositeRootCache(); } function onHasCriticalChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: NetworkService; function onWifiEnabledChanged() { root.invalidateCompositeRootCache(); } function onWifiHardwareEnabledChanged() { root.invalidateCompositeRootCache(); } function onConnectedSsidChanged() { root.invalidateCompositeRootCache(); } function onHasWiredConnectionChanged() { root.invalidateCompositeRootCache(); } function onConnectedNetworkChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.audio; function onRevisionChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.network.vpn; ignoreUnknownSignals: true; function onRequestedChanged() { root.invalidateCompositeRootCache(); } function onConnectedChanged() { root.invalidateCompositeRootCache(); } function onConnectingChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.bluetooth; function onRevisionChanged() { root.invalidateCompositeRootCache(); } }
+
+    function refreshBluetoothResults() {
+        const session = root.controller;
+        if (!session?.acceptsActions || !(session.backends || []).includes(root)
+                || !bluetoothDevices.isDeviceQuery(session.query))
+            return;
+        session.searchRequested(session.query, session.generation);
+    }
+    Connections { target: root.features.energy; function onProfileChanged() { root.invalidateCompositeRootCache(); } function onGlyphChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.stats; function onGlyphChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.notifications; function onCheckedChanged() { root.invalidateCompositeRootCache(); } function onHasCriticalChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.network.wifi; function onCheckedChanged() { root.invalidateCompositeRootCache(); } function onWifiHardwareEnabledChanged() { root.invalidateCompositeRootCache(); } function onConnectedSsidChanged() { root.invalidateCompositeRootCache(); } function onConnectedNetworkChanged() { root.invalidateCompositeRootCache(); } }
+
+    Connections { target: root.features.network.wired; function onConnectedChanged() { root.invalidateCompositeRootCache(); } }
+
+    function scopeRoot(query, context) {
+        const vpn = vpnScopeRoot(query, context);
+        if (vpn) return vpn;
+        const candidates = query && systemActions.interpret({
+            text: query.raw, browse: query.lastTokenEmpty,
+            tokens: (query.tokens || []).map(token => token.normalized)
+        });
+        if (candidates) {
+            const request = context?.directive?.raw ?? query.raw;
+            return root.backendRootDto(candidates.map(candidate => legacySystemCandidate(candidate, request)),
+                { behavior: { providerDiscovery: true } });
+        }
+        const setting = dashboardActions.directSettingsMatch(query?.raw);
+        if (!setting) return bluetoothDevices.rootNode(query, context);
+        const action = root.actionDto("open-settings", qsTr("Open settings"), setting.payload);
+        action.default = true;
+        const raw = context?.directive?.raw ?? query.raw;
+        return root.backendRootDto([root.nodeDto({
+            id: "desktop-actions:dashboard:settings:" + setting.tab,
+            label: setting.label,
+            subtitle: qsTr("Quick Settings"),
+            icon: setting.icon,
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+            actionList: [action],
+            meta: { exactNavigation: true, discovery: { request: raw, score: 0.99 } }
+        })], { behavior: { providerDiscovery: true } });
+    }
+
+    function legacySystemCandidate(candidate, request, explicitSelection = false, score = 0.99) {
+        const id = "desktop-actions:" + candidate.id.replace(/\./g, ":");
+        const meta = { explicitSelection: explicitSelection || candidate.explicitSelection === true,
+            exactNavigation: candidate.navigation === true, exactSystemIntent: candidate.exactSystemIntent === true,
+            showSubtitle: !!candidate.subtitle, discovery: { request, score } };
+        if (candidate.kind === "heading") {
+            const children = candidate.children.map((child, index) =>
+                legacySystemCandidate(child, request, true, 0.96 - 0.04 * index));
+            const group = root.discoveryGroupDto(request, id, candidate.title, children, score, null, candidate.icon, {
+                maxChildren: children.length, meta
+            });
+            group.iconColor = candidate.accent ? Config.styling[candidate.accent] : null;
+            group.behavior.selectable = false;
+            return group;
+        }
+
+        const command = SystemCommands.payload(candidate.action);
+        const action = command ? root.actionDto(candidate.navigation ? "open-settings" : "run",
+            candidate.action.label, command) : null;
+        if (action) action.default = true;
+        return root.nodeDto({
+            id, label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
+            iconColor: candidate.accent ? Config.styling[candidate.accent] : null,
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+            actionList: action ? [action] : [], behavior: { selectable: !!action },
+            dangerous: !!candidate.risk, risk: candidate.risk || null, meta
+        });
+    }
 
     function vpnScopeRoot(query, context) {
         const raw = context && context.directive ? context.directive.raw : "";
-        const match = /^\s*:?\s*vpn(?=$|\s)(.*)$/i.exec(raw);
-        if (!match || match[1] === "")
-            return null; // Bare VPN retains the existing switch.
-        const term = match[1].trim().toLowerCase();
-        if (["off", "disconnect", "stop", "toggle", "switch", "on", "enable", "start"].includes(term))
-            return null; // Preserve explicit switch actions.
-        const filter = term === "connect" ? "" : term.replace(/^connect\s+/, "");
-        const implicit = !!term && !/^connect(?:$|\s)/.test(term);
-        const profile = EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] });
-        function row(id, title, action, score, subtitle) {
+        const intent = VpnQuery.parse(raw);
+        if (!intent)
+            return null;
+        const scope = { behavior: { providerDiscovery: true } };
+        if (intent.kind === "settings") {
+            const action = root.actionDto("open-settings", qsTr("Open settings"), { op: "open-vpn-settings" });
+            return root.backendRootDto([row("settings", qsTr("VPN Settings"), action, 0.99)], scope);
+        }
+        function row(id, title, action, score, subtitle, evidence) {
             if (action) action.default = true;
             return root.nodeDto({ id: "desktop-actions:vpn-picker:" + id, label: title,
                 subtitle: subtitle || "", icon: "network-vpn-symbolic",
                 kind: action ? "backend-result" : "status", showWhenQueryEmpty: true,
-                behavior: { selectable: !!action }, evaluationProfile: profile,
+                behavior: { selectable: !!action },
+                evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
                 actionList: action ? [action] : [],
-                meta: { recordUsage: false, discovery: { request: raw, score: score },
-                    replaceQuery: action && action.payload && action.payload.replaceQuery || "" }
+                meta: Object.assign({ recordUsage: false, discovery: { request: raw, score: score },
+                    replaceQuery: action && action.payload && action.payload.replaceQuery || "" }, evidence || {})
             });
         }
-        const children = [];
-        if (!term) {
-            children.push(row("choose", qsTr("Choose VPN destination"), root.actionDto("browse",
-                qsTr("Browse destinations"), { replaceQuery: "vpn connect " }), 0.99));
-        }
-        if (!filter || "default".startsWith(filter)) {
-            children.push(row("default", qsTr("Connect to VPN Default"), root.actionDto("connect",
-                qsTr("Connect"), { service: "vpn", op: "connect", destination: "default" }), filter ? 0.98 : 0.96));
-        }
+        const connectDefault = root.actionDto("connect-default", qsTr("Connect to Default"),
+            { service: "vpn", op: "connect", destination: "default" });
+        connectDefault.default = true;
+        if (intent.kind === "connect-default")
+            return root.backendRootDto([row("destinations", qsTr("Connect to VPN"), connectDefault, 0.98,
+                qsTr("Default"), { showSubtitle: true, actionHint: qsTr("Connect to Default") })], scope);
         const fixtureNetwork = TestMode.isActive && root.fixtureTree
             ? root.fixtureTree.find(group => group.id === "networking") : null;
         const fixtureVpn = fixtureNetwork && (fixtureNetwork.children || []).find(node => node.id === "networking_vpn");
         const destinations = fixtureVpn
             ? fixtureVpn.children.map(node => ({ id: node.id, label: node.title, value: node.action.destination }))
-            : VpnService.destinations || [];
-        const candidates = destinations.filter(item => item.id !== "default").map(item => {
-            const value = item.kind === "fastest" ? "fastest" : item.value;
-            const name = String(item.label || item.name || value || "");
-            const terms = [name, item.name, value].filter(Boolean).map(value => String(value).toLowerCase());
-            const exact = !!filter && terms.includes(filter);
-            const prefix = !!filter && terms.some(value => value.startsWith(filter));
-            return { item: item, value: value, name: name, exact: exact, prefix: prefix,
-                matches: !filter || terms.some(value => value.includes(filter)) };
-        }).filter(candidate => candidate.name && candidate.value && candidate.matches);
-        candidates.sort((a, b) => Number(b.exact) - Number(a.exact) || Number(b.prefix) - Number(a.prefix)
-            || Number(b.item.kind === "fastest") - Number(a.item.kind === "fastest")
-            || a.name.localeCompare(b.name));
-        const limit = Math.min(candidates.length, root.maxResults - children.length);
-        for (let i = 0; i < limit; i++) {
-            const candidate = candidates[i];
-            const action = root.actionDto("connect", qsTr("Connect"), {
-                service: "vpn", op: "connect", destination: candidate.value });
-            children.push(row(encodeURIComponent(String(candidate.item.id || candidate.value)),
-                qsTr("Connect to VPN %1").arg(candidate.name), action,
-                (candidate.exact ? 0.99 : candidate.prefix ? 0.97 : 0.94) - i * 0.005 - (implicit ? 0.1 : 0),
-                candidate.item.subtext));
-        }
+            : root.features.network.vpn.destinations || [];
+        const resolution = VpnQuery.resolve(destinations, intent, root.vpnPathPolicy);
+        const children = resolution.ranked.slice(0, root.maxResults).map((hit, index) => {
+            const candidate = hit.item;
+            const configured = candidate.kind === "default";
+            return row(encodeURIComponent(candidate.id), configured ? qsTr("Default") : candidate.name,
+                root.actionDto("connect", qsTr("Connect"), { service: "vpn", op: "connect", destination: candidate.value }),
+                0.99 - hit.penalty - index * 0.005, configured ? qsTr("Nix-configured destination") : candidate.subtext,
+                { queryPath: hit.path, pathPenalty: hit.penalty });
+        });
         if (!children.length)
             children.push(row("empty", qsTr("No matching VPN destinations"), null, 0.9));
-        return root.backendRootDto(children, { behavior: { providerDiscovery: true } });
+        const browse = intent.kind === "browse" ? root.actionDto("browse", qsTr("Browse destinations"),
+            { replaceQuery: "vpn connect " }) : null;
+        if (browse) browse.default = true;
+        const defaultAction = intent.kind === "connect-browse" ? connectDefault : browse;
+        const group = root.discoveryGroupDto(raw, "desktop-actions:vpn-picker:destinations",
+            browse ? qsTr("Choose VPN destination") : qsTr("Connect to VPN"), children,
+            0.98 - resolution.pathPenalty, defaultAction, "network-vpn-symbolic",
+            intent.kind === "connect-browse" ? { meta: { actionHint: qsTr("Connect to Default") } } : undefined);
+        return root.backendRootDto([group], scope);
     }
 
     function fixtureProfile() { return EvalProfiles.groupProfile(); }
@@ -262,7 +336,7 @@ TreeBackendBase {
             phenixActions.roots({}),
             sessionActions.roots({}),
             screenshotActions.roots({}),
-            dashboardActions.roots({ shellScreenState: root.shellScreenState }),
+            dashboardActions.roots(),
             networkActions.roots({}),
             audioActions.roots({}),
             powerActions.roots({}),
@@ -276,16 +350,16 @@ TreeBackendBase {
             return;
 
         var payload = action && action.payload || {};
+        if (payload.op === "open-vpn-settings") {
+            root.shellScreenState?.openVpnSettings?.();
+            return;
+        }
         if (!payload.service)
             return;
 
         switch (payload.service) {
         case "desktop":
             runDesktopPayload(payload);
-            break;
-        case "dashboard":
-            if (root.shellScreenState)
-                root.shellScreenState.openDashboard(payload.tab || "overview");
             break;
         }
     }

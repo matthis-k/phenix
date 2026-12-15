@@ -103,6 +103,19 @@ Item {
         return root.isSelectable(row);
     }
 
+    function selectRoot(index) {
+        const row = results[index];
+        if (!root.isSelectable(row))
+            return false;
+        root.applyNavigationTarget({ row, key: targets.rowKey(row), parentIndex: index, depth: 0 });
+        return true;
+    }
+
+    function canSelectTreeRow(parentIndex, key) {
+        const parent = results[parentIndex];
+        return key !== targets.rowKey(parent) && root.isSelectable(targets.findInChildren(parent, key));
+    }
+
     function selectedResult() {
         return selectedIndex >= 0 ? results[selectedIndex] : null;
     }
@@ -128,6 +141,7 @@ Item {
         tracer.trace("resetSelection", function() { return {}; });
         selectedIndex = -1;
         selectedActionIndex = 0;
+        activeNodeKey = "";
         treeAdapter.clear();
     }
 
@@ -155,6 +169,7 @@ Item {
         }
 
         resultTreeViews = {};
+        treeAdapter.registeredRootKeys = {};
         results = newResults || [];
         resultsQuery = sourceQuery || "";
         selectedActionIndex = 0;
@@ -167,19 +182,26 @@ Item {
         var selectedTarget = previousActiveKey
             ? flatTargets.find(function(t) { return t.key === previousActiveKey; })
             : null;
-        tracer.debug("setResults", function() { return { flatTargets: flatTargets.length, selectedKey: (selectedTarget || flatTargets[0] || {}).key, prevActiveKey: previousActiveKey }; });
-        root.applyNavigationTarget(selectedTarget || (flatTargets.length > 0 ? flatTargets[0] : null));
+        // An advisory first row requires deliberate navigation. Do not select
+        // a lower-ranked action (e.g. Web) behind the suggestion either.
+        var firstTarget = flatTargets[0];
+        if (!selectedTarget && firstTarget && firstTarget.row.metadata?.explicitSelection !== true)
+            selectedTarget = firstTarget;
+        tracer.debug("setResults", function() { return { flatTargets: flatTargets.length, selectedKey: (selectedTarget || {}).key, prevActiveKey: previousActiveKey }; });
+        root.applyNavigationTarget(selectedTarget || null);
     }
 
     readonly property var setResults: prof.fn("setResults", _setResults)
 
-    function registerResultTreeView(index, treeView) {
-        treeAdapter.registerTreeView(index, treeView);
+    function registerResultTreeView(index, treeView, resultKey) {
+        const currentKey = targets.rowKey(results[index]);
+        if (!currentKey || (resultKey && currentKey !== resultKey)) return;
+        treeAdapter.registerTreeView(index, treeView, currentKey);
     }
 
     function _moveSelection(delta) {
         tracer.trace("moveSelection", function() { return { delta: delta, activeNodeKey: activeNodeKey, results: results.length }; });
-        var flatTargets = targets.flatten(results, collapseState.collapsedResultIndices, root.isRowSelectable);
+        var flatTargets = root.navigationTargets();
         var nextTarget = targets.stepTarget(flatTargets, activeNodeKey, delta);
         if (!nextTarget) {
             tracer.debug("moveSelection", function() { return { action: "clear", reason: "no targets", delta: delta }; });
@@ -192,7 +214,11 @@ Item {
     readonly property var moveSelection: prof.fn("moveSelection", _moveSelection)
 
     function navigationTargets() {
-        return targets.flatten(results, collapseState.collapsedResultIndices, root.isRowSelectable);
+        const mapped = {};
+        return targets.flatten(results, collapseState.collapsedResultIndices, root.isRowSelectable, (index, key) => {
+            if (!(index in mapped)) mapped[index] = treeAdapter.visibleKeys(index, targets.rowKey(results[index]));
+            return mapped[index] ? mapped[index].has(key) : null;
+        });
     }
 
     function resolveTreeViewAtIndex(index) {
@@ -220,6 +246,17 @@ Item {
     }
 
     readonly property var applyNavigationTarget: prof.fn("applyNavigationTarget", _applyNavigationTarget)
+
+    function noteTreeCurrent(parentIndex, view, visualRow, key) {
+        if (!key || parentIndex < 0 || !view || visualRow < 0 || !root.canSelectTreeRow(parentIndex, key))
+            return false;
+        selectedIndex = parentIndex;
+        activeNodeKey = key;
+        treeAdapter.currentTreeView = view;
+        treeAdapter.currentTreeKey = key;
+        treeAdapter.treeVisualRow = visualRow;
+        return true;
+    }
 
     function syncTreeSelection(parentIndex, key) {
         return treeAdapter.syncSelection(parentIndex, key);

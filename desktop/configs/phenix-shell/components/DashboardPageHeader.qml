@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.services
 
-ColumnLayout {
+SemanticColumn {
     id: root
 
     property string title: ""
@@ -11,7 +11,6 @@ ColumnLayout {
     property color dividerColor: Config.styling.bg3
     property bool showDivider: title !== "" || subtitle !== "" || accessory !== null
 
-    spacing: Config.spacing.sectionContent
 
     SemanticRow {
         Layout.fillWidth: true

@@ -15,7 +15,6 @@ Flickable {
     property bool showSubtitles: true
     property bool showActionHint: true
     property bool showEvidence: false
-    property int rowSpacing: Config.spacing.xxs
     property int estimatedRowHeight: 56
 
     readonly property int activeAnimationMode: coordinator ? coordinator.animationMode : TransitionPolicy.Mode.Full
@@ -63,7 +62,6 @@ Flickable {
             sourceComponent: root.resultDelegate
             controller: root.controller
             animationMode: root.activeAnimationMode
-            spacing: root.rowSpacing
             estimatedRowHeight: root.estimatedRowHeight
             iconSize: root.iconSize
             showSubtitle: root.showSubtitles
@@ -76,7 +74,8 @@ Flickable {
                 if (!root.controller)
                     return;
 
-                root.controller.selectedIndex = rank;
+                if (!root.controller.navigation.selectRoot(rank))
+                    return;
                 var result = root.controller._handleActivationWithConfirm();
                 if (result && result.closeRequested)
                     root.closeRequested();

@@ -91,11 +91,24 @@ static int print_applications(void) {
 
         json_builder_set_member_name(json, "actions");
         json_builder_begin_array(json);
-        for (const char *const *action = g_desktop_app_info_list_actions(entry); *action; ++action) {
+        const char *const *actions = g_desktop_app_info_list_actions(entry);
+        const char *filename = g_desktop_app_info_get_filename(entry);
+        g_autoptr(GKeyFile) key_file = NULL;
+        if (actions && *actions && filename) {
+            key_file = g_key_file_new();
+            if (!g_key_file_load_from_file(key_file, filename, G_KEY_FILE_NONE, NULL))
+                g_clear_pointer(&key_file, g_key_file_unref);
+        }
+        for (const char *const *action = actions; action && *action; ++action) {
             g_autofree char *action_name = g_desktop_app_info_get_action_name(entry, *action);
             json_builder_begin_object(json);
             member(json, "id", *action);
             member(json, "name", action_name);
+            if (key_file) {
+                g_autofree char *group = g_strdup_printf("Desktop Action %s", *action);
+                g_autofree char *icon = g_key_file_get_string(key_file, group, "Icon", NULL);
+                member(json, "icon", icon);
+            }
             json_builder_end_object(json);
         }
         json_builder_end_array(json);

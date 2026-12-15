@@ -12,7 +12,7 @@ Item {
     required property string detail
     // Optional decoration. The owning control should expose detail to accessibility.
     property Component contentComponent
-    property color accent: Config.styling.text0
+    property var accent: undefined
     property bool requested: false
     property bool abovePanel: false
     property real gap: Config.spacing.xs
@@ -49,10 +49,11 @@ Item {
 
         sourceComponent: ShellTooltipBubble {
             objectName: "shellTooltipBubble"
+            paletteAnchor: root.target
             title: root.title
             detail: root.detail
             contentComponent: root.contentComponent
-            accent: root.accent
+            preferredAccent: root.accent
             maximumWidth: Math.min(288, Math.max(1, overlayTip.parent.width - 2 * root.gap))
         }
     }

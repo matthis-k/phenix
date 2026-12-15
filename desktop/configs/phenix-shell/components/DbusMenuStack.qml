@@ -105,7 +105,7 @@ FocusScope {
     Keys.onLeftPressed: event => { if (root.foremost > 0) { event.accepted = true; root.back(); } }
     Keys.onBackPressed: event => { event.accepted = true; root.back(); }
 
-    component MenuFrame: Rectangle {
+    component MenuFrame: PanelSurface {
         id: frame
 
         property int playingIndex: -1
@@ -124,8 +124,7 @@ FocusScope {
         width: root.columnWidth
         height: Math.min(root.maximumHeight, layout.implicitHeight + Config.spacing.xs * 2)
         visible: root.menuOpen && playingIndex >= root.firstVisible && playingIndex <= root.foremost
-        color: Config.styling.bg0
-        radius: Config.styling.shapeRadius
+
         border.color: Config.styling.bg4
         border.width: 1
 
@@ -142,6 +141,7 @@ FocusScope {
                 DashboardIconButton {
                     id: backButton
                     objectName: "trayBack:" + frame.playingIndex
+                    surfaceRadius: Config.styling.nestedRadius(frame.radius, layout.anchors.margins)
                     iconName: frame.canClose ? "window-close-symbolic" : "go-previous-symbolic"
                     implicitWidth: 30
                     implicitHeight: 30
@@ -155,22 +155,19 @@ FocusScope {
                     Layout.fillWidth: true
                     spacing: 2
 
-                    Text {
+                    SemanticLabel {
+                        role: SemanticLabel.Heading
                         objectName: "trayTitle:" + frame.playingIndex
                         Layout.fillWidth: true
-                        color: Config.styling.text0
-                        font.pixelSize: 15
-                        font.bold: true
                         text: frame.title
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                     }
 
-                    Text {
+                    SemanticLabel {
+                        role: SemanticLabel.Caption
                         Layout.fillWidth: true
                         visible: text !== ""
-                        color: Config.styling.text1
-                        font.pixelSize: 11
                         text: frame.caption
                         textFormat: Text.PlainText
                         elide: Text.ElideRight

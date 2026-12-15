@@ -8,8 +8,7 @@ FocusScope {
 
     property string title: ""
     property string subtitle: ""
-    property string accentRole: ""
-    readonly property color accentColor: DashboardPresentation.accentFor(accentRole)
+    required property color accentColor
     property Component headerAccessory: null
     property var tabSwipeTarget: null
     property var modeController: null
@@ -17,8 +16,12 @@ FocusScope {
     property bool showModeSwitch: false
     property bool scrollable: false
     property bool fillHeight: false
-    property int pagePadding: Config.spacing.panelInset
+    property bool compactLayout: false
+    property int pagePadding: Config.spacing.pageInset(compactLayout)
+    property int horizontalPagePadding: Config.spacing.pageHorizontalInset(pagePadding)
     property int sectionSpacing: -1
+    readonly property int resolvedSectionSpacing: sectionSpacing >= 0 ? sectionSpacing : Config.spacing.pageGap(compactLayout)
+    readonly property int tileHeight: Config.spacing.tileHeight(Config.controlMetrics.hitHeight, compactLayout)
 
     readonly property bool globalDetailed: globalPresentationMode === "detailed"
     readonly property bool detailed: globalDetailed
@@ -151,11 +154,14 @@ FocusScope {
             SemanticColumn {
                 id: column
                 group: SemanticColumn.Sections
-                gapOverride: root.sectionSpacing
+                gapOverride: root.resolvedSectionSpacing
 
                 anchors {
                     fill: parent
-                    margins: root.pagePadding
+                    leftMargin: root.horizontalPagePadding
+                    rightMargin: root.horizontalPagePadding
+                    topMargin: root.pagePadding
+                    bottomMargin: root.pagePadding
                 }
 
                 DashboardPageHeader {
@@ -167,8 +173,7 @@ FocusScope {
                         || root.showModeSwitch
                     title: root.title
                     subtitle: root.subtitle
-                    dividerColor: root.accentRole === "" ? Config.styling.bg3
-                        : Config.colorWithOpacity(root.accentColor, 0.44)
+                    dividerColor: Config.colorWithOpacity(root.accentColor, 0.44)
                     accessory: root.headerAccessory !== null || root.showModeSwitch ? composedHeaderAccessory : null
                 }
 
@@ -178,7 +183,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Layout.fillHeight: root.fillHeight
                     Layout.alignment: Qt.AlignTop
-                    gapOverride: root.sectionSpacing
+                    gapOverride: root.resolvedSectionSpacing
                 }
 
                 Item {

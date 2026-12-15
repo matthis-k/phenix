@@ -1,62 +1,66 @@
 import QtQuick
 import QtQuick.Layouts
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 DashboardPage {
     id: root
+    required property Model.NotificationsDomain domain
 
-    title: qsTr("Notifications")
-    accentRole: "notifications"
-    subtitle: NotificationCenter.doNotDisturbEnabled ? qsTr("Toasts paused") : ""
+    title: domain.pageTitle
+    accentColor: domain.accent
+    subtitle: domain.pageSubtitle
     fillHeight: true
     headerAccessory: Component {
         SemanticRow {
 
             Text {
-                text: qsTr("Do Not Disturb")
+                text: root.domain.switchLabel
                 color: Config.styling.text1
                 font.pixelSize: 12
                 font.bold: true
             }
 
-            DashboardToggleSwitch {
-                Accessible.name: qsTr("Do Not Disturb")
+            DomainToggleSwitch {
+                Accessible.name: root.domain.switchLabel
                 accentColor: root.accentColor
-                checked: NotificationCenter.doNotDisturbEnabled
-                onToggled: NotificationCenter.setDoNotDisturb(checked)
+                observedChecked: root.domain.checked
+                onChangeRequested: requested => root.domain.toggleRequested(requested)
             }
         }
     }
 
     SemanticRow {
-        visible: NotificationCenter.count > 0
+        visible: root.domain.count > 0
         Layout.fillWidth: true
 
         InfoRow {
             Layout.fillWidth: true
-            iconName: NotificationCenter.hasCritical ? "dialog-warning-symbolic"
-                : NotificationCenter.doNotDisturbEnabled
-                    ? "notifications-disabled-symbolic" : "notifications-symbolic"
+            iconName: root.domain.glyph
             iconColor: root.accentColor
             labelColor: iconColor
             label: qsTr("Current notifications")
-            value: String(NotificationCenter.count)
+            value: String(root.domain.count)
             valueColor: iconColor
         }
 
         ConfirmSmallButton {
-            enabled: NotificationCenter.count > 0
+            enabled: root.domain.count > 0
             text: qsTr("Clear all")
             confirmText: qsTr("Confirm clear")
-            onConfirmed: NotificationCenter.clearAll()
+            onConfirmed: root.domain.clearAll()
         }
     }
 
+    function closeLocalView() { return feed.closeLocalView(); }
+
     NotificationFeed {
+        inbox: root.domain
+        id: feed
         Layout.fillWidth: true
         Layout.fillHeight: true
-        detailed: true
+        detailed: root.detailed
     }
 }

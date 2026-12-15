@@ -1,0 +1,17 @@
+[
+  {"id":"M01","verifiedBy":"LauncherIntent.test_system_capture_default_and_explicit_pick","query":"screenshot","expected":{"first":"Capture whole screen","enter":"capture-whole-screen","clipboard":true}},
+  {"id":"M02","verifiedBy":"LauncherIntent.test_system_capture_default_and_explicit_pick","query":"screenshot ","expected":{"shape":"capture choices","enter":null,"chooseExplicitly":true}},
+  {"id":"M03","verifiedBy":"LauncherIntent.test_system_settings_and_brightness_dispatch","query":"volume","fixture":"no-installed-app-named-volume","expected":{"enter":"quick-settings:audio"}},
+  {"id":"M04","verifiedBy":"LauncherIntent.test_system_mute_application_resolves_a_group","query":"mute firefox","fixture":"two-active-streams-from-firefox","expected":{"enter":"mute-both-as-one-app-target"}},
+  {"id":"M05","verifiedBy":"LauncherIntent.test_system_settings_and_brightness_dispatch","query":"brightness 70","expected":{"enter":"set-brightness:70"}},
+  {"id":"M06","verifiedBy":"LauncherIntent.test_system_settings_and_brightness_dispatch","query":"notifications","expected":{"enter":"quick-settings:notifications"}},
+  {"id":"M07","verifiedBy":"LauncherIntent.test_system_power_off_keeps_prefix_and_confirmation","query":"power off","expected":{"first":"Shut Down","activation":"preserve-explicit-prefix-and-confirmation"}},
+  {"id":"M08","verifiedBy":"Typing.test_desktop_m08_open_installed_app_and_unknown_fallback","query":"open firefox","fixture":"one-installed-firefox","expected":{"enter":"open-app:Firefox"}},
+  {"id":"M09","verifiedBy":"LauncherIntent.test_global_exact_app_and_file_choice","query":"notes","fixture":"exact-Notes-app-and-file","expected":{"rows":["app:Notes","file:Notes"],"enter":null}},
+  {"id":"M10","verifiedBy":"LauncherIntent.test_file_anchor_and_completed_empty","query":"~/Documents notes","fixture":"matching-Notes-app-and-Notes.pdf-in-Documents","expected":{"scopes":["Files:Documents"],"rows":["file:Notes.pdf"]}},
+  {"id":"M11","verifiedBy":"LauncherIntent.test_file_anchor_and_completed_empty","query":"@file nothing-matches","fixture":"search-complete-no-matches","expected":{"scopes":["Files"],"message":"No files found","enter":null}},
+  {"id":"M12","verifiedBy":"LauncherIntent.test_web_cue_is_not_scope_and_address_opens","query":"web firefox","fixture":"one-installed-firefox","expected":{"rows":["web:Firefox","app:Firefox"],"enter":null}},
+  {"id":"M13","verifiedBy":"LauncherIntent.test_web_cue_is_not_scope_and_address_opens","query":"example.com","expected":{"enter":"open-address:example.com"}},
+  {"id":"M14","verifiedBy":"Typing.test_desktop_m08_open_installed_app_and_unknown_fallback","query":"open missingapp","fixture":"no-local-match","expected":{"enter":"search-web:open missingapp"}},
+  {"id":"M15","verifiedBy":"Typing.test_calculator_m15_enter_copies_only_the_value","query":"2+3","expected":{"result":"5","enter":"copy-value:5"}}
+]

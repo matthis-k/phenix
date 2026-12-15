@@ -3,6 +3,7 @@ import Quickshell.Io
 import qs.services
 import "../logic/"
 import "../logic/EvaluationProfiles.js" as EvalProfiles
+import "../providers/FileIntent.js" as FileIntent
 
 ProcessBackendBase {
     id: root
@@ -16,6 +17,8 @@ ProcessBackendBase {
     property FileQueryParser fileQueryParser: FileQueryParser {}
     property FilePathResolver filePathResolver: FilePathResolver {}
     property string searchRoot: StandardPaths.writableLocation(StandardPaths.HomeLocation).toString().replace("file://", "")
+    property var applicationEntries: []
+    readonly property var exactAppNames: (applicationEntries || []).map(entry => String(entry.name || "").toLowerCase())
     property var lazyNodeCache: ({})
     property var lazyScanPath: ""
     property var lazyScanCallback: null
@@ -108,7 +111,9 @@ ProcessBackendBase {
     function shouldParticipate(rawQuery, directive, query) {
         const raw = String(rawQuery || "").trim();
 
-        if (directive && directive.active && directive.backendIds && directive.backendIds.indexOf(root.backendId) >= 0)
+        if (directive && directive.active)
+            return (directive.backendIds || []).includes(root.backendId);
+        if (FileIntent.request(raw, root.searchRoot, root.exactAppNames))
             return true;
 
         if (raw[0] === "/" || raw[0] === "~" || raw.indexOf("file://") === 0 || /^@files?(\s|$)/.test(raw))
@@ -124,6 +129,10 @@ ProcessBackendBase {
         tracer.debug("rootNode", function() { return { rawQuery: rawQuery, testMode: TestMode.isActive }; });
         if (!shouldParticipate(rawQuery, context ? context.directive : null, query))
             return null;
+
+        const request = FileIntent.request(rawQuery, root.searchRoot, root.exactAppNames);
+        if (request)
+            return root.intentResults(request, rawQuery);
 
         if (TestMode.isActive)
             return root.fixtureRootNode(rawQuery);
@@ -145,6 +154,45 @@ ProcessBackendBase {
         print("FILES BACKEND: no matching mode=" + parsed.mode);
         return null;
     }
+
+    function pendingExactFileCheck(rawQuery) {
+        return root.pendingCompositeQuery === rawQuery
+            && FileIntent.request(rawQuery, root.searchRoot, root.exactAppNames)?.mode === "exact";
+    }
+
+    function intentResults(request, rawQuery) {
+        const ready = root.compositeQuery === rawQuery;
+        const exact = request.mode === "exact";
+        const discovery = { request: rawQuery, score: 0.99 };
+        const profile = EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] });
+        const files = ready ? root.compositeResults.filter(file => {
+            const path = file.metadata?.path || "";
+            return path.startsWith(request.folder.replace(/\/$/, "") + "/")
+                && (!exact || FileIntent.exactFilename(path, request.term));
+        }) : [];
+        const children = files.map((file, index) => {
+            const node = root.nodeForPath(file.metadata.path, index, file.title, file.subtitle, file.icon);
+            node.evaluationProfile = profile;
+            node.match.evaluationProfile = profile;
+            node.meta.discovery = discovery;
+            node.meta.exactFileName = exact;
+            node.meta.explicitSelection = exact && files.length > 1;
+            return node;
+        });
+        if (!exact && ready && !children.length) {
+            children.push(root.nodeDto({
+                id: "file:search-status", kind: "status",
+                label: root.streamError ? qsTr("File search unavailable") : qsTr("No files found"),
+                icon: root.helpIcon, behavior: { selectable: false }, evaluationProfile: profile,
+                meta: { discovery }
+            }));
+        }
+        return root.backendRootDto(children, { behavior: { providerDiscovery: true } });
+    }
+
+    // ProcessBackend must keep scope and anchor text until the per-request
+    // command builder has read it.
+    function queryText(text) { return text || ""; }
 
     function buildExploreResults(parsed) {
         tracer.debug("buildExploreResults", function() { return { mode: parsed.mode, concretePath: parsed.concretePath }; });
@@ -248,6 +296,8 @@ ProcessBackendBase {
     }
 
     function buildCommand(queryText) {
+        const intent = FileIntent.request(queryText, root.searchRoot, root.exactAppNames);
+        if (intent) return FileIntent.command(intent, root.maxResults);
         const text = fileQueryText(queryText);
         if (!text)
             return [];
@@ -256,7 +306,8 @@ ProcessBackendBase {
         const slash = path.lastIndexOf("/");
         const folder = slash > 0 ? path.slice(0, slash) : "/";
         const name = slash >= 0 ? path.slice(slash + 1) : path;
-        return ["fd", "--absolute-path", "--max-results", root.maxResults.toString(), name || ".", folder];
+        return ["fd", "--absolute-path", "--max-results", root.maxResults.toString(), "--print0",
+            ...(name ? ["--fixed-strings", "--", name, folder] : ["--", ".", folder])];
     }
 
     function fileQueryText(queryText) {
@@ -267,8 +318,8 @@ ProcessBackendBase {
     }
 
     function parseOutput(text, queryText) {
-        const lines = (text || "").trim().split("\n").filter(line => line.length > 0);
-        return lines.slice(0, root.maxResults).map((line, index) => resultForPath(line, index));
+        const paths = (text || "").split("\0").filter(path => path.startsWith("/"));
+        return paths.slice(0, root.maxResults).map((path, index) => resultForPath(path, index));
     }
 
     function expandHome(path) {

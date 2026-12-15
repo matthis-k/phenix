@@ -16,6 +16,11 @@ QtObject {
         onTriggered: root.pendingConfirmId = null
     }
 
+    function clear() {
+        pendingConfirmTimer.stop();
+        pendingConfirmId = null;
+    }
+
     function requiresConfirm(activation) {
         return activation === "confirm" || activation === "confirm-and-explicit-prefix" || activation === "terminal-confirm-or-explicit-prefix";
     }
@@ -29,8 +34,7 @@ QtObject {
         if (result.risk && result.risk.activation) {
             if (result.id === root.pendingConfirmId) {
                 tracer.info("checkActivation", function() { return { resultId: result.id, action: "confirmed", risk: result.risk.activation }; });
-                root.pendingConfirmId = null;
-                pendingConfirmTimer.stop();
+                root.clear();
                 return { confirmed: true };
             }
             if (root.requiresConfirm(result.risk.activation)) {

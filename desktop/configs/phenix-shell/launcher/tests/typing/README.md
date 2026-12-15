@@ -6,26 +6,23 @@ Run the offscreen Qt fixture against any Phenix DE checkout:
 python3 run-typing-offscreen.py ../phenix-de/configs/phenix-shell --qmltestrunner /path/to/Qt/bin/qmltestrunner
 ```
 
-This extracts the existing launcher TextField and its key handlers, runs Qt
+This instantiates the shared SearchField and the launcher key router, runs Qt
 Quick Test key events, and uses the repository's LauncherController, search
 session, policies, real desktop and calculator backends, and real Wi-Fi
-action node. Tests use two synthetic apps, a fixed Wi-Fi state, and a
+action node. Tests use three synthetic apps, a fixed Wi-Fi state, and a
 deliberately late async response. No network or desktop actions execute.
 Quickshell service APIs and the layer shell surface are outside this fixture.
 The source is copied for Qt 6.8 import and trace-name compatibility; your
 checkout is unchanged.
 
-Five behavior tests (plus setup/cleanup) cover stepping through an app name
-and action, switch actions and a trailing space, math, mid-query cursor
-correction, and rapid typing that cancels an older search. The logs show the
-query and result/action snapshot at each settled edit. Baseline main and the
-container experiment had the same 102 step snapshots across 127 Qt keypresses
-including navigation, clearing and rapid edits.
+The fixture covers exact and abbreviated application actions, competing app
+names, web fallback priority, Wi-Fi action spelling and trailing spaces,
+partial math, mid-query cursor correction, and older async-search
+cancellation. The logs show the query and result/action snapshot at each
+settled edit. Action tests compare original desktop entry/action IDs and
+verify that ambiguous choices require confirmation.
 
-Existing search-policy outliers on the tested baseline: `aurora` finds the
-app and `aurora ` exposes its New Window action, but `aurora browser` and
-`aurora new window` produce no rows; `(1+5)*4` yields 24 but
-`(1 + 5) * 4` does not. `wifi ` and a typo like `wifi ofx` still
-show the toggle; `wifi of` and `wifi off` restore Turn Wi-Fi off.
-Incomplete math also emits warnings while typing. The tests report these
-outcomes without claiming to address those search-policy issues.
+A separate Wi-Fi backend fixture (`../run-wifi-connect-tests.sh`) exercises
+SSID fallback, scan throttling, and security-aware connection actions. It
+asserts that a connected network shows status rather than an action and that
+a secured network presents “Connect…” without changing its full setup action.

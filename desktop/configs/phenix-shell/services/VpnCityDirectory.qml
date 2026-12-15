@@ -5,7 +5,7 @@ import Quickshell.Io
 Item {
     id: root
 
-    required property string country
+    property string country: ""
     property string state: "loading"
     property var cities: []
     property string requestedCountry: ""

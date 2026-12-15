@@ -1,12 +1,17 @@
+import QtQml
 import Quickshell
 import qs.services
 import "../logic/DebugLogger.js" as DebugLogger
+import "../logic/DesktopLaunch.js" as DesktopLaunch
+import "../providers" as Providers
 import "../logic/EvaluationProfiles.js" as EvalProfiles
 
 ModelTreeBackendBase {
     id: root
+    required property var applicationEntries
 
     // Injected by the visible launcher to acquire an activation token.
+    property bool allowDesktopActivation: !TestMode.isActive
     property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
 
     readonly property var tracer: Logger.scope("backend.desktop", { category: "backend" })
@@ -23,16 +28,20 @@ ModelTreeBackendBase {
     priority: 80
     maxResults: 6
     routes: [
-        { prefix: "@app", priority: 80, combine: "exclusive", afterEmpty: "fallthrough" },
-        { prefix: "@apps", priority: 80, combine: "exclusive", afterEmpty: "fallthrough" },
-        { prefix: "@desktop", priority: 80, combine: "exclusive", afterEmpty: "fallthrough" },
+        { prefix: "@app", priority: 80, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@apps", priority: 80, combine: "exclusive", afterEmpty: "stop" },
+        { prefix: "@desktop", priority: 80, combine: "exclusive", afterEmpty: "stop" },
         { priority: 0, combine: "shared", afterEmpty: "stop" }
     ]
 
     treeRoots: appTree
-    scopedRootProvider: exactAppActionRoot
+    scopedRootProvider: scopedAppRoot
 
     readonly property var appTree: buildAppTree()
+    property Providers.DesktopEntriesProvider provider: Providers.DesktopEntriesProvider {
+        entries: TestMode.isActive ? root.fixtureApps : root.applicationEntries
+        maxResults: root.maxResults
+    }
 
     readonly property var fixtureApps: TestMode.isActive ? loadFixtureApps() : []
 
@@ -43,7 +52,7 @@ ModelTreeBackendBase {
         return data.map(function(f) { return {
             id: f.desktopName || (f.name ? f.name.toLowerCase().replace(/[\s-]/g, "_") + ".desktop" : "unknown.desktop"),
             name: f.name || f.id || "",
-            genericName: null,
+            genericName: f.genericName || null,
             comment: null,
             icon: f.icon || "application-x-executable",
             actions: f.actions || [],
@@ -62,9 +71,8 @@ ModelTreeBackendBase {
     }
 
     function buildAppTree() {
-        const entries = TestMode.isActive ? root.fixtureApps : DesktopApplications.entries;
-        tracer.debug("buildAppTree", function() { return { entryCount: entries.length, testMode: TestMode.isActive }; });
-        const children = entries.map(entry => entryNode(entry));
+        const children = (provider?.catalog || []).map(entryNode);
+        tracer.debug("buildAppTree", function() { return { entryCount: children.length, testMode: TestMode.isActive }; });
         return [{
             id: "apps",
             title: qsTr("Applications"),
@@ -77,84 +85,102 @@ ModelTreeBackendBase {
         }];
     }
 
-    function exactAppActionRoot(query, context) {
-        const normalize = value => String(value || "").trim().toLowerCase().replace(/[-_\s]+/g, " ");
-        const terms = normalize(query?.raw);
-        if (!terms.includes(" "))
-            return null;
-        const matching = [];
-        for (const app of appTree[0]?.children || []) {
-            const name = normalize(app.title);
-            if (!terms.startsWith(name + " "))
-                continue;
-            const subject = terms.slice(name.length + 1);
-            for (const action of app.children || []) {
-                if ([action.title, ...(action.aliases || [])].some(alias => normalize(alias) === subject))
-                    matching.push({ app, action });
-            }
-        }
-        if (matching.length !== 1)
-            return null;
-        const { app, action } = matching[0];
-        const activateAction = root.actionDto("open-app-action", action.title, action.action);
-        activateAction.default = true;
-        const row = root.nodeDto({
-            id: "desktop:" + app.id + ":" + action.id,
-            label: action.title, subtitle: app.title, icon: action.icon,
-            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
-            actionList: [activateAction],
-            meta: { discovery: { request: context?.directive?.raw ?? query.raw, score: 0.99 } }
-        });
-        return root.backendRootDto([row], { behavior: { providerDiscovery: true } });
+    function scopedAppRoot(query, context) {
+        if (!query) return null;
+        const candidates = provider.interpret({ text: query.raw, browse: query.lastTokenEmpty,
+            tokens: (query.tokens || []).map(token => token.normalized) });
+        if (!candidates) return null;
+        const request = context?.directive?.raw ?? query.raw;
+        return root.backendRootDto(candidates.map(candidate => legacyResult(candidate, request)),
+            { behavior: { providerDiscovery: true } });
     }
 
-    function entryNode(entry) {
-        const rawActions = entry.actions;
-        const actions = [];
-        if (rawActions) {
-            for (var ai = 0; ai < rawActions.length; ai += 1) {
-                if (rawActions[ai] && rawActions[ai].id)
-                    actions.push(rawActions[ai]);
-            }
+    function desktopPayload(entryId, desktopActionId) {
+        return desktopActionId ? { entryId: entryId, actionId: desktopActionId, desktopActionId: desktopActionId }
+            : { actionId: "open", entryId: entryId };
+    }
+
+    function discoveryActionRows(candidate, request, explicitSelection) {
+        const id = "desktop:apps:" + candidate.entryId;
+        const declared = candidate.children;
+        return declared.map((action, index) => root.nodeDto({
+            id: id + ":" + action.desktopActionId,
+            label: action.title, icon: action.icon,
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+            actionList: [root.actionDto(action.desktopActionId, action.title, desktopPayload(candidate.entryId, action.desktopActionId))],
+            // Keep the Desktop Entry's declared order, including for ties.
+            meta: { explicitSelection, discovery: { request, score: 0.96 - 0.4 * index / declared.length } }
+        }));
+    }
+
+    // Preserve row IDs and old evidence weighting until the common ranker is
+    // ready. Matching and group shape are determined once by the provider.
+    function legacyResult(candidate, request) {
+        const shape = candidate.compatibility;
+        if (shape.shape === "direct-action") {
+            const activate = root.actionDto("open-app-action", candidate.title,
+                desktopPayload(candidate.entryId, candidate.desktopActionId));
+            activate.default = true;
+            return root.nodeDto({
+                id: "desktop:" + candidate.entryId + ":" + candidate.desktopActionId,
+                label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
+                evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+                actionList: [activate],
+                meta: { showSubtitle: true, explicitSelection: candidate.explicitSelection,
+                    actionHint: qsTr("Run"), discovery: { request, score: 0.99 } }
+            });
         }
+
+        const id = "desktop:apps:" + candidate.entryId;
+        if (shape.shape === "action-group") {
+            const actions = discoveryActionRows(candidate, request, true);
+            return root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, null, candidate.icon, {
+                subtitle: candidate.subtitle, showSubtitle: shape.sharedName, maxChildren: actions.length
+            });
+        }
+
+        const actions = discoveryActionRows(candidate, request, shape.ambiguous);
+        const open = root.actionDto("open", qsTr("Open"), desktopPayload(candidate.entryId, ""));
+        open.default = true;
+        const options = { exactAppName: shape.exactAppName, explicitSelection: candidate.explicitSelection,
+            fallbackCompanion: shape.fallbackCompanion, spellingSuggestion: shape.spellingSuggestion };
+        if (actions.length)
+            return root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, open, candidate.icon, {
+                subtitle: candidate.subtitle, maxChildren: actions.length, recordUsage: true, showSubtitle: shape.ambiguous, meta: options
+            });
+        return root.nodeDto({
+            id, label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
+            evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
+            actionList: [open],
+            meta: Object.assign({ showSubtitle: shape.ambiguous || shape.spellingSuggestion,
+                discovery: { request, score: shape.fallbackCompanion ? 0.12 : 0.99 } }, options)
+        });
+    }
+
+    function entryNode(candidate) {
         const base = {
-            id: entry.id,
-            title: entry.name,
-            aliases: entry.keywords || [],
-            subtitle: entry.genericName || entry.comment || null,
-            icon: entry.icon || "application-x-executable",
-            action: { actionId: "open", entryId: entry.id },
-            evaluationProfile: appProfile(),
+            id: candidate.entryId, title: candidate.title, genericName: candidate.genericName,
+            aliases: candidate.aliases, subtitle: candidate.subtitle, icon: candidate.icon,
+            action: desktopPayload(candidate.entryId, ""), evaluationProfile: appProfile(),
             behavior: { filterChildren: true, depthPenalty: 0.35 }
         };
-        if (actions.length > 0) {
-            base.behavior = Object.assign({}, base.behavior, {
-                intentProjection: {
-                    subjects: "children",
-                    requireParentMatch: true,
-                    minParentScore: 0.05,
-                    minSubjectScore: 0.18,
-                    minResidualCoverage: 1,
-                    unusedTokenPenalty: 0.1
-                }
-            });
-            base.children = actions.map(function(action) {
-                return {
-                    id: action.id,
-                    aliases: [action.id, action.name].filter(Boolean),
-                    title: action.name || action.id,
-                    subtitle: entry.name,
-                    icon: action.icon || entry.icon || "application-x-executable",
-                    action: { entryId: entry.id, actionId: action.id, desktopActionId: action.id }
-                };
-            });
+        if (candidate.children.length) {
+            base.behavior.intentProjection = {
+                subjects: "children", requireParentMatch: true, minParentScore: 0.05, minSubjectScore: 0.18,
+                minResidualCoverage: 1, unusedTokenPenalty: 0.1
+            };
+            base.children = candidate.children.map(action => ({
+                id: action.desktopActionId, aliases: action.aliases, title: action.title,
+                subtitle: action.subtitle, icon: action.icon,
+                action: desktopPayload(candidate.entryId, action.desktopActionId)
+            }));
         }
         return base;
     }
 
     function activate(result, action) {
         tracer.info("activate", function() { return { resultId: result ? result.id : null, entryId: result ? result.metadata?.desktopEntry : null, testMode: TestMode.isActive }; });
-        if (TestMode.isActive) {
+        if (!root.allowDesktopActivation) {
             root.debugLog("desktop-launch", "Test mode: skipping desktop activation", {
                 resultId: result ? result.id : null
             });
@@ -173,9 +199,9 @@ ModelTreeBackendBase {
         }
 
         const actionId = cmdAction.desktopActionId;
-        const command = ["phenix-graphical-launch", "phenix-desktop-launch", entryId];
-        if (actionId)
-            command.push(actionId);
-        root.launchApplication(command, entryId);
+        const live = provider.resolveTarget(provider.actionTarget(entryId, actionId));
+        if (!live) return false;
+        root.launchApplication(DesktopLaunch.command(live.entryId, live.desktopActionId), live.entryId);
+        return true;
     }
 }

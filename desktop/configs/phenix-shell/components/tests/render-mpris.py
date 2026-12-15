@@ -44,6 +44,9 @@ def main():
         with (out / "quickshell.log").open("w") as log:
             subprocess.run([args.quickshell, "-p", str(config)], check=True,
                            timeout=55, env=env, stdout=log, stderr=subprocess.STDOUT)
+        output = (out / "quickshell.log").read_text()
+        if 'Binding loop detected for property "height"' in output or "MEDIA_PLAYER_SWITCH_PASS" not in output:
+            raise RuntimeError(f"Media/layout regression; see {out / 'quickshell.log'}")
         expected = [f"{name}.png" for name in ("empty-1080", "playing-1080", "playing-480", "playing-360", "audio-1080", "removed-1080")]
         missing = [name for name in expected if not (out / name).is_file()]
         if missing:

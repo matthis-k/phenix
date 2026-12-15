@@ -12,17 +12,16 @@ InteractiveButton {
     property bool leadingEdge: false
     property bool trailingEdge: false
     property int stripRadius: 0
+    property bool joinsPanel: false
     property string indicatorStyle: "underline"
     property string tabName: ""
     property string label: ""
     property string hoverStatus: ""
     property string iconName: "dialog-warning"
-    // Only the built-in status strip uses these glyphs; tray apps keep their own icons.
-    property string statusGlyph: ""
-    readonly property var statusGlyphSource: statusGlyph
-        ? Qt.resolvedUrl("../../assets/status/" + statusGlyph + ".svg") : undefined
+    readonly property var statusGlyphSource: statusIcon.resolvedSource
+    readonly property int wifiSignalLevel: statusIcon.wifiSignalLevel
     property string fallbackIconName: "dialog-warning"
-    property color iconColor: DashboardPresentation.accentFor(tabName)
+    property color iconColor: Config.styling.text0
     property string badgeText: ""
     property color badgeColor: Config.styling.primaryAccent
     property alias smooth: statusIcon.smooth
@@ -71,6 +70,8 @@ InteractiveButton {
         leadingEdge: root.leadingEdge
         trailingEdge: root.trailingEdge
         stripRadius: root.stripRadius
+        markerRadius: Config.styling.shapeRadius
+        joinsPanel: root.joinsPanel
         inset: Config.spacing.unit
         accent: root.iconColor
         focusColor: Config.styling.primaryAccent
@@ -86,7 +87,6 @@ InteractiveButton {
             id: statusIcon
             anchors.centerIn: parent
             iconName: root.iconName
-            source: root.statusGlyphSource
             fallbackIconName: root.fallbackIconName
             color: root.iconColor
             implicitSize: Math.round(root.height * 0.7)

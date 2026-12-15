@@ -39,6 +39,8 @@ Singleton {
     property int memoryTotalMiB: 0
     property int swapUsedMiB: 0
     property int swapTotalMiB: 0
+    property bool physicalRatesAvailable: false
+    property bool vpnRatesAvailable: false
     property string primaryInterface: ""
     property string vpnInterface: ""
     property var diskPartitions: []
@@ -51,6 +53,9 @@ Singleton {
     property real gpuUtilPercent: 0
     property string gpuName: ""
     property bool gpuAvailable: false
+    property bool gpuHistoryAvailable: true
+    property bool cpuHistoryAvailable: true
+    property bool memoryHistoryAvailable: true
 
     readonly property string state: {
         if (cpuPercent >= 90 || memoryPercent >= 90) return "critical";
@@ -58,7 +63,9 @@ Singleton {
         return "normal";
     }
 
-    readonly property string iconName: "utilities-system-monitor-symbolic"
+    readonly property string iconName: (cpuSampleReady && cpuPercent >= 70)
+        || (memorySampleReady && memoryPercent >= 75)
+        ? "dialog-warning-symbolic" : "utilities-system-monitor-symbolic"
     readonly property color iconColor: {
         if (cpuPercent >= 90 || memoryPercent >= 90) return Config.styling.critical;
         if (cpuPercent >= 70 || memoryPercent >= 75) return Config.styling.warning;
@@ -215,7 +222,7 @@ Singleton {
         persistEvery: 10
 
         collect: function () {
-            if (!root._hasCpuDelta)
+            if (!root.cpuHistoryAvailable || !root._hasCpuDelta)
                 return null;
 
             const x = Date.now();
@@ -253,6 +260,8 @@ Singleton {
         persistEvery: 10
 
         collect: function () {
+            if (!root.memoryHistoryAvailable || root.memoryTotalMiB <= 0)
+                return null;
             const x = Date.now();
             return [
                 {
@@ -312,7 +321,7 @@ Singleton {
         persistEvery: 10
 
         collect: function () {
-            if (!root.gpuAvailable)
+            if (!root.gpuAvailable || !root.gpuHistoryAvailable)
                 return null;
 
             const x = Date.now();
@@ -416,14 +425,6 @@ Singleton {
         ];
     }
 
-    function formatRate(bytesPerSecond) {
-        const absValue = Math.abs(bytesPerSecond || 0);
-        if (absValue >= 1024 * 1024)
-            return `${(bytesPerSecond / (1024 * 1024)).toFixed(1)} MiB/s`;
-        if (absValue >= 1024)
-            return `${(bytesPerSecond / 1024).toFixed(1)} KiB/s`;
-        return `${Math.round(bytesPerSecond || 0)} B/s`;
-    }
 
     property Process cpuCollectorProcess: Process {
         stdout: StdioCollector {
@@ -503,6 +504,7 @@ Singleton {
     function applyCpuSample(text) {
         const sampleTime = Date.now();
         const lines = (text || "").trim().split(/\n+/);
+        let valid = false;
         const nextCorePercents = Array.isArray(cpuCorePercents)
             ? cpuCorePercents.slice()
             : [];
@@ -517,7 +519,8 @@ Singleton {
             if (key === "cpu" && parts.length >= 3) {
                 const cpuTotal = parseFloat(parts[1]);
                 const cpuIdle = parseFloat(parts[2]);
-                if (!isNaN(cpuTotal) && !isNaN(cpuIdle)) {
+                if (Number.isFinite(cpuTotal) && Number.isFinite(cpuIdle) && cpuTotal > 0) {
+                    valid = true;
                     const totalDelta = cpuTotal - _lastCpuTotal;
                     const idleDelta = cpuIdle - _lastCpuIdle;
                     if (_lastCpuTotal > 0 && totalDelta > 0) {
@@ -554,12 +557,14 @@ Singleton {
             }
         }
 
+        cpuHistoryAvailable = valid;
         if (coresUpdated)
             cpuCorePercents = nextCorePercents;
         cpuRevision++;
     }
 
     function applyMemorySample(text) {
+        let valid = false;
         const lines = (text || "").trim().split(/\n+/);
         for (const line of lines) {
             const parts = line.trim().split(/\s+/);
@@ -568,6 +573,7 @@ Singleton {
                     const usedKiB = parseFloat(parts[1]);
                     const totalKiB = parseFloat(parts[2]);
                     if (!isNaN(usedKiB) && !isNaN(totalKiB) && totalKiB > 0) {
+                        valid = true;
                         memoryUsedMiB = Math.round(usedKiB / 1024);
                         memoryTotalMiB = Math.round(totalKiB / 1024);
                         memoryPercent = (usedKiB / totalKiB) * 100;
@@ -583,6 +589,7 @@ Singleton {
                 }
             }
         }
+        memoryHistoryAvailable = valid;
     }
 
     function applyDiskSample(text) {
@@ -613,6 +620,8 @@ Singleton {
     function applyNetworkSample(text) {
         const sampleTime = Date.now();
         const lines = (text || "").trim().split(/\n+/);
+        let physicalRead = false;
+        let vpnRead = false;
         for (const line of lines) {
             const parts = line.trim().split(/\s+/);
             if (parts.length < 4)
@@ -622,15 +631,17 @@ Singleton {
             const iface = parts[1] === "none" ? "" : parts[1];
             const rxBytes = parseFloat(parts[2]);
             const txBytes = parseFloat(parts[3]);
-            if (isNaN(rxBytes) || isNaN(txBytes))
+            if (!Number.isFinite(rxBytes) || !Number.isFinite(txBytes) || rxBytes < 0 || txBytes < 0)
                 continue;
 
             if (kind === "physical") {
+                physicalRead = true;
                 const sameInterface = iface !== "" && iface === root._lastPrimaryInterface;
                 const elapsedSeconds = sameInterface && root._lastSampleMs > 0
                     ? Math.max((sampleTime - root._lastSampleMs) / 1000, 0.001)
                     : 0;
                 root.primaryInterface = iface;
+                root.physicalRatesAvailable = elapsedSeconds > 0 && rxBytes >= root._lastRxBytes && txBytes >= root._lastTxBytes;
                 root.rxBytesPerSecond = elapsedSeconds > 0
                     ? Math.max(0, (rxBytes - root._lastRxBytes) / elapsedSeconds)
                     : 0;
@@ -642,11 +653,13 @@ Singleton {
                 root._lastTxBytes = txBytes;
                 root._lastSampleMs = sampleTime;
             } else if (kind === "vpn") {
+                vpnRead = true;
                 const sameInterface = iface !== "" && iface === root._lastVpnInterface;
                 const elapsedSeconds = sameInterface && root._lastVpnSampleMs > 0
                     ? Math.max((sampleTime - root._lastVpnSampleMs) / 1000, 0.001)
                     : 0;
                 root.vpnInterface = iface;
+                root.vpnRatesAvailable = elapsedSeconds > 0 && rxBytes >= root._lastVpnRxBytes && txBytes >= root._lastVpnTxBytes;
                 root.vpnRxBytesPerSecond = elapsedSeconds > 0
                     ? Math.max(0, (rxBytes - root._lastVpnRxBytes) / elapsedSeconds)
                     : 0;
@@ -660,7 +673,16 @@ Singleton {
             }
         }
 
-        if (!lines.some(line => line.startsWith("vpn "))) {
+        if (!physicalRead) {
+            root.primaryInterface = "";
+            root.physicalRatesAvailable = false;
+            root.rxBytesPerSecond = 0;
+            root.txBytesPerSecond = 0;
+            root._lastPrimaryInterface = "";
+            root._lastSampleMs = 0;
+        }
+        if (!vpnRead) {
+            root.vpnRatesAvailable = false;
             root.vpnInterface = "";
             root.vpnRxBytesPerSecond = 0;
             root.vpnTxBytesPerSecond = 0;
@@ -684,8 +706,11 @@ Singleton {
                 gpuVramPercent = (vramUsed / vramTotal) * 100;
                 gpuUtilPercent = isNaN(util) ? 0 : util;
                 gpuAvailable = true;
+                gpuHistoryAvailable = true;
+                return;
             }
         }
+        gpuHistoryAvailable = false;
     }
 
     function refreshCpu() {

@@ -10,6 +10,7 @@ import "RenderedRows.qml"
 import "Rows.qml"
 import "ScoreBundle.qml"
 import "RoutingTree.js" as JsRoutingTree
+import "IntentArbitration.js" as IntentArbitration
 import "Evaluation.js" as EvalBuilder
 import "FormatUtils.qml"
 
@@ -53,17 +54,6 @@ Singleton {
                 return b.helpTitle || b.name || b.backendId;
         }
         return backendId;
-    }
-
-    function suppressFallbackRows(rows, ctx) {
-        if (!rows || !rows.length || ctx.directive.active)
-            return rows;
-
-        var hasNonFallback = rows.some(function(row) { return row.source !== "web"; });
-        if (!hasNonFallback)
-            return rows;
-
-        return rows.filter(function(row) { return row.source !== "web"; });
     }
 
     function buildRowsFromShaped(shapedResult, state, ctx) {
@@ -295,7 +285,8 @@ Singleton {
             var shapeStart = Tokenize.nowMs();
             var shapedResult = ResultShaping.shape(ctx.evaluated, state, ctx);
             var rows = buildRowsFromShaped(shapedResult, state, ctx);
-            rows = suppressFallbackRows(rows, ctx);
+            const waitingForFile = active.some(backend => backend.pendingExactFileCheck?.(rawQuery) === true);
+            rows = IntentArbitration.choose(rows, ctx.directive, waitingForFile);
             rows = Rows.finalizeRows(rows, query, directive, ctx);
             var shapeMs = Tokenize.nowMs() - shapeStart;
 

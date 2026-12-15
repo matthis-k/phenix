@@ -116,10 +116,19 @@ Singleton {
             return browseTitle && row.source === "desktop" && (row.children || []).length > 0
                 && Tokenize.normalizeText(row.title) === browseTitle;
         }
+        var shellScores = (rows || []).filter(row => row.source === "desktop-actions").map(row => row.score || 0);
+        var bestShellScore = shellScores.length ? Math.max(...shellScores) : 0;
+        function rank(row) {
+            var score = row.score || 0;
+            return row.metadata?.exactAppName && bestShellScore > 0
+                ? Math.max(score, bestShellScore + 0.001) : score;
+        }
         return (rows || []).slice().sort(function(a, b) {
+            var companionDelta = Number(!!a.metadata?.fallbackCompanion) - Number(!!b.metadata?.fallbackCompanion);
+            if (companionDelta) return companionDelta;
             var browseDelta = Number(!!ownsAppBrowse(b)) - Number(!!ownsAppBrowse(a));
             if (browseDelta) return browseDelta;
-            var scoreDelta = (b.score || 0) - (a.score || 0);
+            var scoreDelta = rank(b) - rank(a);
             if (Math.abs(scoreDelta) > 0.0001) return scoreDelta;
             var switchDelta = (b.switchState !== null && b.switchState !== undefined ? 1 : 0) - (a.switchState !== null && a.switchState !== undefined ? 1 : 0);
             if (switchDelta !== 0) return switchDelta;

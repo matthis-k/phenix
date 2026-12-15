@@ -9,7 +9,7 @@ ColumnLayout {
 
     required property var network
     required property var vpn
-    readonly property var signalStrength: network.connectedNetwork?.strength
+    readonly property var signalStrength: network.wifi.connectedNetwork?.strength
     readonly property string wifiSignal: Number.isFinite(signalStrength) && signalStrength >= 0 && signalStrength <= 100
         ? qsTr("Wi-Fi · %1%").arg(Math.round(signalStrength)) : qsTr("Wi-Fi")
     readonly property string vpnCode: vpn.connected ? CountryCode.forName(vpn.country).toLowerCase() : ""
@@ -75,23 +75,23 @@ ColumnLayout {
     }
 
     StatusLine {
-        visible: root.network.hasWiredConnection
+        visible: root.network.wired.connected
         glyph: "network-wired-symbolic"
         label: qsTr("Ethernet")
         note: qsTr("Connected")
     }
 
     StatusLine {
-        visible: !!root.network.connectedSsid
+        visible: !!root.network.wifi.connectedSsid
         glyph: "network-wireless-symbolic"
-        label: root.network.connectedSsid
+        label: root.network.wifi.connectedSsid
         note: root.wifiSignal
     }
 
     StatusLine {
         visible: root.vpn.available || root.vpn.connecting || root.vpn.connected
-        glyph: root.vpn.iconName
-        glyphColor: root.vpn.iconColor
+        glyph: root.vpn.glyph
+        glyphColor: root.vpn.accent
         flag: root.flagSource
         label: (root.vpn.connected && root.vpn.location) || root.vpn.statusText
         note: qsTr("VPN")

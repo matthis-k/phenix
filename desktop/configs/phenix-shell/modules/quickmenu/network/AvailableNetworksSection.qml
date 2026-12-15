@@ -1,23 +1,22 @@
 import QtQuick
 import QtQuick.Layouts
+import "../../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 DashboardSection {
     id: root
-
+    required property Model.NetworkDomain networkState
+    required property Model.TrafficState traffic
     property QtObject interactionState: null
     property var networks: []
     property int contentWidth: 320
-    property int itemSpacing: Config.spacing.itemStack
     property int rowHeight: 36
     property int iconSlotWidth: 28
     property int itemIconSize: 22
     property int itemTextSize: 16
     property int itemSubtextSize: 12
-    property int iconTextGap: Config.spacing.rowContentGap
-    property int horizontalPadding: Config.spacing.rowInset
     property int verticalPadding: Config.spacing.itemStack
     property var tabSwipeTarget: null
 
@@ -28,44 +27,43 @@ DashboardSection {
     }
 
     Layout.fillWidth: true
-    readonly property bool showNetworkList: NetworkService.wifiEnabled && networks.length > 0
+    readonly property bool showNetworkList: root.networkState.wifi.wifiEnabled && networks.length > 0
     Layout.fillHeight: showNetworkList
     Layout.minimumHeight: showNetworkList ? 120 : implicitHeight
     Layout.preferredHeight: showNetworkList ? 120 : implicitHeight
     fillBodyHeight: showNetworkList
     title: qsTr("Wi-Fi")
-    states: [
-        State {
-            name: "off"
-            when: !NetworkService.wifiEnabled
-            PropertyChanges { root.subtitle: qsTr("Off") }
-        },
-        State {
-            name: "scanning"
-            when: NetworkService.wifiEnabled && NetworkService.scanning
-            PropertyChanges { root.subtitle: qsTr("Scanning…") }
-        }
-    ]
+    subtitle: {
+        if (!root.networkState.wifi.wifiEnabled) return qsTr("Off");
+        return root.networkState.wifi.scanning ? qsTr("Scanning…") : "";
+    }
     headerAccessory: Component {
         SemanticRow {
             DashboardIconButton {
                 objectName: "wifiDiscoveryButton"
-                visible: NetworkService.wifiEnabled
-                enabled: NetworkService.wifiAvailable && !NetworkService.busy
+                visible: root.networkState.wifi.wifiEnabled
+                enabled: root.networkState.wifi.wifiAvailable && !root.networkState.wifi.busy
                 iconName: "view-refresh-symbolic"
                 fallbackIconName: "view-refresh-symbolic"
-                accessibleName: NetworkService.scanning ? qsTr("Scanning for Wi-Fi networks") : qsTr("Scan for Wi-Fi networks")
-                onClicked: NetworkService.rescan()
+                accessibleName: root.networkState.wifi.scanning ? qsTr("Scanning for Wi-Fi networks") : qsTr("Scan for Wi-Fi networks")
+                onClicked: root.networkState.wifi.rescan()
             }
-            DashboardToggleSwitch {
+            DomainToggleSwitch {
                 objectName: "wifiRadioToggle"
-                enabled: NetworkService.networkingEnabled && NetworkService.wifiHardwareEnabled
-                checked: NetworkService.wifiEnabled
-                accentColor: DashboardPresentation.accentFor("wifi")
-                Accessible.name: qsTr("Wi-Fi")
-                onToggled: NetworkService.setWifiEnabled(checked)
+                readonly property var domain: root.networkState.wifi
+                enabled: domain.switchAvailable
+                observedChecked: domain.checked
+                accentColor: domain.accent
+                Accessible.name: domain.switchLabel
+                onChangeRequested: requested => domain.toggleRequested(requested)
             }
         }
+    }
+
+    SnapshotListModel {
+        id: scanModel
+        items: root.showNetworkList && root.networkState.wifi.wifiAvailable
+            ? root.networkState.wifi.scanRows(root.networks) : []
     }
 
     DashboardScrollArea {
@@ -73,26 +71,28 @@ DashboardSection {
         visible: root.showNetworkList
         Layout.fillWidth: true
         Layout.fillHeight: true
-        contentSpacing: root.itemSpacing
+        compactContent: true
         tabSwipeTarget: root.tabSwipeTarget
 
         Repeater {
-            model: NetworkService.networkingEnabled && NetworkService.wifiAvailable ? root.networks : []
+            model: scanModel.model
 
             delegate: NetworkRow {
-                required property var modelData
+                networkState: root.networkState
+                traffic: root.traffic
+                forcedDetailed: root.inheritedDetailed
+                onConnectRequested: (network, password) => root.networkState.wifi.connectSelectedNetwork(network, password)
+                onDisconnectRequested: root.networkState.wifi.disconnectWifi()
+                required property var payload
                 Layout.fillWidth: true
-                network: modelData
+                network: payload.network
                 interactionState: root.interactionState
                 contentWidth: root.contentWidth
-                itemSpacing: root.itemSpacing
                 rowHeight: root.rowHeight
                 iconSlotWidth: root.iconSlotWidth
                 itemIconSize: root.itemIconSize
                 itemTextSize: root.itemTextSize
                 itemSubtextSize: root.itemSubtextSize
-                iconTextGap: root.iconTextGap
-                horizontalPadding: root.horizontalPadding
                 verticalPadding: root.verticalPadding
             }
         }
@@ -100,7 +100,7 @@ DashboardSection {
     }
 
     Text {
-        visible: NetworkService.wifiEnabled && !NetworkService.scanning && root.networks.length === 0
+        visible: root.networkState.wifi.wifiEnabled && !root.networkState.wifi.scanning && root.networks.length === 0
         text: qsTr("No networks found")
         color: Config.styling.text2
         font.pixelSize: 12

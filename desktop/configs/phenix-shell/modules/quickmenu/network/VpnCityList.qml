@@ -3,13 +3,14 @@ import QtQuick.Layouts
 import qs.services
 import qs.components
 
-ColumnLayout {
+SemanticColumn {
     id: root
 
     required property var country
+    required property var directory
     property var tabSwipeTarget: null
     property string selectedId: ""
-    readonly property var destinations: directory.cities.map(city => ({
+    readonly property var destinations: (directory?.cities ?? []).map(city => ({
         id: root.country.id,
         rowId: "city-" + city,
         kind: "city",
@@ -19,12 +20,6 @@ ColumnLayout {
     }))
     signal locationSelected(var destination)
 
-    spacing: Config.spacing.xs
-
-    VpnCityDirectory {
-        id: directory
-        country: root.country.value
-    }
 
     DashboardListRow {
         objectName: "vpnFastestInCountry"
@@ -37,26 +32,25 @@ ColumnLayout {
 
     RowLayout {
         Layout.fillWidth: true
-        visible: directory.state !== "ready"
+        visible: (root.directory?.state ?? "loading") !== "ready"
 
-        Text {
+        SemanticLabel {
+            role: SemanticLabel.Supporting
             objectName: "vpnCityLoadState"
             Layout.fillWidth: true
-            text: directory.state === "loading" ? qsTr("Loading cities…") : qsTr("Couldn't load cities")
-            color: Config.styling.text1
-            font.pixelSize: 12
+            text: (root.directory?.state ?? "loading") === "loading" ? qsTr("Loading cities…") : qsTr("Couldn't load cities")
         }
 
         SmallButton {
-            visible: directory.state === "error"
+            visible: (root.directory?.state ?? "loading") === "error"
             text: qsTr("Retry")
-            onClicked: directory.load()
+            onClicked: root.directory?.load()
         }
     }
 
     VpnDestinationList {
         Layout.fillWidth: true
-        visible: directory.state === "ready"
+        visible: (root.directory?.state ?? "loading") === "ready"
         selectedId: root.selectedId
         matches: root.destinations
         emptyText: qsTr("No cities listed for this country")

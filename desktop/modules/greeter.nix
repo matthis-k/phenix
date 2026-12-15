@@ -26,14 +26,16 @@
           exec ${python}/bin/python3 ${../configs/phenix-greeter/fingerprint.py}
         '';
       };
+      styleModule = "${config.packages.phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}/Phenix/Style";
       sharedControls = ../configs/phenix-shell/components;
       sharedAnimations = ../configs/phenix-shell/animations;
       greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
         mkdir -p "$out/phenix-greeter/theme" "$out/phenix-greeter/assets"
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
-        cp ${sharedControls}/{FilterComboBox,PlainButton,PlainTextField,PasswordField,SessionActionIcon,LockSessionIconButton}.qml "$out/phenix-greeter/theme/"
-        cp ${sharedControls}/ClockFormat.qml "$out/phenix-greeter/theme/"
+        cp ${sharedControls}/{SessionActionIcon,LockSessionIconButton,JoinedSurface,JoinedRow,AuthPowerRow,SessionConfirmation}.qml "$out/phenix-greeter/theme/"
+        mkdir -p "$out/phenix-greeter/style/Phenix"
+        ln -s "${styleModule}" "$out/phenix-greeter/style/Phenix/Style"
         cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
         sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
           -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
@@ -50,8 +52,9 @@
         mkdir -p "$out/lock/theme" "$out/lock/assets" "$out/lock/components" "$out/lock/animations"
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
-        cp ${sharedControls}/{PlainButton,PlainTextField,PasswordField,SessionActionIcon,LockSessionIconButton}.qml "$out/lock/theme/"
-        cp ${sharedControls}/ClockFormat.qml "$out/lock/theme/"
+        cp ${sharedControls}/{SessionActionIcon,LockSessionIconButton,JoinedSurface,JoinedRow,AuthPowerRow,SessionConfirmation}.qml "$out/lock/theme/"
+        mkdir -p "$out/lock/style/Phenix"
+        ln -s "${styleModule}" "$out/lock/style/Phenix/Style"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
         mkdir -p "$out/lock/media/icons"
         cp -r ${../configs/phenix-shell/media}/. "$out/lock/media/"
@@ -64,7 +67,9 @@
           cp -L "$asset" "$out/lock/media/icons/$icon-symbolic.svg"
         done
         cp -r ${../configs/lock/services} "$out/lock/services"
-        cp ${sharedControls}/{ActionButton,DashboardIconButton,Icon,StyledSlider,InteractiveButton,ActiveIndicator,ShellTooltip,ShellTooltipBubble,ShellTooltipLayer,MarqueeLabel}.qml "$out/lock/components/"
+        cp ${sharedControls}/{ActionButton,DashboardIconButton,Icon,WifiSignalGlyph,StyledSlider,InteractiveButton,ActiveIndicator,JoinedSurface,JoinedRow,ControlGroup,SemanticLabel,ShellTooltip,ShellTooltipBubble,ShellTooltipLayer,MarqueeLabel}.qml "$out/lock/components/"
+        cp ${sharedControls}/BuiltInGlyphs.js "$out/lock/components/"
+        cp -R ${../configs/phenix-shell/assets/status} "$out/lock/assets/status"
         if [[ -f ${sharedControls}/TooltipPlacement.js ]]; then
           cp ${sharedControls}/TooltipPlacement.js "$out/lock/components/"
         fi
@@ -90,6 +95,7 @@
     {
       packages = {
         phenix-greeter = greeter;
+        phenix-greeter-config = greeterConfig;
         phenix-greeter-sessions = sessions;
         phenix-lock-config = lockConfig;
         phenix-lock-background = captureHelper;

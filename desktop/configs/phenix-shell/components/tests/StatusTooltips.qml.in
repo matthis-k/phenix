@@ -9,6 +9,7 @@ import qs.components as ShellUi
 import "components/TooltipPlacement.js" as Placement
 import "modules/bar" as Bar
 import "launcher" as Launcher
+import "style/Phenix/Style" as Style
 
 ShellRoot {
     id: root
@@ -55,8 +56,10 @@ ShellRoot {
                 onClicked: root.coveredClicks++
             }
 
-            Rectangle {
+            Style.CatppuccinTones { id: probePalette; flavor: "latte" }
+            Style.Surface {
                 id: manualAnchor
+                tones: probePalette
                 x: 70
                 y: scene.height - height - 20
                 width: 44
@@ -67,6 +70,7 @@ ShellRoot {
 
             ShellUi.ShellTooltip {
                 target: manualAnchor
+                accent: "#ffffff"
                 title: "Test overlay"
                 detail: "Decoration should never intercept clicks"
                 requested: root.probeActive
@@ -265,6 +269,12 @@ ShellRoot {
                 if (!tip || !decoration || tip.width > 288 || decoration.height > 104
                         || tip.mapToItem(scene, 0, tip.height).y > manualAnchor.y - 7)
                     return root.fail("Rich content wasn't bounded or the above placement covered its anchor");
+                if (tip.color !== probePalette.card || tip.titleInk !== probePalette.text)
+                    return root.fail("Detached overlay ignored the local theme or used unreadable accent");
+                probePalette.flavor = "macchiato";
+                if (tip.color !== probePalette.card || String(tip.titleInk) !== "#ffffff")
+                    return root.fail("Open overlay didn't update the local palette and valid accent");
+                probePalette.flavor = "latte";
                 root.check("Test overlay", "Decoration should never intercept clicks", "12-bounded-above", () => {
                     const point = decoration.mapToItem(covered, decoration.width / 2, decoration.height / 2);
                     input.mouseClick(covered, point.x, point.y, Qt.LeftButton, Qt.NoModifier, 5);
@@ -277,7 +287,7 @@ ShellRoot {
                 }, "boundedTooltipContent");
                 break;
             }
-            default:
+            case 12:
                 if (!clippedLabel.truncated)
                     return root.fail("Launcher sample was not clipped");
                 root.check("", clippedLabel.text, "13-clipped-launcher-label", () => {
@@ -285,6 +295,19 @@ ShellRoot {
                         Qt.LeftButton, Qt.NoModifier, 5);
                     if (root.launcherClicks !== 1)
                         return root.fail("Launcher hint intercepted a click");
+                    root.launcherProbe = false;
+                    input.mouseMove(scene, 285, 250, 0, Qt.NoButton, Qt.NoModifier);
+                    const net = root.walk(scene, "barStatus:wifi");
+                    net.forceActiveFocus(Qt.TabFocusReason);
+                    restart();
+                });
+                break;
+            case 13:
+                if (root.walk(root.tip(), "networkTooltipContent"))
+                    return root.fail("Keyboard-only tooltip should use concise text");
+                root.check("Network and VPN", "Wi-Fi: Studio · 87% signal\nVPN: Unmapped testing location", "14-wifi-keyboard", () => {
+                    scene.forceActiveFocus(Qt.TabFocusReason);
+                    if (root.tip()) return root.fail("Keyboard tooltip outlived focus");
                     console.log("TOOLTIP_REPLAY_DONE");
                     Qt.quit();
                 });

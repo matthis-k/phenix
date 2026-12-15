@@ -17,3 +17,9 @@ function resolve(role, requested, theme) {
         return rule.automatic(theme);
     return rule.choices.includes(requested) ? requested : rule.fallback;
 }
+
+// Equal insets give concentric arcs. For unequal insets use the larger
+// offset, so a circular inner corner never extends beyond the outer curve.
+function nestedRadius(outerRadius, horizontalInset, verticalInset = horizontalInset) {
+    return Math.max(0, outerRadius - Math.max(0, horizontalInset, verticalInset));
+}

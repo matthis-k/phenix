@@ -4,7 +4,12 @@ import QtQuick.Layouts
 import QtTest
 import qs.services
 import "qs/launcher" as Launcher
+import "qs/launcher/logic" as State
+import "qs/style/Phenix/Style" as UI
+import "qs/services/domains" as Model
 import "qs/launcher/backends" as Backends
+import "qs/launcher/providers/examples" as Examples
+import "qs/launcher/providers" as Providers
 import "qs/launcher/backends/actions" as DesktopActions
 import "qs/launcher/logic/DebugLogger.js" as DebugLogger
 
@@ -12,13 +17,139 @@ Item {
     id: root
     width: 500; height: 300
     function close() {}
+    property bool includeWeb: false
     Launcher.LauncherController {
         id: controller
-        backends: [desktop, calculator, networking, deferred]
+        features: fixtureFeatures
+        sessionCommands: SessionController
+        dashboardCommands: fakeDashboard
+        backends: {
+            const sources = [desktop, calculator, wifiPicker, networking, deferred];
+            return root.includeWeb ? sources.concat(web) : sources;
+        }
     }
-    Backends.DesktopAppsBackend { id: desktop; controller: controller }
-    Backends.CalculatorBackend { id: calculator; controller: controller }
-    DesktopActions.NetworkActions { id: networkActions }
+    Examples.ProjectsProvider {
+        id: projects
+        projects: [
+            { id: "atlas", name: "Atlas", subtitle: "main" },
+            { id: "archivist", name: "Archivist" },
+            { id: "duplicate-a", name: "Duplicate" },
+            { id: "duplicate-b", name: "Duplicate" }
+        ]
+    }
+    QtObject {
+        id: extensionFixture
+        property var calls: []
+        property var registration: ({
+            provider: projects, enabled: true,
+            handlers: {
+                open: id => {
+                    if (id !== "atlas") return false;
+                    extensionFixture.calls = extensionFixture.calls.concat(["open:" + id]);
+                    return true;
+                },
+                "copy-path": id => {
+                    if (id !== "atlas") return false;
+                    extensionFixture.calls = extensionFixture.calls.concat(["copy:" + id]);
+                    return true;
+                }
+            }
+        })
+    }
+    Timer {
+        id: providerTimer
+        interval: 450
+        property var publish
+        onTriggered: publish({ nodes: [{ id: "late", title: "Late" }] })
+    }
+    QtObject {
+        id: asyncProvider
+        readonly property int version: 1
+        readonly property string providerId: "example.async"
+        readonly property string scope: "@late"
+        property int cancellations: 0
+        function searchAsync(request, publish) {
+            providerTimer.publish = publish;
+            providerTimer.restart();
+            // The late reply deliberately still arrives after cancellation.
+            return function() { asyncProvider.cancellations++; };
+        }
+    }
+    QtObject {
+        id: fakeDashboard
+        property var opened: []
+        property string requestedNetwork: ""
+        function openDashboard(tab) { opened = opened.concat([tab]); }
+        function openWifiNetwork(network) { requestedNetwork = network; openDashboard("wifi"); }
+    }
+    Model.DashboardNavigation { id: fixtureDashboardNavigation }
+    DesktopActions.DashboardActions { id: dashboardActions; navigation: fixtureDashboardNavigation }
+    Backends.DesktopAppsBackend {
+        id: desktop
+        controller: controller
+        applicationEntries: []
+        property var dispatched: []
+        function activate(result, action) {
+            dispatched = dispatched.concat([action.payload]);
+            return true;
+        }
+    }
+    Providers.DesktopEntriesProvider {
+        id: tiedDesktopEntries
+        entries: [
+            { id: "org.xfce.Thunar.desktop", name: "Thunar", genericName: "File Manager", actions: [{ id: "OpenTrash", name: "Trash" }] },
+            { id: "org.kde.dolphin.desktop", name: "Dolphin", genericName: "File Manager", actions: [{ id: "Trash", name: "Trash" }] }
+        ]
+    }
+    Backends.DesktopAppsBackend {
+        id: nativeActivation
+        allowDesktopActivation: true // sandbox: launchApplication below is a recorder
+        applicationEntries: desktop.applicationEntries
+        property var launches: []
+        launchApplication: (command, id) => nativeActivation.launches = nativeActivation.launches.concat([{ command, id }])
+    }
+    Backends.CalculatorBackend {
+        id: calculator
+        controller: controller
+        property var clipboardWrites: []
+        copyText: text => calculator.clipboardWrites = calculator.clipboardWrites.concat([text])
+    }
+    Backends.WebSearchBackend { id: web; controller: controller }
+    Model.FeatureSet {
+        id: fixtureFeatures
+        network: QtObject { readonly property QtObject vpn: VpnService }
+        bluetooth: BluetoothService
+        notifications: NotificationCenter
+        audio: AudioService
+        energy: QtObject { readonly property QtObject brightness: Brightness }
+        stats: QtObject {}
+    }
+    QtObject {
+        id: wifiModel
+        readonly property bool wifiEnabled: NetworkService.wifiEnabled
+        property bool wifiAvailable: true
+        property bool scanning: false
+        property bool busy: false
+        property var networks: [
+            {id:"studio", ssid:"Studio", security:"WPA2", connected:true},
+            {id:"guest", ssid:"Guest", security:"Open"},
+            {id:"library", ssid:"Library", security:"WPA3"},
+            {id:"workshop", ssid:"Workshop", security:"WPA2"}
+        ]
+        function isOpenNetwork(item) { return item.security === "Open"; }
+        function securityLabel(item) { return item.security; }
+        function wifiIconName(item) { return wifiStatusIconName; }
+        readonly property string wifiStatusIconName: "network-wireless-symbolic"
+        readonly property color accent: Config.styling.primaryAccent
+    }
+    Backends.WifiConnectBackend {
+        id: wifiPicker
+        controller: controller
+        network: wifiModel
+        launcherOpen: true
+        allowNetworkAccess: false
+    }
+    DesktopActions.NetworkActions { id: networkActions; wifi: wifiModel; vpn: VpnService; bluetooth: BluetoothService }
     Backends.TreeBackendBase {
         id: networking
         controller: controller
@@ -26,7 +157,7 @@ Item {
         name: "Desktop Actions"
         priority: 120
         treeRoots: [{id:"network", title:"Networking", template:"flat-action-group",
-                     behavior:{filterChildren:true}, children:[networkActions.wifiNode()]}]
+                     behavior:{filterChildren:true}, children:[networkActions.wifiNode()]}].concat(dashboardActions.roots())
         routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
     }
     Timer {
@@ -60,12 +191,33 @@ Item {
         return deferred.node({id:item.id, label:item.title, keywords:[deferred.delayedQuery]})
     }
     ColumnLayout {
-@@LAUNCHER_INPUT@@
+        UI.SearchField {
+            id: input
+            text: controller.query
+            Layout.fillWidth: true
+            onTextEdited: controller.updateQuery(text)
+            Keys.onPressed: event => { if (keyRouter.handle(event, length)) event.accepted = true; }
+        }
+        State.LauncherKeyRouter {
+            id: keyRouter
+            controller: controller
+            onClearRequested: controller.reset()
+            onCloseRequested: root.close()
+            onActivateRequested: alternate => controller.actions.activateSelectedFromInteraction(alternate)
+        }
     }
     TestCase {
         name: "Typing"
         when: windowShown
         function init() {
+            root.includeWeb = false
+            controller.providerExtensions = []
+            extensionFixture.calls = []
+            calculator.clipboardWrites = []
+            desktop.dispatched = []
+            nativeActivation.launches = []
+            fakeDashboard.opened = []
+            fakeDashboard.requestedNetwork = "old-selection"
             input.forceActiveFocus()
             verify(input.activeFocus)
             keyClick(Qt.Key_Escape)
@@ -77,6 +229,7 @@ Item {
             if (character === "<backspace>") {
                 keyClick(Qt.Key_Backspace)
             } else {
+                if (character === "@") { keyClick(Qt.Key_At); return; }
                 const code = character.toUpperCase().charCodeAt(0)
                 const shifted = /[A-Z]/.test(character)
                 keyClick(code, shifted ? Qt.ShiftModifier : Qt.NoModifier)
@@ -110,6 +263,85 @@ Item {
             return controller.results;
         }
 
+        function test_desktop_m08_open_installed_app_and_unknown_fallback() {
+            root.includeWeb = true;
+            const rows = play([..."open firefox"]);
+            compare(rows[0].source, "desktop");
+            compare(rows[0].title, "Firefox");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.entryId), ["firefox.desktop"]);
+            keyClick(Qt.Key_Escape);
+            const missing = play([..."open missingapp"]);
+            compare(missing[0].source, "web");
+            compare(missing[0].actions[0].payload.query, "open missingapp");
+        }
+
+        function test_desktop_provider_v1_direct_grouped_and_trailing_space() {
+            const registration = {
+                provider: { version: 1, providerId: "test.desktop", scope: "@desktop-test",
+                    search: request => nativeActivation.provider.search(request) },
+                enabled: true,
+                handlers: { "launch-desktop-entry": target => {
+                    const live = nativeActivation.provider.resolveTarget(target);
+                    return live ? nativeActivation.activate({}, { payload: live }) : false;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@desktop-test fierfox priv");
+            tryCompare(controller, "resultsQuery", "@desktop-test fierfox priv");
+            compare(controller.results[0].title, "New Private Window");
+            compare(controller.activeNodeKey, controller.results[0].id);
+            keyClick(Qt.Key_Return);
+            compare(nativeActivation.launches.map(x => x.command),
+                [["phenix-graphical-launch", "phenix-desktop-launch", "firefox.desktop", "private-window"]]);
+
+            for (const q of ["@desktop-test firefox new", "@desktop-test firefox new "]) {
+                controller.updateQuery(q);
+                tryCompare(controller, "resultsQuery", q);
+                const row = controller.results[0];
+                compare(row.title, "Firefox");
+                compare(row.selectable, false);
+                compare(row.children.map(child => child.title), ["New", "New Private Window"]);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+            }
+            compare(nativeActivation.launches.length, 1);
+        }
+
+        function test_desktop_provider_v1_keeps_distinct_owners_as_choices() {
+            const registration = {
+                provider: { version: 1, providerId: "test.file-managers", scope: "@managers",
+                    search: request => tiedDesktopEntries.search(request) },
+                enabled: true,
+                handlers: { "launch-desktop-entry": target => {
+                    const live = tiedDesktopEntries.resolveTarget(target);
+                    if (!live) return false;
+                    nativeActivation.launches = nativeActivation.launches.concat([live]);
+                    return true;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@managers file manager tra");
+            tryCompare(controller, "resultsQuery", "@managers file manager tra");
+            compare(controller.results.map(row => row.title), ["Trash", "Trash"]);
+            compare(controller.results.map(row => row.subtitle).sort(), ["Dolphin", "Thunar"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(nativeActivation.launches.length, 0);
+            const thunar = controller.results.find(row => row.subtitle === "Thunar");
+            verify(controller.activateResultAction(thunar, "provider-action"));
+            compare(nativeActivation.launches,
+                [{ entryId: "org.xfce.Thunar.desktop", desktopActionId: "OpenTrash" }]);
+        }
+
+        function test_desktop_activation_revalidates_current_entry_and_action() {
+            verify(!nativeActivation.activate({}, { payload: { entryId: "missing.desktop" } }));
+            verify(!nativeActivation.activate({}, { payload: { entryId: "firefox.desktop", desktopActionId: "missing" } }));
+            verify(nativeActivation.activate({}, { payload: { entryId: "firefox.desktop", desktopActionId: "private-window" } }));
+            compare(nativeActivation.launches.map(x => x.command),
+                [["phenix-graphical-launch", "phenix-desktop-launch", "firefox.desktop", "private-window"]]);
+        }
+
         function test_app_and_corrected_secondary_action() {
             play([..."aurora brows", "x", "<backspace>", ..."er", "<backspace>", "r"]);
             console.info("OUTCOME exact app: " + JSON.stringify(signature(controller.results)));
@@ -117,13 +349,309 @@ Item {
             const prefix = play([..."auror", "x", "<backspace>", "a"]);
             compare(prefix[0].title, "Aurora Browser");
             keyClick(Qt.Key_Escape);
-            play([..."aurora new wid", "<backspace>", ..."ndow", "<backspace>", "w"]);
-            console.info("OUTCOME qualified action: " + JSON.stringify(signature(controller.results)));
-            // This audit records search-policy outliers without attributing
-            // them to input routing or the unrelated spacing change.
+            const abbreviated = play([..."aurora new wid", "<backspace>", ..."ndow", "<backspace>", "w"]);
+            compare(abbreviated[0].nodeId, "desktop:aurora-browser.desktop:new-window");
+            compare(abbreviated[0].title, "New Window");
+            compare(abbreviated[0].subtitle, "Aurora Browser");
+            compare(abbreviated[0].actions[0].payload.entryId, "aurora-browser.desktop");
+            compare(abbreviated[0].actions[0].payload.desktopActionId, "new-window");
+            verify(!abbreviated[0].needsConfirmation);
+            keyClick(Qt.Key_Escape);
+            const fullyQualified = play([..."aurora browser new window"]);
+            compare(fullyQualified[0].nodeId, abbreviated[0].nodeId);
             keyClick(Qt.Key_Escape);
             const browse = play([... "aurora", " "]);
-            verify(JSON.stringify(signature(browse)).includes("desktop:apps:aurora_browser:new-window"));
+            verify(JSON.stringify(signature(browse)).includes("desktop:apps:aurora-browser.desktop:new-window"));
+        }
+
+        function fixtureTree(keys) {
+            return {
+                rows: keys.length,
+                index: (row, column) => ({ valid: row >= 0 && row < keys.length, row, column }),
+                model: { data: index => keys[index.row] },
+                selectionModel: { setCurrentIndex: () => {}, clearCurrentIndex: () => {} }
+            };
+        }
+
+        function test_visual_heading_is_skipped_without_autoselecting_children() {
+            const rows = play([..."firefox new"]);
+            const heading = rows[0], children = heading.children;
+            compare(children.length, 2);
+            verify(!controller.navigation.isRowSelectable(heading));
+            verify(!controller.navigation.selectRoot(0));
+            compare(controller.activeNodeKey, "");
+            const view = fixtureTree(children.map(child => child.id));
+            controller.navigation.registerResultTreeView(0, view);
+            verify(!controller.navigation.noteTreeCurrent(0, view, 0, heading.id));
+            verify(!controller.activateTreeRowByKey(heading.id, null));
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, children[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, children[1].id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.desktopActionId), [children[1].actions[0].payload.desktopActionId]);
+        }
+
+        function test_selecting_an_actionable_parent_replaces_child_focus() {
+            const row = play([..."firefox "])[0];
+            verify(controller.navigation.isRowSelectable(row));
+            const view = fixtureTree(row.children.map(child => child.id));
+            controller.navigation.registerResultTreeView(0, view);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            verify(controller.navigation.isInTree());
+            compare(controller.activeNodeKey, row.children[0].id);
+            verify(controller.navigation.selectRoot(0));
+            verify(!controller.navigation.isInTree());
+            compare(controller.activeNodeKey, row.id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(action => action.entryId), ["firefox.desktop"]);
+            verify(!desktop.dispatched[0].desktopActionId);
+        }
+
+        function test_collapsed_nested_heading_exposes_no_invisible_keyboard_targets() {
+            const row = play([..."firefox new"])[0];
+            const nested = {id:"test-heading", title:"Nested heading", children:[row.children[0]], alwaysExpanded:true};
+            const outer = Object.assign({},row,{ children:[nested, row.children[1]] });
+            controller.setResults([outer], controller.query, controller.queryRevision);
+            const view = fixtureTree([nested.id, row.children[1].id]); // first branch is visually collapsed
+            controller.navigation.registerResultTreeView(0, view);
+            compare(controller.navigation.navigationTargets().map(target => target.key), [row.children[1].id]);
+            verify(!controller.navigation.noteTreeCurrent(0, view, 0, nested.id));
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, row.children[1].id);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_exact_app_browse_and_backspace() {
+            const bare = play([..."aurora browser"]);
+            const ownerId = bare[0].nodeId;
+            compare(bare[0].title, "Aurora Browser");
+            compare((bare[0].children || []).length, 0);
+            edit(" ");
+            compare(input.text, "aurora browser ");
+            tryCompare(controller, "resultsQuery", input.text);
+            const browse = controller.results;
+            compare(browse[0].nodeId, ownerId);
+            verify(browse[0].children.some(row => row.title === "New Window"));
+            edit("<backspace>");
+            compare(input.text, "aurora browser");
+            tryCompare(controller, "resultsQuery", input.text);
+            const collapsed = controller.results;
+            compare(collapsed[0].nodeId, ownerId);
+            compare((collapsed[0].children || []).length, 0);
+        }
+
+        function test_file_manager_without_directive() {
+            const bare = play([..."file manager"]);
+            const ownerId = bare[0].nodeId;
+            compare(bare[0].title, "Thunar File Manager");
+            compare((bare[0].children || []).length, 0);
+            edit(" ");
+            compare(input.text, "file manager ");
+            tryCompare(controller, "resultsQuery", input.text);
+            const browse = controller.results;
+            compare(browse[0].nodeId, ownerId);
+            compare(browse[0].children.map(row => row.title), ["Home", "Trash"]);
+            edit("<backspace>");
+            compare(input.text, "file manager");
+            tryCompare(controller, "resultsQuery", input.text);
+            compare(controller.results[0].nodeId, ownerId);
+            compare((controller.results[0].children || []).length, 0);
+        }
+
+        function test_abbreviated_action_space_backspace_and_enter() {
+            root.includeWeb = true;
+            const rows = play([..."fil trax", "<backspace>"]);
+            const id = "desktop:thunar.desktop:open-trash";
+            compare(rows.length, 1);
+            compare(rows[0].nodeId, id);
+            for (const key of [" ", " ", "<backspace>", "<backspace>"]) {
+                edit(key);
+                tryCompare(controller, "resultsQuery", input.text);
+                compare(controller.results[0].nodeId, id);
+            }
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(a => [a.entryId, a.desktopActionId]), [["thunar.desktop", "open-trash"]]);
+            keyClick(Qt.Key_Escape);
+            const scoped = play([..."@app fil tra"]);
+            compare(scoped.map(row => row.nodeId), [id]);
+        }
+
+        function test_spelling_and_action_evidence() {
+            root.includeWeb = true;
+            const suggestion = play([..."fierfox"]);
+            compare(suggestion.map(row => row.title), ["Firefox"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            for (const query of ["firefox priv", "fierfox priv", "firefox privte window", "fierfox privte window "]) {
+                keyClick(Qt.Key_Escape);
+                const hits = play([...query]);
+                compare(hits.map(row => row.nodeId), ["desktop:firefox.desktop:private-window"], query);
+                const count = desktop.dispatched.length;
+                keyClick(Qt.Key_Return);
+                compare(desktop.dispatched.length, count + 1);
+                compare(desktop.dispatched[count].desktopActionId, "private-window");
+            }
+        }
+
+        function test_exact_verb_and_plausible_longer_verb_stay_grouped() {
+            root.includeWeb = true;
+            const hits = play([..."firefox new"]);
+            compare(hits.length, 1);
+            compare(hits[0].children.map(row => row.title), ["New", "New Private Window"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            edit(" ");
+            tryCompare(controller, "resultsQuery", input.text);
+            compare(signature(controller.results), signature(hits));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_abbreviated_browse_expands_each_plausible_app() {
+            const rows = play([..."fire "]);
+            compare(rows.map(row => row.title).sort(), ["Firefox", "Firefox ESR"]);
+            verify(rows.every(row => row.children.length > 0));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Escape);
+            const exact = play([..."firefox "]);
+            compare(exact.length, 1);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.map(a => a.entryId), ["firefox.desktop"]);
+            verify(!desktop.dispatched[0].desktopActionId);
+        }
+
+        function test_unmatched_action_retains_app_but_prefers_web() {
+            root.includeWeb = true;
+            const rows = play([..."file manager print"]);
+            compare(rows.map(row => row.backendId), ["web", "desktop"]);
+            compare(rows[1].title, "Thunar File Manager");
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_Escape);
+            const scoped = play([..."@app file manager print"]);
+            compare(scoped.map(row => row.backendId), ["desktop"]);
+            compare(controller.activeNodeKey, "");
+        }
+
+        function test_partial_action_group_can_show_multiple_children() {
+            const rows = play([..."nimbus terminal new"]);
+            compare(rows[0].nodeId, "desktop:apps:nimbus-terminal.desktop");
+            compare(rows[0].children.map(row => row.title), ["New Window", "New Tab"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[1].id);
+            compare(desktop.dispatched, []);
+        }
+
+        function test_declared_role_qualifies_action() {
+            root.includeWeb = true;
+            const rows = play([..."file manager trasx", "<backspace>", "h"]);
+            compare(rows[0].nodeId, "desktop:thunar.desktop:open-trash");
+            compare(rows[0].actions[0].payload.entryId, "thunar.desktop");
+            compare(rows[0].actions[0].payload.desktopActionId, "open-trash");
+            verify(!rows[0].needsConfirmation);
+        }
+
+        function test_date_shaped_arithmetic_stays_arithmetic() {
+            const rows = play([..."2026-12-15"]);
+            compare(rows[0].title, "1999");
+            compare(rows[0].backendId, "calculator");
+        }
+
+        function test_desktop_action_beats_web_fallback() {
+            root.includeWeb = true;
+            const webResults = play([..."aurora nosuch action"]);
+            compare(webResults[0].backendId, "web");
+            keyClick(Qt.Key_Escape);
+            const action = play([..."aurora new window"]);
+            compare(action[0].backendId, "desktop");
+            compare(action[0].nodeId, "desktop:aurora-browser.desktop:new-window");
+        }
+
+        function test_ambiguous_abbreviation_requires_choice() {
+            const rows = play([..."nimbus new windo", "x", "<backspace>", "w"]);
+            compare(rows.length, 2);
+            compare(rows.map(row => row.subtitle).sort(), ["Nimbus Notes", "Nimbus Terminal"]);
+            verify(rows.every(row => row.metadata.explicitSelection));
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched, []);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            const chosen = controller.activeNodeKey;
+            keyClick(Qt.Key_Return);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].entryId, rows.find(row => row.id === chosen).actions[0].payload.entryId);
+            keyClick(Qt.Key_Escape);
+            const unique = play([..."nimbus term new window"]);
+            compare(unique.length, 1);
+            compare(unique[0].nodeId, "desktop:nimbus-terminal.desktop:new-window");
+            verify(!unique[0].needsConfirmation);
+        }
+
+        function test_wifi_navigation_uses_the_dashboard_command() {
+            const direct = play([..."wi-fi settings"]);
+            compare(direct.map(row => row.title), ["Wi-Fi Settings"]);
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi"]);
+            compare(fakeDashboard.requestedNetwork, "");
+            keyClick(Qt.Key_Escape);
+
+            const picker = play([..."wifi con"]);
+            compare(picker[0].nodeId, "wifi-connect:networks");
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi"]);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, picker[0].id);
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi", "wifi"]);
+            keyClick(Qt.Key_Escape);
+
+            const dashboard = play([..."dashboard wifi"]);
+            verify(dashboard.length > 0);
+            compare(dashboard[0].actions[0].payload, {service:"dashboard",tab:"wifi"});
+            keyClick(Qt.Key_Return);
+            compare(fakeDashboard.opened, ["wifi", "wifi", "wifi"]);
+        }
+
+        function test_wifi_full_path_remains_a_choice_after_editing() {
+            const previous = wifiModel.networks;
+            try {
+                wifiModel.networks = previous.concat([{ id:"con-studio", ssid:"Con Studio", security:"Open" }]);
+                const rows = play([..."wifi con studix", "<backspace>", "o", " ", "<backspace>"]);
+                compare(rows[0].children.map(row => row.title), ["Studio", "Con Studio"]);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+                compare(controller.activeNodeKey, "");
+                compare(fakeDashboard.opened, []);
+            } finally {
+                wifiModel.networks = previous;
+            }
+        }
+
+        function test_wifi_section_survives_typing_and_backspace() {
+            const rows = play([..."wifi connect", " ", "g", "x", "<backspace>", "<backspace>", "<backspace>"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "Connect to Wi-Fi");
+            compare(rows[0].children.map(row => row.title), ["Studio", "Guest", "Library", "Workshop"]);
+            compare(controller.navigation.navigationTargets().map(target => target.row.title),
+                ["Connect to Wi-Fi", "Guest", "Library", "Workshop"]);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, rows[0].children[1].id);
         }
 
         function test_switch_typo_and_trailing_space() {
@@ -180,6 +708,109 @@ Item {
             compare(input.text, "wifi off");
             tryCompare(controller, "resultsQuery", "wifi off");
             compare(controller.results[0].title, "Turn Wi-Fi off");
+        }
+
+        function test_provider_projects_use_the_launcher_enter_and_pointer_paths() {
+            controller.providerExtensions = [extensionFixture.registration];
+            const rows = play([..."@project atlas"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "Atlas");
+            compare(rows[0].children.map(c => c.title), ["Open in Terminal", "Copy Path"]);
+            compare(controller.activeNodeKey, rows[0].id);
+            keyClick(Qt.Key_Return);
+            compare(extensionFixture.calls, ["open:atlas"]);
+            verify(controller.activateResultAction(rows[0].children[1], "provider-action"));
+            compare(extensionFixture.calls, ["open:atlas", "copy:atlas"]);
+            verify(!controller.activateResultAction(rows[0].children[0], "provider-action"));
+            controller.updateQuery("@project archivist");
+            tryCompare(controller, "resultsQuery", "@project archivist");
+            verify(!controller.activateResultAction(rows[0], "provider-action"));
+        }
+
+        function test_calculator_m15_enter_copies_only_the_value() {
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5"]);
+            verify(controller.activateResultAction(controller.results[0], "copy-expression"));
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+        }
+
+        function test_same_calculator_provider_runs_in_the_v1_host() {
+            const registration = {
+                provider: { version: 1, providerId: "test.math", scope: "@math-test",
+                    search: request => calculator.provider.search(request) },
+                enabled: true,
+                handlers: { "copy-text": text => {
+                    calculator.copyText(text);
+                    return true;
+                }}
+            };
+            controller.providerExtensions = [registration];
+            controller.updateQuery("@math-test 2+3");
+            tryCompare(controller, "resultsQuery", "@math-test 2+3");
+            const row = controller.results[0];
+            compare(row.title, "5");
+            compare(row.actions.map(action => [action.id, action.default]), [["copy", true], ["copy-expression", false]]);
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5"]);
+            verify(controller.activateResultAction(controller.results[0], "copy-expression"));
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+            controller.updateQuery("@math-test (2+3)*");
+            tryCompare(controller, "resultsQuery", "@math-test (2+3)*");
+            compare(controller.results[0].title, "5 × …");
+            compare(controller.results[0].kind, "status");
+            compare(controller.activeNodeKey, "");
+            keyClick(Qt.Key_Return);
+            compare(calculator.clipboardWrites, ["5", "2+3"]);
+        }
+
+        function test_provider_tree_child_uses_same_keyboard_dispatch() {
+            controller.providerExtensions = [extensionFixture.registration];
+            controller.updateQuery("@project atlas");
+            tryCompare(controller, "resultsQuery", "@project atlas");
+            const row = controller.results[0], copy = row.children[1];
+            const view = fixtureTree([copy.id]);
+            controller.navigation.registerResultTreeView(0, view);
+            keyClick(Qt.Key_N, Qt.ControlModifier);
+            compare(controller.activeNodeKey, copy.id);
+            keyClick(Qt.Key_Return);
+            compare(extensionFixture.calls, ["copy:atlas"]);
+        }
+
+        function test_provider_ambiguity_survives_visible_row_cap() {
+            controller.providerExtensions = [extensionFixture.registration];
+            controller.maxResults = 1;
+            try {
+                const rows = play([..."@project duplicate"]);
+                compare(rows.length, 1);
+                compare(controller.activeNodeKey, "");
+                keyClick(Qt.Key_Return);
+                compare(extensionFixture.calls, []);
+            } finally { controller.maxResults = 12; }
+        }
+
+        function test_provider_empty_scope_does_not_query_web() {
+            root.includeWeb = true;
+            controller.providerExtensions = [extensionFixture.registration];
+            const rows = play([..."@project unknown"]);
+            compare(rows.length, 1);
+            compare(rows[0].title, "No matching results");
+            compare(controller.activeNodeKey, "");
+        }
+
+        function test_provider_async_response_cannot_replace_newer_query() {
+            controller.providerExtensions = [{ provider: asyncProvider, enabled: true }];
+            controller.updateQuery("@late late");
+            tryCompare(controller, "loading", true);
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            wait(500);
+            compare(controller.resultsQuery, "2+3");
+            compare(controller.results[0].title, "5");
+            compare(asyncProvider.cancellations, 1);
+            compare(controller.loading, false);
         }
 
         function test_rapid_correction_cancels_pending_generation() {

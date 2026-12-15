@@ -1,0 +1,651 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtTest
+import Quickshell
+import qs.services
+import "modules/quickmenu" as Dashboard
+import "modules/bar" as Bar
+import "services/domains" as Model
+import "launcher/logic" as LauncherView
+import "launcher/backends" as LauncherBackend
+
+ShellRoot {
+    id: root
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+    readonly property var scenarios: ["healthy", "busy", "offline"]
+    property int step: 0
+    property int viewport: 1080
+
+    MockFeatureSet { id: fixture }
+    MockFeatureSet { id: secondFixture; scenario: MockFeatureSet.Offline }
+    Model.DashboardNavigation { id: navigation; features: fixture }
+    Model.DashboardMode { id: mode; navigation: navigation }
+    Model.DashboardNavigation { id: secondNavigation; features: secondFixture }
+    Model.DashboardMode { id: secondMode; navigation: secondNavigation }
+    Model.SessionState { id: session }
+    LauncherBackend.DesktopActionsBackend {
+        id: launcherDesktopActions
+        features: fixture
+        dashboardNavigation: navigation
+        shellScreenState: screen
+        prewarmCompositeRootCache: false
+    }
+    LauncherView.LauncherControlPresentation {
+        id: launcherBrightness
+        audio: fixture.audio
+        energy: fixture.energy
+        control: ({ kind: "slider", target: "brightness" })
+    }
+
+    QtObject {
+        id: screen
+        property int dashboardWidth: 392
+        property string activeTab: "overview"
+        property string dashboardPhase: "open"
+        readonly property bool dashboardOpen: dashboardPhase !== "closed"
+        property string pendingWifiNetworkId: ""
+        property bool pendingVpnSettings: false
+        function openVpnSettings() { openDashboard("wifi"); pendingVpnSettings = true; }
+        function openDashboard(page) { activeTab = page; }
+        function closeDashboard() { dashboardPhase = "closed"; }
+        function isIndicatorActive(tab) { return activeTab === tab; }
+        readonly property int dashboardTransitionMs: 120
+    }
+
+    Dashboard.Window {
+        id: dashboard
+        height: root.viewport
+        shellScreenState: screen
+        features: fixture
+        dashboardMode: mode
+        sessionState: session
+        onSessionOperationRequested: operation => fixture.record("session", operation)
+
+        Bar.FeatureStatusStrip {
+            id: status
+            z: 3
+            x: dashboard.width - width - screen.dashboardWidth - 12
+            y: 14
+            width: screen.dashboardWidth
+            height: 36
+            features: fixture
+            summary: navigation.overview
+            screenState: screen
+        }
+    }
+
+    TestEvent { id: input }
+    TestCase { id: tester; when: false }
+
+    function find(item, name, predicate = null) {
+        if ((name === null || item.objectName === name) && item.visible && (!predicate || predicate(item))) return item;
+        for (const child of item.children || []) {
+            const found = find(child, name, predicate);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function click(item) {
+        input.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+    }
+
+    function require(ok, label) {
+        if (ok) return true;
+        console.error("NATIVE_DOMAINS_FAIL", label);
+        Qt.exit(1);
+        return false;
+    }
+
+    function exerciseOverview() {
+        const panel = dashboard.contentItem;
+        if (!require(!find(panel, "overviewAppLauncher"), "no launcher prototype mounted in Quick Settings"))
+            return false;
+        const wifiSwitch = find(panel, "quickSettingsSwitch:wifi");
+        const mute = find(panel, "quickSettingsMute");
+        if (!require(wifiSwitch && mute && wifiSwitch.checked && fixture.intents.length === 0, "healthy controls mounted with no side effects"))
+            return false;
+        click(wifiSwitch);
+        if (!require(fixture.intents.length === 1 && fixture.intents[0].action === "wifi"
+                && fixture.intents[0].value === false && fixture.network.wifi.checked && wifiSwitch.checked,
+                "Wi-Fi intent delivered once; the switch still shows the unchanged backend"))
+            return false;
+        fixture.networkPort.wifiEnabled = false;
+        tester.wait(10);
+        if (!require(!wifiSwitch.checked && fixture.intents.length === 1,
+                "backend update settles the visual toggle without another request"))
+            return false;
+        fixture.networkPort.wifiEnabled = Qt.binding(() => !fixture.offline);
+        click(mute);
+        if (!require(fixture.intents.length === 2 && fixture.intents[1].action === "mute" && !fixture.audio.muted,
+                "Mute intent delivered once without mutating observed volume"))
+            return false;
+        const volume = find(panel, "quickSettingsSlider:audio");
+        if (!require(volume?.accentColor === fixture.audio.accent
+                && volume.activeTrackColor === fixture.audio.accent,
+                "Overview volume preserves the explicit Audio domain accent")) return false;
+        fixture.audioPort.outputVolume = 48;
+        tester.wait(10);
+        if (!require(volume?.value === 48 && fixture.audio.value === 48 && secondFixture.audio.value === 64,
+                "live model mutation rerenders only its own instance"))
+            return false;
+
+        const readout = find(panel, "quickSettingsValue:audio");
+        click(readout);
+        const editor = find(readout, "exactSliderValue");
+        if (!require(editor?.activeFocus, "overview starts a volume edit on speakers"))
+            return false;
+        editor.text = "79";
+        fixture.audioPort.useHeadsetAsDefault = true;
+        tester.wait(10);
+        if (editor.activeFocus)
+            tester.keyClick(Qt.Key_Return);
+        console.log("NATIVE_AUDIO_RETARGET", "writes", fixture.intents.length - 2);
+        if (!require(!readout.editing && fixture.intents.length === 2,
+                "changing default output must not apply the speaker edit to the headset"))
+            return false;
+        fixture.audioPort.useHeadsetAsDefault = false;
+
+        const shutdown = find(panel, "sessionAction:shutdown");
+        if (!require(shutdown && shutdown.enabled && shutdown.intentState === "", "idle session control"))
+            return false;
+        session.pendingOperation = "shutdown";
+        session.busy = true;
+        if (!require(shutdown.intentState === "working" && shutdown.contentItem.iconName === "view-refresh-symbolic"
+                && shutdown.toolTipText === "Working…" && !shutdown.enabled,
+                "named working state coordinates affordance and accessibility"))
+            return false;
+        session.busy = false;
+        session.pendingOperation = "";
+        if (!require(shutdown.intentState === "" && shutdown.contentItem.iconName === "system-shutdown-symbolic"
+                && shutdown.toolTipText === "Shut down" && shutdown.enabled && fixture.intents.length === 2,
+                "leaving working restores defaults without issuing a session command"))
+            return false;
+
+        mode.toggle();
+        if (!require(mode.detailed && !secondMode.detailed, "presentation mode shared only inside its own fixture"))
+            return false;
+        mode.toggle();
+        if (!require(launcherBrightness.enabled && launcherBrightness.value === fixture.energy.brightness.value,
+                "launcher inline control uses the injected brightness state"))
+            return false;
+        launcherBrightness.requestValue(66);
+        if (!require(fixture.intents.length === 3 && fixture.intents[2].action === "brightness"
+                && fixture.intents[2].value === 66 && fixture.energy.brightness.value === 60,
+                "launcher inline control sent exactly one intent and did not overwrite source"))
+            return false;
+        console.log("NATIVE_DOMAINS_WITNESS overview, strip and launcher projection share injected domains; instances stay isolated");
+        return true;
+    }
+
+    function exerciseAudioRefresh(panel) {
+        const card = find(panel, "audioDevice:1");
+        const stream = find(panel, "audioStream:11");
+        if (!require(card && stream, "audio refresh targets are mounted"))
+            return false;
+        const editor = tester.findChild(card, "exactSliderValue");
+        if (!require(editor, "audio device supports exact value entry"))
+            return false;
+        click(editor.parent);
+        if (!require(editor.activeFocus, "the native value editor takes focus"))
+            return false;
+        editor.text = "63";
+        fixture.audioPort.outputVolume = 52;
+        fixture.audioPort.streamVolume = 75;
+        tester.wait(60);
+        const deviceRetained = find(panel, "audioDevice:1") === card;
+        const streamRetained = find(panel, "audioStream:11") === stream;
+        console.log("NATIVE_AUDIO_REFRESH", "deviceRetained", deviceRetained,
+                    "streamRetained", streamRetained, "keptInput", !!editor?.activeFocus);
+        let saved = false;
+        if (!require(panel.grabToImage(result => {
+            saved = result.saveToFile(root.out + "/audio-edit-after-refresh.png");
+        }), "capture the moment after the volume refresh"))
+            return false;
+        tester.tryVerify(() => saved, 1000);
+        if (!require(deviceRetained && streamRetained && editor.activeFocus && editor.text === "63"
+                && card.entry.volume === 52 && stream.stream.volume === 75,
+                "new volume values update rows without replacing them or dropping active input"))
+            return false;
+
+        mode.setMode("detailed");
+        tester.wait(80);
+        if (!require(find(panel, "audioDevice:2") && find(panel, "audioStream:11") === stream,
+                "show other output routes without replacing the existing stream"))
+            return false;
+        fixture.audioPort.headsetPresent = false;
+        tester.wait(80);
+        if (!require(!find(panel, "audioDevice:2") && find(panel, "audioDevice:1") === card
+                && find(panel, "audioStream:11") === stream && stream.routes.length === 1,
+                "unplugging another output removes its row and route, not surviving controls"))
+            return false;
+        fixture.audioPort.headsetPresent = true;
+        fixture.audioPort.streamVolume = 42;
+        mode.setMode("overview");
+        if (editor.activeFocus) editor.parent.forceActiveFocus();
+        tester.wait(60);
+        console.log("NATIVE_AUDIO_CHURN_PASS");
+        return true;
+    }
+
+    function mediaCard(item, player) {
+        if (item.playback === player && item.visible) return item;
+        for (const child of item.children || []) {
+            const found = mediaCard(child, player);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function exerciseMediaChurn(panel) {
+        const port = fixture.playbackPort;
+        const original = mediaCard(panel, port.model);
+        if (!require(original, "existing media player in Audio")) return false;
+        click(find(original, "mediaOptions"));
+        if (!require(original.optionsOpen, "native click opens playback options")) return false;
+
+        port.secondPresent = true;
+        tester.wait(75);
+        const initialPreserved = mediaCard(panel, port.model) === original;
+        console.log("NATIVE_MEDIA_ARRIVAL", "existingCardPreserved", initialPreserved,
+                    "optionsOpen", !!mediaCard(panel, port.model)?.optionsOpen);
+        let saved = false;
+        if (!require(panel.grabToImage(result => {
+            saved = result.saveToFile(root.out + "/media-after-player-joins.png");
+        }), "capture the card immediately after the player joins")) return false;
+        tester.tryVerify(() => saved, 1000);
+        const secondary = mediaCard(panel, port.secondaryModel);
+        if (!require(secondary && initialPreserved && original.optionsOpen,
+                     "joining player does not interrupt the existing card")) return false;
+
+        port.secondFirst = true;
+        tester.wait(75);
+        if (!require(mediaCard(panel, port.model) === original
+                && mediaCard(panel, port.secondaryModel) === secondary && original.optionsOpen,
+                "discovery order does not rebuild either player")) return false;
+
+        port.secondPresent = false;
+        tester.wait(75);
+        if (!require(mediaCard(panel, port.model) === original && original.optionsOpen
+                && !mediaCard(panel, port.secondaryModel),
+                "only the departing player is removed")) return false;
+
+        const seek = find(original, "mediaProgress");
+        const x = Math.round(seek.width * 0.62);
+        const y = Math.round(seek.height / 2);
+        input.mousePress(seek, Math.round(seek.width * 72 / 315), y, Qt.LeftButton, Qt.NoModifier, 5);
+        input.mouseMove(seek, x, y, 5, Qt.LeftButton, Qt.NoModifier);
+        if (!require(seek.pressed && seek.pendingPosition > 100 && port.model.position === 72,
+                "seek staged but not written before player restart")) return false;
+        port.firstRestarted = true;
+        tester.wait(75);
+        if (!require(mediaCard(panel, port.replacementModel) === original && !original.optionsOpen,
+                "same service with a new player object resets only local interaction")) return false;
+        input.mouseRelease(seek, x, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!require(port.replacementModel.position === 72 && port.model.position === 72,
+                "stale seek does not reach either player after a restart")) return false;
+        click(seek);
+        if (!require(port.replacementModel.position > 100 && port.model.position === 72,
+                "a fresh seek targets only the replacement")) return false;
+        port.replacementModel.source.position = 72;
+        port.firstRestarted = false;
+        port.secondFirst = false;
+        tester.wait(75);
+        console.log("NATIVE_MEDIA_CHURN_PASS");
+        return true;
+    }
+
+    function exerciseRoutePicker(panel) {
+        const port = fixture.audioPort;
+        const initialIntents = fixture.intents;
+        port.extraOutputPresent = true;
+        const stream = find(panel, "audioStream:11");
+        stream.toggleDetailsRequested();
+        tester.wait(320);
+        const picker = find(stream, "streamOutputSelector");
+        if (!require(picker && picker.count === 3, "three output routes available")) return false;
+        click(picker);
+        tester.wait(80);
+        if (!require(picker.popup.visible, "native click opens output picker")) return false;
+        input.keyClick(Qt.Key_Down, Qt.NoModifier, 5);
+        if (!require(picker.highlightedIndex === 1 && picker.displayModel[1].id === 2,
+                "keyboard highlights USB headset")) return false;
+
+        port.outputVolume++;
+        port.outputsReordered = true;
+        tester.wait(80);
+        const highlightedId = picker.displayModel[picker.highlightedIndex]?.id;
+        let saved = false;
+        if (!require(panel.grabToImage(result => {
+            saved = result.saveToFile(root.out + "/route-picker-after-reorder.png");
+        }), "capture the output picker after reordering")) return false;
+        tester.tryVerify(() => saved, 1000);
+
+        input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
+        const outcome = fixture.intents.slice(initialIntents.length);
+        console.log("NATIVE_ROUTE_REORDER", "highlighted", highlightedId,
+                    "writes", JSON.stringify(outcome));
+        if (!require(outcome.length === 1 && outcome[0].action === "moveStream" && outcome[0].value === 2,
+                "Enter must move the stream to the headset the user highlighted")) return false;
+
+        tester.wait(90);
+        if (!require(picker.displayText === "Speakers", "readout stays on observed route until backend changes"))
+            return false;
+        click(picker);
+        tester.wait(80);
+        if (!require(picker.popup.visible, "picker can reopen after a selection")) return false;
+        const headsetRow = picker.popup.contentItem.itemAtIndex(0);
+        if (!require(headsetRow && picker.displayModel[0].id === 2,
+                "reopened picker reflects the new order")) return false;
+        const x = Math.round(headsetRow.width / 2);
+        const y = Math.round(headsetRow.height / 2);
+        const popupPoint = headsetRow.mapToItem(panel, x, y);
+        input.mousePress(headsetRow, x, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!require(headsetRow.pressed, "pointer on headset before unplug")) return false;
+        port.headsetPresent = false;
+        tester.wait(90);
+        input.mouseRelease(panel, Math.round(popupPoint.x), Math.round(popupPoint.y), Qt.LeftButton, Qt.NoModifier, 5);
+        if (!require(!picker.popup.visible && fixture.intents.length === initialIntents.length + 1,
+                "releasing after removal closes the stale choices without a move")) return false;
+        console.log("NATIVE_ROUTE_REMOVAL no write from held choice");
+
+        port.headsetPresent = true;
+        port.observedStreamOutput = 2;
+        tester.wait(80);
+        if (!require(find(panel, "audioStream:11") === stream && picker.displayText === "USB headset"
+                && fixture.intents.length === initialIntents.length + 1,
+                "observed backend route updates the same card without another move")) return false;
+        port.observedStreamOutput = 1;
+        port.extraOutputPresent = false;
+        port.outputsReordered = false;
+        fixture.intents = initialIntents;
+        stream.toggleDetailsRequested();
+        tester.wait(220);
+        console.log("NATIVE_ROUTE_PICKER_PASS");
+        return true;
+    }
+
+    function exerciseWifiScan(panel) {
+        const originalIntents = fixture.intents.slice();
+        const port = fixture.networkPort;
+        const studio = port.networks[0], library = port.networks[1], guest = port.networks[2];
+        const wifiPassword = item => item.placeholderText === "Wi-Fi password";
+        const libraryRow = item => item.title === "Library";
+        screen.pendingWifiNetworkId = library.id;
+        tester.wait(270);
+        const row = find(panel, "availableNetworkRow", libraryRow);
+        const editor = find(panel, null, wifiPassword);
+        if (!require(row && editor, "Wi-Fi handoff opens Library password field")) return false;
+        click(editor);
+        tester.keyClick("a");
+        tester.keyClick("b");
+        tester.keyClick("c");
+        editor.select(1, 2);
+        if (!require(editor.activeFocus && editor.text === "abc" && editor.selectedText === "b",
+                "password draft has focus and selected text")) return false;
+
+        const refreshedLibrary = Object.assign({}, library, { strength: 51, signalStrength: 0.51 });
+        port.scanResults = [studio, guest, Object.assign({}, guest, { id: "cafe", ssid: "Cafe" }), refreshedLibrary];
+        tester.wait(170);
+        const currentEditor = find(panel, null, wifiPassword);
+        const focusKept = currentEditor === editor && currentEditor.activeFocus
+            && currentEditor.text === "abc" && currentEditor.selectedText === "b";
+        console.log("NATIVE_WIFI_SCAN_FOCUS", focusKept, "display", find(panel, "availableNetworkRow", libraryRow)?.subtitle);
+        panel.grabToImage(result => result.saveToFile(root.out + "/wifi-scan-draft.png"));
+        tester.wait(65);
+        if (!require(focusKept, "scan update preserves password editor identity, draft, focus and selection"))
+            return false;
+        if (!require(find(panel, "availableNetworkRow", libraryRow) === row && row.subtitle.includes("51%"),
+                "there is a live signal update in the retained row")) return false;
+
+        refreshedLibrary.strength = 37;
+        refreshedLibrary.signalStrength = 0.37;
+        port.scanResults = port.scanResults.slice();
+        tester.wait(110);
+        if (!require(row.subtitle.includes("37%") && editor.activeFocus && editor.selectedText === "b",
+                "in-place backend mutation reaches the same live row")) return false;
+
+        tester.keyClick(Qt.Key_Return);
+        if (!require(fixture.intents.length === originalIntents.length + 1
+                && fixture.intents[originalIntents.length].value === "Library" && port.submittedExpectedDraft,
+                "Enter submits the draft once to the selected Wi-Fi network")) return false;
+
+        // A selected AP disappearing and returning must not revive its previous draft.
+        port.scanResults = [studio, guest];
+        tester.wait(100);
+        if (!require(!find(panel, null, wifiPassword), "vanished network closes its editor")) return false;
+        port.scanResults = [studio, refreshedLibrary, guest];
+        tester.wait(100);
+        screen.pendingWifiNetworkId = library.id;
+        tester.wait(210);
+        const newEditor = find(panel, null, wifiPassword);
+        if (!require(newEditor && newEditor.text === "", "returning AP has no stale password")) return false;
+        click(newEditor);
+        tester.keyClick("a");
+        port.scanResults = [studio, Object.assign({}, refreshedLibrary, { security: "Open" }), guest];
+        tester.wait(120);
+        if (!require(!find(panel, null, wifiPassword), "security change invalidates the old password editor"))
+            return false;
+
+        fixture.network.wifi.connectSelectedNetwork(refreshedLibrary, "abc");
+        if (!require(fixture.intents.length === originalIntents.length + 1,
+                "a stale secured row cannot send a password after security changes")) return false;
+
+        port.scanResults = [studio, refreshedLibrary, guest];
+        screen.pendingWifiNetworkId = library.id;
+        tester.wait(220);
+        const radioEditor = find(panel, null, wifiPassword);
+        if (!require(radioEditor, "secured Wi-Fi editor can reopen")) return false;
+        click(radioEditor);
+        tester.keyClick("b");
+        port.wifiEnabled = false;
+        tester.wait(100);
+        port.wifiEnabled = Qt.binding(() => !fixture.offline);
+        tester.wait(150);
+        if (!require(!find(panel, null, wifiPassword), "radio cycling does not revive an old password prompt"))
+            return false;
+        screen.pendingWifiNetworkId = library.id;
+        tester.wait(220);
+        if (!require(find(panel, null, wifiPassword)?.text === "", "reopened editor starts empty after radio cycles"))
+            return false;
+        port.scanResults = [studio, guest];
+        tester.wait(100);
+        screen.pendingWifiNetworkId = guest.id;
+        tester.wait(230);
+        const connectAction = controlByText(panel, "Connect");
+        if (!require(connectAction && connectAction.borderWidth === 1,
+                "Wi-Fi Connect is visible as a button at rest")) return false;
+        if (!require(connectAction.actionParentSurface?.heading?.title === "Guest"
+                && connectAction.actionSurface === connectAction.actionParentSurface.contentBackdrop,
+                "Wi-Fi action finds its own card through layout and disclosure wrappers")) return false;
+        click(connectAction);
+        if (!require(fixture.intents.length === originalIntents.length + 2
+                && fixture.intents[originalIntents.length + 1].value === "Guest",
+                "mouse click on the restyled open-network button dispatches once")) return false;
+        port.scanResults = [studio];
+        tester.wait(85);
+        port.scanResults = null;
+        fixture.intents = originalIntents;
+        tester.wait(110);
+        console.log("NATIVE_WIFI_SCAN_PASS");
+        return true;
+    }
+
+    function controlByText(item, text) {
+        if (item.visible && item.text === text && typeof item.clicked === "function")
+            return item;
+        for (const child of item.children || []) {
+            const found = controlByText(child, text);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function exerciseBluetoothChurn(panel) {
+        const originalIntents = fixture.intents.slice();
+        const port = fixture.bluetoothPort;
+        const headset = fixture.makeBluetoothDevice("02:00:00:00:00:11", "Studio headphones", true);
+        const keyboard = fixture.makeBluetoothDevice("02:00:00:00:00:13", "Wireless keyboard", false);
+        port.suppliedDevices = [headset];
+        tester.wait(70);
+        const disclosure = find(panel, "dashboardRowDisclosure", item => item.subject === headset.deviceName);
+        if (!require(disclosure, "Bluetooth device details control")) return false;
+        click(disclosure);
+        tester.wait(230);
+        const forget = controlByText(panel, "Forget");
+        if (!require(forget, "Forget is available only in paired device details")) return false;
+        panel.grabToImage(result => result.saveToFile(root.out + "/bluetooth-actions-idle.png"));
+        tester.wait(70);
+        const idleForgetWidth = forget.width;
+        const trust = controlByText(panel, "Trust");
+        if (!require(trust?.borderWidth === 1 && forget.borderWidth === 1,
+                "Trust and Forget have separate outlines at rest")) return false;
+        if (!require(trust.actionParentSurface === forget.actionParentSurface
+                && trust.actionParentSurface?.heading?.title === headset.deviceName
+                && trust.actionSurface === forget.actionSurface,
+                "Bluetooth actions inherit the correct composited card surface")) return false;
+        click(forget);
+        if (!require(forget.confirming && forget.activeFocus && forget.width === idleForgetWidth,
+                "Forget is armed and focused without a backend intent")) return false;
+        port.suppliedDevices = [headset, keyboard];
+        tester.wait(130);
+        const currentForget = controlByText(panel, "Forget");
+        const preserved = currentForget === forget && currentForget.activeFocus && currentForget.confirming;
+        console.log("NATIVE_BT_FOCUS_PRESERVED", preserved);
+        panel.grabToImage(result => result.saveToFile(root.out + "/bluetooth-discovery-focus.png"));
+        tester.wait(60);
+        if (!require(preserved, "discovery must keep the original focused confirmation")) return false;
+        tester.keyClick(Qt.Key_Escape);
+        if (!require(!forget.confirming && fixture.intents.length === originalIntents.length,
+                "Escape cancels the original confirmation without forgetting a device")) return false;
+        click(disclosure);
+        tester.wait(230);
+
+        const pair = controlByText(panel, "Pair");
+        if (!require(pair, "discovered keyboard shows Pair")) return false;
+        const x = Math.round(pair.width / 2), y = Math.round(pair.height / 2);
+        input.mousePress(pair, x, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!require(pair.pressed, "pointer pressed while the selected action is Pair")) return false;
+        keyboard.pairing = true;
+        tester.wait(70);
+        if (!require(pair.text === "Cancel", "pending pairing updates the same action slot")) return false;
+        input.mouseRelease(pair, x, y, Qt.LeftButton, Qt.NoModifier, 5);
+        console.log("NATIVE_BT_RETARGET_WRITES", fixture.intents.length - originalIntents.length);
+        if (!require(fixture.intents.length === originalIntents.length,
+                "releasing a press on Pair must not cancel an externally started pairing")) return false;
+        click(pair);
+        if (!require(fixture.intents.length === originalIntents.length + 1
+                && fixture.intents[fixture.intents.length - 1].action === "bluetoothCancelPair"
+                && fixture.intents[fixture.intents.length - 1].value === keyboard.address,
+                "a fresh click on Cancel dispatches exactly once to the keyboard")) return false;
+
+        const stillCurrentDisclosure = find(panel, "dashboardRowDisclosure", item => item.subject === headset.deviceName);
+        click(stillCurrentDisclosure);
+        tester.wait(220);
+        click(forget);
+        if (!require(forget.confirming, "confirmation can be armed again")) return false;
+        const replacement = fixture.makeBluetoothDevice(headset.address, headset.deviceName, true);
+        port.suppliedDevices = [replacement, keyboard];
+        tester.wait(100);
+        if (!require(controlByText(panel, "Forget") === forget && !forget.confirming,
+                "same-address replacement keeps the card but clears old confirmation")) return false;
+        fixture.bluetooth.forgetDevice(headset);
+        if (!require(fixture.intents.length === originalIntents.length + 1,
+                "an expired device object cannot be forgotten")) return false;
+        click(forget);
+        click(forget);
+        const forgetIntent = fixture.intents[fixture.intents.length - 1];
+        if (!require(fixture.intents.length === originalIntents.length + 2
+                && forgetIntent.action === "bluetoothForget" && forgetIntent.value === replacement.address,
+                "a fresh two-click confirmation forgets the current device once")) return false;
+        click(stillCurrentDisclosure);
+        port.suppliedDevices = null;
+        fixture.intents = originalIntents;
+        tester.wait(130);
+        console.log("NATIVE_BT_CHURN_PASS");
+        return true;
+    }
+
+    function captureVpnAction(panel) {
+        const open = find(panel, "vpnOpenDetails");
+        if (!require(open, "Network can open VPN settings")) return false;
+        launcherDesktopActions.activate(null, {payload: {op: "open-vpn-settings"}});
+        tester.wait(340);
+        if (!require(!screen.pendingVpnSettings && find(panel, "vpnBack")
+            && fixture.intents.length === 3, "VPN settings deep link opened the subpage without a VPN command")) return false;
+        console.log("NATIVE_VPN_SETTINGS_LINK_PASS");
+        const primary = find(panel, "vpnPrimaryAction");
+        if (!require(primary?.borderWidth === 1, "VPN operation remains visible as a button at rest")) return false;
+        if (!require(primary.actionParentSurface?.isPhenixSurface
+                && primary.actionSurface === primary.actionParentSurface.contentBackdrop,
+                "VPN action finds its dashboard section without a manual backdrop")) return false;
+        panel.grabToImage(result => result.saveToFile(root.out + "/vpn-card-actions.png"));
+        tester.wait(80);
+        const back = find(panel, "vpnBack");
+        if (!require(back, "VPN back control is visible")) return false;
+        click(back);
+        tester.wait(260);
+        return true;
+    }
+
+    function stage() {
+        const tabs = ["overview", ...navigation.tabOrder.filter(tab => tab !== "overview")];
+        fixture.scenario = Math.floor(step / tabs.length);
+        screen.openDashboard(tabs[step % tabs.length]);
+        mode.setMode(fixture.scenario === MockFeatureSet.Busy ? "detailed" : "overview");
+        settle.restart();
+    }
+
+    Timer {
+        id: settle
+        interval: 430
+        onTriggered: {
+            const panel = dashboard.contentItem;
+            const key = screen.activeTab;
+            const state = root.scenarios[fixture.scenario];
+            const layout = dashboard.layoutReport();
+            const pages = layout.pages.filter(page => page.loaded && page.tab === key);
+            if (!root.require(pages.length === 1 && pages[0].width === screen.dashboardWidth, state + " " + key + " mounted"))
+                return;
+            if (key === "overview") {
+                if (state === "healthy" && !root.exerciseOverview()) return;
+                const song = root.find(panel, "quickSettingsNowPlaying");
+                const audioStatus = root.find(status, "barStatus:audio");
+                const wifiStatus = root.find(status, "barStatus:wifi");
+                if (!root.require(audioStatus?.iconColor === fixture.audio.accent
+                    && wifiStatus?.iconColor === fixture.network.wifi.accent,
+                    "status strip and page see the same audio and Wi-Fi projections")) return;
+                if (state === "busy" && !root.require(song && fixture.audio.muted
+                    && navigation.overview.accent === fixture.notifications.accent,
+                    "busy overview has paused media, muted volume and critical notification")) return;
+                if (state === "offline" && !root.require(!song && !fixture.audio.available && !fixture.energy.brightness.available
+                    && !fixture.network.wifi.switchAvailable && fixture.notifications.ordered.length === 0,
+                    "offline overview removes unavailable controls and media without making requests")) return;
+            }
+            if (state === "healthy" && key === "wifi" && (!root.exerciseWifiScan(panel) || !root.captureVpnAction(panel))) return;
+            if (state === "healthy" && key === "audio" && (!root.exerciseAudioRefresh(panel) || !root.exerciseMediaChurn(panel) || !root.exerciseRoutePicker(panel)))
+                return;
+            if (state === "healthy" && key === "bluetooth" && !root.exerciseBluetoothChurn(panel)) return;
+            if (!root.require(fixture.intents.length === 3 && secondFixture.intents.length === 0,
+                "unexpected intent at " + state + " " + key + ": " + JSON.stringify(fixture.intents) + "; second: " + JSON.stringify(secondFixture.intents))) return;
+            if (!panel.grabToImage(result => {
+                if (!root.require(result.saveToFile(root.out + "/" + state + "-" + key + ".png"), "capture saved")) return;
+                console.log("NATIVE_DOMAINS_FRAME", state, key);
+                if (++root.step === root.scenarios.length * navigation.tabOrder.length) {
+                    console.log("NATIVE_DOMAINS_PASS: 3 scenarios × 7 tabs; feature service singletons absent");
+                    finish.start();
+                } else {
+                    root.stage();
+                }
+            })) Qt.exit(1);
+        }
+    }
+
+    Timer { id: finish; interval: 180; onTriggered: Qt.quit() }
+
+    Component.onCompleted: {
+        const radius = Quickshell.env("PHENIX_TEST_AFFORDANCE_RADIUS");
+        if (radius) Config.styling.radius = Number(radius);
+        stage();
+    }
+}

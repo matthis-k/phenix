@@ -10,6 +10,7 @@ import "../modules/quickmenu" as Quickmenu
 import "../modules/hyprlandPreview" as HyprlandPreview
 import "../modules/background" as Background
 import "../launcher" as Launcher
+import "../modules/radial" as Radial
 
 Singleton {
     id: root
@@ -75,16 +76,25 @@ Singleton {
         readonly property var dashboardTabs: DashboardPresentation.tabOrder
         property string activeTab: ""
         property string pendingWifiNetworkId: ""
+        property bool pendingVpnSettings: false
         property string dashboardPhase: "closed"
 
         onActiveTabChanged: {
-            if (activeTab !== "wifi")
+            if (activeTab !== "wifi") {
                 pendingWifiNetworkId = "";
+                pendingVpnSettings = false;
+            }
         }
 
         function openWifiNetwork(id) {
+            pendingVpnSettings = false;
             openDashboard("wifi");
             pendingWifiNetworkId = id || "";
+        }
+        function openVpnSettings() {
+            pendingWifiNetworkId = "";
+            openDashboard("wifi");
+            pendingVpnSettings = true;
         }
         readonly property bool dashboardOpen: dashboardPhase !== "closed"
         readonly property bool barExpandedForDashboard: dashboardOpen
@@ -200,7 +210,7 @@ Singleton {
             }
         }
 
-        property Quickmenu.Window quickmenu: Quickmenu.Window {
+        property Quickmenu.LiveWindow quickmenu: Quickmenu.LiveWindow {
             screen: screenState.screen
             shellScreenState: screenState
         }
@@ -210,7 +220,12 @@ Singleton {
             topInset: bar.implicitHeight
         }
 
-        property Launcher.Launcher launcher: Launcher.Launcher {
+        property Radial.Window radial: Radial.Window {
+            screen: screenState.screen
+            shellScreenState: screenState
+        }
+
+        property Launcher.LiveLauncher launcher: Launcher.LiveLauncher {
             screen: screenState.screen
             shellScreenState: screenState
         }
@@ -274,6 +289,29 @@ Singleton {
         }
         function close() {
             root.forActiveScreens(screen => root.getScreenByName(screen.name).closeDashboard());
+        }
+    }
+
+    function radialScreen() {
+        return root.activeScreenStates()[0] || root.instances[0] || null;
+    }
+
+    IpcHandler {
+        target: IpcTargets.name("radial")
+        function toggle() {
+            const state = root.radialScreen();
+            if (!state) return;
+            if (state.radial.visible) state.radial.close();
+            else state.radial.open();
+        }
+        // Coordinates are logical pixels local to the selected screen.
+        function openAt(x: real, y: real) {
+            if (Number.isFinite(x) && Number.isFinite(y))
+                root.radialScreen()?.radial.open(x, y);
+        }
+        function close() {
+            for (const state of root.instances)
+                state.radial.close();
         }
     }
 

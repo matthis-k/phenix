@@ -1,4 +1,5 @@
 .pragma library
+.import "QueryPathRanking.js" as QueryPaths
 
 // Keep the namespace distinct from global search. Router trimming is
 // independent of the raw-query classification: trailing space is intent.
@@ -12,7 +13,8 @@ var actions = {
     toggle: ["toggle", "switch"],
     on: ["on", "enable", "start"],
     off: ["off", "disable", "stop"],
-    connect: ["connect"]
+    connect: ["connect"],
+    settings: ["settings"]
 };
 
 function actionAliases(id) {
@@ -49,13 +51,19 @@ function parse(raw) {
         return { kind: "toggle" };
     var filter = normalized(residual);
     if (!filter)
-        return { kind: "actions", ids: ["connect", "toggle", "on", "off"] };
+        return { kind: "actions", ids: ["connect", "settings", "toggle", "on", "off"] };
     var explicitConnect = /^connect(?: |$)/.exec(filter);
     if (explicitConnect)
         return { kind: "networks", filter: filter.slice(explicitConnect[0].length), implicit: false };
     var matches = matchingActions(filter);
+    if (matches.length === 1 && matches[0] === "connect")
+        return { kind: "networks", filter: "", implicit: false };
     if (matches.length)
         return { kind: "actions", ids: matches };
+    const split = filter.indexOf(" ");
+    const headMatches = split < 0 ? [] : matchingActions(filter.slice(0, split));
+    if (headMatches.length === 1 && headMatches[0] === "connect")
+        return { kind: "networks", filter: filter, alternateFilter: filter.slice(split + 1), implicit: true };
     return { kind: "networks", filter: filter, implicit: true };
 }
 
@@ -81,4 +89,25 @@ function results(networks, filter) {
             || String(a.ssid).localeCompare(String(b.ssid))
             || String(a.security || "").localeCompare(String(b.security || ""));
     });
+}
+
+// Consuming the Connect prefix and forwarding it are competing paths, not
+// two opportunities for the same token to contribute to one result.
+var defaultPathPolicy = {
+    abbreviatedStep: 0.02,
+    skippedStep: 0.18,
+    prefix: 0.06,
+    contains: 0.20
+};
+
+function resolveNetworkResults(networks, intent, policy) {
+    const p = Object.assign({}, defaultPathPolicy, policy || {});
+    const paths = QueryPaths.optionalStepPaths("connect", intent.filter, intent.alternateFilter, intent.implicit, p);
+    const matches = QueryPaths.rank(paths, filter => results(networks, filter), key, (item, filter) => {
+        if (paths.length === 1 || !filter)
+            return 0; // Uncontested lists retain connected-first/native result order.
+        const title = normalized(item.ssid);
+        return title === filter ? 0 : title.startsWith(filter) ? p.prefix : p.contains;
+    });
+    return { matches, penalty: matches.length ? matches[0].penalty : paths[0].penalty };
 }

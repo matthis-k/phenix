@@ -1,0 +1,39 @@
+import QtQuick
+import qs.services
+
+// Navigation catalogue, not a feature service. Overview composes these records.
+QtObject {
+    id: domains
+    required property FeatureSet features
+
+    readonly property DashboardDomain overview: DashboardDomain {
+        role: "overview"
+        label: qsTr("Quick Settings")
+        accent: {
+            if (domains.features.notifications.hasCritical || (domains.features.energy.hasBattery && domains.features.energy.batteryPercent <= 10))
+                return Config.styling.critical;
+            if (domains.features.audio.muted || !domains.features.network.connected) return Config.styling.warning;
+            return Config.styling.primaryAccent;
+        }
+    }
+
+    readonly property var pages: [domains.features.network.wifi, domains.features.bluetooth, domains.features.audio, domains.features.notifications, domains.features.energy, domains.features.stats, overview]
+    readonly property var tabOrder: pages.map(domain => domain.page)
+    readonly property var quickToggles: [domains.features.network.wifi, domains.features.network.vpn, domains.features.bluetooth, domains.features.notifications]
+    readonly property var quickStatus: [domains.features.energy, domains.features.stats]
+
+    readonly property var byRole: {
+        const roles = Object.create(null);
+        for (const domain of pages.concat([domains.features.energy.brightness, domains.features.network.vpn]))
+            roles[domain.role] = domain;
+        return roles;
+    }
+    function navigationGlyph(tab) {
+        if (tab === domains.features.network.wifi.page) return domains.features.network.iconName;
+        return byRole[tab]?.glyph || "view-grid-symbolic";
+    }
+
+    function searchLabel(tab) {
+        return tab === domains.features.network.wifi.page ? domains.features.network.wifi.label : tab;
+    }
+}

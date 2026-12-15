@@ -4,8 +4,9 @@ import qs.services
 ActionButton {
     id: root
 
-    implicitHeight: 28
-    highlightSide: ActiveIndicator.Side.Left
+    implicitHeight: root.distinctAction ? 32 : 28
+    highlightSide: parent?.isPhenixControlGroup && parent.flush && !parent.vertical
+        ? ActiveIndicator.Side.Bottom : ActiveIndicator.Side.Left
     highlightAnimationMode: ActiveIndicator.AnimationMode.GrowAlong
     highlightThickness: Config.spacing.xxs
 
@@ -17,7 +18,7 @@ ActionButton {
             id: label
             anchors.centerIn: parent
             text: root.text
-            color: Config.styling.text0
+            color: root.actionLabelColor
             font.pixelSize: 13
             font.bold: true
         }

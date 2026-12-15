@@ -50,6 +50,17 @@ Item {
             compare(vertical.axisPosition, 0);
         }
 
+        function test_subduedDoesNotChangeInput() {
+            horizontal.value = 25;
+            horizontal.subdued = true;
+            verify(horizontal.enabled);
+            verify(horizontal.activeTrackColor.a < horizontal.accentColor.a);
+            mouseClick(horizontal, horizontal.width * 0.8, horizontal.height / 2);
+            verify(horizontal.value > 70);
+            horizontal.subdued = false;
+            compare(horizontal.activeTrackColor, horizontal.accentColor);
+        }
+
         function test_pointerKeyboardAndDisabled() {
             horizontal.value = 20;
             mouseClick(horizontal, horizontal.width * 0.74, horizontal.height / 2);

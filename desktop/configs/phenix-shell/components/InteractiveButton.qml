@@ -6,6 +6,36 @@ import qs.services
 Button {
     id: root
 
+    // For buttons whose command can change while a key or pointer is held.
+    // Use stableClicked instead of clicked when binding an activation context.
+    property var activationContext
+    signal stableClicked()
+    property bool _activationRetargeted: false
+    property bool _activationTracking: false
+
+    onPressed: {
+        if (activationContext === undefined)
+            return;
+        _activationTracking = true;
+        _activationRetargeted = false;
+    }
+    onActivationContextChanged: {
+        if (_activationTracking)
+            _activationRetargeted = true;
+    }
+    onCanceled: _activationTracking = false
+    onReleased: if (_activationTracking) Qt.callLater(endActivation)
+    onClicked: {
+        if (!_activationTracking || !_activationRetargeted)
+            stableClicked();
+        endActivation();
+    }
+    function endActivation() {
+        // released precedes clicked; a new press must not be reset by an old release.
+        if (!pressed)
+            _activationTracking = false;
+    }
+
     property url iconSource: ""
     property string iconName: ""
     property string accessibleName: ""
@@ -14,8 +44,15 @@ Button {
     property string toolTipTitle: ""
     // Decorative body; retain equivalent short text in toolTipText for assistive tech.
     property Component toolTipContent
-    property color toolTipAccent: Config.styling.text0
+    property var toolTipAccent: undefined
     property bool toolTipAbovePanel: false
+    // Keyboard focus reveals useful additional text, never just a repeated
+    // action label. The rich preview is reserved for intentional hover.
+    property bool toolTipOnKeyboardFocus: true
+    readonly property bool keyboardToolTipWanted: toolTipOnKeyboardFocus && visualFocus
+        && toolTipText !== (accessibleName || text)
+    readonly property bool toolTipWanted: enabled && visible && !down
+        && toolTipText !== "" && (hovered || keyboardToolTipWanted)
     property int toolTipDelay: 500
     property int toolTipTimeout: 5000
     property real toolTipOffset: 8
@@ -57,7 +94,7 @@ Button {
 
     function scheduleToolTip() {
         root.hideToolTip();
-        if (!root.hovered || root.down || root.toolTipText === "")
+        if (!root.toolTipWanted)
             return;
         if (root.toolTipDelay <= 0) {
             root.showToolTip();
@@ -67,7 +104,7 @@ Button {
     }
 
     function showToolTip() {
-        if (!root.hovered || root.down || root.toolTipText === "")
+        if (!root.toolTipWanted)
             return;
         root._toolTipShown = true;
         if (root.toolTipTimeout > 0)
@@ -92,11 +129,11 @@ Button {
         target: root
         title: root.toolTipTitle
         detail: root.toolTipText
-        contentComponent: root.toolTipContent
+        contentComponent: root.hovered ? root.toolTipContent : null
         accent: root.toolTipAccent
         gap: root.toolTipOffset
         abovePanel: root.toolTipAbovePanel
-        requested: root._toolTipShown && root.hovered && !root.down
+        requested: root._toolTipShown && root.toolTipWanted
     }
 
     function applyScale(target, targetScale) {
@@ -133,24 +170,12 @@ Button {
         cursorShape: root.cursorShape
     }
 
-    onHoveredChanged: {
-        root.updateScale();
-        if (root.hovered)
+    onHoveredChanged: root.updateScale()
+    onToolTipWantedChanged: {
+        if (root.toolTipWanted)
             root.scheduleToolTip();
         else
             root.hideToolTip();
-    }
-    onDownChanged: {
-        if (root.down)
-            root.hideToolTip();
-        else if (root.hovered)
-            root.scheduleToolTip();
-    }
-    onToolTipTextChanged: {
-        if (root.toolTipText === "")
-            root.hideToolTip();
-        else if (!root._toolTipShown && !toolTipDelayTimer.running)
-            root.scheduleToolTip();
     }
     onBaseScaleChanged: updateScale()
     onHoveredScaleChanged: updateScale()

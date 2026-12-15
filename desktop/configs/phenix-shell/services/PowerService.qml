@@ -58,9 +58,14 @@ Singleton {
 
     readonly property string iconName: {
         if (hasBattery)
-            return battery.iconName || "battery-missing-symbolic";
+            return "phenix-" + batteryGlyph;
         return profileIconName(profile);
     }
+
+    // Bundled Material Symbols for a consistent battery, independent of the
+    // UPower icon name, desktop icon theme or how a render is seeded.
+    readonly property string batteryGlyph: !hasBattery ? "" : charging ? "battery-charge"
+        : "battery-" + Math.min(4, Math.max(0, Math.ceil(batteryPercent / 25)))
 
     readonly property color iconColor: batteryColor(batteryPercent, charging)
 

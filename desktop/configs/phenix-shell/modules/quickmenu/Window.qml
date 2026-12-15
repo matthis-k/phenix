@@ -7,14 +7,19 @@ import Quickshell.Wayland
 import qs.animations as Animations
 import qs.services
 import qs.components
+import "../../services/domains" as Model
 
 PanelWindow {
     id: root
 
     property var shellScreenState
-    readonly property string presentationMode: DashboardPresentation.mode
-    readonly property bool detailed: DashboardPresentation.detailed
-    readonly property var dashboardTabs: DashboardPresentation.tabOrder
+    required property Model.FeatureSet features
+    required property Model.DashboardMode dashboardMode
+    required property Model.SessionState sessionState
+    signal sessionOperationRequested(string operation)
+    readonly property string presentationMode: root.dashboardMode.mode
+    readonly property bool detailed: root.dashboardMode.detailed
+    readonly property var dashboardTabs: root.dashboardMode.tabOrder
     readonly property bool dashboardVisible: !!shellScreenState
         && shellScreenState.dashboardPhase !== "closed"
     property real tabSwipeAccumulator: 0
@@ -23,11 +28,11 @@ PanelWindow {
     focusable: true
 
     function setPresentationMode(mode) {
-        DashboardPresentation.setMode(mode);
+        root.dashboardMode.setMode(mode);
     }
 
     function togglePresentationMode() {
-        DashboardPresentation.toggle();
+        root.dashboardMode.toggle();
     }
 
     function tabIndex(tabName) {
@@ -152,16 +157,19 @@ PanelWindow {
     function layoutReport() {
         const pages = [];
         for (let i = 0; i < root.dashboardTabs.length; ++i) {
+            const tab = root.dashboardTabs[i];
+            const showsPlayback = tab === root.features.audio.page || tab === root.dashboardMode.navigation.overview.page;
+            const playback = showsPlayback ? root.features.audio.playback : null;
             const loader = selection.itemAt(i);
             const page = loader?.item;
             pages.push({
-                tab: root.dashboardTabs[i],
+                tab,
                 loaded: !!page,
                 width: page?.width || 0,
                 height: page?.height || 0,
                 contentHeight: page?.implicitHeight || 0,
-                mediaPlayerCount: page?.mediaPlayerCount || 0,
-                activeMediaTitle: page?.activePlayer?.trackTitle || "",
+                mediaPlayerCount: page ? (playback?.players.length ?? 0) : 0,
+                activeMediaTitle: page ? (playback?.primary?.title ?? "") : "",
                 sessionActions: page?.sessionActionLayout?.() || []
             });
         }
@@ -176,20 +184,6 @@ PanelWindow {
             "media-skip-forward-symbolic", "system-lock-screen-symbolic"
         ].filter(icon => !Quickshell.hasThemeIcon(icon)) : [];
         return { width: panelCard.width, height: panelCard.height, pages: pages, missingOverviewIcons };
-    }
-
-    function configureLoadedPage(loader) {
-        if (!loader || !loader.item)
-            return;
-
-        if (loader.item.screenState !== undefined)
-            loader.item.screenState = root.shellScreenState;
-        if (loader.item.tabSwipeTarget !== undefined)
-            loader.item.tabSwipeTarget = root;
-        if (loader.item.modeController !== undefined)
-            loader.item.modeController = root;
-        if (loader.item.globalPresentationMode !== undefined)
-            loader.item.globalPresentationMode = Qt.binding(() => root.presentationMode);
     }
 
     anchors {
@@ -210,7 +204,6 @@ PanelWindow {
         item: inputSurface
     }
 
-    readonly property real targetHeight: screen ? screen.height : 720
     readonly property real targetWidth: shellScreenState ? shellScreenState.dashboardWidth : 392
     readonly property real panelProgress: {
         if (!shellScreenState)
@@ -228,37 +221,83 @@ PanelWindow {
 
     Component {
         id: overviewPageComponent
-        Overview {}
+        Overview {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            screenState: root.shellScreenState
+            session: root.sessionState
+            onSessionOperationRequested: operation => root.sessionOperationRequested(operation)
+            pageSummary: root.dashboardMode.navigation.overview
+            volume: root.features.audio
+            nowPlaying: root.features.audio.playback.primary
+            extraPlayers: root.features.audio.playback.extraPlayers
+            brightness: root.features.energy.brightness
+            quickToggles: root.dashboardMode.navigation.quickToggles
+            quickStatus: root.dashboardMode.navigation.quickStatus
+        }
     }
 
     Component {
         id: audioPageComponent
-        Audio {}
+        Audio {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            domain: root.features.audio
+        }
     }
 
     Component {
         id: notificationsPageComponent
-        Notifications {}
+        Notifications {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            domain: root.features.notifications
+        }
     }
 
     Component {
         id: bluetoothPageComponent
-        Bluetooth {}
+        Bluetooth {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            domain: root.features.bluetooth
+        }
     }
 
     Component {
         id: networkPageComponent
-        Network { shellScreenState: root.shellScreenState }
+        Network {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            shellScreenState: root.shellScreenState
+            networkState: root.features.network
+            traffic: root.features.stats.traffic
+        }
     }
 
     Component {
         id: energyPageComponent
-        Energy {}
+        Energy {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            domain: root.features.energy
+        }
     }
 
     Component {
         id: statsPageComponent
-        SystemStats {}
+        SystemStats {
+            tabSwipeTarget: root
+            modeController: root
+            globalPresentationMode: root.presentationMode
+            domain: root.features.stats
+        }
     }
 
     Shortcut {
@@ -351,7 +390,6 @@ PanelWindow {
         anchors.bottom: parent.bottom
         anchors.right: parent.right
         width: root.targetWidth
-        height: root.targetHeight
         clip: true
 
         Item {
@@ -364,10 +402,11 @@ PanelWindow {
             Animations.PanelBehavior on x {}
             Animations.PanelBehavior on opacity {}
 
-            Rectangle {
+            JoinedSurface {
                 anchors.fill: parent
-                color: Config.styling.bg0
-                radius: Config.styling.shapeRadius
+                color: Config.controlTones.backdrop
+                radius: Math.min(Config.spacing.unit, Config.styling.shapeRadius)
+                joinsAbove: true
             }
 
             SwipeView {
@@ -401,7 +440,6 @@ PanelWindow {
                         readonly property string pageId: modelData
 
                         sourceComponent: root.componentForPage(pageId)
-                        onLoaded: root.configureLoadedPage(pageLoader)
                     }
                 }
             }

@@ -1,15 +1,19 @@
 import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls.Basic
-import Quickshell.Services.Pipewire
-import Quickshell.Services.UPower
 import qs.animations as Animations
 import qs.components
 import qs.services
 import ".." as Launcher
+import "../logic" as State
+import "../../services/domains" as Model
+import "../../style/Phenix/Style" as UI
 
 Rectangle {
     id: root
+
+    required property Model.AudioDomain audioDomain
+    required property Model.EnergyDomain energyDomain
 
     required property TreeView treeView
     required property bool isTreeNode
@@ -20,22 +24,16 @@ Rectangle {
     required property int column
     required property bool current
 
+    required property Item resultSurface
+    required property real sectionInset
+    required property real indentStep
+    required property int parentResultIndex
     property var controller: null
     property int rowHeight: 40
     readonly property string title: cell(0) || ""
     readonly property string subtitle: cell(1) || ""
     readonly property string iconName: cell(2) || ""
     readonly property var iconColor: cell(3) || undefined
-    readonly property bool isPipewireControl: !!root.control && root.control.target === "pipewire"
-    readonly property bool isPowerProfileControl: !!root.control && root.control.target === "power-profile"
-    readonly property string effectiveIconName: root.isPowerProfileControl
-        ? PowerService.profileIconName(PowerService.profile)
-        : (root.isPipewireControl && root.sliderNode ? root.sliderIconName() : root.iconName)
-    readonly property var effectiveIconColor: root.isPowerProfileControl
-        ? PowerService.profileColor(PowerService.profile)
-        : (root.isPipewireControl && root.sliderNode && root.sliderNode.audio)
-        ? (root.sliderNode.audio.muted ? Config.styling.critical : Config.styling.secondaryAccent)
-        : root.iconColor
     readonly property var switchState: cell(4)
     readonly property bool hasActions: !!cell(5)
     readonly property bool hasSwitchActions: !!cell(6)
@@ -46,16 +44,32 @@ Rectangle {
     readonly property bool alwaysExpanded: !!cell(13)
     readonly property var labelMatches: cell(15) || []
     readonly property var subtitleMatches: cell(16) || []
-    readonly property bool hasSlider: !!control && control.kind === "slider"
-    readonly property var sliderNode: sliderNodeFor(control)
-    readonly property real sliderValue: sliderValueFor(control, sliderNode)
-    readonly property bool liveSwitchState: switchStateFor(control, sliderNode)
+    State.LauncherControlPresentation {
+        id: inlineControl
+        audio: root.audioDomain
+        energy: root.energyDomain
+        control: root.control
+        fallbackChecked: root.switchState === true
+        acceptsLegacyMute: true
+        fallbackIcon: root.iconName
+        fallbackTint: root.iconColor
+    }
+
+    readonly property bool hasSlider: inlineControl.isSlider
+    readonly property real sliderValue: inlineControl.value
+    readonly property var controlNodeId: inlineControl.audioNode?.id
+    readonly property bool liveSwitchState: inlineControl.checked
+    readonly property string effectiveIconName: inlineControl.icon
+    readonly property var effectiveIconColor: inlineControl.tint
+
     readonly property bool active: root.controller && root.controller.activeNodeKey === root.key
     readonly property real revealProgress: root.treeView && typeof root.treeView.rowRevealProgress === "function" ? root.treeView.rowRevealProgress(root.row) : 1
     readonly property real revealSlideOffset: -Config.spacing.sm * (1 - revealProgress)
-    readonly property int depthInset: root.depth * Config.spacing.xs
-    readonly property real rowPanelHeight: Math.max(0, root.height - Math.max(Config.spacing.xxs, root.depthGap(root.depth) - Config.spacing.xxs))
-    readonly property real rowPanelY: root.height <= 0 ? 0 : (root.height - root.rowPanelHeight) / 2
+    readonly property int depthInset: root.depth * root.indentStep
+    // Spend the sibling gap before each row, not after the last row:
+    // the bottom row then meets the same inset as the two sides.
+    readonly property real rowPanelY: row > 0 ? Math.min(root.height, Config.spacing.itemStack * revealProgress) : 0
+    readonly property real rowPanelHeight: Math.max(0, root.height - rowPanelY)
     readonly property real contentInsetY: Config.spacing.xxs
     property bool animateEntry: false
     property bool entryAnimationActive: false
@@ -70,10 +84,6 @@ Rectangle {
         if (!idx.valid)
             return null;
         return root.treeView.model.data(idx, "display");
-    }
-
-    function depthGap(depth) {
-        return Math.max(Config.spacing.xxs, Config.spacing.xs - depth * 2);
     }
 
     implicitHeight: root.rowHeight
@@ -92,26 +102,24 @@ Rectangle {
     }
 
     onCurrentChanged: {
-        if (root.current && root.controller) {
-            root.controller.currentTreeView = root.treeView;
-            root.controller.treeVisualRow = root.row;
-            root.controller.currentTreeKey = root.key;
-            root.controller.activeNodeKey = root.key;
-        }
+        if (root.current)
+            root.controller?.navigation.noteTreeCurrent(root.parentResultIndex, root.treeView, root.row, root.key);
     }
     color: "transparent"
     border.width: 0
 
-    Rectangle {
+    UI.Surface {
         id: depthPanel
+        objectName: "launcherTreeRowSurface"
+        cornerOf: root.resultSurface
+        inset: root.sectionInset + root.depthInset
         x: root.depthInset
         y: root.rowPanelY + root.revealSlideOffset
-        width: root.width - root.depthInset * 2
+        width: Math.max(0, root.width - root.depthInset * 2)
         height: root.rowPanelHeight
-        color: root.active ? Config.styling.selectionBackground : (root.depth % 2 === 0 ? Config.styling.bg3 : Config.styling.bg4)
+        color: root.active ? Config.styling.selectionBackground : (root.depth % 2 === 0 ? Config.controlTones.control : Config.styling.bg4)
         border.color: root.active ? Config.styling.primaryAccent : Config.styling.bg5
         border.width: 1
-        radius: Config.styling.shapeRadius
 
         Animations.StateColorBehavior on color {
         }
@@ -167,7 +175,9 @@ Rectangle {
             }
 
             Icon {
+                objectName: "launcherTreeRowIcon"
                 visible: !!root.effectiveIconName && root.effectiveIconName !== "system-search"
+                useBuiltInGlyph: root.cell(17) !== false
                 iconName: root.effectiveIconName
                 fallbackIconName: "system-search"
                 color: root.effectiveIconColor
@@ -205,12 +215,11 @@ Rectangle {
                     }
                 }
 
-                Text {
+                SemanticLabel {
+                    role: SemanticLabel.Caption
                     id: treeSubtitle
                     text: root.buildHighlightedText(root.subtitle, root.subtitleMatches)
                     visible: !!root.subtitle
-                    color: Config.styling.text2
-                    font.pixelSize: 11
                     textFormat: root.subtitleMatches.length > 0 ? Text.StyledText : Text.PlainText
                     elide: Text.ElideRight
                     maximumLineCount: 1
@@ -223,13 +232,12 @@ Rectangle {
                 }
             }
 
-            Text {
+            SemanticLabel {
+                role: SemanticLabel.Supporting
                 text: root.defaultActionLabel
                 readonly property bool hintVisible: root.hasActions && text.length > 0 && !switchControl.visible && !sliderColumn.visible
                 visible: hintVisible || opacity > 0
                 opacity: hintVisible ? 1 : 0
-                color: Config.styling.text1
-                font.pixelSize: 12
                 elide: Text.ElideRight
                 horizontalAlignment: Text.AlignRight
                 Layout.preferredWidth: Math.min(92, implicitWidth)
@@ -250,10 +258,9 @@ Rectangle {
                 }
             }
 
-            RowLayout {
+            SemanticRow {
                 id: sliderColumn
                 visible: root.hasSlider
-                spacing: Config.spacing.xs
                 Layout.alignment: Qt.AlignVCenter
                 Layout.preferredWidth: Math.min(160, Math.round(contentFrame.width * 0.48))
 
@@ -266,112 +273,23 @@ Rectangle {
                     value: root.sliderValue
                     valueText: Math.round(root.sliderValue) + "%"
                     showIcon: false
-                    iconName: root.sliderIconName()
-                    iconColor: root.sliderNode && root.sliderNode.audio && root.sliderNode.audio.muted ? Config.styling.critical : Config.styling.text0
-                    accentColor: root.sliderNode && root.sliderNode.audio && root.sliderNode.audio.muted ? Config.styling.critical : Config.colors.blue
+                    muted: !!inlineControl.audioNode?.audio?.muted
+                    accentColor: inlineControl.sliderTint
                     valueTextWidth: 34
                     iconSize: 18
-                    enabled: root.sliderEnabled()
+                    enabled: inlineControl.enabled
                     Layout.fillWidth: true
-                    onIconClicked: {
-                        if (root.sliderNode && root.sliderNode.audio)
-                            root.sliderNode.audio.muted = !root.sliderNode.audio.muted;
-                    }
-                    onValueModified: root.applySliderValue(value)
+                    onValueModified: inlineControl.requestValue(value)
                 }
 
                 PowerProfileSlider {
-                    visible: root.isPowerProfileControl
+                    visible: inlineControl.isPower
                     value: root.sliderValue
-                    onValueModified: root.applySliderValue(value)
+                    onValueModified: inlineControl.requestValue(value)
                     Layout.fillWidth: true
                 }
             }
 
-        }
-    }
-
-    function sliderNodeFor(control) {
-        if (!control || (control.target !== "pipewire" && control.target !== "pipewire-mute"))
-            return null;
-        for (const node of Pipewire.nodes.values || []) {
-            if (String(node.id) === String(control.nodeId))
-                return node;
-        }
-        return null;
-    }
-
-    function switchStateFor(control, node) {
-        if (control && (control.target === "pipewire-mute" || control.target === "pipewire") && node && node.audio)
-            return node.audio.muted === true;
-        return root.switchState === true;
-    }
-
-    function sliderIconName() {
-        if (!root.sliderNode || !root.sliderNode.audio)
-            return "audio-volume-muted-symbolic";
-        if (root.sliderNode.audio.muted)
-            return "audio-volume-muted-symbolic";
-        var vol = root.sliderNode.audio.volume || 0;
-        if (vol <= 0.001)
-            return "audio-volume-muted-symbolic";
-        if (vol < 0.34)
-            return "audio-volume-low-symbolic";
-        if (vol < 0.67)
-            return "audio-volume-medium-symbolic";
-        return "audio-volume-high-symbolic";
-    }
-
-    function sliderValueFor(control, node) {
-        if (!control || control.kind !== "slider")
-            return 0;
-        if (control.target === "brightness")
-            return Brightness.percent;
-        if (control.target === "pipewire" && node && node.audio)
-            return Math.round((node.audio.volume || 0) * 100);
-        if (control.target === "power-profile")
-            return root.modeIndex(PowerProfiles.profile);
-        return control.value || 0;
-    }
-
-    function sliderEnabled() {
-        if (!root.control || root.control.kind !== "slider")
-            return false;
-        if (root.control.target === "brightness")
-            return Brightness.available;
-        if (root.control.target === "power-profile")
-            return true;
-        return !!(root.sliderNode && root.sliderNode.audio);
-    }
-
-    function applySliderValue(value) {
-        if (!root.control || root.control.kind !== "slider")
-            return;
-        if (root.control.target === "brightness") {
-            Brightness.setPercent(value);
-            return;
-        }
-        if (root.control.target === "pipewire" && root.sliderNode && root.sliderNode.audio)
-            root.sliderNode.audio.volume = Math.max(0, Math.min((root.control.to || 100) / 100, value / 100));
-        if (root.control.target === "power-profile") {
-            PowerProfiles.profile = root.modeFromIndex(value);
-            return;
-        }
-    }
-
-    function modeIndex(mode) {
-        switch (mode) {
-        case PowerProfile.PowerSaver: return 0;
-        case PowerProfile.Performance: return 2;
-        default: return 1;
-        }
-    }
-
-    function modeFromIndex(index) {
-        switch (Math.round(index)) {
-        case 0: return PowerProfile.PowerSaver;
-        case 2: return PowerProfile.Performance;
-        default: return PowerProfile.Balanced;
         }
     }
 
@@ -418,18 +336,13 @@ Rectangle {
         if (!root.treeView || !root.treeView.selectionModel || root.row < 0 || root.row >= root.treeView.rows)
             return;
         var idx = root.treeView.index(root.row, 0);
-        if (!idx.valid)
+        if (!idx.valid || !root.controller?.navigation.noteTreeCurrent(root.parentResultIndex, root.treeView, root.row, root.key))
             return;
         root.treeView.selectionModel.setCurrentIndex(idx, ItemSelectionModel.SelectCurrent);
-        if (root.controller) {
-            root.controller.currentTreeView = root.treeView;
-            root.controller.treeVisualRow = root.row;
-            root.controller.currentTreeKey = root.key;
-            root.controller.activeNodeKey = root.key;
-        }
     }
 
     TapHandler {
+        enabled: root.controller?.navigation.canSelectTreeRow(root.parentResultIndex, root.key) === true
         onSingleTapped: {
             root.selectThisRow();
         }

@@ -222,6 +222,16 @@ Singleton {
         root.setTrusted(device, !device.trusted);
     }
 
+    readonly property BluetoothLauncherOperations launcherOperations: BluetoothLauncherOperations {
+        canUseRadio: root.available && root.enabled && !root.blocked
+        resolveDevice: id => root.rawDeviceById(id)
+        statusFor: device => root.deviceStatusLabel(device)
+        requestConnect: device => root.connectDevice(device)
+        requestPair: device => root.pairDevice(device)
+    }
+
+    function launcherOperation(device) { return launcherOperations.operationFor(device); }
+
     function executePayload(payload) {
         if (!payload) {
             root.tracer.warn("executePayload.nullPayload");
@@ -232,9 +242,9 @@ Singleton {
         case "setEnabled": root.setEnabled(!!payload.enabled); return true;
         case "toggle": root.toggle(); return true;
         case "scan": root.scan(!!payload.enabled); return true;
-        case "connect": root.connectDevice(payload.id); return true;
+        case "connect": return root.launcherOperations.execute(payload);
         case "disconnect": root.disconnectDevice(payload.id); return true;
-        case "pair": root.pairDevice(payload.id); return true;
+        case "pair": return root.launcherOperations.execute(payload);
         case "forget": root.forgetDevice(payload.id); return true;
         case "trust": root.setTrusted(payload.id, !!payload.trusted); return true;
         default: root.tracer.warn("executePayload.unknownOp", function() { return { op: payload.op } }); return false;

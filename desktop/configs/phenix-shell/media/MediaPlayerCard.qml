@@ -1,14 +1,13 @@
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 import QtQuick.Layouts
-import Quickshell.Services.Mpris
 import qs.services
 import "../components" as Shared
 
 Rectangle {
     id: root
 
-    property var player: null
+    property PlayerState playback: null
     property bool monitoring: false
     property bool compact: false
     // Lock surfaces keep the real transport without application activation
@@ -24,43 +23,23 @@ Rectangle {
     property int extraPlayers: 0
 
     signal detailsRequested()
-    readonly property bool hasProgress: !!player?.lengthSupported && !!player?.positionSupported
-        && Number.isFinite(player.length) && player.length > 0
-    readonly property bool canScrub: hasProgress && !!player?.canSeek
-    readonly property bool canShuffle: !!player?.canControl && !!player?.shuffleSupported
-    readonly property bool canRepeat: !!player?.canControl && !!player?.loopSupported
-    readonly property int loopState: player?.loopState ?? MprisLoopState.None
     property bool optionsOpen: false
-    readonly property bool canSetVolume: !!player?.canControl && !!player?.volumeSupported
-        && Number.isFinite(player.volume) && player.volume >= 0
-    readonly property bool canStop: !!player?.canControl
-        && player.playbackState !== undefined && player.playbackState !== MprisPlaybackState.Stopped
-    readonly property bool hasOptions: canSetVolume || rateChoices.length > 1 || (allowRaise && !!player?.canRaise) || canStop
-    readonly property var rateChoices: {
-        if (!player?.canControl || !Number.isFinite(player.minRate)
-            || !Number.isFinite(player.maxRate) || player.minRate <= 0 || player.maxRate <= player.minRate)
-            return [];
-        const conventional = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
-        return [...new Set([player.minRate, ...conventional.filter(rate => rate >= player.minRate
-            && rate <= player.maxRate), player.maxRate])];
-    }
-    readonly property real currentRate: Number.isFinite(player?.rate) ? player.rate : 1
-    readonly property real slowerRate: rateChoices.filter(rate => rate < currentRate - 0.0001).pop() ?? 0
-    readonly property real fasterRate: rateChoices.find(rate => rate > currentRate + 0.0001) ?? 0
-    readonly property real volumePercent: canSetVolume ? Math.round(player.volume * 100) : 0
+    readonly property bool hasOptions: !!playback && (playback.canSetVolume || playback.hasRateControl
+        || (allowRaise && playback.canRaise) || playback.canStop)
 
-    onPlayerChanged: optionsOpen = false
+    onPlaybackChanged: {
+        optionsOpen = false;
+        progress?.discardEdit();
+        volume?.discardEdit();
+        progress?.syncPosition();
+        volume?.syncVolume();
+    }
     onHasOptionsChanged: if (!hasOptions) optionsOpen = false
 
-    function setRate(rate) {
-        if (rate > 0 && rateChoices.includes(rate))
-            player.rate = rate;
-    }
-
-    implicitHeight: compact ? (hasProgress ? 44 : 36) : content.implicitHeight + 20
+    implicitHeight: compact ? (playback?.hasProgress ? 44 : 36) : content.implicitHeight + 20
     radius: Config.styling.shapeRadius
     color: compact ? Config.styling.bg1 : Config.styling.bg3
-    visible: player !== null
+    visible: playback !== null
 
     function localIcon(name) {
         return localIconDirectory === "" ? undefined : localIconDirectory + "/" + name + ".svg";
@@ -79,16 +58,10 @@ Rectangle {
                          : minutes + ":" + remainder;
     }
 
-    function cycleRepeat() {
-        if (!canRepeat)
-            return;
-        player.loopState = loopState === MprisLoopState.None ? MprisLoopState.Playlist
-            : loopState === MprisLoopState.Playlist ? MprisLoopState.Track : MprisLoopState.None;
-    }
-
     component TransportButton: Shared.DashboardIconButton {
         Layout.preferredWidth: implicitWidth
         Layout.preferredHeight: implicitHeight
+        Layout.fillHeight: parent === playbackControls
         implicitWidth: root.compact ? 28 : 32
         implicitHeight: root.compact ? 32 : 36
         backgroundColor: "transparent"
@@ -100,24 +73,23 @@ Rectangle {
 
     component ShuffleButton: TransportButton {
         implicitHeight: root.compact ? 32 : 28
-        visible: root.canShuffle
+        visible: !!root.playback?.canShuffle
         iconName: "media-playlist-shuffle-symbolic"
         Accessible.checkable: true
-        Accessible.checked: !!root.player?.shuffle
-        iconColor: root.player?.shuffle ? Config.colors.blue : Config.styling.text1
-        accessibleName: root.player?.shuffle ? qsTr("Shuffle on") : qsTr("Shuffle off")
-        onClicked: root.player.shuffle = !root.player.shuffle
+        Accessible.checked: !!root.playback?.shuffle
+        iconColor: root.playback?.shuffle ? Config.colors.blue : Config.styling.text1
+        accessibleName: root.playback?.shuffle ? qsTr("Shuffle on") : qsTr("Shuffle off")
+        onClicked: root.playback?.toggleShuffle()
     }
 
     component RepeatButton: TransportButton {
         implicitHeight: root.compact ? 32 : 28
-        visible: root.canRepeat
-        iconName: root.loopState === MprisLoopState.Track ? "media-playlist-repeat-song-symbolic" : "media-playlist-repeat-symbolic"
+        visible: !!root.playback?.canRepeat
+        iconName: root.playback?.repeatTrack ? "media-playlist-repeat-song-symbolic" : "media-playlist-repeat-symbolic"
         fallbackIconName: "media-playlist-repeat-symbolic"
-        iconColor: root.loopState !== MprisLoopState.None ? Config.colors.blue : Config.styling.text1
-        accessibleName: root.loopState === MprisLoopState.Track ? qsTr("Repeat track")
-            : root.loopState === MprisLoopState.Playlist ? qsTr("Repeat playlist") : qsTr("Repeat off")
-        onClicked: root.cycleRepeat()
+        iconColor: root.playback?.repeatActive ? Config.colors.blue : Config.styling.text1
+        accessibleName: root.playback?.repeatLabel ?? ""
+        onClicked: root.playback?.cycleRepeat()
     }
 
     component PlayerAction: Shared.ActionButton {
@@ -142,10 +114,8 @@ Rectangle {
                 implicitSize: 13
             }
 
-            Text {
+            Shared.SemanticLabel {
                 text: action.text
-                color: Config.styling.text0
-                font.pixelSize: 12
             }
         }
     }
@@ -160,12 +130,12 @@ Rectangle {
         anchors.rightMargin: root.compactSideInset
         anchors.bottomMargin: root.compactEdgeInset
         height: 11
-        visible: root.compact && root.hasProgress
+        visible: root.compact && !!root.playback?.hasProgress
         focusPolicy: Qt.NoFocus
         padding: 0
         // Keep the native range fixed. Qt clamps value immediately; changing
         // tracks can otherwise assign progress before the new duration arrives.
-        value: root.hasProgress ? root.positionSeconds / root.player.length : 0
+        value: root.playback?.hasProgress ? (root.playback?.position ?? 0) / root.playback.duration : 0
         Accessible.name: qsTr("Playback progress")
         Accessible.description: timing.text
 
@@ -197,13 +167,12 @@ Rectangle {
                 height: parent.height
                 color: root.color
 
-                Text {
+                Shared.SemanticLabel {
+                    role: Shared.SemanticLabel.Caption
                     id: timing
                     objectName: "compactMediaTiming"
                     anchors.centerIn: parent
-                    text: qsTr("%1 / %2").arg(root.timeLabel(root.positionSeconds)).arg(root.timeLabel(root.player?.length))
-                    color: Config.styling.text1
-                    font.pixelSize: 10
+                    text: qsTr("%1 / %2").arg(root.timeLabel((root.playback?.position ?? 0))).arg(root.timeLabel(root.playback?.duration))
                     Accessible.ignored: true
                 }
 
@@ -241,7 +210,7 @@ Rectangle {
         anchors.rightMargin: root.compact ? root.compactSideInset : 10
         anchors.topMargin: root.compact ? (root.hasVerticalPaddingRoom ? Config.spacing.xxs : 2) : 10
         anchors.bottomMargin: root.compact
-            ? (root.hasProgress ? (root.hasVerticalPaddingRoom ? Config.spacing.md : 10)
+            ? (root.playback?.hasProgress ? (root.hasVerticalPaddingRoom ? Config.spacing.md : 10)
                                 : (root.hasVerticalPaddingRoom ? Config.spacing.xxs : 2))
             : 10
         spacing: 4
@@ -268,7 +237,7 @@ Rectangle {
                 Image {
                     id: artwork
                     anchors.fill: parent
-                    source: root.allowArtwork ? (root.player?.trackArtUrl || "") : ""
+                    source: root.allowArtwork ? (root.playback?.artwork || "") : ""
                     asynchronous: true
                     fillMode: Image.PreserveAspectCrop
                     clip: true
@@ -283,7 +252,7 @@ Rectangle {
                 Layout.minimumWidth: 0
                 implicitHeight: root.compact ? 32 : 44
                 backgroundColor: "transparent"
-                enabled: root.compact ? root.allowDetails : root.allowRaise && !!root.player?.canRaise
+                enabled: root.compact ? root.allowDetails : root.allowRaise && !!root.playback?.canRaise
                 accessibleName: !enabled ? title.text
                     : root.compact ? qsTr("Open media controls in Audio") : qsTr("Open media player")
                 Accessible.role: enabled ? Accessible.Button : Accessible.StaticText
@@ -293,8 +262,8 @@ Rectangle {
                 onClicked: {
                     if (root.compact && root.allowDetails)
                         root.detailsRequested();
-                    else if (!root.compact && root.allowRaise && root.player?.canRaise)
-                        root.player.raise();
+                    else if (!root.compact && root.allowRaise && root.playback?.canRaise)
+                        root.playback.raise();
                 }
 
                 contentItem: RowLayout {
@@ -312,19 +281,18 @@ Rectangle {
                             autoplay: true
                             motionEnabled: root.monitoring && Config.behaviour.animation.enabled
                             labelObjectName: "mediaTrackTitle"
-                            text: root.metadata(root.player?.trackTitle || qsTr("Unknown track"))
+                            text: root.metadata(root.playback?.title ?? "")
                             font.pixelSize: root.compact ? 13 : 14
                             font.bold: true
                             color: Config.styling.text0
                         }
 
-                        Text {
+                        Shared.SemanticLabel {
+                            role: Shared.SemanticLabel.Supporting
                             Layout.fillWidth: true
                             visible: text !== ""
-                            text: root.metadata(root.player?.trackArtist || root.player?.trackAlbum || "")
+                            text: root.metadata(root.playback?.subtitle ?? "")
                             textFormat: Text.PlainText
-                            color: Config.styling.text1
-                            font.pixelSize: root.compact ? 11 : 12
                             elide: Text.ElideRight
                         }
                     }
@@ -332,27 +300,27 @@ Rectangle {
                 }
             }
 
-            RowLayout {
-                visible: !!root.player?.canControl
-                spacing: 0
+            Shared.ControlGroup {
+                id: playbackControls
+                visible: !!root.playback?.canControl
 
                 Item {
-                    visible: root.compact && !root.canRepeat && root.canShuffle
+                    visible: root.compact && !root.playback?.canRepeat && !!root.playback?.canShuffle
                     Layout.preferredWidth: 28
                 }
 
                 RepeatButton {
                     objectName: "overviewMediaRepeat"
-                    visible: root.compact && root.canRepeat
+                    visible: root.compact && !!root.playback?.canRepeat
                 }
 
                 TransportButton {
                     objectName: "mediaPrevious"
                     iconName: "media-skip-backward-symbolic"
                     accessibleName: qsTr("Previous track")
-                    enabled: !!root.player?.canGoPrevious
+                    enabled: !!root.playback?.canGoPrevious
                     opacity: enabled ? 1 : 0.4
-                    onClicked: root.player.previous()
+                    onClicked: root.playback.previous()
                 }
 
                 TransportButton {
@@ -360,10 +328,10 @@ Rectangle {
                     objectName: "mediaPlayPause"
                     implicitWidth: root.compact ? 34 : 42
                     implicitHeight: root.compact ? 32 : 42
-                    iconName: root.player?.isPlaying ? "media-playback-pause-symbolic" : "media-playback-start-symbolic"
-                    accessibleName: root.player?.isPlaying ? qsTr("Pause") : qsTr("Play")
-                    enabled: !!root.player?.canTogglePlaying
-                    onClicked: root.player.togglePlaying()
+                    iconName: root.playback?.playing ? "media-playback-pause-symbolic" : "media-playback-start-symbolic"
+                    accessibleName: root.playback?.playing ? qsTr("Pause") : qsTr("Play")
+                    enabled: !!root.playback?.canToggle
+                    onClicked: root.playback?.playPause()
 
                     contentItem: Item {
                         Rectangle {
@@ -388,18 +356,18 @@ Rectangle {
                     objectName: "mediaNext"
                     iconName: "media-skip-forward-symbolic"
                     accessibleName: qsTr("Next track")
-                    enabled: !!root.player?.canGoNext
+                    enabled: !!root.playback?.canGoNext
                     opacity: enabled ? 1 : 0.4
-                    onClicked: root.player.next()
+                    onClicked: root.playback.next()
                 }
 
                 ShuffleButton {
                     objectName: "overviewMediaShuffle"
-                    visible: root.compact && root.canShuffle
+                    visible: root.compact && !!root.playback?.canShuffle
                 }
 
                 Item {
-                    visible: root.compact && root.canRepeat && !root.canShuffle
+                    visible: root.compact && !!root.playback?.canRepeat && !root.playback?.canShuffle
                     Layout.preferredWidth: 28
                 }
             }
@@ -418,14 +386,13 @@ Rectangle {
 
         RowLayout {
             Layout.fillWidth: true
-            visible: !root.compact && (root.hasProgress || root.canShuffle || root.canRepeat)
+            visible: !root.compact && !!(root.playback?.hasProgress || root.playback?.canShuffle || root.playback?.canRepeat)
             spacing: 6
 
-            Text {
-                visible: root.hasProgress
-                text: root.timeLabel(progress.pressed ? progress.value : root.positionSeconds)
-                color: Config.styling.text1
-                font.pixelSize: 11
+            Shared.SemanticLabel {
+                role: Shared.SemanticLabel.Caption
+                visible: !!root.playback?.hasProgress
+                text: root.timeLabel(progress.pressed ? progress.value : (root.playback?.position ?? 0))
             }
 
             Controls.Slider {
@@ -433,57 +400,61 @@ Rectangle {
                 objectName: "mediaProgress"
                 Layout.fillWidth: true
                 implicitHeight: 28
-                enabled: root.canScrub
-                opacity: root.hasProgress ? 1 : 0
+                enabled: !!root.playback?.canSeek
+                opacity: root.playback?.hasProgress ? 1 : 0
                 from: 0
-                to: root.hasProgress ? root.player.length : 1
+                to: root.playback?.hasProgress ? root.playback.duration : 1
                 stepSize: 0
                 live: true
                 Accessible.name: qsTr("Playback position")
                 Accessible.description: root.timeLabel(value) + " / " + root.timeLabel(to)
 
-                readonly property real shownPosition: pressed ? position : Math.min(1, root.positionSeconds / to)
+                readonly property real shownPosition: pressed ? position : Math.min(1, (root.playback?.position ?? 0) / to)
                 readonly property real shownVisualPosition: mirrored ? 1 - shownPosition : shownPosition
                 property var scrubPlayer: null
-                property int scrubTrack: -1
+                property var scrubTrack
                 property real pendingPosition: -1
+
+                function discardEdit() {
+                    scrubPlayer = null;
+                    pendingPosition = -1;
+                }
 
                 function syncPosition() {
                     if (!pressed)
-                        value = root.positionSeconds;
+                        value = (root.playback?.position ?? 0);
                 }
 
                 Connections {
-                    target: root
-                    function onPositionSecondsChanged() { progress.syncPosition(); }
+                    target: root.playback
+                    function onPositionChanged() { progress?.syncPosition(); }
                 }
 
                 Component.onCompleted: syncPosition()
                 onPressedChanged: {
                     if (pressed) {
-                        scrubPlayer = root.player;
-                        scrubTrack = root.player?.uniqueId ?? -1;
+                        scrubPlayer = root.playback;
+                        scrubTrack = root.playback?.trackId;
                         pendingPosition = -1;
                         return;
                     }
                     // Do not write to a replacement track after a drag.
-                    if (pendingPosition >= 0 && root.canScrub && scrubPlayer === root.player
-                        && scrubTrack === root.player.uniqueId)
-                        root.player.position = pendingPosition;
-                    scrubPlayer = null;
+                    if (pendingPosition >= 0 && scrubPlayer === root.playback)
+                        root.playback?.seek(pendingPosition, scrubTrack);
+                    discardEdit();
                     syncPosition();
                 }
                 onMoved: {
-                    if (pressed)
+                    if (pressed && scrubPlayer === root.playback)
                         pendingPosition = value;
                 }
                 Keys.onLeftPressed: event => nudge(event, mirrored ? 5 : -5)
                 Keys.onRightPressed: event => nudge(event, mirrored ? -5 : 5)
 
                 function nudge(event, seconds) {
-                    if (!root.canScrub)
+                    if (!root.playback?.canSeek)
                         return;
-                    root.player.position = Math.max(0, Math.min(to, root.positionSeconds + seconds));
+                    root.playback.seek(root.playback.position + seconds, root.playback.trackId);
                     event.accepted = true;
                 }
 
@@ -493,7 +464,7 @@ Rectangle {
                     width: progress.availableWidth
                     height: Config.controlMetrics.thinTrackHeight
                     radius: Config.controlMetrics.thinTrackRadius
-                    color: Config.styling.bg5
+                    color: Config.controlTones.groove
                     border.width: progress.visualFocus ? 1 : 0
                     border.color: Config.styling.text0
 
@@ -508,7 +479,7 @@ Rectangle {
                 }
 
                 handle: Rectangle {
-                    visible: root.canScrub && (progress.hovered || progress.pressed || progress.visualFocus)
+                    visible: !!root.playback?.canSeek && (progress.hovered || progress.pressed || progress.visualFocus)
                     x: progress.leftPadding + (progress.availableWidth - width) * progress.shownVisualPosition
                     y: (progress.height - height) / 2
                     width: 10
@@ -518,15 +489,17 @@ Rectangle {
                 }
             }
 
-            Text {
-                visible: root.hasProgress
-                text: root.timeLabel(root.player?.length)
-                color: Config.styling.text1
-                font.pixelSize: 11
+            Shared.SemanticLabel {
+                role: Shared.SemanticLabel.Caption
+                visible: !!root.playback?.hasProgress
+                text: root.timeLabel(root.playback?.duration)
             }
 
-            ShuffleButton { objectName: "mediaShuffle" }
-            RepeatButton { objectName: "mediaRepeat" }
+            Shared.ControlGroup {
+                visible: !!(root.playback?.canShuffle || root.playback?.canRepeat)
+                ShuffleButton { objectName: "mediaShuffle" }
+                RepeatButton { objectName: "mediaRepeat" }
+            }
         }
 
         ColumnLayout {
@@ -542,23 +515,22 @@ Rectangle {
             }
 
             RowLayout {
-                visible: root.canSetVolume
+                visible: !!root.playback?.canSetVolume
                 Layout.fillWidth: true
                 spacing: 8
 
-                Text {
+                Shared.SemanticLabel {
+                    role: Shared.SemanticLabel.Supporting
                     text: qsTr("Player volume")
-                    color: Config.styling.text1
-                    font.pixelSize: 12
                 }
 
                 Shared.StyledSlider {
                     id: volume
                     objectName: "mediaVolume"
                     Layout.fillWidth: true
-                    enabled: root.canSetVolume
+                    enabled: !!root.playback?.canSetVolume
                     from: 0
-                    to: Math.max(100, root.volumePercent, pressed ? dragMaximum : 0)
+                    to: Math.max(100, (root.playback?.volumePercent ?? 0), pressed ? dragMaximum : 0)
                     stepSize: 1
                     Accessible.name: qsTr("Player volume")
 
@@ -567,124 +539,122 @@ Rectangle {
 
                     property real pendingVolume: -1
 
+                    function discardEdit() {
+                        dragPlayer = null;
+                        pendingVolume = -1;
+                    }
+
                     function syncVolume() {
                         if (!pressed)
-                            value = root.volumePercent;
+                            value = (root.playback?.volumePercent ?? 0);
                     }
 
                     Connections {
-                        target: root
-                        function onVolumePercentChanged() { volume.syncVolume(); }
+                        target: root.playback
+                        function onVolumePercentChanged() { volume?.syncVolume(); }
                     }
 
                     Component.onCompleted: syncVolume()
                     onPressedChanged: {
                         if (pressed) {
-                            dragPlayer = root.player;
+                            dragPlayer = root.playback;
                             dragMaximum = to;
                             pendingVolume = -1;
                         } else {
-                            if (pendingVolume >= 0 && root.canSetVolume && dragPlayer === root.player)
-                                root.player.volume = pendingVolume / 100;
-                            dragPlayer = null;
+                            if (pendingVolume >= 0 && dragPlayer === root.playback)
+                                root.playback?.setVolume(pendingVolume);
+                            discardEdit();
                             syncVolume();
                         }
                     }
                     onMoved: {
-                        if (pressed)
-                            pendingVolume = value;
-                        else if (root.canSetVolume)
-                            root.player.volume = value / 100;
+                        if (pressed) {
+                            if (dragPlayer === root.playback)
+                                pendingVolume = value;
+                        } else
+                            root.playback?.setVolume(value);
                     }
                 }
 
-                Text {
+                Shared.SemanticLabel {
                     Layout.minimumWidth: 33
                     horizontalAlignment: Text.AlignRight
-                    text: qsTr("%1%").arg(volume.pressed ? Math.round(volume.value) : root.volumePercent)
-                    color: Config.styling.text0
-                    font.pixelSize: 12
+                    text: qsTr("%1%").arg(volume.pressed ? Math.round(volume.value) : (root.playback?.volumePercent ?? 0))
                 }
             }
 
             RowLayout {
-                visible: root.rateChoices.length > 1
+                visible: !!root.playback?.hasRateControl
                 Layout.fillWidth: true
                 spacing: 2
 
-                Text {
+                Shared.SemanticLabel {
+                    role: Shared.SemanticLabel.Supporting
                     Layout.fillWidth: true
                     text: qsTr("Playback speed")
-                    color: Config.styling.text1
-                    font.pixelSize: 12
                 }
 
                 TransportButton {
                     objectName: "mediaSlower"
                     implicitHeight: 28
-                    enabled: root.slowerRate > 0
+                    enabled: (root.playback?.slowerRate ?? 0) > 0
                     opacity: enabled ? 1 : 0.35
                     iconName: "list-remove-symbolic"
                     accessibleName: qsTr("Slower")
-                    onClicked: root.setRate(root.slowerRate)
+                    onClicked: root.playback?.setRate(root.playback.slowerRate)
                 }
 
-                Text {
+                Shared.SemanticLabel {
+                    role: Shared.SemanticLabel.Action
                     objectName: "mediaRate"
                     Layout.minimumWidth: 42
                     horizontalAlignment: Text.AlignHCenter
-                    text: qsTr("%1×").arg(root.currentRate.toLocaleString(Qt.locale(), "g", 4))
-                    color: Config.styling.text0
-                    font.pixelSize: 12
-                    font.bold: true
+                    text: qsTr("%1×").arg((root.playback?.currentRate ?? 1).toLocaleString(Qt.locale(), "g", 4))
                 }
 
                 TransportButton {
                     objectName: "mediaFaster"
                     implicitHeight: 28
-                    enabled: root.fasterRate > 0
+                    enabled: (root.playback?.fasterRate ?? 0) > 0
                     opacity: enabled ? 1 : 0.35
                     iconName: "list-add-symbolic"
                     accessibleName: qsTr("Faster")
-                    onClicked: root.setRate(root.fasterRate)
+                    onClicked: root.playback?.setRate(root.playback.fasterRate)
                 }
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                visible: root.canStop || (root.allowRaise && !!root.player?.canRaise)
+                visible: !!root.playback?.canStop || (root.allowRaise && !!root.playback?.canRaise)
                 spacing: 4
 
                 Item { Layout.fillWidth: true }
 
                 PlayerAction {
                     objectName: "mediaStop"
-                    visible: root.canStop
+                    visible: !!root.playback?.canStop
                     text: qsTr("Stop")
                     iconName: "media-playback-stop-symbolic"
                     accessibleName: qsTr("Stop playback")
-                    onClicked: if (root.canStop) root.player.stop()
+                    onClicked: if (root.playback?.canStop) root.playback.stop()
                 }
 
                 PlayerAction {
                     objectName: "mediaOpen"
-                    visible: root.allowRaise && !!root.player?.canRaise
+                    visible: root.allowRaise && !!root.playback?.canRaise
                     text: qsTr("Open player")
                     iconName: "go-jump-symbolic"
                     accessibleName: qsTr("Open media player")
-                    onClicked: if (root.allowRaise && root.player?.canRaise) root.player.raise()
+                    onClicked: if (root.allowRaise && root.playback?.canRaise) root.playback.raise()
                 }
             }
         }
     }
 
-    readonly property real positionSeconds: hasProgress && Number.isFinite(player.position)
-        ? Math.max(0, Math.min(player.length, player.position)) : 0
-
     Timer {
         interval: 1000
         repeat: true
-        running: root.monitoring && root.visible && root.hasProgress && !!root.player?.isPlaying
-        onTriggered: root.player.positionChanged()
+        running: root.monitoring && root.visible && !!root.playback?.hasProgress && !!root.playback?.playing
+        onTriggered: root.playback?.refreshPosition()
     }
 }

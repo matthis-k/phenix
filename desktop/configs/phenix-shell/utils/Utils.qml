@@ -35,22 +35,6 @@ Singleton {
         return !!(node && node.audio && node.audio.muted);
     }
 
-    function volumeIconName(node, inputNode) {
-        if (!node || !node.audio)
-            return inputNode ? "audio-input-microphone-symbolic" : "audio-volume-muted-symbolic";
-        if (node.audio.muted)
-            return inputNode ? "microphone-sensitivity-muted-symbolic" : "audio-volume-muted-symbolic";
-        const vol = node.audio.volume || 0;
-        if (inputNode)
-            return vol <= 0.001 ? "microphone-sensitivity-muted-symbolic" : "audio-input-microphone-symbolic";
-        if (vol <= 0.001)
-            return "audio-volume-muted-symbolic";
-        if (vol < 0.34)
-            return "audio-volume-low-symbolic";
-        if (vol < 0.67)
-            return "audio-volume-medium-symbolic";
-        return "audio-volume-high-symbolic";
-    }
 
     function batteryColor(percentage) {
         if (percentage <= 10) return Config.styling.critical;

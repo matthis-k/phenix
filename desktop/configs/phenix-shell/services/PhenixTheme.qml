@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell.Io
+import "../style/Phenix/Style" as SharedStyle
 
 QtObject {
     id: theme
@@ -10,8 +11,54 @@ QtObject {
     readonly property string density: state.density === "compact" || state.density === "roomy" ? state.density : "standard"
     readonly property int controlHeight: Math.max(24, Math.min(36, unit * Math.round(state.controlHeight / unit)))
     readonly property int radius: Math.max(0, Math.min(32, unit * Math.round(state.radius / unit)))
-    readonly property int sectionGap: density === "compact" ? 12 : density === "roomy" ? 24 : 16
-    readonly property int panelInset: sectionGap * 2
+    readonly property SharedStyle.LayoutMetrics layout: SharedStyle.LayoutMetrics {
+        unit: theme.unit
+        density: theme.density
+    }
+    readonly property int sectionGap: layout.sectionGap
+    readonly property int panelInset: layout.panelInset
+    readonly property int authControlHeight: Math.max(44, controlHeight + layout.md)
+
+    readonly property SharedStyle.Tones controlTones: SharedStyle.Tones {
+        backdrop: theme.crust
+        window: theme.mantle
+        card: theme.base
+        control: theme.surface0
+        border: theme.surface1
+        groove: theme.surface2
+        text: theme.text
+        mutedText: theme.subtext1
+        accent: theme.blue
+        onAccent: theme.crust
+        paletteColors: ({
+            rosewater: theme.rosewater,
+            flamingo: theme.flamingo,
+            pink: theme.pink,
+            mauve: theme.mauve,
+            red: theme.red,
+            maroon: theme.maroon,
+            peach: theme.peach,
+            yellow: theme.yellow,
+            green: theme.green,
+            teal: theme.teal,
+            sky: theme.sky,
+            sapphire: theme.sapphire,
+            blue: theme.blue,
+            lavender: theme.lavender,
+            text: theme.text,
+            subtext1: theme.subtext1,
+            subtext0: theme.subtext0,
+            overlay2: theme.overlay2,
+            overlay1: theme.overlay1,
+            overlay0: theme.overlay0,
+            surface2: theme.surface2,
+            surface1: theme.surface1,
+            surface0: theme.surface0,
+            base: theme.base,
+            mantle: theme.mantle,
+            crust: theme.crust
+        })
+    }
 
     readonly property var reader: FileView {
         path: "/etc/xdg/phenix/theme.json"

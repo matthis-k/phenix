@@ -2,27 +2,32 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
 
 DashboardPage {
     id: root
+    required property Model.EnergyDomain domain
+    readonly property Model.LevelDomain brightness: domain.brightness
 
-    title: qsTr("Power & Display")
-    accentRole: "energy"
+    title: domain.pageTitle
+    accentColor: domain.accent
     scrollable: true
-    subtitle: !PowerService.hasBattery && !Brightness.available
-        ? qsTr("No battery or brightness controls available") : ""
+    subtitle: domain.pageSubtitle
 
     DashboardSection {
+
+        inheritedDetailed: root.detailed
         id: batterySection
         Layout.fillWidth: true
         title: qsTr("Battery and power")
-        visible: PowerService.hasBattery
+        visible: root.domain.hasBattery
         showDetailToggle: true
 
         Battery {
+            domain: root.domain
             Layout.fillWidth: true
             graphActive: root.visible
             showPowerModes: true
@@ -31,23 +36,25 @@ DashboardPage {
     }
 
     DashboardSection {
+
+        inheritedDetailed: root.detailed
         Layout.fillWidth: true
         title: qsTr("Display")
-        visible: Brightness.available
+        visible: root.brightness.available
 
         LabeledSlider {
+            objectName: "energyBrightness"
             Layout.fillWidth: true
-            label: qsTr("Brightness")
-            iconName: Brightness.iconName
-            fallbackIconName: "display-brightness-symbolic"
-            value: Brightness.percent
+            label: root.brightness.label
+            iconName: root.brightness.glyph
+            fallbackIconName: root.brightness.fallbackGlyph
+            value: root.brightness.value
             from: 0
             to: 100
-            valueText: Brightness.available
-                ? `${Brightness.percent}%`
-                : qsTr("Unavailable")
-            enabled: Brightness.available
-            onValueCommitted: value => Brightness.setPercent(value)
+            accentColor: root.brightness.accent
+            readingAvailable: root.brightness.available
+            commitOnRelease: root.brightness.commitOnRelease
+            onValueCommitted: value => root.brightness.valueModified(value)
         }
     }
 }

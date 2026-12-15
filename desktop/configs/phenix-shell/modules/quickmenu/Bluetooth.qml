@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import "../../services/domains" as Model
 
 import qs.services
 import qs.components
@@ -7,69 +8,58 @@ import "bluetooth"
 
 DashboardPage {
     id: root
+    required property Model.BluetoothDomain domain
 
-    title: qsTr("Bluetooth")
-    subtitle: !BluetoothService.available ? qsTr("Bluetooth unavailable")
-        : BluetoothService.blocked ? qsTr("Bluetooth is blocked")
-        : !BluetoothService.enabled ? qsTr("Bluetooth is off")
-        : BluetoothService.scanning ? qsTr("Scanning…")
-        : BluetoothService.connectedCount === 0 ? qsTr("No devices connected") : ""
-    accentRole: "bluetooth"
-    readonly property bool canDiscover: BluetoothService.available && BluetoothService.enabled && !BluetoothService.blocked
+    title: domain.pageTitle
+    subtitle: domain.pageSubtitle
+    accentColor: domain.accent
+    readonly property bool canDiscover: domain.canDiscover
     // Scroll both groups together so expanded rows are never clipped by a sibling list.
     scrollable: true
     headerAccessory: Component {
-        DashboardToggleSwitch {
+        DomainToggleSwitch {
             objectName: "bluetoothRadioToggle"
-            enabled: BluetoothService.available && !BluetoothService.blocked
+            enabled: root.domain.switchAvailable
             Accessible.name: qsTr("Bluetooth")
             accentColor: root.accentColor
-            checked: BluetoothService.enabled
-            onToggled: BluetoothService.setAdapterEnabled(checked)
+            observedChecked: root.domain.checked
+            onChangeRequested: requested => root.domain.toggleRequested(requested)
         }
     }
-
     readonly property int contentWidth: width > 0 ? width : 320
-    readonly property int itemSpacing: Config.spacing.itemStack
     readonly property int rowHeight: 36
     readonly property int iconSlotWidth: 28
     readonly property int iconSize: 20
     readonly property int itemIconSize: 22
     readonly property int itemTextSize: 16
     readonly property int itemSubtextSize: 12
-    readonly property int iconTextGap: Config.spacing.rowContentGap
-    readonly property int horizontalPadding: Config.spacing.rowInset
     readonly property int verticalPadding: Config.spacing.itemStack
 
     BluetoothInteractionState {
         id: interactionState
-        devices: BluetoothService.devices
+        devices: root.domain.devices
+        deviceKeyFn: root.domain.deviceKey
     }
-
-    readonly property var displayedDevices: interactionState.displayedDevices(BluetoothService.devices)
+    readonly property var displayedDevices: interactionState.displayedDevices(root.domain.devices)
     readonly property var connectedDevices: displayedDevices.filter(device => !!device && device.connected)
     readonly property var otherDevices: displayedDevices.filter(device => !!device && !device.connected)
-    readonly property bool interactiveDevicePresent: !interactionState.interactionLocked || displayedDevices.some(device => BluetoothService.deviceKey(device) === interactionState.interactiveDeviceKey)
+    readonly property bool interactiveDevicePresent: !interactionState.interactionLocked || displayedDevices.some(device => root.domain.deviceKey(device) === interactionState.interactiveDeviceKey)
 
     function ensureDiscovery() {
-        if (root.visible
-                && root.canDiscover
-                && !BluetoothService.scanning
-                && BluetoothService.devices.length === 0)
-            BluetoothService.scan(true);
+        if (root.visible) domain.discoverIfEmpty();
     }
 
     onVisibleChanged: root.ensureDiscovery()
     Component.onCompleted: root.ensureDiscovery()
 
     Connections {
-        target: BluetoothService
-        function onEnabledChanged() { root.ensureDiscovery(); }
+        target: root.domain
+        function onCheckedChanged() { root.ensureDiscovery(); }
     }
 
     onDisplayedDevicesChanged: {
         if (interactionState.expandedDeviceKey
-                && !displayedDevices.some(device => BluetoothService.deviceKey(device) === interactionState.expandedDeviceKey))
+                && !displayedDevices.some(device => root.domain.deviceKey(device) === interactionState.expandedDeviceKey))
             interactionState.expandedDeviceKey = "";
     }
 
@@ -79,51 +69,48 @@ DashboardPage {
     }
 
     BluetoothDeviceSection {
+
+        inheritedDetailed: root.detailed
+        domain: root.domain
         title: qsTr("Connected devices")
-        visible: root.connectedDevices.length > 0 && BluetoothService.enabled
+        visible: root.connectedDevices.length > 0 && root.domain.checked
         devices: root.connectedDevices
         interactionState: interactionState
         emptyText: "No connected Bluetooth devices"
         contentWidth: root.contentWidth
-        itemSpacing: root.itemSpacing
         rowHeight: root.rowHeight
         iconSlotWidth: root.iconSlotWidth
         itemIconSize: root.itemIconSize
         itemTextSize: root.itemTextSize
         itemSubtextSize: root.itemSubtextSize
-        iconTextGap: root.iconTextGap
-        horizontalPadding: root.horizontalPadding
         verticalPadding: root.verticalPadding
     }
 
     BluetoothDeviceSection {
+
+        inheritedDetailed: root.detailed
+        domain: root.domain
         title: qsTr("Other devices")
-        devices: BluetoothService.enabled ? root.otherDevices : []
+        devices: root.domain.checked ? root.otherDevices : []
         interactionState: interactionState
-        emptyText: !BluetoothService.available ? qsTr("Connect a Bluetooth adapter to scan.")
-            : BluetoothService.blocked ? qsTr("Unblock Bluetooth to scan.")
-            : !BluetoothService.enabled ? qsTr("Turn on Bluetooth to scan.")
-            : BluetoothService.scanning ? "" : qsTr("No Bluetooth devices found")
+        emptyText: root.domain.emptyText
         contentWidth: root.contentWidth
-        itemSpacing: root.itemSpacing
         rowHeight: root.rowHeight
         iconSlotWidth: root.iconSlotWidth
         itemIconSize: root.itemIconSize
         itemTextSize: root.itemTextSize
         itemSubtextSize: root.itemSubtextSize
-        iconTextGap: root.iconTextGap
-        horizontalPadding: root.horizontalPadding
         verticalPadding: root.verticalPadding
         headerAccessory: Component {
             DashboardIconButton {
                 objectName: "bluetoothDiscoveryButton"
-                accessibleName: BluetoothService.scanning ? qsTr("Stop scanning") : qsTr("Scan for Bluetooth devices")
+                accessibleName: root.domain.scanning ? qsTr("Stop scanning") : qsTr("Scan for Bluetooth devices")
                 enabled: root.canDiscover
-                active: BluetoothService.scanning
-                iconName: BluetoothService.scanning ? "process-stop-symbolic" : "view-refresh-symbolic"
+                active: root.domain.scanning
+                iconName: root.domain.scanning ? "process-stop-symbolic" : "view-refresh-symbolic"
                 iconColor: root.accentColor
                 fallbackIconName: "view-refresh-symbolic"
-                onClicked: BluetoothService.scan(!BluetoothService.scanning)
+                onClicked: root.domain.scan(!root.domain.scanning)
             }
         }
     }

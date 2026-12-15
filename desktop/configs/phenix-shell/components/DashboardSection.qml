@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import qs.animations as Animations
 import qs.services
 
-Rectangle {
+PanelSurface {
     id: root
 
     property string title: ""
@@ -32,12 +32,10 @@ Rectangle {
     property int contentSpacing: -1
     property bool fillBodyHeight: false
 
-    readonly property bool globalDetailed: DashboardPresentation.detailed
-    readonly property bool forcedDetailed: globalDetailed || inheritedDetailed
+    readonly property bool forcedDetailed: inheritedDetailed
     readonly property bool detailed: forcedDetailed || localDetailed
     readonly property string presentationMode: detailed
-        ? DashboardPresentation.detailedMode
-        : DashboardPresentation.overviewMode
+        ? "detailed" : "overview"
     readonly property real bodyHeight: bodyClip.implicitHeight
     readonly property bool showingBody: bodyHeight > 0
     readonly property int separatorHeight: showHeader && showingBody ? 1 : 0
@@ -50,8 +48,6 @@ Rectangle {
         root.localDetailed = !root.localDetailed;
     }
 
-    color: Config.styling.bg1
-    radius: Config.styling.shapeRadius
     clip: true
     Layout.fillWidth: true
     implicitWidth: Math.max(header.implicitWidth, body.implicitWidth) + sectionPadding * 2
@@ -103,8 +99,8 @@ Rectangle {
         height: root.fillBodyHeight
             ? Math.max(0, root.height - y - root.sectionPadding)
             : implicitHeight
+        naturalContentHeight: body.implicitHeight
         expanded: !root.collapsed
-        slideDistance: Config.spacing.sm
 
         DashboardSectionContent {
             id: body
@@ -117,8 +113,7 @@ Rectangle {
     Component {
         id: headerAccessoryComponent
 
-        RowLayout {
-            spacing: Config.spacing.xs
+        SemanticRow {
 
             Loader {
                 active: root.summary !== null

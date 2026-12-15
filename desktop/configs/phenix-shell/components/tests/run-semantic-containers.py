@@ -23,16 +23,18 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
     unit = re.search(r"readonly property int unit: (\d+)", theme)
     if unit is None:
         raise ValueError("Shared Material spacing unit not found")
-    metrics = []
-    for group in ("spacing", "controlMetrics"):
-        block = re.search(rf"readonly property QtObject {group}: QtObject \{{.*?\n    \}}", config, flags=re.S)
-        if block is None:
-            raise ValueError(f"{group} token block not found")
-        metrics.append(block.group())
+    metrics = re.search(r"readonly property QtObject controlMetrics: QtObject \{.*?\n    \}", config, flags=re.S)
+    if metrics is None:
+        raise ValueError("Shared control metrics not found")
+    shutil.copytree(source / "style/Phenix", root / "style/Phenix")
     (services / "Config.qml").write_text(
-        "pragma Singleton\nimport QtQuick\nQtObject {\n"
+        "pragma Singleton\nimport QtQuick\nimport \"../../style/Phenix/Style\" as Style\nQtObject {\n"
         + f"readonly property QtObject sharedTheme: QtObject {{ readonly property int unit: {unit.group(1)} }}\n"
-        + "\n".join(metrics) + """
+        + metrics.group() + """
+        readonly property Style.LayoutMetrics spacing: Style.LayoutMetrics {
+            unit: sharedTheme.unit
+            density: styleState.density
+        }
         property alias density: styleState.density
         property alias cornerRadius: styleState.radius
         property alias controlHeight: styleState.controlHeight
@@ -42,12 +44,14 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
             property int radius: 12
             property int controlHeight: 28
         }
+        readonly property Style.Tones controlTones: Style.CatppuccinTones {}
         readonly property QtObject colors: QtObject { property color blue: "#89b4fa" }
         readonly property QtObject styling: QtObject {
             property color bg4: "#45475a"
             property color textOnAccent: "#1e1e2e"
             property color bg5: "#585b70"
             property color text2: "#bac2de"
+            property color text1: "#cdd6f4"
             property color primaryAccent: "#89b4fa"
         }
         readonly property QtObject behaviour: QtObject {
@@ -55,16 +59,14 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
         }
         readonly property QtObject motion: QtObject {
             property int micro: 1
-            property int short: 2
             property int medium: 3
-            property int long: 5
         }
         function colorWithOpacity(c, a) { return Qt.rgba(c.r, c.g, c.b, a); }
     }
     """)
     tests = root / "components/tests"
     tests.mkdir(parents=True)
-    for name in ("SemanticColumn.qml", "SemanticRow.qml", "StyledSlider.qml", "SliderValueEntry.qml", "DashboardToggleSwitch.qml", "SnapshotDiff.js"):
+    for name in ("SemanticColumn.qml", "SemanticRow.qml", "SemanticGrid.qml", "StyledSlider.qml", "SliderValueEntry.qml", "LevelValueEntry.qml", "LevelSlider.qml", "DashboardToggleSwitch.qml", "SnapshotDiff.js", "SnapshotListModel.qml", "SnapshotProjection.qml", "ChangeBatch.qml"):
         shutil.copyfile(here.parent / name, tests.parent / name)
     animation = root / "animations"
     animation.mkdir()
@@ -77,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
     for name in ("SettledShiftBehavior", "SettledStateColorBehavior"):
         (anim_module / (name + ".qml")).write_text(
             "import QtQuick\nBehavior { property bool active: true; enabled: false }\n")
-    for name in ("tst_ControlMetrics.qml", "tst_SliderValueEntry.qml", "tst_SemanticContainers.qml", "tst_StyledSlider.qml", "tst_LauncherVisualModel.qml"):
+    for name in ("tst_ControlMetrics.qml", "tst_SliderValueEntry.qml", "tst_SemanticContainers.qml", "tst_StyledSlider.qml", "tst_LocalTrackPalette.qml", "tst_LevelSlider.qml", "tst_LauncherVisualModel.qml", "tst_SnapshotListModel.qml"):
         shutil.copyfile(here / name, tests / name)
     subprocess.run([args.qmltestrunner, "-import", tmp, "-input", str(tests)],
                    check=True, env=dict(os.environ, QT_QPA_PLATFORM="offscreen",

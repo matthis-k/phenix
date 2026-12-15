@@ -2,13 +2,14 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import "../../services/domains" as Model
 
 import qs.services
-import qs.services as Services
 import qs.components
 
-ColumnLayout {
+SemanticColumn {
     id: root
+    required property Model.EnergyDomain domain
 
     property bool showPowerModes: true
     property bool showGraph: true
@@ -16,89 +17,68 @@ ColumnLayout {
     property bool compact: false
     property bool navigationEnabled: false
     property string navigationLabel: qsTr("Open power and display details")
-    readonly property bool hasBattery: PowerService.hasBattery
-    readonly property color stateColor: PowerService.iconColor
+    readonly property bool hasBattery: root.domain.hasBattery
+    readonly property color stateColor: root.domain.batteryAccent
 
     signal navigationRequested
 
-    function formatDuration(seconds, prefix) {
-        if (!seconds || seconds <= 0)
-            return "";
-
-        const hours = Math.floor(seconds / 3600);
-        const minutes = Math.floor(seconds / 60) % 60;
-        return `${prefix}${hours}h${minutes}m`;
-    }
-
-    readonly property string batteryDetail: {
-        if (!PowerService.hasBattery)
-            return "";
-        if (PowerService.charging)
-            return formatDuration(PowerService.timeToFull, qsTr("Full in "));
-        if (PowerService.onBattery)
-            return formatDuration(PowerService.timeToEmpty, qsTr("Empty in "));
-        return "";
-    }
+    readonly property string batteryDetail: root.domain.batteryDetail
 
     function batteryGraphSeries() {
-        const _ = Services.Stats.graphRevision;
-        return Services.Stats.calculateBatteryGraphSeries().map(series => Object.assign({}, series, {
+        return root.domain.batteryHistory().map(series => Object.assign({}, series, {
             color: root.stateColor
         }));
     }
 
     implicitWidth: 320
     width: parent ? parent.width : implicitWidth
-    spacing: Config.spacing.xs
 
-    component SummaryBlock: ColumnLayout {
+    component SummaryBlock: SemanticColumn {
         Layout.fillWidth: true
-        spacing: Config.spacing.textPair
+        group: SemanticColumn.TextPair
 
-        RowLayout {
+        SemanticRow {
             Layout.fillWidth: true
-            spacing: Config.spacing.sm
+            group: SemanticRow.Spacious
 
             Icon {
-                iconName: PowerService.iconName
+                objectName: "powerDetailBatteryIcon"
+
+                iconName: root.domain.glyph
                 color: root.stateColor
                 implicitSize: 20
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
             }
 
-            Text {
-                text: PowerService.hasBattery
+            SemanticLabel {
+                role: SemanticLabel.Heading
+                text: root.domain.hasBattery
                     ? qsTr("Charge level")
                     : qsTr("Battery unavailable")
-                color: Config.styling.text0
-                font.pixelSize: 16
-                font.bold: true
             }
 
             Item { Layout.fillWidth: true }
 
             Text {
-                visible: PowerService.hasBattery
-                text: `${PowerService.batteryPercent}%`
+                visible: root.domain.hasBattery
+                text: `${root.domain.batteryPercent}%`
                 color: root.stateColor
                 font.pixelSize: 18
                 font.bold: true
             }
         }
 
-        Text {
+        SemanticLabel {
+            role: SemanticLabel.Caption
             Layout.fillWidth: true
             visible: text !== ""
             text: root.batteryDetail
-            color: Config.styling.text2
-            font.pixelSize: 12
         }
     }
 
-    component PowerModesBlock: ColumnLayout {
+    component PowerModesBlock: SemanticColumn {
         Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         Text {
             Layout.fillWidth: true
@@ -113,54 +93,52 @@ ColumnLayout {
         }
     }
 
-    component ProfileButtons: RowLayout {
+    component ProfileButtons: ControlGroup {
         id: profileButtons
 
         property bool iconsOnly: false
 
-        spacing: Config.spacing.textPair
-
         Repeater {
-            model: PowerService.profiles
+            model: root.domain.profiles
 
             delegate: ActionButton {
                 id: profileButton
 
                 required property var modelData
-                readonly property bool selected: String(modelData) === String(PowerService.profile)
+                readonly property bool selected: String(modelData) === String(root.domain.profile)
 
                 Layout.fillWidth: true
                 Layout.minimumWidth: profileButtons.iconsOnly ? 32 : 0
                 Layout.maximumWidth: profileButtons.iconsOnly ? 38 : 16777215
                 Layout.minimumHeight: profileButtons.iconsOnly ? 32 : 36
                 active: selected
-                accentColor: PowerService.profileColor(modelData)
+                accentColor: root.domain.profileColor(modelData)
                 backgroundColor: selected
-                    ? PowerService.profileColor(modelData)
+                    ? root.domain.profileColor(modelData)
                     : Config.styling.bg3
-                accessibleName: qsTr("Use %1 power profile").arg(PowerService.profileLabel(modelData))
+                accessibleName: qsTr("Use %1 power profile").arg(root.domain.profileLabel(modelData))
                 toolTipText: profileButtons.iconsOnly ? accessibleName : ""
                 onClicked: {
                     if (!selected)
-                        PowerService.setProfile(modelData);
+                        root.domain.setProfile(modelData);
                 }
 
                 contentItem: Item {
                     Icon {
                         visible: profileButtons.iconsOnly
                         anchors.centerIn: parent
-                        iconName: PowerService.profileIconName(profileButton.modelData)
+                        iconName: root.domain.profileIconName(profileButton.modelData)
                         fallbackIconName: iconName
                         color: profileButton.selected
                             ? Config.styling.textOnAccent
-                            : PowerService.profileColor(profileButton.modelData)
+                            : root.domain.profileColor(profileButton.modelData)
                         implicitSize: 17
                     }
 
                     Text {
                         visible: !profileButtons.iconsOnly
                         anchors.fill: parent
-                        text: PowerService.profileLabel(profileButton.modelData)
+                        text: root.domain.profileLabel(profileButton.modelData)
                         color: profileButton.selected
                             ? Config.styling.textOnAccent
                             : Config.styling.text0
@@ -175,37 +153,36 @@ ColumnLayout {
         }
     }
 
-    component CompactBlock: RowLayout {
+    component CompactBlock: SemanticRow {
         Layout.fillWidth: true
-        spacing: Config.spacing.xs
 
         Icon {
-            iconName: PowerService.iconName
+
+            iconName: root.domain.glyph
             fallbackIconName: "battery-missing-symbolic"
             color: root.stateColor
             implicitSize: 20
             Layout.alignment: Qt.AlignVCenter
         }
 
-        ColumnLayout {
+        SemanticColumn {
             Layout.fillWidth: true
-            spacing: 0
+            group: SemanticColumn.Flush
 
             Text {
                 Layout.fillWidth: true
-                text: qsTr("Battery %1%").arg(PowerService.batteryPercent)
+                text: qsTr("Battery %1%").arg(root.domain.batteryPercent)
                 color: root.stateColor
                 font.pixelSize: 14
                 font.bold: true
                 elide: Text.ElideRight
             }
 
-            Text {
+            SemanticLabel {
+                role: SemanticLabel.Caption
                 Layout.fillWidth: true
                 visible: root.batteryDetail !== ""
                 text: root.batteryDetail
-                color: Config.styling.text2
-                font.pixelSize: 11
                 elide: Text.ElideRight
             }
         }
@@ -259,10 +236,9 @@ ColumnLayout {
         color: Config.styling.bg3
     }
 
-    ColumnLayout {
+    SemanticColumn {
         Layout.fillWidth: true
         visible: !root.compact && root.showGraph && root.hasBattery
-        spacing: Config.spacing.xs
 
         Text {
             Layout.fillWidth: true
@@ -281,6 +257,8 @@ ColumnLayout {
             xMarkerLabel: (x, view) => x < view.maxX
                 ? qsTr("%1h").arg(Math.round((view.maxX - x) / 3600000))
                 : ""
+            showHistoryState: true
+            historyAvailable: root.hasBattery
             graphs: root.batteryGraphSeries()
             Layout.fillWidth: true
             Layout.preferredHeight: 160

@@ -1,84 +1,68 @@
 import QtQuick
-import QtQuick.Controls
 import QtQuick.Layouts
-import QtQml
 import qs.services
 
 Item {
     id: root
 
-    property string label: ""
-    property string valueText: ""
+    required property string label
     property string iconName: ""
     property string fallbackIconName: "dialog-warning-symbolic"
-    property color iconColor: Config.styling.text0
+    property color accentColor: Config.styling.primaryAccent
     property real from: 0
     property real to: 100
     property real value: 0
     property real stepSize: 1
-    property bool enabled: true
-
-    signal valueModified(real value)
+    property bool readingAvailable: true
+    property bool commitOnRelease: false
     signal valueCommitted(real value)
 
-    implicitWidth: layout.implicitWidth
-    implicitHeight: layout.implicitHeight
+    implicitWidth: body.implicitWidth
+    implicitHeight: body.implicitHeight
 
-    ColumnLayout {
-        id: layout
-        anchors.fill: parent
-        spacing: Config.spacing.xxs
+    SemanticColumn {
+        id: body
+        width: Math.min(parent.width, Config.controlMetrics.sliderMaximumLength)
+        group: SemanticColumn.TextPair
 
-        RowLayout {
+        SemanticRow {
             Layout.fillWidth: true
-            spacing: Config.spacing.xs
 
             Icon {
                 visible: root.iconName !== ""
                 iconName: root.iconName
                 fallbackIconName: root.fallbackIconName
-                color: root.iconColor
+                color: root.accentColor
                 implicitSize: 16
             }
 
-            Text {
+            SemanticLabel {
                 text: root.label
-                color: Config.styling.text1
-                font.pixelSize: 13
-            }
-
-            Item {
+                role: SemanticLabel.Supporting
                 Layout.fillWidth: true
             }
 
-            Text {
-                text: root.valueText
-                color: Config.styling.text0
-                font.pixelSize: 13
-                font.bold: true
+            LevelValueEntry {
+                objectName: root.objectName + ":value"
+                slider: rail
+                readingAvailable: root.readingAvailable
+                unavailableText: qsTr("Unavailable")
             }
         }
 
-        StyledSlider {
-            id: slider
+        LevelSlider {
+            id: rail
+            objectName: root.objectName + ":rail"
             Layout.fillWidth: true
-            enabled: root.enabled
+            enabled: root.readingAvailable
+            Accessible.name: root.label
             from: root.from
             to: root.to
             stepSize: root.stepSize
-
-            Binding {
-                target: slider
-                property: "value"
-                value: root.value
-                when: !slider.pressed
-            }
-
-            onMoved: root.valueModified(value)
-            onPressedChanged: {
-                if (!pressed)
-                    root.valueCommitted(value);
-            }
+            setPoint: root.value
+            commitOnRelease: root.commitOnRelease
+            accentColor: root.accentColor
+            onCommitted: value => root.valueCommitted(value)
         }
     }
 }

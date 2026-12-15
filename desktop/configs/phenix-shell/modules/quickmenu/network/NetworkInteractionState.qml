@@ -8,6 +8,7 @@ QtObject {
     readonly property var prof: Profiler.scope("quickmenu.networkInteractionState", { category: "quickmenu" })
 
     property string interactiveNetworkKey: ""
+    property string interactiveSecurity: ""
     property string expandedNetworkKey: ""
     property bool interactiveShowAdvanced: false
     property bool interactiveShowPasswordInput: false
@@ -51,12 +52,14 @@ QtObject {
             frozenNetworkOrder = [key].concat(frozenNetworkOrder.filter(candidate => candidate !== key));
         if (root.expandedNetworkKey !== key)
             root.expandedNetworkKey = "";
-        if (interactiveNetworkKey !== key) {
+        const security = String(network.security ?? "");
+        if (interactiveNetworkKey !== key || interactiveSecurity !== security) {
             interactiveShowAdvanced = false;
             interactiveShowPasswordInput = false;
             interactivePasswordText = "";
             interactiveErrorText = "";
         }
+        interactiveSecurity = security;
         interactiveNetworkKey = key;
     }
 
@@ -77,11 +80,20 @@ QtObject {
     function unlockInteraction() {
         tracer.info("unlockInteraction", function() { return {}; });
         interactiveNetworkKey = "";
+        interactiveSecurity = "";
         interactiveShowAdvanced = false;
         interactiveShowPasswordInput = false;
         interactivePasswordText = "";
         interactiveErrorText = "";
         frozenNetworkOrder = [];
+    }
+
+    function validateSelection(networks) {
+        if (!interactionLocked)
+            return;
+        const current = networks.find(network => networkKey(network) === interactiveNetworkKey);
+        if (!current || String(current.security ?? "") !== interactiveSecurity)
+            unlockInteraction();
     }
 
     function displayedNetworks(networks) {

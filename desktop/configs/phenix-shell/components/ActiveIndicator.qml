@@ -28,6 +28,11 @@ Item {
     property real duration: Config.motion.medium
     property real bgOpacity: 0.3
     property real backgroundRadius: 0
+    property var backgroundCorners: null
+    property bool joinsAbove: false
+    property bool joinsBelow: false
+    property bool joinsLeft: false
+    property bool joinsRight: false
     property real markerInset: 0
     property color color: Config.styling.activeIndicator
 
@@ -53,8 +58,9 @@ Item {
             easingType: Easing.OutCubic
         }
 
-        readonly property real normalScale: root.animateNormalAxis ? t : 1.0
-        readonly property real lengthScale: root.animateLengthAxis ? t : 1.0
+        readonly property bool joined: root.joinsLeft || root.joinsRight || root.joinsAbove || root.joinsBelow
+        readonly property real normalScale: root.animateNormalAxis && !joined ? t : 1.0
+        readonly property real lengthScale: root.animateLengthAxis && !joined ? t : 1.0
 
         transform: Scale {
             xScale: root.horizontal ? backgroundContent.lengthScale : backgroundContent.normalScale
@@ -66,11 +72,19 @@ Item {
 
         opacity: backgroundContent.t
 
-        Rectangle {
+        JoinedSurface {
             anchors.fill: parent
+            joinsAbove: root.joinsAbove
+            joinsBelow: root.joinsBelow
+            joinsLeft: root.joinsLeft
+            joinsRight: root.joinsRight
             color: root.color
             opacity: root.bgOpacity
             radius: root.backgroundRadius
+            topLeftRadius: root.backgroundCorners?.[0] ?? resolved[0]
+            topRightRadius: root.backgroundCorners?.[1] ?? resolved[1]
+            bottomRightRadius: root.backgroundCorners?.[2] ?? resolved[2]
+            bottomLeftRadius: root.backgroundCorners?.[3] ?? resolved[3]
         }
     }
 
@@ -102,19 +116,21 @@ Item {
 
         Rectangle {
             id: indicator
+            objectName: "activeIndicatorMarker"
             color: root.color
 
-            readonly property real alongInset: root.markerInset > 0
-                ? Math.min(Math.max(root.markerInset, root.backgroundRadius),
-                    (root.horizontal ? parent.width : parent.height) / 2)
-                : 0
+            // The marker is a separate paint layer. A rectangular clip
+            // cannot prevent it from painting over the rounded corners.
+            readonly property real alongInset: Math.min(
+                Math.max(root.markerInset, root.backgroundRadius),
+                (root.horizontal ? parent.width : parent.height) / 2)
             x: root.horizontal ? alongInset
                 : root.side === ActiveIndicator.Side.Left ? root.markerInset : parent.width - width - root.markerInset
             y: root.vertical ? alongInset
                 : root.side === ActiveIndicator.Side.Top ? root.markerInset : parent.height - height - root.markerInset
             width: root.vertical ? root.thickness : Math.max(0, parent.width - 2 * alongInset)
             height: root.horizontal ? root.thickness : Math.max(0, parent.height - 2 * alongInset)
-            radius: root.markerInset > 0 ? root.thickness / 2 : 0
+            radius: Math.max(0, Math.min(root.backgroundRadius, width / 2, height / 2))
         }
     }
 }

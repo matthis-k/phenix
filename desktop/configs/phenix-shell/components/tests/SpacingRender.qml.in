@@ -57,12 +57,12 @@ ShellRoot {
         function closeDashboard() { dashboardPhase = "closed"; }
     }
 
-    Dashboard.Window {
+    Dashboard.LiveWindow {
         id: dashboard
         shellScreenState: state
     }
 
-    Launcher.Launcher {
+    Launcher.LiveLauncher {
         id: launcher
         backendSet: "all"
         shellScreenState: state

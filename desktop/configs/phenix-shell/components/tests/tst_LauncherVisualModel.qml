@@ -26,6 +26,37 @@ Item {
         name: "LauncherVisualModel"
         when: windowShown
 
+        function test_rowSpacingHasNoTrailingGap() {
+            coordinator.resetModel();
+            coordinator.rowSpacing = 4;
+            const a = {key: "a", payload: {title: "A"}, estimatedHeight: 40};
+            const b = {key: "b", payload: {title: "B"}, estimatedHeight: 56};
+            try {
+                for (const hard of [false, true]) {
+                    coordinator.hardReplaceSnapshots = hard;
+                    coordinator.applySnapshot([a], {inputText: "a"});
+                    compare(coordinator.contentHeight, 40);
+                    coordinator.applySnapshot([a, b], {inputText: "ab"});
+                    compare(coordinator.contentHeight, 100);
+                    coordinator.updateMeasuredHeight("a", 48);
+                    compare(coordinator.contentHeight, 108);
+                    for (let i = 0; i < coordinator.model.count; i++) {
+                        const row = coordinator.model.get(i);
+                        if (row.key === "b")
+                            compare(row.targetY, 52);
+                    }
+                    coordinator.applySnapshot([b], {inputText: "b"});
+                    compare(coordinator.contentHeight, 56);
+                    coordinator.applySnapshot([], {inputText: ""});
+                    compare(coordinator.contentHeight, 0);
+                    coordinator.resetModel();
+                }
+            } finally {
+                coordinator.hardReplaceSnapshots = false;
+                coordinator.rowSpacing = 0;
+            }
+        }
+
         function test_sameKeyUpdatesVisibleTitleAndActions() {
             failOnWarning(/Can't assign to existing role 'payload'/);
             coordinator.applySnapshot([

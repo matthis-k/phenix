@@ -19,10 +19,11 @@ LauncherBackendBase {
         { pattern: WifiQuery.routePattern, priority: root.priority, combine: "exclusive", afterEmpty: "stop" }
     ]
 
-    property var network: NetworkService
+    required property QtObject network
     property var shellScreenState: null
     property bool launcherOpen: false
     property bool allowNetworkAccess: !TestMode.isActive
+    property var pathPolicy: WifiQuery.defaultPathPolicy
     readonly property var intent: controller ? WifiQuery.parse(controller.query) : null
     readonly property bool wifiViewOpen: launcherOpen && !!controller
         && (controller.backends || []).indexOf(root) >= 0 && intent !== null
@@ -51,7 +52,7 @@ LauncherBackendBase {
 
     property Connections wifiUpdates: Connections {
         target: root.network
-        function onNetworksChanged() { if (root.scoped) root.queueRefresh(); }
+        function onNetworksChanged() { root.queueRefresh(); }
         function onScanningChanged() { if (root.scoped) root.queueRefresh(); }
         function onWifiEnabledChanged() { root.queueRefresh(); }
         function onWifiAvailableChanged() {
@@ -108,14 +109,31 @@ LauncherBackendBase {
             kind: "switch",
             label: qsTr("Wi-Fi"),
             subtitle: network.wifiEnabled ? qsTr("On") : qsTr("Off"),
+            icon: network.wifiStatusIconName || root.helpIcon,
+            iconColor: network.accent,
             switchState: network.wifiEnabled,
             switchActions: actions,
             actionList: [actions.toggle, actions.on, actions.off]
         }, 0.98);
     }
 
+    function openWifiSettingsAction() {
+        const action = root.actionDto("open-wifi-settings", qsTr("Open Wi-Fi in Quick Settings"),
+            { service: "dashboard", tab: "wifi" });
+        action.default = true;
+        return action;
+    }
+
     function actionRow(raw, id, index) {
         const score = 0.98 - index * 0.025;
+        if (id === "settings") {
+            return scopedNode(raw, {
+                id: "wifi-connect:settings",
+                label: qsTr("Wi-Fi Settings"),
+                subtitle: qsTr("Quick Settings"),
+                actionList: [openWifiSettingsAction()]
+            }, score);
+        }
         if (id !== "connect") {
             const action = radioAction(id);
             return scopedNode(raw, {
@@ -148,8 +166,9 @@ LauncherBackendBase {
             return backendRootDto(parsed.ids.map((id, index) => actionRow(raw, id, index)), scope);
 
         const filter = parsed.filter;
-        const found = network.wifiAvailable ? WifiQuery.results(network.networks, filter).slice(0, root.maxResults) : [];
-        const children = found.map((item, index) => nodeForNetwork(item, raw, index, parsed.implicit));
+        const resolved = WifiQuery.resolveNetworkResults(network.wifiAvailable ? network.networks : [], parsed, root.pathPolicy);
+        const children = resolved.matches.slice(0, root.maxResults)
+            .map((match, index) => nodeForNetwork(match, raw, index));
         if (children.length === 0) {
             const message = !network.wifiAvailable ? qsTr("Wi-Fi is unavailable or turned off")
                 : network.scanning ? qsTr("Looking for Wi-Fi networks…")
@@ -159,12 +178,18 @@ LauncherBackendBase {
                 kind: "status",
                 behavior: { selectable: false },
                 label: message
-            }, parsed.implicit ? 0.77 : 0.95));
+            }, 0.95 - resolved.penalty));
         }
-        return backendRootDto(children, scope);
+        const open = openWifiSettingsAction();
+        const group = discoveryGroupDto(raw, "wifi-connect:networks", qsTr("Connect to Wi-Fi"),
+            children, 0.98 - resolved.penalty, open, root.helpIcon, {
+                meta: { explicitSelection: true, actionHint: qsTr("Open Wi-Fi in Quick Settings") }
+            });
+        return backendRootDto([group], scope);
     }
 
-    function nodeForNetwork(item, raw, index, implicit) {
+    function nodeForNetwork(match, raw, index) {
+        const item = match.item;
         const secure = !network.isOpenNetwork(item);
         const actions = item.connected ? [] : [root.actionDto("connect",
             secure ? qsTr("Open network setup") : qsTr("Connect"), { networkId: item.id })];
@@ -177,24 +202,29 @@ LauncherBackendBase {
             label: item.ssid,
             subtitle: item.connected ? qsTr("Connected") : network.securityLabel(item),
             icon: network.wifiIconName(item),
+            iconColor: item.connected ? network.accent : Config.styling.text1,
+            meta: Object.assign({ explicitSelection: true, queryPath: match.path, pathPenalty: match.penalty }, item.connected ? { statusHint: qsTr("Connected") }
+                : secure ? { actionHint: qsTr("Connect…") } : {}),
             actionList: actions
-        }, 0.98 - index * 0.45 / root.maxResults - (implicit ? 0.18 : 0));
+        }, 0.98 - index * 0.45 / root.maxResults - match.penalty);
     }
 
     function activate(result, action) {
         if (!root.scoped || !root.allowNetworkAccess || !network.wifiAvailable || network.busy
                 || !action || action.id !== "connect")
-            return;
+            return false;
         const id = action.payload && action.payload.networkId;
         // Don't reconnect by a free-text SSID or act on a vanished row.
         const current = (network.networks || []).find(item => item.id === id);
         if (!current || current.connected)
-            return;
+            return false;
         if (!network.isOpenNetwork(current)) {
-            if (shellScreenState && shellScreenState.openWifiNetwork)
-                shellScreenState.openWifiNetwork(current.id);
-            return;
+            if (!shellScreenState?.openWifiNetwork)
+                return false;
+            shellScreenState.openWifiNetwork(current.id);
+            return true;
         }
-        network.connectNetwork(current.id, {});
+        // Accepted for dispatch, not a claim that association succeeded.
+        return network.connectNetwork(current.id, {}) !== false;
     }
 }

@@ -8,11 +8,22 @@
         path = ../configs/hypr;
       };
 
-      shellConfig = builtins.path {
-        name = "phenix-shell-config";
+      phenixStyle = pkgs.kdePackages.callPackage ../configs/phenix-shell/style/package.nix { };
+      styleModule = "${phenixStyle}/${pkgs.kdePackages.qtbase.qtQmlPrefix}/Phenix/Style";
+      shellSources = builtins.path {
+        name = "phenix-shell-sources";
         path = ../configs/phenix-shell;
-        filter = path: type: !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini");
+        filter =
+          path: type:
+          !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini")
+          && path != "${toString ../configs/phenix-shell}/style/Phenix/Style";
       };
+      shellConfig = pkgs.runCommand "phenix-shell-config" { } ''
+        mkdir -p "$out"
+        cp -R --no-preserve=mode "${shellSources}/." "$out/"
+        chmod u+w "$out/style/Phenix"
+        ln -s "${styleModule}" "$out/style/Phenix/Style"
+      '';
 
       configuredHyprland = inputs.self.lib.phenixHyprlandWrapper.wrap {
         pkgs = inputs.nixpkgs.legacyPackages.${system};
@@ -249,6 +260,24 @@
         ++ waylandTools.packages;
       };
 
+      phenixControlsStyle =
+        pkgs.kdePackages.callPackage ../configs/phenix-shell/style/controls-package.nix
+          {
+            phenix-qml-style = phenixStyle;
+          };
+
+      phenixStyleTest = pkgs.writeShellApplication {
+        name = "phenix-qml-style-test";
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.kdePackages.qtdeclarative
+        ];
+        text = ''
+          export PHENIX_QML_IMPORT_PATH=${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}
+          exec bash "${../configs/phenix-shell/style}/tests/run-library-tests.sh"
+        '';
+      };
+
       mkApp = program: description: {
         type = "app";
         inherit program;
@@ -259,6 +288,10 @@
       packages = {
         phenix-hyprland = configuredHyprland;
         phenix-shell = phenixShell;
+        phenix-shell-config = shellConfig;
+        phenix-qml-style = phenixStyle;
+        phenix-qt-controls-style = phenixControlsStyle;
+        phenix-qml-style-test = phenixStyleTest;
         phenix-wayland-activation = waylandActivation;
         inherit kitty quickshell;
         wayland-utils = waylandUtils;
@@ -268,6 +301,8 @@
       apps = {
         default = mkApp "${phenixShell}/bin/phenix-shell" "Launch the Phenix desktop shell";
         phenix-desktop-session-smoke = mkApp "${pkgs.lib.getExe desktopSessionSmoke}" "Verify a running Phenix Wayland session";
+        phenix-qml-style-test = mkApp "${pkgs.lib.getExe phenixStyleTest}" "Run Phenix.Style behavioral regression tests without a compositor";
+        phenix-qt-controls-preview = mkApp "${phenixControlsStyle}/bin/phenix-qt-controls-preview" "Preview Phenix on standard Qt Quick Controls";
         phenix-shell = mkApp "${phenixShell}/bin/phenix-shell" "Launch the Phenix desktop shell";
         wl-copy = mkApp "${pkgs.wl-clipboard}/bin/wl-copy" "Copy data to the Wayland clipboard";
         wl-paste = mkApp "${pkgs.wl-clipboard}/bin/wl-paste" "Read data from the Wayland clipboard";

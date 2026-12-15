@@ -8,16 +8,16 @@ Rectangle {
 
     property string title: ""
     property string iconName: "audio-volume-high-symbolic"
-    property color iconColor: Config.styling.text0
+    property color iconColor: accentColor
     property string valueText: ""
     property real from: 0
     property real to: 100
     property real value: 0
     property real stepSize: 1
     property bool sliderEnabled: true
-    property color accentColor: Config.colors.blue
+    property color accentColor: Config.styling.text1
     property bool showDefaultBadge: false
-    property string defaultBadgeText: "Default"
+    property string defaultBadgeText: qsTr("Default")
     property bool iconEnabled: true
     property bool muted: false
     property bool defaultActionAvailable: false
@@ -53,8 +53,10 @@ Rectangle {
             }
 
             Text {
-                visible: root.showDefaultBadge
-                text: root.defaultBadgeText
+                visible: root.showDefaultBadge || root.muted
+                text: root.muted
+                    ? (root.showDefaultBadge ? qsTr("Default · Muted") : qsTr("Muted"))
+                    : root.defaultBadgeText
                 color: root.accentColor
                 font.pixelSize: 12
                 font.bold: true
@@ -75,6 +77,7 @@ Rectangle {
                 Layout.preferredHeight: Math.max(40, implicitHeight)
                 iconName: root.iconName
                 iconColor: root.iconColor
+                accentColor: root.accentColor
                 accessibleName: root.muted ? qsTr("Unmute %1").arg(root.title) : qsTr("Mute %1").arg(root.title)
                 onClicked: root.iconClicked()
             }
@@ -89,6 +92,7 @@ Rectangle {
             value: root.value
             stepSize: root.stepSize
             enabled: root.sliderEnabled
+            muted: root.muted
             accentColor: root.accentColor
             onValueModified: (value) => root.valueModified(value)
         }

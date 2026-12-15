@@ -1,12 +1,14 @@
 import QtQuick
 import Quickshell
 import qs.services
+import "../../services/domains" as Model
 
 StatusIcon {
     id: root
-    visible: PowerService.hasBattery
+    required property Model.EnergyDomain domain
+    visible: root.domain.hasBattery
 
-    iconName: PowerService.iconName
-    iconColor: PowerService.iconColor
+    iconName: root.domain.glyph
+    iconColor: root.domain.batteryAccent
     tabName: "energy"
 }

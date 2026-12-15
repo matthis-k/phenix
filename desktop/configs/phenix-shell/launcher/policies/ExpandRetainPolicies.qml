@@ -116,6 +116,7 @@ QtObject {
             return {
                 decision: {
                     expand: true,
+                    includeAllChildren: true,
                     maxChildren: maxChildren
                 },
                 reasons: [{ code: "expand_all", text: "expand-all: all children visible" }]

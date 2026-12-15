@@ -1,5 +1,6 @@
 import Quickshell
 import qs.services
+import "../providers/WebProvider.js" as WebProvider
 
 LauncherBackendBase {
     id: root
@@ -16,37 +17,35 @@ LauncherBackendBase {
     name: qsTr("Web Search")
     helpDescription: qsTr("Search the web in the default browser")
     helpIcon: "internet-web-browser"
-    helpPrefixes: ["@web", "web"]
+    helpPrefixes: ["@web"]
     priority: 20
     maxResults: 1
     routes: [
         { prefix: "@web", priority: 20, combine: "exclusive", afterEmpty: "fallthrough" },
-        { prefix: "web", priority: 20, combine: "exclusive", afterEmpty: "fallthrough" },
         { priority: 0, combine: "shared", afterEmpty: "fallthrough" }
     ]
 
     function resultNodes(query, context) {
-        const searchText = query ? query.raw.trim() : "";
-        tracer.debug("resultNodes", function() { return { query: searchText, directive: context?.directive?.prefix || null }; });
-        const directivePrefix = context && context.directive ? context.directive.prefix : "";
-        const queryTokens = (query && query.tokens || []).map(function(token) { return token.raw; });
-        if (!directivePrefix && (searchText[0] === "/" || searchText[0] === "~" || searchText.indexOf("file://") === 0 || /^@files?(\s|$)/.test(searchText)))
-            return [];
+        const directive = context?.directive;
+        const explicitlyScoped = directive?.active === true && (directive.backendIds || []).includes(root.backendId);
+        const intent = WebProvider.interpret(query?.raw, explicitlyScoped);
+        if (!intent) return [];
 
-        if (!searchText)
-            return [];
+        const queryTokens = (query?.tokens || []).map(token => token.raw);
+        const open = intent.mode === "address";
+        const explicit = intent.mode === "explicit-web";
+        const action = open ? { query: intent.query, mode: "address" } : { query: intent.query };
 
         return [root.node({
-            id: "web:" + searchText,
-            kind: "desktop-action",
-            label: searchText,
-            subtitle: qsTr("Search Web"),
-            icon: root.helpIcon,
-            aliases: ["web", "search", "browser"],
-            keywords: ["web", "search", "browser", searchText],
+            id: (open ? "address:" : "web:") + intent.query,
+            kind: "desktop-action", label: intent.query,
+            subtitle: open ? qsTr("Open address in browser") : qsTr("Search Web"),
+            icon: root.helpIcon, aliases: ["web", "search", "browser"],
+            keywords: ["web", "search", "browser", intent.query],
             behavior: { tokenPolicy: { tokens: queryTokens, weight: 1.0 } },
-            actionList: [root.action("search", qsTr("Search"), { query: searchText })],
-            semanticTerms: [{ triggers: ["search", "web", "browser"], matches: ["search", "web", "browser"], field: "semantic", score: 0.74, weight: 0.34 }]
+            actionList: [root.action(open ? "open-address" : "search", open ? qsTr("Open address") : qsTr("Search"), action)],
+            semanticTerms: [{ triggers: ["search", "web", "browser"], matches: ["search", "web", "browser"], field: "semantic", score: 0.74, weight: 0.34 }],
+            meta: open || explicit ? { openAddress: open, explicitWebIntent: explicit } : {}
         })];
     }
 
@@ -62,7 +61,9 @@ LauncherBackendBase {
             return;
 
         // Open a URI using the system association, not raw text in a chosen browser binary.
-        const url = "https://duckduckgo.com/?q=" + encodeURIComponent(searchQuery);
+        const mode = action?.payload?.mode === "address" ? "address" : "search";
+        const url = WebProvider.launchUrl({ mode, query: searchQuery });
+        if (!url) return false;
         root.launchApplication(["phenix-graphical-launch", "phenix-desktop-launch", "--open", url], "");
     }
 }

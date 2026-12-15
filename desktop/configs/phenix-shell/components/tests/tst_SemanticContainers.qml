@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Layouts
 import QtTest
+import qs.services
 import ".."
 
 Item {
@@ -38,6 +39,38 @@ Item {
                 Item { id: middle; implicitHeight: 18; Layout.fillWidth: true }
                 Item { id: last; implicitHeight: 20; Layout.fillWidth: true }
             }
+        }
+
+        Component {
+            id: gridSample
+            SemanticGrid {
+                columns: 2
+                rowGroup: "sections"
+                columnGroup: "flush"
+                Repeater {
+                    model: 4
+                    Item { implicitWidth: 40; implicitHeight: 20 }
+                }
+            }
+        }
+
+        function init() { Config.density = "standard"; }
+
+        function test_gridDensityAndFlushAxis() {
+            const grid = createTemporaryObject(gridSample, scene);
+            tryCompare(grid, "implicitHeight", 56);
+            compare(grid.implicitWidth, 80);
+            Config.density = "compact";
+            tryCompare(grid, "implicitHeight", 52);
+            compare(grid.implicitWidth, 80);
+            Config.density = "roomy";
+            tryCompare(grid, "implicitHeight", 64);
+            grid.columnGroup = "controls";
+            tryCompare(grid, "implicitWidth", 92);
+            compare(Config.spacing.tileInset(true), 4);
+            compare(Config.spacing.tileInset(false), 8);
+            compare(Config.spacing.pageHorizontalInset(Config.spacing.pageInset(false)), 16);
+            compare(Config.spacing.pageGap(false), 24);
         }
 
         function gap(a, b) { return b.y - a.y - a.height; }

@@ -1,0 +1,125 @@
+//@ pragma UseQApplication
+import QtQuick
+import QtQuick.Layouts
+import QtQuick.Window as Desktop
+import QtTest
+import Quickshell
+import "modules/quickmenu/overview" as View
+import "services/domains" as Model
+
+ShellRoot {
+    id: root
+    property int muteIntents: 0
+    property var volumeIntents: []
+    property var toggleIntents: []
+    property var navigationIntents: []
+    readonly property string out: Quickshell.env("PHENIX_SPACING_OUT")
+
+    Model.LevelDomain {
+        id: volume
+        role: "preview-audio"
+        label: "Preview audio"
+        value: 35
+        accent: "#89b4fa"
+        glyph: "audio-volume-high-symbolic"
+        hasMuteControl: true
+    }
+
+    Model.ToggleDomain {
+        id: wifi
+        role: "preview-wifi"
+        label: "Preview Wi-Fi"
+        checked: false
+        accent: "#a6e3a1"
+        glyph: "network-wireless-symbolic"
+    }
+
+    Desktop.Window {
+        width: 392
+        height: 190
+        color: "#1e1e2e"
+        visible: true
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 12
+
+            View.OverviewLevel {
+                id: level
+                Layout.fillWidth: true
+                domain: volume
+                onMuteRequested: root.muteIntents++
+                onValueRequested: value => root.volumeIntents = root.volumeIntents.concat([value])
+                onOpenRequested: page => root.navigationIntents = root.navigationIntents.concat([page])
+            }
+
+            View.OverviewActionTile {
+                id: tile
+                Layout.fillWidth: true
+                domain: wifi
+                toggle: wifi
+                onToggleRequested: checked => root.toggleIntents = root.toggleIntents.concat([checked])
+                onOpenRequested: page => root.navigationIntents = root.navigationIntents.concat([page])
+            }
+            Item { Layout.fillHeight: true }
+        }
+    }
+
+    TestEvent { id: input }
+    TestCase { id: tester; when: false }
+
+    function find(item, name) {
+        if (item.objectName === name) return item;
+        for (const child of item.children) {
+            const found = find(child, name);
+            if (found) return found;
+        }
+        return null;
+    }
+
+    function click(item) {
+        input.mouseClick(item, item.width / 2, item.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+    }
+
+    function require(ok, label) {
+        if (ok) return true;
+        console.error("TYPED_VIEWS_FAIL", label);
+        Qt.exit(1);
+        return false;
+    }
+
+    Timer {
+        interval: 600
+        running: true
+        onTriggered: {
+            const toggle = root.find(tile, "quickSettingsSwitch:preview-wifi");
+            const mute = root.find(level, "quickSettingsMute");
+            const slider = root.find(level, "quickSettingsSlider:preview-audio");
+            const rail = slider;
+            if (!root.require(toggle?.visible && mute?.visible && rail?.enabled, "fixture controls mounted")) return;
+            if (!root.require(!toggle.checked && rail.value === 35 && root.volumeIntents.length === 0, "initial display is passive")) return;
+            root.click(toggle);
+            if (!root.require(root.toggleIntents.length === 1 && root.toggleIntents[0] === true
+                && wifi.checked === false && !toggle.checked && root.navigationIntents.length === 0, "toggle emitted one intent without changing source or route")) return;
+            wifi.checked = true;
+            tester.wait(10);
+            if (!root.require(toggle.checked, "toggle follows externally owned state")) return;
+            root.click(mute);
+            if (!root.require(root.muteIntents === 1 && !volume.muted, "mute emitted one intent without changing source")) return;
+            rail.forceActiveFocus(Qt.TabFocusReason);
+            input.keyClick(Qt.Key_Right, Qt.NoModifier, 5);
+            if (!root.require(root.volumeIntents.length === 1 && root.volumeIntents[0] === 36 && volume.value === 35,
+                "slider emitted one intent without changing source")) return;
+            volume.value = 52;
+            volume.muted = true;
+            tester.wait(10);
+            if (!root.require(rail.value === 52 && !rail.enabled, "view follows external level and mute")) return;
+            volume.muted = false;
+            if (!level.parent.grabToImage(result => {
+                if (!root.require(result.saveToFile(root.out + "/isolated-typed-views.png"), "capture saved")) return;
+                console.log("TYPED_VIEWS_PASS initial state, external updates, separate one-shot toggle, mute and volume intents");
+                Qt.quit();
+            })) Qt.exit(1);
+        }
+    }
+}

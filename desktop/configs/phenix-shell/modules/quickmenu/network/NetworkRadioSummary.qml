@@ -1,38 +1,50 @@
 import QtQuick
 import QtQuick.Layouts
-import Quickshell
+import qs.components
+import "../../../services/domains" as Model
 
 import qs.services
 
-RowLayout {
+SemanticRow {
     id: root
 
+    required property Model.WifiDomain wifi
     required property var network
-    readonly property string frequency: network
-        ? String(network.frequency || "")
-        : ""
+    readonly property real frequency: Number(String(network?.frequency ?? "").match(/^\s*(\d+)(?:\s+MHz)?\s*$/i)?.[1] ?? 0)
+    readonly property bool hasFrequency: Number.isFinite(frequency) && frequency > 0
+    readonly property var channel: hasFrequency ? root.wifi.wifiChannel(frequency) : "unknown"
+    readonly property string band: hasFrequency ? root.wifi.wifiBand(frequency) : "unknown"
 
     Layout.fillWidth: true
-    spacing: Config.spacing.xs
+
+    SemanticLabel {
+        Layout.fillWidth: true
+        visible: !root.hasFrequency
+        role: SemanticLabel.Supporting
+        text: qsTr("Wi-Fi radio details unavailable")
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+    }
 
     RadioMetric {
+        visible: root.hasFrequency
         label: qsTr("Frequency")
-        value: root.frequency !== ""
-            ? `${root.frequency} MHz`
-            : qsTr("Unknown")
+        value: qsTr("%1 MHz").arg(root.frequency)
     }
 
     RadioMetric {
+        visible: Number.isInteger(root.channel) && root.channel > 0
         label: qsTr("Channel")
-        value: String(NetworkService.wifiChannel(root.frequency))
+        value: String(root.channel)
     }
 
     RadioMetric {
+        visible: root.band !== "unknown"
         label: qsTr("Band")
-        value: NetworkService.wifiBand(root.frequency)
+        value: root.band
     }
 
-    component RadioMetric: ColumnLayout {
+    component RadioMetric: SemanticColumn {
         id: radioMetric
 
         required property string label
@@ -40,7 +52,7 @@ RowLayout {
 
         Layout.fillWidth: true
         Layout.minimumWidth: 64
-        spacing: 0
+        group: SemanticColumn.Flush
 
         Text {
             Layout.fillWidth: true

@@ -33,7 +33,7 @@ QtObject {
                 tracer.debug("toggleExpand", function() { return { index: selectedIndex, reason: "no children" }; });
                 return false;
             }
-            delete collapsedResultIndices[selectedIndex];
+            collapsedResultIndices[selectedIndex] = false;
             tracer.trace("toggleExpand", function() { return { index: selectedIndex, title: expandResult.title, childCount: expandResult.children.length }; });
             if (controller)
                 controller.expandResultExpanded(selectedIndex);

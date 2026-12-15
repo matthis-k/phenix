@@ -32,7 +32,9 @@ QtObject { readonly property QtObject styling: QtObject { readonly property colo
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(data)
     (root / "components").mkdir()
-    shutil.copyfile(here.parent / "Icon.qml", root / "components/Icon.qml")
+    for name in ("Icon.qml", "BuiltInGlyphs.js", "WifiSignalGlyph.qml"):
+        shutil.copyfile(here.parent / name, root / "components" / name)
+    shutil.copytree(here.parents[1] / "assets/status", root / "assets/status")
     shutil.copyfile(here / "tst_IconContrast.qml", root / "tst_IconContrast.qml")
     shutil.copyfile(here / "icon-test-art.svg", root / "art.svg")
     subprocess.run([args.qmltestrunner, "-import", tmp, "-input", str(root / "tst_IconContrast.qml")],

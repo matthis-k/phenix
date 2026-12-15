@@ -60,21 +60,4 @@ QtObject {
         root.tracer.trace("muteToggled", function() { return { nodeId: node.id, muted: node.audio.muted } });
         return true;
     }
-
-    function volumeIconName(node, inputNode) {
-        if (!node || !node.audio)
-            return inputNode ? "audio-input-microphone-symbolic" : "audio-volume-muted-symbolic";
-        if (node.audio.muted)
-            return inputNode ? "microphone-sensitivity-muted-symbolic" : "audio-volume-muted-symbolic";
-        const pct = root.volumePercent(node);
-        if (inputNode)
-            return pct <= 0 ? "microphone-sensitivity-muted-symbolic" : "audio-input-microphone-symbolic";
-        if (pct <= 0)
-            return "audio-volume-muted-symbolic";
-        if (pct < 34)
-            return "audio-volume-low-symbolic";
-        if (pct < 67)
-            return "audio-volume-medium-symbolic";
-        return "audio-volume-high-symbolic";
-    }
 }

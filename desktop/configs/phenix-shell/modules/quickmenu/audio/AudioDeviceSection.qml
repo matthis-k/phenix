@@ -7,6 +7,10 @@ import qs.components
 DashboardSection {
     id: root
 
+    signal makeDefaultRequested(var deviceId)
+    signal muteRequested(var deviceId)
+    signal volumeRequested(var deviceId, real value)
+
     property var entries: []
     property bool isInput: false
     property string emptyText: qsTr("No devices found")
@@ -16,15 +20,23 @@ DashboardSection {
     showDetailToggle: deviceCount > 1
     Layout.fillWidth: true
 
+    SnapshotListModel {
+        id: devices
+        items: root.entries
+    }
+
     Repeater {
-        model: root.entries
+        model: devices.model
 
         delegate: AudioDeviceRow {
-            required property var modelData
+            required property var payload
             Layout.fillWidth: true
-            entry: modelData
+            entry: payload
             isInput: root.isInput
             contentWidth: root.contentWidth
+            onMakeDefaultRequested: root.makeDefaultRequested(payload.id)
+            onMuteRequested: root.muteRequested(payload.id)
+            onVolumeRequested: value => root.volumeRequested(payload.id, value)
         }
     }
 

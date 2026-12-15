@@ -118,10 +118,9 @@ ColumnLayout {
     onConnectedPaintChanged: map?.requestPaint()
     onHoveredPaintChanged: map?.requestPaint()
 
-    RowLayout {
+    ControlGroup {
         visible: !root.focusedCountry
         Layout.fillWidth: true
-        spacing: 3
         Repeater {
             model: root.regions
             delegate: SmallButton {
@@ -344,13 +343,12 @@ ColumnLayout {
         visible: !root.focusedCountry
         Layout.fillWidth: true
 
-        Text {
+        SemanticLabel {
+            role: SemanticLabel.Caption
             Layout.fillWidth: true
             Layout.minimumWidth: 0
             text: root.byCode[root.hoveredCode || root.lastPointedCode]?.label
                 || qsTr("Click to connect · Right-click or hold for cities")
-            color: Config.styling.text1
-            font.pixelSize: 11
             elide: Text.ElideRight
         }
 

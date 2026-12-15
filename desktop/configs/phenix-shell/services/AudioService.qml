@@ -6,6 +6,7 @@ import Quickshell
 import Quickshell.Services.Pipewire
 import qs.services
 import "audio"
+import "audio/AudioApplications.js" as Applications
 
 Singleton {
     id: root
@@ -15,7 +16,7 @@ Singleton {
 
     readonly property var backend: Pipewire
 
-    readonly property PipewireQuery pipewireQuery: PipewireQuery {}
+    readonly property PipewireQuery pipewireQuery: PipewireQuery { nodes: root.allNodes }
     readonly property AudioNodeUtils nodeUtils: AudioNodeUtils {}
     readonly property AudioModels audioModels: AudioModels {}
     readonly property AudioPresentation audioPresentation: AudioPresentation {}
@@ -28,6 +29,7 @@ Singleton {
     readonly property AudioDeviceNormalizer normalizer: AudioDeviceNormalizer {
         nodeUtils: root.nodeUtils
         audioModels: root.audioModels
+        presentation: root.audioPresentation
         allNodes: root.allNodes
         linkGroups: root.linkGroups
         defaultSink: root.defaultSink
@@ -78,24 +80,27 @@ Singleton {
         currentOperationLastError = success ? "" : (message || `${currentOperationKind || "operation"} failed`);
     }
 
-    readonly property string outputIconName: {
-        if (!defaultSink) return "audio-volume-muted-symbolic";
-        if (root.outputMuted) return "audio-volume-muted-symbolic";
-        if (root.outputVolume <= 0) return "audio-volume-muted-symbolic";
-        if (root.outputVolume < 34) return "audio-volume-low-symbolic";
-        if (root.outputVolume < 67) return "audio-volume-medium-symbolic";
-        return "audio-volume-high-symbolic";
+    readonly property string outputIconName: audioPresentation.volumeIconName(defaultSink, false)
+    readonly property color outputIconColor: audioPresentation.levelColor(!!defaultSink?.audio, outputMuted, outputVolume)
+    readonly property string inputIconName: audioPresentation.volumeIconName(defaultSource, true)
+    readonly property color inputIconColor: audioPresentation.levelColor(!!defaultSource?.audio, inputMuted, inputVolume)
+
+    function levelColor(available, muted, volume) {
+        return audioPresentation.levelColor(available, muted, volume);
     }
-    readonly property color outputIconColor: !defaultSink?.audio ? Config.styling.text1
-        : outputMuted ? Config.styling.critical
-        : outputVolume === 0 ? Config.styling.warning : Config.colors.blue
-    readonly property string inputIconName: {
-        if (!defaultSource) return "audio-input-microphone-symbolic";
-        if (root.inputMuted) return "microphone-sensitivity-muted-symbolic";
-        if (root.inputVolume <= 0) return "microphone-sensitivity-muted-symbolic";
-        return "audio-input-microphone-symbolic";
+
+    function isAudioControl(control) {
+        return !!control && ["audio", "pipewire", "pipewire-mute"].includes(control.target);
     }
-    readonly property color inputIconColor: inputMuted ? Config.styling.critical : (inputVolume === 0 ? Config.styling.warning : Config.styling.text0)
+
+    function nodeForControl(control) {
+        return isAudioControl(control) ? root.pipewireQuery.rawNodeById(control.nodeId) : null;
+    }
+
+    function nodeIcon(node) {
+        if (node?.isStream) return audioPresentation.streamIconName(node);
+        return audioPresentation.deviceIconName(node, !!node && !node.isSink);
+    }
 
     readonly property string label: "Audio"
     readonly property string statusText: defaultSink ? `${root.nodeUtils.nodeName(defaultSink, "Output")} ${root.outputVolume}%` : "No output"
@@ -147,11 +152,34 @@ Singleton {
         case "setVolume": return root.setVolumeById(payload.nodeId, Number(payload.value || 0));
         case "adjustVolume": return root.setVolumeById(payload.nodeId, root.volumePercentById(payload.nodeId) + Number(payload.delta || 0));
         case "setMuted": return root.setMutedById(payload.nodeId, !!payload.muted);
+        case "setApplicationMuted": return root.setApplicationMuted(payload.applicationKey, !!payload.muted);
         case "toggleMute": return root.toggleMuteById(payload.nodeId);
         case "setDefaultOutput": root.setDefaultOutput(payload.nodeId); return true;
         case "setDefaultInput": root.setDefaultInput(payload.nodeId); return true;
         default: root.tracer.warn("executePayload.unknownOp", function() { return { op: payload.op } }); return false;
         }
+    }
+
+    function applicationStreamGroups() {
+        return Applications.groupStreams(root.audioModels.outputStreams(root.allNodes)).map(group => ({
+            key: group.key, label: group.label, names: group.names, count: group.streams.length
+        }));
+    }
+
+    function setApplicationMuted(applicationKey, value) {
+        // Resolve current playback streams at activation. Never target a
+        // microphone or reuse a possibly recycled stream ID from search.
+        const group = Applications.groupStreams(root.audioModels.outputStreams(root.allNodes))
+            .find(item => item.key === applicationKey);
+        if (!group) return false;
+
+        root.beginOperation("set-application-muted", applicationKey);
+        let allApplied = true;
+        for (const stream of group.streams)
+            if (!root.nodeUtils.setMuted(stream, value)) allApplied = false;
+        root._revision++;
+        root.finishOperation(allApplied, allApplied ? "" : qsTr("A playback stream became unavailable"));
+        return allApplied;
     }
 
     function volumePercentById(id) {

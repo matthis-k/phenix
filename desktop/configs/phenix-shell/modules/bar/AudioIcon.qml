@@ -1,30 +1,27 @@
 import QtQuick
 import qs.components
 import qs.services
+import "../../services/domains" as Model
 
 StatusIcon {
     id: root
+    required property Model.AudioDomain domain
 
-    statusGlyph: AudioService.outputMuted || !AudioService.defaultSink || AudioService.outputVolume <= 0
-        ? "volume-off" : AudioService.outputVolume < 34 ? "volume-low"
-        : AudioService.outputVolume < 67 ? "volume-medium" : "volume-high"
     label: qsTr("Audio")
-    iconName: AudioService.outputIconName
+    iconName: root.domain.glyph
 
-    hoverStatus: !AudioService.defaultSink ? qsTr("No output device")
-        : (AudioService.outputMuted ? qsTr("Muted · %1%").arg(AudioService.outputVolume)
-            : qsTr("Volume: %1%").arg(AudioService.outputVolume))
-            + "\n" + AudioService.outputDeviceName
-    toolTipContent: AudioService.defaultSink && !AudioService.outputMuted ? volumeSummary : null
+    hoverStatus: root.domain.hoverStatus
+    toolTipContent: root.domain.available && !root.domain.muted ? volumeSummary : null
     Component {
         id: volumeSummary
         TooltipGauge {
             objectName: "audioTooltipContent"
-            percent: AudioService.outputVolume
-            label: qsTr("Volume · %1").arg(AudioService.outputDeviceName)
-            accent: AudioService.outputVolume > 100 ? Config.styling.warning : Config.colors.blue
+            percent: root.domain.value
+            label: qsTr("Volume · %1").arg(root.domain.outputDeviceName)
+            accent: root.domain.value > 100 ? Config.styling.warning : root.domain.accent
         }
     }
 
+    iconColor: domain.accent
     tabName: "audio"
 }

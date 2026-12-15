@@ -11,6 +11,8 @@ Item {
     property bool leadingEdge: false
     property bool trailingEdge: false
     property real stripRadius: 0
+    property real markerRadius: 0
+    property bool joinsPanel: false
     property int inset: 4
     property color accent
     property color focusColor
@@ -30,9 +32,9 @@ Item {
             return root.hovered ? root.hoverFill : "transparent";
         }
         topLeftRadius: root.leadingEdge ? root.stripRadius : 0
-        bottomLeftRadius: topLeftRadius
+        bottomLeftRadius: root.joinsPanel ? 0 : topLeftRadius
         topRightRadius: root.trailingEdge ? root.stripRadius : 0
-        bottomRightRadius: topRightRadius
+        bottomRightRadius: root.joinsPanel ? 0 : topRightRadius
     }
 
     Rectangle {
@@ -40,6 +42,7 @@ Item {
         visible: root.open && root.indicatorStyle !== "cell"
         color: root.accent
         height: root.terminal ? 2 : 3
+        radius: Math.max(0, Math.min(root.markerRadius, width / 2, height / 2))
         anchors.horizontalCenter: parent.horizontalCenter
         width: Math.max(0, root.terminal ? root.width - root.inset * 2 : Math.min(32, root.width - root.inset * 2))
         y: root.terminal ? 0 : parent.height - height - root.inset

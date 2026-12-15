@@ -2,20 +2,15 @@ import QtQuick
 import QtQuick.Layouts
 import qs.components
 import qs.services
+import "../../services/domains" as Model
 
 StatusIcon {
     id: root
-    statusGlyph: (Stats.cpuSampleReady && Stats.cpuPercent >= 70) || (Stats.memorySampleReady && Stats.memoryPercent >= 75)
-        ? "warning" : "stats"
+    required property Model.StatsDomain domain
     label: qsTr("System Monitor")
-    iconName: "utilities-system-monitor-symbolic"
-    hoverStatus: {
-        const readings = [];
-        if (Stats.cpuSampleReady) readings.push(qsTr("CPU: %1%").arg(Math.round(Stats.cpuPercent)));
-        if (Stats.memorySampleReady) readings.push(qsTr("Memory: %1%").arg(Math.round(Stats.memoryPercent)));
-        return readings.length ? readings.join(" · ") : qsTr("Reading system usage…");
-    }
-    toolTipContent: Stats.cpuSampleReady || Stats.memorySampleReady ? usageSummary : null
+    iconName: root.domain.glyph
+    hoverStatus: root.domain.hoverStatus
+    toolTipContent: root.domain.cpu.sampleReady || root.domain.memory.sampleReady ? usageSummary : null
     Component {
         id: usageSummary
         RowLayout {
@@ -23,22 +18,23 @@ StatusIcon {
             spacing: Config.spacing.sm
 
             TooltipGauge {
-                visible: Stats.cpuSampleReady
-                percent: Stats.cpuPercent
+                visible: root.domain.cpu.sampleReady
+                percent: root.domain.cpu.percent
                 label: qsTr("CPU")
-                accent: Stats.cpuPercent >= 90 ? Config.styling.critical
-                    : Stats.cpuPercent >= 70 ? Config.styling.warning : Config.colors.sky
+                accent: root.domain.cpu.percent >= 90 ? Config.styling.critical
+                    : root.domain.cpu.percent >= 70 ? Config.styling.warning : Config.colors.sky
             }
 
             TooltipGauge {
-                visible: Stats.memorySampleReady
-                percent: Stats.memoryPercent
+                visible: root.domain.memory.sampleReady
+                percent: root.domain.memory.percent
                 label: qsTr("Memory")
-                accent: Stats.memoryPercent >= 90 ? Config.styling.critical
-                    : Stats.memoryPercent >= 75 ? Config.styling.warning : Config.colors.mauve
+                accent: root.domain.memory.percent >= 90 ? Config.styling.critical
+                    : root.domain.memory.percent >= 75 ? Config.styling.warning : Config.colors.mauve
             }
         }
     }
 
+    iconColor: domain.accent
     tabName: "stats"
 }

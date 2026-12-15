@@ -1,81 +1,85 @@
+pragma ComponentBehavior: Bound
+import QtQml
 import Quickshell.Io
-import qs.services
 
+// Per-request worker: an old process exiting after cancel cannot publish into
+// a newer search. Wait for exit so empty results differ from command failure.
 StreamingBackendBase {
     id: root
-
-    readonly property var tracer: Logger.scope("backend.process", { category: "backend" })
-    readonly property var prof: Profiler.scope("backend.process", { category: "backend" })
-
-    property var pendingQuery: ""
-    property var pendingCallback: null
+    property var worker: null
+    property int processTimeoutMs: 1800
 
     function cancelSearch(query, generation) {
-        tracer.trace("cancelSearch", function() { return { query: query, generation: generation }; });
-        root.pendingCallback = null;
-        root.pendingQuery = "";
-        searchProcess.running = false;
+        const old = root.worker;
+        root.worker = null;
+        if (old) old.stop();
         root.activeQuery = "";
         root.activeGeneration = 0;
     }
 
-    function buildCommand(queryText) {
-        return [];
-    }
-
-    function parseOutput(text, queryText) {
-        return [];
-    }
-
-    function applySearchOutput(text) {
-        tracer.info("applySearchOutput", function() { return { textLen: (text || "").length, hasCallback: !!root.pendingCallback }; });
-        const callback = root.pendingCallback;
-        if (!callback)
-            return;
-        const results = root.parseOutput(text, root.pendingQuery);
-        const query = root.pendingQuery;
-        root.pendingCallback = null;
-        root.pendingQuery = "";
-        root.finishSearch(query, root.activeGeneration);
-        callback({ op: "reset", items: results });
-    }
+    function buildCommand(queryText) { return []; }
+    function parseOutput(text, queryText) { return []; }
 
     function resultsAsync(query, callback) {
-        tracer.trace("resultsAsync", function() { return { query: query, hasCallback: !!callback }; });
+        if (root.worker) root.cancelSearch(root.activeQuery, root.activeGeneration);
         const text = root.queryText(query);
-        if (!text) {
-            if (callback)
-                callback([]);
+        const command = text ? root.buildCommand(text) : [];
+        if (!command.length) {
+            if (callback) callback({ op: "reset", items: [] });
             return;
         }
 
-        if (root.pendingQuery || root.pendingCallback)
-            root.cancelSearch(root.pendingQuery, root.activeGeneration);
         root.beginSearch(text, 0);
-        root.pendingQuery = text;
-        root.pendingCallback = callback;
-
-        const command = root.buildCommand(text);
-        if (!command || command.length === 0) {
-            if (callback)
-                callback([]);
-            root.pendingCallback = null;
-            root.pendingQuery = "";
+        const instance = workerComponent.createObject(root, {
+            argv: command,
+            onResult: (source, output, error) => {
+                if (root.worker !== source) return;
+                root.worker = null;
+                root.finishSearch(text, root.activeGeneration);
+                if (callback) callback({ op: "reset", error: error, items: error ? [] : root.parseOutput(output, text) });
+            }
+        });
+        if (!instance) {
+            root.finishSearch(text, root.activeGeneration);
+            if (callback) callback({ op: "reset", error: "worker-unavailable", items: [] });
             return;
         }
-
-        searchProcess.exec({ command: command });
+        root.worker = instance;
+        instance.start();
     }
 
-    property Process searchProcess: Process {
-        id: searchProcess
-        stdout: StdioCollector {
-            waitForEnd: true
-            onStreamFinished: root.applySearchOutput(text)
-        }
-        function onExited(exitCode) {
-            if (exitCode !== 0)
-                root.applySearchOutput("");
+    property Component workerComponent: Component {
+        QtObject {
+            id: invocation
+            required property var argv
+            required property var onResult
+            property bool finished: false
+            function start() {
+                deadline.start();
+                process.exec({ command: argv });
+            }
+            function stop() {
+                if (finished) return;
+                finished = true;
+                deadline.stop();
+                process.running = false;
+                destroy();
+            }
+            function publish(error) {
+                if (finished) return;
+                const text = process.stdout.text;
+                const done = onResult;
+                stop();
+                done(invocation, text, error);
+            }
+            property Timer deadline: Timer {
+                interval: root.processTimeoutMs
+                onTriggered: invocation.publish("search-timeout")
+            }
+            property Process process: Process {
+                stdout: StdioCollector { waitForEnd: true }
+                onExited: (exitCode, status) => invocation.publish(exitCode === 0 && status === 0 ? "" : "search-failed")
+            }
         }
     }
 }

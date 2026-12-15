@@ -6,14 +6,21 @@ import Quickshell.Io
 import Quickshell.Services.Pam
 import Quickshell.Wayland
 import "theme" as ShellStyle
+import "style/Phenix/Style" as UI
+import "services" as Local
 import "media" as Media
 
 ShellRoot {
     id: root
 
-    readonly property alias shellTheme: theme
-    ShellStyle.PhenixTheme {
-        id: theme
+    readonly property ShellStyle.PhenixTheme shellTheme: Local.Config.colors
+    UI.ThemeBinding {
+        tones: Local.Config.controlTones
+        motion: Local.Config.motion.palette
+        radius: root.shellTheme.radius
+        controlHeight: root.shellTheme.controlHeight
+        unit: root.shellTheme.unit
+        density: root.shellTheme.density
     }
 
     Component.onCompleted: {
@@ -23,7 +30,7 @@ ShellRoot {
 
     readonly property string locale: Quickshell.env("LC_ALL") || Quickshell.env("LC_MESSAGES") || Quickshell.env("LANG")
     readonly property string timeLocaleName: Quickshell.env("LC_ALL") || Quickshell.env("LC_TIME") || Quickshell.env("PHENIX_DEFAULT_TIME_LOCALE") || Quickshell.env("LANG")
-    ShellStyle.ClockFormat {
+    UI.ClockFormat {
         id: clockFormat
         date: clock.date
         formatLocaleName: root.timeLocaleName
@@ -63,27 +70,17 @@ ShellRoot {
     readonly property string keyboardLayout: Quickshell.env("PHENIX_LOCK_KEYBOARD") || (Quickshell.env("XKB_DEFAULT_LAYOUT") || "").split(",")[0] || ""
     readonly property string keyboardVariant: (Quickshell.env("XKB_DEFAULT_VARIANT") || "").split(",")[0] || ""
     readonly property string busctl: Quickshell.env("PHENIX_LOCK_BUSCTL")
-    property string powerConfirmation: ""
     property string powerStatus: ""
 
     function logindCall(method: string): list<string> {
         return [busctl, "--system", "--allow-interactive-authorization=no", "call", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", method];
     }
 
-    function choosePower(action: string): void {
-        if (sessionLock.secure && canPower(action) && !powerRequest.running) {
-            root.powerConfirmation = action;
-            root.powerStatus = "";
-        }
-    }
-
     function canPower(action: string): bool {
         return action === "PowerOff" ? shutdown.available : action === "Reboot" ? restart.available : action === "Hibernate" ? hibernate.available : false;
     }
 
-    function confirmPower(): void {
-        const action = root.powerConfirmation;
-        root.powerConfirmation = "";
+    function confirmPower(action: string): void {
         if (!sessionLock.secure || !canPower(action) || powerRequest.running)
             return;
         root.powerStatus = qsTr("Sending request…");
@@ -163,7 +160,7 @@ ShellRoot {
         interval: 900
         onTriggered: {
             root.issueLock();
-            console.warn("Lock background capture exceeded its deadline")
+            console.warn("Lock background capture exceeded its deadline");
             capture.running = false;
         }
     }
@@ -274,7 +271,7 @@ ShellRoot {
         id: sessionLock
 
         surface: WlSessionLockSurface {
-            color: theme.mantle
+            color: root.shellTheme.mantle
 
             Item {
                 anchors.fill: parent
@@ -285,7 +282,7 @@ ShellRoot {
                     anchors.right: sidebar.left
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    color: theme.crust
+                    color: root.shellTheme.crust
                     clip: true
 
                     Image {
@@ -301,261 +298,129 @@ ShellRoot {
                         visible: width > 0
                         onStatusChanged: {
                             if (status === Image.Ready && root.lockRequested && !root.showWallpaper && root.useWallpaper)
-                                console.warn("Phenix lock loaded the fallback wallpaper")
+                                console.warn("Phenix lock loaded the fallback wallpaper");
                         }
                     }
                 }
 
-                Rectangle {
+                UI.AuthSidebar {
                     id: sidebar
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    width: Math.min(parent.width, Math.max(360, Math.min(440, parent.width / 4)))
-                    color: theme.mantle
+                    timeText: clockFormat.timeText
+                    dateText: clockFormat.dateText
+                    heading: qsTr("Session locked")
 
-                    Rectangle {
-                        width: 1
-                        height: parent.height
-                        color: theme.surface0
-                    }
+                    fields: [
+                        UI.PasswordField {
+                            id: password
+                            Layout.fillWidth: true
+                            focus: true
+                            enabled: sessionLock.secure
+                            readOnly: !root.canRespond
+                            placeholderText: qsTr("Password")
+                            inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
 
-                    ScrollView {
-                        id: viewport
-                        anchors.fill: parent
-                        contentWidth: availableWidth
-                        contentHeight: pane.implicitHeight
-                        clip: true
-
-                        ColumnLayout {
-                            id: pane
-                            readonly property int inset: Math.min(theme.panelInset + theme.unit * 2, Math.floor(width / 8))
-                            width: viewport.availableWidth
-                            height: Math.max(viewport.availableHeight, implicitHeight)
-                            spacing: theme.unit * 3
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.leftMargin: pane.inset
-                                Layout.rightMargin: pane.inset
-                                Layout.topMargin: Math.min(64, Math.max(theme.sectionGap, viewport.availableHeight * 0.082))
-                                spacing: 0
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: clockFormat.timeText
-                                    color: theme.text
-                                    font.pixelSize: Math.min(68, Math.floor(sidebar.width / 6))
+                            onAccepted: {
+                                const response = text;
+                                clear();
+                                root.submit(response);
+                            }
+                            // The lock does not need clipboard or selection shortcuts.
+                            Keys.onPressed: event => {
+                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
+                                    root.begin("");
+                                    event.accepted = true;
+                                    return;
                                 }
-
-                                Text {
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                    text: clockFormat.dateText
-                                    color: theme.subtext1
-                                    font.pixelSize: 17
+                                if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
+                                    event.accepted = true;
                                 }
                             }
-
-                            Item {
-                                Layout.fillHeight: true
+                        },
+                        Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            color: root.shellTheme.subtext1
+                            wrapMode: Text.Wrap
+                            text: root.status
+                        },
+                        UI.PlainButton {
+                            Layout.fillWidth: true
+                            primary: true
+                            enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
+                            text: pam.active ? (root.canRespond ? qsTr("Unlock") : qsTr("Checking…")) : qsTr("Authenticate")
+                            onClicked: {
+                                if (pam.active)
+                                    password.accepted();
+                                else
+                                    root.begin("");
                             }
-
-                            ColumnLayout {
-                                id: unlockForm
-                                Layout.fillWidth: true
-                                Layout.leftMargin: pane.inset
-                                Layout.rightMargin: pane.inset
-                                spacing: theme.unit * 3
-
-                                Label {
-                                    text: qsTr("Session locked")
-                                    color: theme.text
-                                    font.pixelSize: 25
-                                    font.weight: Font.DemiBold
-                                }
-
-                                ShellStyle.PasswordField {
-                                    id: password
-                                    theme: root.shellTheme
-                                    Layout.fillWidth: true
-                                    Layout.minimumHeight: Math.max(40, theme.controlHeight + theme.unit * 4)
-                                    focus: true
-                                    enabled: sessionLock.secure
-                                    readOnly: !root.canRespond
-                                    placeholderText: qsTr("Password")
-                                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
-
-                                    onAccepted: {
-                                        const response = text;
-                                        clear();
-                                        root.submit(response);
-                                    }
-                                    // The lock does not need clipboard or selection shortcuts.
-                                    Keys.onPressed: event => {
-                                        if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !pam.active) {
-                                            root.begin("");
-                                            event.accepted = true;
-                                            return;
-                                        }
-                                        if (event.matches(StandardKey.Paste) || event.matches(StandardKey.Copy) || event.matches(StandardKey.Cut)) {
-                                            event.accepted = true;
-                                        }
-                                    }
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    visible: text.length > 0
-                                    color: theme.subtext1
-                                    wrapMode: Text.Wrap
-                                    text: root.status
-                                }
-
-                                ShellStyle.PlainButton {
-                                    theme: root.shellTheme
-                                    Layout.fillWidth: true
-                                    Layout.minimumHeight: Math.max(36, theme.controlHeight + theme.unit * 3)
-                                    enabled: sessionLock.secure && (!pam.active || (root.canRespond && password.length > 0))
-                                    text: pam.active ? (root.canRespond ? qsTr("Unlock") : qsTr("Checking…")) : qsTr("Authenticate")
-                                    onClicked: {
-                                        if (pam.active)
-                                            password.accepted();
-                                        else
-                                            root.begin("");
-                                    }
-                                }
-
-                                Connections {
-                                    target: pam
-                                    function onPamMessage(): void {
-                                        if (pam.responseRequired)
-                                            password.forceActiveFocus();
-                                    }
-                                    function onResponseRequiredChanged(): void {
-                                        if (!pam.responseRequired)
-                                            password.clear();
-                                    }
-                                    function onCompleted(): void {
-                                        password.clear();
-                                        if (root.lockRequested)
-                                            password.forceActiveFocus();
-                                    }
-                                }
+                        },
+                        Connections {
+                            target: pam
+                            function onPamMessage(): void {
+                                if (pam.responseRequired)
+                                    password.forceActiveFocus();
                             }
-
-                            Item {
-                                Layout.fillHeight: true
+                            function onResponseRequiredChanged(): void {
+                                if (!pam.responseRequired)
+                                    password.clear();
                             }
-
-                            Media.MediaPlayerCard {
-                                id: media
-                                Layout.fillWidth: true
-                                Layout.leftMargin: pane.inset
-                                Layout.rightMargin: pane.inset
-                                Layout.preferredHeight: theme.controlHeight + theme.unit * 6
-                                visible: sessionLock.secure && !!player?.trackTitle
-                                compact: true
-                                monitoring: visible
-                                allowDetails: false
-                                allowRaise: false
-                                allowArtwork: false
-                                metadataLimit: 256
-                                localIconDirectory: Qt.resolvedUrl("media/icons/").toString()
-                                player: Media.PrimaryMprisPlayer.primary
-                            }
-
-                            ColumnLayout {
-                                Layout.leftMargin: pane.inset
-                                Layout.rightMargin: pane.inset
-                                Layout.bottomMargin: pane.inset
-                                Layout.fillWidth: true
-                                spacing: theme.unit * 2
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    color: theme.subtext1
-                                    text: root.keyboardLayout ? qsTr("Keyboard: %1").arg(root.keyboardLayout.toUpperCase() + (root.keyboardVariant ? " (" + root.keyboardVariant + ")" : "")) : qsTr("Keyboard layout unavailable")
-                                    Accessible.description: qsTr("Configured keyboard layout")
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: theme.unit * 2
-                                    visible: root.powerConfirmation === "" && (shutdown.available || restart.available || hibernate.available)
-                                    Accessible.role: Accessible.Grouping
-                                    Accessible.name: qsTr("Session")
-                                    ShellStyle.LockSessionIconButton {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        theme: root.shellTheme
-                                        visible: shutdown.available
-                                        iconName: "system-shutdown-symbolic"
-                                        accent: theme.red
-                                        text: qsTr("Shutdown")
-                                        onClicked: root.choosePower("PowerOff")
-                                    }
-                                    ShellStyle.LockSessionIconButton {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        theme: root.shellTheme
-                                        visible: restart.available
-                                        iconName: "system-reboot-symbolic"
-                                        accent: theme.peach
-                                        text: qsTr("Restart")
-                                        onClicked: root.choosePower("Reboot")
-                                    }
-                                    ShellStyle.LockSessionIconButton {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        theme: root.shellTheme
-                                        visible: hibernate.available
-                                        iconName: "system-suspend-hibernate-symbolic"
-                                        fallbackIconName: "weather-clear-night-symbolic"
-                                        accent: theme.sapphire
-                                        text: qsTr("Hibernate")
-                                        onClicked: root.choosePower("Hibernate")
-                                    }
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    visible: root.powerConfirmation !== "" || root.powerStatus !== ""
-                                    color: theme.subtext1
-                                    wrapMode: Text.Wrap
-                                    text: root.powerConfirmation === "PowerOff" ? qsTr("Shut down this computer?") : root.powerConfirmation === "Reboot" ? qsTr("Restart this computer?") : root.powerConfirmation === "Hibernate" ? qsTr("Hibernate this computer?") : root.powerStatus
-                                }
-
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    visible: root.powerConfirmation !== ""
-                                    spacing: theme.unit * 2
-                                    ShellStyle.PlainButton {
-                                        Layout.fillWidth: true
-                                        theme: root.shellTheme
-                                        text: qsTr("Cancel")
-                                        onClicked: {
-                                            root.powerConfirmation = "";
-                                            password.forceActiveFocus();
-                                        }
-                                    }
-                                    ShellStyle.PlainButton {
-                                        Layout.fillWidth: true
-                                        theme: root.shellTheme
-                                        text: qsTr("Confirm")
-                                        onClicked: root.confirmPower()
-                                    }
-                                }
+                            function onCompleted(): void {
+                                password.clear();
+                                if (root.lockRequested)
+                                    password.forceActiveFocus();
                             }
                         }
-                    }
+                    ]
+                    media: [
+                        Media.MediaPlayerCard {
+                            id: media
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.shellTheme.controlHeight + root.shellTheme.layout.lg
+                            visible: sessionLock.secure && !!media.playback?.source?.trackTitle
+                            compact: true
+                            monitoring: visible
+                            allowDetails: false
+                            allowRaise: false
+                            allowArtwork: false
+                            metadataLimit: 256
+                            localIconDirectory: Qt.resolvedUrl("media/icons/").toString()
+                            playback: Media.PrimaryMprisPlayer.primary
+                        }
+                    ]
+                    options: [
+                        UI.AuthInputStatus {
+                            Layout.fillWidth: true
+                            layoutName: root.keyboardLayout
+                            layoutVariant: root.keyboardVariant
+                            formatsLocale: clockFormat.formatLocale.name
+                            interfaceLocale: root.locale
+                        },
+                        ShellStyle.AuthPowerRow {
+                            theme: root.shellTheme
+                            id: sessionPower
+                            Layout.fillWidth: true
+                            canHibernate: hibernate.available
+                            canRestart: restart.available
+                            canShutdown: shutdown.available
+                            busy: powerRequest.running
+                            status: root.powerStatus
+                            onConfirmed: operation => root.confirmPower(operation)
+                        }
+                    ]
+                }
+                Shortcut {
+                    sequence: "Escape"
+                    enabled: sessionPower.pendingAction !== ""
+                    onActivated: sessionPower.cancelConfirmation()
                 }
             }
         }
 
         onSecureChanged: {
-            root.powerConfirmation = "";
             root.powerStatus = "";
             if (secure) {
                 // Start the PAM worker outside the initial surface setup.

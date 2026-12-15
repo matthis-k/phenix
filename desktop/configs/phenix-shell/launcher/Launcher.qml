@@ -1,16 +1,15 @@
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
 import qs.animations as Animations
 import qs.services
-import qs.components as Components
-import "backends" as Backends
 import "delegates" as Delegates
 import "visual" as Visual
-import "logic/DebugLogger.js" as DebugLogger
+import "logic" as State
+import "../services/domains" as Model
+import "../style/Phenix/Style" as UI
 import "logic/KeybindPresets.js" as KeybindPresets
 
 PanelWindow {
@@ -19,16 +18,21 @@ PanelWindow {
     readonly property var tracer: Logger.scope("launcher", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher", { category: "launcher" })
 
-    property alias query: controller.query
+    property alias query: launchState.query
+    readonly property alias input: content.inputField
+    readonly property alias resultsFrame: content.resultsViewport
+    readonly property alias resultsList: content.resultItems
     property var shellScreenState: null
-    property string backendSet: "all"
-    property var backendSets: ({
-        "all": [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend],
-        "desktop": [desktopBackend],
-        "dmenu": [desktopBackend, calculatorBackend, filesBackend]
-    })
-    readonly property var allBackends: [backendsBackend, desktopActionsBackend, wifiConnectBackend, calculatorBackend, desktopBackend, filesBackend, webBackend, workerTestBackend]
-    property var backends: root.backendSets[root.backendSet] || root.backendSets.all
+    required property Model.FeatureSet features
+    required property Model.DashboardNavigation dashboardNavigation
+    required property QtObject sessionCommands
+    required property var applicationEntries
+    signal applicationRequested(var command, string desktopId)
+    readonly property alias controller: launchState.controller
+    property alias backendSet: launchState.backendSet
+    property alias backendSets: launchState.backendSets
+    property alias backends: launchState.backends
+    property alias providerExtensions: launchState.providerExtensions
     property Component resultDelegate: defaultResultDelegate
     property bool showSubtitles: true
     property bool showActionHint: true
@@ -41,19 +45,34 @@ PanelWindow {
     property bool closing: false
     property var lastExecutedAction: null
 
+    // Capture only after the transient launcher has unmapped. A reopen
+    // cancels the queued request instead of capturing an opened launcher.
+    property var pendingScreenshot: null
+
+    function queueScreenshot(command) {
+        if (!root.visible || root.closing || root.pendingScreenshot)
+            return false;
+        root.pendingScreenshot = command.slice();
+        root.close();
+        return true;
+    }
+
+    Timer {
+        id: screenshotDelay
+        interval: 50
+        onTriggered: {
+            const command = root.pendingScreenshot;
+            root.pendingScreenshot = null;
+            if (command && !root.visible)
+                Quickshell.execDetached({ command });
+        }
+    }
+
     function open(arg) {
         tracer.info("open", function() { return { arg: arg, wasVisible: root.visible }; });
-        if (arg === undefined) {
-            root.backends = root.backendSets[root.backendSet] || root.backendSets.all;
-        } else if (typeof arg === "string") {
-            root.backends = root.backendSets[arg] || root.backendSets.all;
-        } else if (Array.isArray(arg)) {
-            var first = arg[0];
-            if (typeof first === "string")
-                root.backends = root.allBackends.filter(function(backend) { return backend && arg.indexOf(backend.backendId) >= 0; });
-            else
-                root.backends = arg;
-        }
+        screenshotDelay.stop();
+        pendingScreenshot = null;
+        launchState.useBackends(arg);
         closeTimer.stop();
         closing = false;
         launcherRevealed = false;
@@ -93,6 +112,8 @@ PanelWindow {
         closing = false;
         controller.reset();
         input.text = "";
+        if (pendingScreenshot)
+            screenshotDelay.restart();
     }
 
     function queryPipeline(text) {
@@ -443,7 +464,7 @@ PanelWindow {
             loading: controller.loading,
             modelBusy: controller.loading || (
                 (controller.query || "") !== "" &&
-                (controller.resultsQuery || "") !== (controller.query || "")
+                !controller.resultsCurrent
             ),
             lastExecutedAction: root.lastExecutedAction,
             resultsCount: controller.results ? controller.results.length : 0,
@@ -734,12 +755,13 @@ PanelWindow {
 
     Visual.LauncherCoordinatorAdapter {
         id: coordinatorAdapter
-        controller: controller
+        controller: root.controller
         coordinator: transitionCoordinator
     }
 
     Animations.TransitionListCoordinator {
         id: transitionCoordinator
+        rowSpacing: Config.spacing.itemStack
     }
 
     function visualContextKey() {
@@ -808,77 +830,37 @@ PanelWindow {
         }
     }
 
-    function launchApplication(command, desktopId) {
-        DesktopActivation.launch(root.contentItem.Window.window, desktopId, command);
-    }
-
-    Backends.DesktopAppsBackend {
-        id: desktopBackend
-        launchApplication: root.launchApplication
-        backendId: "desktop"
-        maxResults: root.maxResultsPerBackend
-        controller: controller
-    }
-
-    Backends.BackendsBackend {
-        id: backendsBackend
-        backendId: "backends"
-        describedBackends: root.allBackends
-        controller: controller
-    }
-
-    Backends.DesktopActionsBackend {
-        id: desktopActionsBackend
-        launchApplication: root.launchApplication
+    LauncherState {
+        id: launchState
+        features: root.features
+        dashboardNavigation: root.dashboardNavigation
+        sessionCommands: root.sessionCommands
+        applicationEntries: root.applicationEntries
         shellScreenState: root.shellScreenState
-        controller: controller
-    }
-
-    Backends.WifiConnectBackend {
-        id: wifiConnectBackend
-        shellScreenState: root.shellScreenState
-        launcherOpen: root.visible && !root.closing
-        controller: controller
-    }
-
-    Backends.CalculatorBackend {
-        id: calculatorBackend
-        backendId: "calculator"
-        controller: controller
-    }
-
-    Backends.WebSearchBackend {
-        id: webBackend
-        launchApplication: root.launchApplication
-        backendId: "web"
-        controller: controller
-    }
-
-    Backends.FilesBackend {
-        id: filesBackend
-        launchApplication: root.launchApplication
-        backendId: "files"
-        controller: controller
-    }
-
-    Backends.WorkerTestBackend {
-        id: workerTestBackend
-        backendId: "worker-test"
-        controller: controller
-    }
-
-    LauncherController {
-        id: controller
-        backends: root.backends
+        presented: root.visible && !root.closing
         maxResults: root.visibleResultRows
+        maxResultsPerBackend: root.maxResultsPerBackend
+        runScreenshot: command => root.queueScreenshot(command)
+        onApplicationRequested: (command, desktopId) => root.applicationRequested(command, desktopId)
+    }
 
-        onQueryReplacementRequested: function(text) {
+    Connections {
+        target: root.controller
+        function onQueryReplacementRequested(text) {
             input.text = text;
-            updateQuery(text);
+            root.controller.updateQuery(text);
             input.forceActiveFocus();
             input.cursorPosition = input.text.length;
         }
+    }
 
+    State.LauncherKeyRouter {
+        id: keyboard
+        controller: root.controller
+        onClearRequested: root.clearLauncherQuery()
+        onCloseRequested: root.close()
+        onActivateRequested: alternate => root.applyActivationClose(root.activateSelectedCore(alternate))
+        onInteractionRequested: (key, qtKey) => root.altInteractCore(key, qtKey)
     }
 
     MouseArea {
@@ -886,20 +868,25 @@ PanelWindow {
         onClicked: root.close()
     }
 
-    Rectangle {
+    UI.Surface {
         id: card
+        objectName: "launcherWindowSurface"
+        contentInset: Config.spacing.launcherInset
+        // Search and root results share one radius, capped by the search
+        // field's fixed height, not by the number or height of results.
+        readonly property real resultRadius: Math.min(Config.styling.shapeRadius, content.searchHeight / 2)
         property real revealOffset: root.launcherRevealed ? 0 : -Config.spacing.sm
 
         width: Math.min(640, Math.max(360, root.width * 0.42))
-        height: content.implicitHeight + Config.spacing.launcherInset * 2
+        height: content.implicitHeight + contentInset * 2
         opacity: root.launcherRevealed ? 1 : 0
         anchors.top: parent.top
         anchors.topMargin: Math.max(Config.spacing.xxl, root.height * 0.16) + revealOffset
         anchors.horizontalCenter: parent.horizontalCenter
-        color: Config.styling.bg1
+        color: Config.controlTones.window
         border.color: Config.styling.bg4
         border.width: 1
-        radius: Config.styling.shapeRadius
+        radius: resultRadius > 0 ? resultRadius + contentInset : 0
         clip: true
 
         Animations.PanelBehavior on opacity {
@@ -908,252 +895,37 @@ PanelWindow {
         Animations.PanelBehavior on revealOffset {
         }
 
-        Components.SemanticColumn {
+        Visual.LauncherContents {
             id: content
-            group: Components.SemanticColumn.Launcher
+            enabled: root.visible && !root.closing
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: Config.spacing.launcherInset
-            height: implicitHeight
-
-            TextField {
-                id: input
-                placeholderText: qsTr("Search apps, ? for sources")
-                text: controller.query
-                color: Config.styling.text0
-                placeholderTextColor: Config.styling.placeholderText
-                selectedTextColor: Config.styling.selectionText
-                selectionColor: Config.styling.selectionBackgroundActive
-                font.pixelSize: 18
-                focus: root.visible
-                Layout.fillWidth: true
-                Layout.preferredHeight: 32
-
-                background: Rectangle {
-                    color: Config.styling.bg2
-                    border.color: input.activeFocus ? Config.styling.primaryAccent : Config.styling.bg4
-                    border.width: 1
-                    radius: Config.styling.shapeRadius
-                }
-
-                onTextEdited: controller.updateQuery(text)
-
-                Keys.onPressed: function(event) {
-                    if (!handleLauncherKey(event))
-                        return;
-                    event.accepted = true;
-                }
-
-                function handleLauncherKey(event) {
-                    DebugLogger.log("key", "pressed", {
-                        key: event.key,
-                        text: event.text,
-                        modifiers: event.modifiers,
-                        activeNodeKey: controller.activeNodeKey,
-                        currentTreeKey: controller.currentTreeKey,
-                        selectedIndex: controller.selectedIndex,
-                        queryLength: text.length
-                    });
-
-                    if (event.key === Qt.Key_Escape)
-                        return handleEscapeKey(event);
-
-                    if (event.modifiers & Qt.AltModifier)
-                        return handleAltInteractionKey(event);
-
-                    if (event.modifiers & Qt.ControlModifier)
-                        return handleCtrlKey(event);
-
-                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                        return handleActivationKey(event);
-
-                    if (event.key === Qt.Key_Tab && !(event.modifiers & Qt.ShiftModifier))
-                        return handleTabKey(event);
-
-                    return false;
-                }
-
-                function handleEscapeKey(event) {
-                    if (text.length > 0) {
-                        text = "";
-                        controller.reset();
-                    } else {
-                        root.close();
-                    }
-                    return true;
-                }
-
-                function handleActivationKey(event) {
-                    var shift = !!(event.modifiers & Qt.ShiftModifier);
-                    var target = controller.actions.selectedActionTarget();
-                    DebugLogger.log("activate", "enter", {
-                        targetId: target ? target.id || target.nodeId || "" : "none",
-                        targetKind: target ? target.kind || "" : "",
-                        inTree: controller.navigation.isInTree(),
-                        shift: shift
-                    });
-
-                    var result = root.activateSelectedCore(shift);
-                    DebugLogger.log("activate", "result", result);
-                    root.applyActivationClose(result);
-                    return true;
-                }
-
-                function handleTabKey(event) {
-                    var result = controller.actions.runRecipeSlot("complete");
-                    return true;
-                }
-
-                function handleCtrlKey(event) {
-                    switch (event.key) {
-                    case Qt.Key_Down:
-                    case Qt.Key_N:
-                    case Qt.Key_J:
-                        controller.navigation.moveSelection(1);
-                        return true;
-                    case Qt.Key_Up:
-                    case Qt.Key_P:
-                    case Qt.Key_K:
-                        controller.navigation.moveSelection(-1);
-                        return true;
-                    case Qt.Key_H:
-                        if (controller.navigation.isInTree())
-                            controller.navigation.treeCollapseSelected();
-                        else
-                            controller.navigation.toggleCollapseResultTree();
-                        return true;
-                    case Qt.Key_L:
-                        if (controller.navigation.isInTree())
-                            controller.navigation.treeExpandSelected();
-                        else
-                            controller.navigation.toggleExpandResultTree();
-                        return true;
-                    }
-                    return false;
-                }
-
-                function handleAltInteractionKey(event) {
-                    var keyName = keyNameFromEvent(event);
-                    if (!keyName)
-                        return false;
-
-                    // Consume the event immediately to prevent the character
-                    // from being inserted into the search field.
-                    event.accepted = true;
-
-                    var target = controller.actions.selectedActionTarget();
-                    var targetId = target ? target.id || target.nodeId || "" : "none";
-                    var targetKind = target ? target.kind || "" : "";
-                    DebugLogger.log("alt-interaction", "dispatch", {
-                        keyName: keyName,
-                        qtKey: event.key,
-                        targetId: targetId,
-                        targetKind: targetKind,
-                        availableKeys: target ? Object.keys(RecipeResolver.effectiveInteractions(target)) : []
-                    });
-
-                    var result = root.altInteractCore(keyName, event.key);
-                    DebugLogger.log("alt-interaction", "result", result);
-                    return true;
-                }
-
-                function keyNameFromEvent(event) {
-                    var map = {};
-                    map[String(Qt.Key_H)] = "h";
-                    map[String(Qt.Key_L)] = "l";
-                    map[String(Qt.Key_M)] = "m";
-                    map[String(Qt.Key_J)] = "j";
-                    map[String(Qt.Key_K)] = "k";
-
-                    var lower = String.fromCharCode(event.key).toLowerCase();
-                    if (lower.length === 1)
-                        return lower;
-
-                    return map[String(event.key)] || lower;
-                }
-            }
-
-            LauncherFeedback {
-                id: feedback
-                Layout.fillWidth: true
-                query: controller.query || ""
-                loading: controller.loading || (controller.query !== "" && controller.resultsQuery !== controller.query)
-                settled: controller.resultsQuery === controller.query
-                resultCount: controller.results ? controller.results.length : 0
-            }
-
-            Item {
-                id: resultsFrame
-                readonly property real targetHeight: {
-                    const contentHeight = transitionCoordinator.contentHeight || resultsList.contentHeight || 0;
-                    const bootstrapHeight = transitionCoordinator.hasActiveItems ? root.rowHeight : 0;
-                    return Math.min(Math.max(contentHeight, bootstrapHeight), root.rowHeight * root.visibleResultRows);
-                }
-
-                visible: targetHeight > 0 || resultsList.contentHeight > 0
-                clip: true
-                Layout.fillWidth: true
-                Layout.preferredHeight: targetHeight
-                Layout.maximumHeight: root.rowHeight * root.visibleResultRows
-
-                function ensureActiveVisible() {
-                    if (controller.selectedIndex < 0)
-                        return;
-
-                    var current = resultsList.itemAtIndex(controller.selectedIndex);
-                    if (!current)
-                        return;
-
-                    var y = current.y;
-                    var height = current.height;
-
-                    if (controller.navigation.isInTree()) {
-                        var treeRowH = 44;
-                        if (current.item && current.item.treeRowHeight)
-                            treeRowH = current.item.treeRowHeight;
-                        y += root.rowHeight + Math.max(0, controller.treeVisualRow) * treeRowH;
-                        height = treeRowH;
-                    }
-
-                    if (y < resultsList.contentY)
-                        resultsList.contentY = y;
-                    else if (y + height > resultsList.contentY + resultsList.height)
-                        resultsList.contentY = Math.max(0, y + height - resultsList.height);
-                }
-
-                Connections {
-                    target: controller
-                    function onActiveNodeKeyChanged() { Qt.callLater(resultsFrame.ensureActiveVisible); }
-                    function onTreeVisualRowChanged() { Qt.callLater(resultsFrame.ensureActiveVisible); }
-                    function onResultsChanged() {
-                        root.applyVisualSnapshot();
-                        Qt.callLater(resultsFrame.ensureActiveVisible);
-                    }
-                }
-
-                Visual.PositionedResultList {
-                    id: resultsList
-                    anchors.fill: parent
-                    coordinator: transitionCoordinator
-                    resultDelegate: root.resultDelegate
-                    controller: controller
-                    iconSize: root.iconSize
-                    visibleResultRows: root.visibleResultRows
-                    showSubtitles: root.showSubtitles
-                    showActionHint: root.showActionHint
-                    showEvidence: root.showEvidence
-                    rowSpacing: Config.spacing.xxs
-                    estimatedRowHeight: root.rowHeight
-
-                    onCloseRequested: root.close()
-                }
-            }
+            anchors.margins: card.contentInset
+            cornerSurface: card
+            controller: root.controller
+            resultTransitions: transitionCoordinator
+            resultDelegate: root.resultDelegate
+            rowHeight: root.rowHeight
+            iconSize: root.iconSize
+            visibleResultRows: root.visibleResultRows
+            inputFocused: root.visible && !root.closing
+            showSubtitles: root.showSubtitles
+            showActionHint: root.showActionHint
+            showEvidence: root.showEvidence
+            onInputKey: event => { if (keyboard.handle(event, input.length)) event.accepted = true; }
+            onQueryEdited: text => controller.updateQuery(text)
+            onSnapshotRequested: root.applyVisualSnapshot()
+            onCloseRequested: root.close()
         }
     }
 
     Component {
         id: defaultResultDelegate
-        Delegates.DefaultResultDelegate {}
+        Delegates.DefaultResultDelegate {
+            cornerOf: card
+            audioDomain: root.features.audio
+            energyDomain: root.features.energy
+        }
     }
 }

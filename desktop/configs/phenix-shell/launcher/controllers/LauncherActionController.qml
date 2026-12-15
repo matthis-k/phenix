@@ -2,17 +2,34 @@ import QtQuick
 import QtQml
 import qs.services
 import "../logic/"
+import "../../services/domains" as Model
 
 Item {
     readonly property var tracer: Logger.scope("launcher.actions", { category: "launcher" })
     readonly property var prof: Profiler.scope("launcher.actions", { category: "launcher" })
     id: root
 
+    required property Model.FeatureSet features
+    required property QtObject sessionCommands
+    property var dashboardCommands: null
+    property var runScreenshot: null
+
     property var controller: null
+    // Older rows can remain visible during debounce, but never execute.
+    readonly property bool canActOnResults: !!controller && controller.acceptsActions && controller.resultsCurrent
 
     ActivationConfirmation {
         id: confirmHandler
         controller: root.controller
+    }
+
+    Connections {
+        target: root.controller
+        function onQueryRevisionChanged() { confirmHandler.clear(); }
+        function onAcceptsActionsChanged() {
+            if (!root.controller.acceptsActions)
+                confirmHandler.clear();
+        }
     }
 
     property alias pendingConfirmId: confirmHandler.pendingConfirmId
@@ -36,21 +53,23 @@ Item {
 
     LauncherControlPort {
         id: controlPort
-        brightness: Brightness
-        audio: AudioService
-        power: PowerService
+        brightness: root.features.energy.brightness
+        audio: root.features.audio
+        power: root.features.energy
     }
 
     LauncherServiceCommands {
         id: serviceCommands
-        brightness: Brightness
-        audio: AudioService
-        power: PowerService
-        network: NetworkService
-        vpn: VpnService
-        bluetooth: BluetoothService
-        notifications: NotificationCenter
-        session: SessionController
+        brightness: root.features.energy.brightness
+        audio: root.features.audio
+        power: root.features.energy
+        network: root.features.network
+        vpn: root.features.network.vpn
+        bluetooth: root.features.bluetooth
+        notifications: root.features.notifications
+        session: root.sessionCommands
+        dashboard: root.dashboardCommands
+        runScreenshot: root.runScreenshot
     }
 
     CommandExecutor {
@@ -83,6 +102,7 @@ Item {
     }
 
     function _activateSelected(shiftPressed) {
+        if (!canActOnResults) return false;
         tracer.info("activateSelected", function() { return { shiftPressed: shiftPressed, inTree: root.controller ? root.controller.isInTree() : false }; });
         if (root.controller && root.controller.isInTree()) {
             if (root.controller.currentTreeKey)
@@ -102,6 +122,7 @@ Item {
     readonly property var activateSelected: prof.fn("activateSelected", _activateSelected)
 
     function _activateWithConfirmation(target, activationFn) {
+        if (!canActOnResults) return false;
         if (!target || typeof activationFn !== "function") {
             tracer.debug("activateWithConfirmation", function() { return { reason: !target ? "no target" : "activationFn not function" }; });
             return false;
@@ -131,6 +152,7 @@ Item {
     }
 
     function completeSelected() {
+        if (!canActOnResults) return false;
         var result = root.controller ? root.controller.selectedResult() : null;
         if (!result) {
             tracer.debug("completeSelected", function() { return { reason: "no result" }; });
@@ -141,6 +163,7 @@ Item {
     }
 
     function _activateResult(result, action) {
+        if (!canActOnResults) return false;
         if (!result || !action) {
             tracer.debug("activateResult", function() { return { reason: !result ? "no result" : "no action" }; });
             return false;
@@ -172,6 +195,7 @@ Item {
     readonly property var activateResult: prof.fn("activateResult", _activateResult)
 
     function _executeRecipeSlot(target, slotName) {
+        if (!canActOnResults) return { close: false, closeRequested: false, success: false, error: "stale-results" };
         if (!target) {
             tracer.debug("executeRecipeSlot", function() { return { reason: "no target" }; });
             return { close: false, success: false, error: "missing-target" };
@@ -190,14 +214,17 @@ Item {
     }
 
     function activateResultAction(result, actionId) {
+        if (!canActOnResults) return false;
         return resultActionResolver.activateResultAction(result, actionId);
     }
 
     function adjustSelectedValue(delta) {
+        if (!canActOnResults) return false;
         return controlHandler.adjustSelectedValue(delta);
     }
 
     function toggleSelectedMute() {
+        if (!canActOnResults) return false;
         return controlHandler.toggleSelectedMute();
     }
 
@@ -206,14 +233,17 @@ Item {
     }
 
     function activateTreeRowByKey(key, actionId) {
+        if (!canActOnResults) return false;
         return targetResolver.activateTreeRowByKey(key, actionId);
     }
 
     function treeActivateCurrent() {
+        if (!canActOnResults) return false;
         return targetResolver.treeActivateCurrent();
     }
 
     function runRecipe(recipe, target) {
+        if (!canActOnResults) return { close: false, closeRequested: false, success: false, error: "stale-results" };
         if (!recipe || !target) {
             tracer.debug("runRecipe", function() { return { reason: !recipe ? "no recipe" : "no target" }; });
             return { close: false, success: false, error: !recipe ? "missing-recipe" : "missing-target" };
@@ -270,6 +300,7 @@ Item {
     }
 
     function activateSelectedFromInteraction(shiftPressed) {
+        if (!canActOnResults) return { close: false, closeRequested: false, success: false, error: "stale-results" };
         if (shiftPressed && root.controller && root.controller.navigation && root.controller.navigation.isInTree())
             return { close: root.controller.navigation.treeToggleSelected(), closeRequested: false };
         return root._handleActivationWithConfirm();
@@ -295,6 +326,6 @@ Item {
     }
 
     function selectedActionTarget() {
-        return targetResolver.selectedActionTarget();
+        return canActOnResults ? targetResolver.selectedActionTarget() : null;
     }
 }

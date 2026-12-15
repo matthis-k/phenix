@@ -22,11 +22,12 @@ ShellRoot {
         function openDashboard(tab) { activeTab = tab; }
         function closeDashboard() { dashboardPhase = "closed"; }
     }
-    Dashboard.Window { id: dashboard; shellScreenState: state }
+    Dashboard.LiveWindow { id: dashboard; shellScreenState: state }
     TestEvent { id: input }
     TestCase { id: tester; when: false }
     QtObject {
         id: paused
+        readonly property string dbusName: "org.mpris.MediaPlayer2.paused"
         property bool lengthSupported: true
         property bool positionSupported: true
         property bool canSeek: false
@@ -41,6 +42,7 @@ ShellRoot {
     }
     QtObject {
         id: playing
+        readonly property string dbusName: "org.mpris.MediaPlayer2.playing"
         property bool isPlaying: true
         property string trackTitle: "A Walk"
         property string trackArtist: "Tycho"
@@ -84,6 +86,21 @@ ShellRoot {
         function previous() { previousCalls++; }
     }
 
+    Media.PlayerState { id: alternatePlayback; source: alternatePlayer }
+    QtObject {
+        id: alternatePlayer
+        readonly property string dbusName: "org.mpris.MediaPlayer2.alternatePlayer"
+        property bool canControl: true
+        property bool canSeek: true
+        property bool lengthSupported: true
+        property bool positionSupported: true
+        property real length: 315
+        property real position: 32
+        property bool volumeSupported: true
+        property real volume: 0.3
+        property int uniqueId: 2
+    }
+
     function walk(node, matches) {
         let found = matches(node) ? [node] : [];
         for (const child of node.children || [])
@@ -110,6 +127,10 @@ ShellRoot {
 
     function exerciseMarquee(row, title) {
         const viewport = title.parent;
+        const expectedEnd = Number(Quickshell.env("PHENIX_MARQUEE_END_PAUSE_MS") || "1000");
+        const expectedSpeed = Number(Quickshell.env("PHENIX_MARQUEE_PIXELS_PER_SECOND") || "48");
+        if (!check(viewport.endPauseMs === expectedEnd && viewport.palette.marqueePixelsPerSecond === expectedSpeed,
+            "Marquee settings did not reach the Overview label")) return false;
         const initial = playing.trackTitle;
         const longTitle = "A Walk Through the Quiet City (Night Mix)";
         if (!check(!viewport.scrolling && title.x === 0, "Short title should stay still")) return false;
@@ -123,7 +144,9 @@ ShellRoot {
                 && captureMarquee(row, "02-scroll"), "Marquee did not scroll toward the end")) return false;
         if (!check(waitForTitle(() => viewport.offset >= viewport.travel - 0.1, 8000)
                 && captureMarquee(row, "03-end"), "Marquee did not reveal the whole ending")) return false;
-        if (!check(waitForTitle(() => viewport.offset === 0, 1000)
+        tester.wait(550);
+        if (!check(viewport.offset >= viewport.travel - 0.1, "Marquee end pause was too short")) return false;
+        if (!check(waitForTitle(() => viewport.offset === 0, 1600)
                 && captureMarquee(row, "04-reset"), "Marquee did not snap back to the start")) return false;
         tester.wait(250);
         if (!check(title.x === 0, "Next loop skipped the start pause")) return false;
@@ -182,7 +205,7 @@ ShellRoot {
         playing.position /= 2;
         click(buttons[0]);
         click(buttons[1]);
-        if (!check(!playing.isPlaying && row.player === playing, "Pausing switched the compact player")) return false;
+        if (!check(!playing.isPlaying && row.playback?.source === playing, "Pausing switched the compact player")) return false;
         click(buttons[1]);
         click(buttons[2]);
         click(buttons[3]);
@@ -210,8 +233,8 @@ ShellRoot {
         return true;
     }
     function exerciseCards(cards) {
-        const card = cards.find(c => c.player === playing);
-        const other = cards.find(c => c.player === paused);
+        const card = cards.find(c => c.playback?.source === playing);
+        const other = cards.find(c => c.playback?.source === paused);
         const get = (c, name) => walk(c, i => i.objectName === name)[0];
         const shuffle = get(card, "mediaShuffle");
         const repeat = get(card, "mediaRepeat");
@@ -299,6 +322,33 @@ ShellRoot {
         playing.canControl = true;
         playing.canRaise = true;
         click(options);
+        // A player can disappear and come back while a gesture is held.
+        // Releasing must not write an edit started before the source changed.
+        const initialPlayback = card.playback;
+        const initialPosition = playing.position;
+        const initialVolume = playing.volume;
+        const initialSeeks = playing.seeks;
+        input.mousePress(progress, progress.width * 0.4, y, Qt.LeftButton, Qt.NoModifier, 5);
+        input.mouseMove(progress, progress.width * 0.72, y, 5, Qt.LeftButton, Qt.NoModifier);
+        if (!check(progress.pressed && progress.pendingPosition >= 0, "Seek drag did not start")) return false;
+        card.playback = alternatePlayback;
+        card.playback = Qt.binding(() => card.payload.playback ?? null);
+        input.mouseRelease(progress, progress.width * 0.72, y, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!check(card.playback === initialPlayback && playing.seeks === initialSeeks
+            && playing.position === initialPosition, "Seek from before player switch still committed")) return false;
+        click(options);
+        tester.wait(320);
+        const vy = volume.height / 2;
+        input.mousePress(volume, volume.width * 0.45, vy, Qt.LeftButton, Qt.NoModifier, 5);
+        input.mouseMove(volume, volume.width * 0.8, vy, 5, Qt.LeftButton, Qt.NoModifier);
+        if (!check(volume.pressed && volume.pendingVolume >= 0, "Volume drag did not start")) return false;
+        card.playback = alternatePlayback;
+        card.playback = Qt.binding(() => card.payload.playback ?? null);
+        card.optionsOpen = true;
+        input.mouseRelease(volume, volume.width * 0.8, vy, Qt.LeftButton, Qt.NoModifier, 5);
+        if (!check(card.playback === initialPlayback && playing.volume === initialVolume,
+            "Volume edit from before player switch still committed")) return false;
+        console.log("MEDIA_PLAYER_SWITCH_PASS interrupted seek and volume drag");
         console.log("MEDIA_OPTIONS_PASS pointer and keyboard volume, bounded speed, open, stop, collapse, capability removal");
         console.log("MEDIA_TRANSPORT_PASS transport, shuffle, repeat, pointer/keyboard seek, stale drag, read-only and unknown duration");
         return true;
@@ -326,15 +376,17 @@ ShellRoot {
                 if (!root.check(row && !row.visible && delta === root.emptyDelta, "Empty row occupies space")) return;
             } else if (root.step === 4) {
                 const cards = root.walk(item, i => i.objectName !== "quickSettingsNowPlaying"
-                    && (i.player === playing || i.player === paused));
+                    && (i.playback?.source === playing || i.playback?.source === paused));
                 if (!root.check(state.activeTab === "audio" && cards.length === 2, "Audio route/cards missing: " + cards.length)) return;
+                if (!root.check(cards.find(card => card.playback?.source === playing)?.playback === ShellDomains.audio.playback.primary,
+                    "Audio and Overview must share the same playback state")) return;
                 if (!root.exerciseCards(cards)) return;
                 // Render the reduced Audio card by default, not its optional controls.
-                const activeCard = cards.find(card => card.player === playing);
+                const activeCard = cards.find(card => card.playback?.source === playing);
                 root.click(root.walk(activeCard, i => i.objectName === "mediaOptions")[0]);
                 tester.wait(220);
             } else {
-                if (!root.check(row && row.visible && MediaPlayback.primary === playing && row.extraPlayers === 1,
+                if (!root.check(row && row.visible && MediaPlayback.primary?.source === playing && row.extraPlayers === 1,
                                 "Overview did not choose playing player")) return;
                 const volumeTile = root.walk(item, i => i.objectName === "quickSettingsLevel:audio")[0];
                 const brightnessTile = root.walk(item, i => i.objectName === "quickSettingsLevel:energy")[0];
@@ -346,7 +398,17 @@ ShellRoot {
                             && y + row.height <= brightness.mapToItem(item, 0, 0).y,
                             "Media row overlaps its adjacent sliders")) return;
                 if (!root.check(root.step === 3 || !overview.scrollable, "Unexpected scrolling at " + dashboard.height)) return;
-                if (root.step === 1 && !root.exerciseOverview(row)) return;
+                if (root.step === 1) {
+                    const primary = ShellDomains.audio.playback.primary;
+                    Media.PrimaryMprisPlayer.players = [playing];
+                    if (!root.check(ShellDomains.audio.playback.primary === primary
+                        && ShellDomains.audio.playback.extraPlayers === 0,
+                        "Removing a secondary player replaced primary state")) return;
+                    Media.PrimaryMprisPlayer.players = [paused, playing];
+                    if (!root.check(row.playback === primary && row.extraPlayers === 1,
+                        "Overview disagrees with Audio after discovery")) return;
+                    if (!root.exerciseOverview(row)) return;
+                }
                 if (root.step === 2) {
                     const title = root.walk(row, i => i.objectName === "mediaTrackTitle")[0];
                     if (!root.exerciseMarquee(row, title)) return;

@@ -43,6 +43,11 @@ Singleton {
 
         function makeShaped(ev, depth, sortScore, childEvs, forceInclude, options, placement, decision) {
             var acceptOwnScore = ev.ownScoreBase !== undefined ? ev.ownScoreBase > 0 : ev.ownScore > 0;
+            // A weak switch is not an ordinary search suggestion: giving
+            // it the default row can execute a command for unmatched input.
+            // Explicit browsing and admitted switch results still work.
+            if (ev.node.kind === "switch" && !forceInclude && !canInclude(ev))
+                return;
             if (ev.node.kind !== "root" && (forceInclude || canInclude(ev) || acceptOwnScore)) {
                 collected.push({
                     ev: ev,

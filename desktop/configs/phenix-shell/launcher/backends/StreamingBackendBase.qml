@@ -7,6 +7,7 @@ LauncherBackendBase {
 
     property string pendingCompositeQuery: ""
     property string compositeQuery: ""
+    property string streamError: ""
     property var streamItemsById: ({})
     property var streamOrder: []
     readonly property var compositeResults: streamOrder.map(function(id) { return streamItemsById[id]; }).filter(Boolean)
@@ -42,17 +43,21 @@ LauncherBackendBase {
             return;
         }
         if (Array.isArray(update)) {
+            root.streamError = "";
             tracer.trace("applyStreamUpdate", function() { return { op: "reset-array", count: update.length }; });
             root.resetStream(update);
             return;
         }
         tracer.trace("applyStreamUpdate", function() { return { op: update.op, backendId: root.backendId }; });
         if (update.op === "reset") {
+            root.streamError = update.error || "";
             root.resetStream(update.items || []);
             return;
         }
-        if (update.op === "clear")
+        if (update.op === "clear") {
+            root.streamError = "";
             root.resetStream([]);
+        }
     }
 
     readonly property var applyStreamUpdate: prof.fn("applyStreamUpdate", _applyStreamUpdate)

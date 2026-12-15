@@ -1,14 +1,14 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQml
 import qs.services
 
 Item {
     id: root
 
     property string iconName: "audio-volume-high-symbolic"
-    property color iconColor: Config.styling.text0
+    property color iconColor: accentColor
     property bool showIcon: true
+    property bool muted: false
     property string valueText: ""
     property string iconAccessibleName: ""
     property real from: 0
@@ -28,58 +28,49 @@ Item {
 
     SemanticRow {
         id: row
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        height: parent.height
+        width: Math.min(parent.width, Config.controlMetrics.sliderMaximumLength
+            + root.valueTextWidth + spacing + (root.showIcon ? root.iconSize + spacing : 0))
 
-        Icon {
+        DashboardIconButton {
+            objectName: "audioLevelMute"
             visible: root.showIcon
             Layout.preferredWidth: root.iconSize
             Layout.minimumWidth: root.iconSize
             Layout.maximumWidth: root.iconSize
-            Layout.preferredHeight: root.iconSize
+            Layout.preferredHeight: Config.controlMetrics.hitHeight
             iconName: root.iconName
-            color: root.iconColor
-            implicitSize: root.iconSize
-
-            ActionButton {
-                anchors.fill: parent
-                visible: root.showIcon
-                enabled: root.enabled
-                highlightThickness: 0
-                accessibleName: root.iconAccessibleName
-                toolTipText: root.iconAccessibleName
-                onClicked: root.iconClicked()
-            }
+            iconColor: root.iconColor
+            accentColor: root.accentColor
+            backgroundColor: "transparent"
+            highlightThickness: 0
+            accessibleName: root.iconAccessibleName
+            onClicked: root.iconClicked()
         }
 
-        StyledSlider {
+        LevelSlider {
             id: slider
             Layout.fillWidth: true
             enabled: root.enabled
             from: root.from
             to: root.to
             stepSize: root.stepSize
+            setPoint: root.value
             accentColor: root.accentColor
-
-            Binding {
-                target: slider
-                property: "value"
-                value: root.value
-                when: !slider.pressed
-            }
-
-            onMoved: root.valueModified(value)
+            subdued: root.muted
+            onCommitted: value => root.valueModified(value)
         }
 
-        SliderValueEntry {
-            Layout.preferredWidth: root.valueTextWidth
-            Layout.minimumWidth: root.valueTextWidth
-            Layout.maximumWidth: root.valueTextWidth
-            enabled: root.enabled && root.valueText !== ""
+        LevelValueEntry {
+            minimumValueWidth: root.valueTextWidth
+            readingAvailable: root.valueText !== "" && root.valueText !== "–"
             slider: slider
-            displayText: root.valueText
-            ink: root.enabled ? Config.styling.text1 : Config.styling.text2
+            muted: root.muted
+            accentColor: root.accentColor
             fontSize: 11
-            onValueEntered: value => root.valueModified(value)
         }
+
     }
 }

@@ -53,14 +53,17 @@ QtObject {
         return null;
     }
 
-    function _flatten(results, collapsedState, selectable) {
+    function _flatten(results, collapsedState, selectable, visibleInTree) {
         var out = [];
         function visit(row, parentIndex, depth, path) {
             if (!row) return;
             var children = row.children || [];
             var key = root.rowKey(row);
+            var visible = depth > 0 && visibleInTree ? visibleInTree(parentIndex, key) : null;
+            if (visible === false) return;
             var currentPath = path.concat([key]);
-            var isExpanded = row.alwaysExpanded !== false;
+            var isExpanded = visible === true || row.alwaysExpanded !== false
+                || (depth === 0 && collapsedState[parentIndex] === false);
             if (selectable(row))
                 out.push({ key: key, row: row, parentIndex: parentIndex, depth: depth, treeDepth: depth, path: currentPath, isTreeChild: depth > 0 });
             if (!isExpanded || collapsedState[parentIndex])
@@ -81,7 +84,7 @@ QtObject {
             return null;
         var current = targets.findIndex(function(target) { return target.key === currentKey; });
         if (current < 0)
-            current = 0;
+            return targets[delta < 0 ? targets.length - 1 : 0];
         var next = (current + delta + targets.length) % targets.length;
         return targets[next];
     }

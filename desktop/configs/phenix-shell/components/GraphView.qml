@@ -1,5 +1,6 @@
 import QtQuick
 import qs.services
+import "HistoryState.js" as History
 
 Item {
     id: root
@@ -8,6 +9,10 @@ Item {
     implicitHeight: 180
 
     property var graphs: []
+    property bool showHistoryState: false
+    property bool historyAvailable: true
+    readonly property string historyState: !historyAvailable ? "unavailable" : _historyState
+    property string _historyState: "collecting"
     property var markers: []
     property real xMarkerInterval: 0
     property var xMarkerLabel: null
@@ -413,6 +418,21 @@ Item {
         root._dirtyReasons = ({});
     }
 
+    onHistoryAvailableChanged: root.requestRender("", "history")
+    onShowHistoryStateChanged: root.requestRender("", "history")
+
+    SemanticLabel {
+        anchors.centerIn: parent
+        width: Math.max(0, parent.width - 2 * Config.spacing.xs)
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        role: SemanticLabel.Supporting
+        visible: root.showHistoryState && root.historyState !== "ready"
+        text: root.historyState === "unavailable" ? qsTr("History unavailable")
+            : root.historyState === "hidden" ? qsTr("No series selected")
+            : qsTr("Collecting history…")
+    }
+
     Canvas {
         id: canvas
         anchors.fill: parent
@@ -424,11 +444,23 @@ Item {
 
             const ctx = getContext("2d");
             ctx.reset();
+            ctx.clearRect(0, 0, width, height);
 
             const w = width;
             const h = height;
             root.globalBounds = root._computeGlobalBounds(root.viewport.maxX);
             const view = root._currentViewport();
+            const names = root.renderNames().filter(name => root.isSeriesVisible(name));
+            const traces = names.map(name => {
+                const series = root.series(name);
+                return { series: series, points: root._seriesPoints(series, view) };
+            });
+            if (root.showHistoryState) {
+                root._historyState = History.state(root.historyAvailable,
+                    traces.map(trace => trace.points), view.minX, view.maxX);
+                if (root.historyState !== "ready")
+                    return;
+            }
 
             ctx.font = "10px sans-serif";
             const padTop = root.padding.top !== undefined ? root.padding.top : 8;
@@ -503,11 +535,10 @@ Item {
                 ctx.globalAlpha = 1;
             }
 
-            const names = root.renderNames();
-            for (let n = 0; n < names.length; n++) {
-                const item = root.series(names[n]);
-                const data = root._seriesPoints(item, view);
-                if (!item || !root.isSeriesVisible(names[n]) || data.length === 0)
+            for (const trace of traces) {
+                const item = trace.series;
+                const data = trace.points;
+                if (!item || data.length === 0)
                     continue;
 
                 ctx.strokeStyle = item.color || Config.colors.blue;
