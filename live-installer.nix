@@ -47,7 +47,20 @@ let
       };
     };
   };
-  live = { lib, pkgs, modulesPath, ... }: {
+  live = { lib, pkgs, modulesPath, ... }:
+  let
+    installer = pkgs.writeShellApplication {
+      name = "phenix-installer";
+      runtimeInputs = [ pkgs.xorg.xhost ];
+      text = ''
+        # Calamares applies keyboard settings via X11. Keep its privileged GUI
+        # on XWayland rather than passing the root process a native Wayland socket.
+        xhost +SI:localuser:root >/dev/null
+        trap 'xhost -SI:localuser:root >/dev/null || true' EXIT
+        sudo -E env QT_QPA_PLATFORM=xcb ${lib.getExe pkgs.calamares-nixos} "$@"
+      '';
+    };
+  in {
     imports = [
       (modulesPath + "/installer/cd-dvd/installation-cd-graphical-base.nix")
       desktop
@@ -76,15 +89,24 @@ let
       pkgs.glibcLocales
       pkgs.gparted
       pkgs.git
+      pkgs.xdotool
+      installer
+      (pkgs.makeDesktopItem {
+        name = "phenix-installer";
+        desktopName = "Installer";
+        exec = "${lib.getExe installer}";
+        icon = "system-installer";
+        categories = [ "System" ];
+      })
     ];
     nixpkgs.overlays = [
       (final: prev: {
-        # Keep the upstream launcher and command; only change its visible name.
+        # Hide the upstream desktop entry: the live session has one safe launcher.
         calamares-nixos = prev.calamares-nixos.overrideAttrs (old: {
           postInstall = (old.postInstall or "") + ''
             for desktop in "$out"/share/applications/*.desktop; do
               test -f "$desktop" || continue
-              sed -i -e 's/^Name=.*/Name=Installer/' -e '/^Name\[/d' "$desktop"
+              printf '\\nNoDisplay=true\\n' >> "$desktop"
             done
           '';
         });
