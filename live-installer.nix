@@ -34,6 +34,7 @@ let
             inputs.phenix-hosts.homeModules.devTools
           ];
           phenix.devTools.enable = true;
+          nixpkgs.config.allowUnfree = true;
           home.packages = [
             inputs.phenix-nvim.packages.${pkgs.stdenv.hostPlatform.system}.nvim-nix
             inputs.phenix-harness.packages.${pkgs.stdenv.hostPlatform.system}.default
@@ -54,12 +55,13 @@ let
 
     phenix.installer.user = "nixos";
     networking.hostName = "phenix-live";
-    image.baseName = "phenix-live-x86_64";
+    image.baseName = lib.mkForce "phenix-live-x86_64";
     i18n.defaultLocale = "en_US.UTF-8";
     i18n.supportedLocales = [ "all" ];
     time.timeZone = "Europe/Berlin";
     services.xserver.xkb.layout = "de";
     console.keyMap = "de";
+    isoImage.compressImage = false;
     services.displayManager.autoLogin = {
       enable = true;
       user = "nixos";
