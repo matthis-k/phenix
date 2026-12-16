@@ -73,18 +73,21 @@ let
           enableRuntimeLuaImport = true;
         };
         sops.enable = lib.mkForce config.phenix.installer.provisionedIdentity;
-        nordvpn.technology = "OPENVPN";
+        nordvpn = {
+          technology = "OPENVPN";
+          connectByDefault = config.phenix.installer.provisionedIdentity;
+        };
       };
 
-      # Provision secrets separately on the new machine. Keep passwords
-      # installed by Calamares rather than copying the old laptop's hash.
+      # Keep passwords installed by Calamares, rather than copying the old
+      # laptop hash. Without an age identity, omit SOPS secrets but retain
+      # the normal workstation services and public-key-only SSH policy.
       sops.secrets = lib.mkIf (!config.phenix.installer.provisionedIdentity) (lib.mkForce { });
       users.mutableUsers = true;
       users.users.${userName}.extraGroups = [ "video" "audio" ];
       services.displayManager.autoLogin.enable =
         lib.mkForce (config.boot.initrd.luks.devices != { });
       services.displayManager.autoLogin.user = userName;
-      services.openssh.enable = lib.mkForce config.phenix.installer.provisionedIdentity;
 
       # Until the new host is enrolled in the workspace, rebuild the local
       # generated flake rather than falling back to an old host configuration.
