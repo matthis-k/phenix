@@ -126,6 +126,7 @@
 
       imports = [
         ./phenix-re-exports.nix
+        ./live-installer.nix
         ./workspace-apps.nix
       ];
 
