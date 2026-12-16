@@ -180,16 +180,24 @@ try:
     # Drive the actual Qt GUI. These snapshots require visual inspection to
     # confirm which page was reached; a running process alone is not a pass.
     xdo(f"windowactivate --sync {window}")
-    for index in range(3):
-        xdo("key alt+n")
-        time.sleep(4)
-        screenshot(f"03-next-{index}")
-        installer_window()
-    xdo("type --clearmodifiers 'VM Test User'")
+    # The personalized ISO now goes directly from Welcome to Users.
+    # Capture the locked identity and exercise the password entry page.
+    xdo("key alt+n")
+    time.sleep(4)
+    screenshot("03-users")
+    installer_window()
+    # Full name / login are read-only and the root password is disabled.
+    # Tab reaches the first available password input from the page.
     xdo("key Tab")
-    xdo("type --clearmodifiers 'vmtest'")
-    time.sleep(10)
-    screenshot("04-after-user-input")
+    xdo("type --clearmodifiers 'VmTest-38-passphrase'")
+    xdo("key Tab")
+    xdo("type --clearmodifiers 'VmTest-38-passphrase'")
+    time.sleep(4)
+    screenshot("04-after-password-input")
+    installer_window()
+    xdo("key alt+n")
+    time.sleep(4)
+    screenshot("05-partition-page")
     installer_window()
     guest("! coredumpctl --no-pager list 2>/dev/null | grep -Ei 'calamares|quickshell'")
     if failures:
