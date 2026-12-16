@@ -86,6 +86,7 @@ flake = """{
       modules = [
         ./configuration.nix
         phenix.nixosModules.installerLaptop
+        { phenix.installer.provisionedIdentity = @KEYED@; }
       ];
     };
   };
@@ -95,10 +96,17 @@ anchor = '    # build nixos-install command\n'
 addition = (
     '    # Install the exact Phenix source used to construct the live medium.\n'
     '    target = os.path.join(root_mount_point, "etc/nixos")\n'
+    '    identity = os.environ.get("PHENIX_INSTALLER_IDENTITY")\n'
+    '    if identity:\n'
+    '        if not root_is_encrypted:\n'
+    '            return ("Encrypted root required", "The private ISO requires LUKS2 root storage.")\n'
+    '        identity_dir = os.path.join(root_mount_point, "var/lib/sops-nix")\n'
+    '        subprocess.check_call(["pkexec", "install", "-d", "-m", "0700", identity_dir])\n'
+    '        subprocess.check_call(["pkexec", "install", "-m", "0600", "-o", "root", "-g", "root", identity, os.path.join(identity_dir, "key.txt")])\n'
     '    subprocess.check_call(["pkexec", "cp", "-r", "--no-preserve=mode,ownership", '
     + repr(source) + ', os.path.join(target, "phenix-source")])\n'
     '    libcalamares.utils.host_env_process_output(["cp", "/dev/stdin", '
-    'os.path.join(target, "flake.nix")], None, ' + repr(flake.replace("@HOSTNAME@", hostname)) + ')\n'
+    'os.path.join(target, "flake.nix")], None, ' + repr(flake.replace("@HOSTNAME@", hostname)) + '.replace("@KEYED@", "true" if identity else "false"))\n'
     # nixos-install first resolves flake metadata to a URL containing its NAR
     # hash, then builds that URL. Creating flake.lock during metadata changes
     # the source tree between those operations. Lock it before resolving it.
