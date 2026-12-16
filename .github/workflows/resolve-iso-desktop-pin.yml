@@ -1,0 +1,25 @@
+name: Resolve ISO desktop pin
+on:
+  push:
+    branches: [ci/resolve-iso-desktop-pin]
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve exact pin
+        run: |
+          sed -i 's|url = "github:matthis-k/phenix-de";|url = "github:matthis-k/phenix-de/3b1302564d53c4c30704f6202ad20871cbdfd1fd";|' flake.nix
+          nix flake lock --update-input phenix-de
+          git diff -- flake.nix flake.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: resolved-desktop-pin
+          path: |
+            flake.nix
+            flake.lock
