@@ -84,7 +84,7 @@ def guest(command, timeout=60, check=True):
 def user(command, check=True):
     return guest("runuser -u nixos -- env XDG_RUNTIME_DIR=/run/user/1000 "
                  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
-                 "bash -c " + shell_quote("export PATH=/etc/profiles/per-user/nixos/bin:/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + command), check=check)
+                 "bash -c " + shell_quote("export PATH=/etc/profiles/per-user/nixos/bin:/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + "eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|HYPRLAND_INSTANCE_SIGNATURE)=' | sed 's/^/export /')\"\n" + command), check=check)
 
 
 def shell_quote(s):
