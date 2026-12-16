@@ -5,25 +5,31 @@ let
       inputs.phenix-de.nixosModules.desktop
       inputs.phenix-pins.inputs.home-manager.nixosModules.home-manager
     ];
-    nix.settings.experimental-features = [ "nix-command" "flakes" ];
-    nixpkgs.config.allowUnfree = lib.mkDefault true;
-    phenix.de.hyprland = {
-      displayManager.backend = "phenix";
-      monitors = [ { output = ""; } ];
-      enableRuntimeLuaImport = true;
+    options.phenix.installer.user = lib.mkOption {
+      type = lib.types.str;
+      description = "Normal user for the portable Phenix desktop profile.";
     };
-    services.displayManager.phenix.enable = true;
-    programs.phenix-lock.enable = lib.mkDefault true;
-    home-manager = {
-      useGlobalPkgs = true;
-      useUserPackages = true;
-      users = lib.mapAttrs (_: _: {
-        imports = [ inputs.phenix-de.homeModules.desktop ];
-        home.stateVersion = config.system.stateVersion;
-        home.file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
-          ln -s /run/phenix/hypr/nix-import.lua "$out"
-        '';
-      }) (lib.filterAttrs (_: user: user.isNormalUser) config.users.users);
+    config = {
+      nix.settings.experimental-features = [ "nix-command" "flakes" ];
+      nixpkgs.config.allowUnfree = lib.mkDefault true;
+      phenix.de.hyprland = {
+        displayManager.backend = "phenix";
+        monitors = [ { output = ""; } ];
+        enableRuntimeLuaImport = true;
+      };
+      services.displayManager.phenix.enable = true;
+      programs.phenix-lock.enable = lib.mkDefault true;
+      home-manager = {
+        useGlobalPkgs = true;
+        useUserPackages = true;
+        users.${config.phenix.installer.user} = {
+          imports = [ inputs.phenix-de.homeModules.desktop ];
+          home.stateVersion = config.system.stateVersion;
+          home.file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
+            ln -s /run/phenix/hypr/nix-import.lua "$out"
+          '';
+        };
+      };
     };
   };
   live = { lib, pkgs, modulesPath, ... }: {
@@ -33,6 +39,7 @@ let
       inputs.phenix-hosts.nixosModules.audio
     ];
 
+    phenix.installer.user = "nixos";
     networking.hostName = "phenix-live";
     i18n.defaultLocale = "en_US.UTF-8";
     i18n.supportedLocales = [ "all" ];
