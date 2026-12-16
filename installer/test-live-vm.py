@@ -29,7 +29,7 @@ def wait_for(fn, timeout=180, description="condition"):
             result = fn()
             if result:
                 return result
-        except (OSError, RuntimeError) as err:
+        except (OSError, RuntimeError, ValueError, IndexError) as err:
             last = err
         time.sleep(2)
     raise RuntimeError(f"Timed out waiting for {description}: {last}")
@@ -45,8 +45,15 @@ class RPC:
             self.read()
             self.call("qmp_capabilities")
 
+    def close(self):
+        self.stream.close()
+        self.sock.close()
+
     def read(self):
-        return json.loads(self.stream.readline())
+        line = self.stream.readline()
+        if not line:
+            raise RuntimeError("RPC connection closed")
+        return json.loads(line)
 
     def call(self, cmd, args=None):
         self.stream.write(json.dumps({"execute": cmd, "arguments": args or {}}).encode() + b"\n")
@@ -77,7 +84,7 @@ def guest(command, timeout=60, check=True):
 def user(command, check=True):
     return guest("runuser -u nixos -- env XDG_RUNTIME_DIR=/run/user/1000 "
                  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
-                 "bash -c " + shell_quote(command), check=check)
+                 "bash -c " + shell_quote("export PATH=/etc/profiles/per-user/nixos/bin:/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + command), check=check)
 
 
 def shell_quote(s):
@@ -112,7 +119,7 @@ for path in (QMP, QGA):
     path.unlink(missing_ok=True)
 log = (OUT / "qemu.log").open("w")
 vm = subprocess.Popen([
-    "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm:tcg",
+    "qemu-system-x86_64", "-machine", "q35,accel=kvm:tcg",
     "-cpu", "max", "-smp", "4", "-m", "6144", "-display", "none",
     "-vga", "virtio", "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
     "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf / 'OVMF_CODE_4M.fd'}",
@@ -127,12 +134,45 @@ vm = subprocess.Popen([
 agent = monitor = None
 try:
     monitor = wait_for(lambda: RPC(QMP, qmp=True), 60, "QEMU monitor")
-    agent = wait_for(lambda: RPC(QGA), 60, "guest-agent socket")
-    wait_for(lambda: agent.call("guest-ping") == {}, 300, "booted live guest agent")
+    def connect_agent():
+        probe = RPC(QGA)
+        try:
+            probe.call("guest-sync", {"id": 12345})
+            return probe
+        except Exception:
+            probe.close()
+            raise
+    agent = wait_for(connect_agent, 300, "booted live guest agent")
     wait_for(lambda: user("systemctl --user is-active phenix-shell.service").strip() == "active",
              180, "automatic graphical login and shell")
     print(guest("lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS"), flush=True)
     screenshot("01-live-desktop")
+    failures = []
+    # Exercise the actual live launcher and require completed, nonempty results.
+    def launcher_query(query, expected):
+        user("phenix-shell ipc call launcher setQuery " + shell_quote(query))
+        def ready():
+            raw = user("phenix-shell ipc call launcher state visual")
+            state = json.loads(raw)
+            (OUT / ("launcher-" + expected + ".json")).write_text(json.dumps(state, indent=2))
+            if state.get("query") != query or state.get("modelBusy") or not state.get("resultsCount"):
+                return False
+            if not any(expected.lower() in str(row.get("title", "")).lower() for row in state.get("rows", [])):
+                return False
+            return state
+        wait_for(ready, 30, "launcher result for " + query)
+    try:
+        user("phenix-shell ipc call launcher open")
+        for query, expected in (("4+6", "10"), ("Installer", "Installer")):
+            try:
+                launcher_query(query, expected)
+                screenshot("launcher-" + expected)
+            except RuntimeError as err:
+                failures.append(str(err))
+    except RuntimeError as err:
+        failures.append(str(err))
+    finally:
+        user("phenix-shell ipc call launcher close", check=False)
     # Use the same entry point as the launcher, not a test-only root invocation.
     user("systemd-run --user --unit=phenix-installer-smoke phenix-installer -d")
     window = wait_for(installer_window, 90, "Calamares XWayland window")
@@ -152,7 +192,9 @@ try:
     screenshot("04-after-user-input")
     installer_window()
     guest("! coredumpctl --no-pager list 2>/dev/null | grep -Ei 'calamares|quickshell'")
-    print("ISO boot and GUI process survival checks passed; page screenshots require review.", flush=True)
+    if failures:
+        raise RuntimeError("\n".join(failures))
+    print("ISO boot, launcher results and GUI process survival checks passed; page screenshots require review.", flush=True)
 finally:
     if agent:
         try:
