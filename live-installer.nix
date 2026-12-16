@@ -1,5 +1,9 @@
 { inputs, ... }:
 let
+  hosts = inputs.phenix-hosts;
+  inventory = import (hosts.outPath + "/modules/inventory.nix");
+  userName = inventory.primaryUser;
+  hostName = "${userName}-elitebook-phenix";
   desktop = { config, lib, pkgs, ... }: {
     imports = [
       inputs.phenix-de.nixosModules.desktop
@@ -47,6 +51,45 @@ let
       };
     };
   };
+  # New host: reuse the laptop's common workstation policy, never its
+  # hard-coded storage, resume device, or machine-specific hardware.
+  installed =
+    { config, lib, ... }:
+    {
+      imports = [
+        hosts.nixosModules.workstation
+        (hosts.outPath + "/modules/nixos/boot/common.nix")
+      ];
+
+      networking.hostName = hostName;
+      phenix = {
+        host.role = "laptop";
+        de.hyprland = {
+          displayManager.backend = "phenix";
+          monitors = [ { output = ""; } ];
+          enableRuntimeLuaImport = true;
+        };
+        sops.enable = lib.mkForce false;
+        nordvpn.technology = "OPENVPN";
+      };
+
+      # Provision secrets separately on the new machine. Keep passwords
+      # installed by Calamares rather than copying the old laptop's hash.
+      sops.secrets = lib.mkForce { };
+      users.mutableUsers = true;
+      users.users.${userName}.extraGroups = [ "video" "audio" ];
+      services.displayManager.autoLogin.enable =
+        lib.mkForce (config.boot.initrd.luks.devices != { });
+      services.displayManager.autoLogin.user = userName;
+      services.openssh.enable = false;
+
+      # Until the new host is enrolled in the workspace, rebuild the local
+      # generated flake rather than falling back to an old host configuration.
+      home-manager.users.${userName} = {
+        imports = [ hosts.homeModules.matthisk ];
+        home.sessionVariables.PHENIX_FLAKE = lib.mkForce "/etc/nixos";
+      };
+    };
   live = { lib, pkgs, modulesPath, ... }:
   let
     installer = pkgs.writeShellApplication {
@@ -81,6 +124,7 @@ let
     };
     programs.phenix-lock.enable = lib.mkForce false;
     services.openssh.enable = lib.mkForce false;
+    services.qemuGuest.enable = true;
     security.polkit.enablePkexecWrapper = true;
     programs.partition-manager.enable = true;
     environment.systemPackages = [
@@ -113,7 +157,7 @@ let
         calamares-nixos-extensions = prev.calamares-nixos-extensions.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ final.python3 ];
           postPatch = (old.postPatch or "") + ''
-            python3 ${./installer/patch-calamares.py} ${inputs.self.outPath}
+            python3 ${./installer/patch-calamares.py} ${inputs.self.outPath} ${lib.escapeShellArg userName} ${lib.escapeShellArg hostName}
           '';
         });
       })
@@ -121,6 +165,7 @@ let
   };
 in {
   flake.nixosModules.installerDesktop = desktop;
+  flake.nixosModules.installerLaptop = installed;
   flake.nixosConfigurations.phenix-live = inputs.nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
     modules = [ live ];
