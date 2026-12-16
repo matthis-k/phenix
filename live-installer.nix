@@ -1,0 +1,87 @@
+{ inputs, ... }:
+let
+  desktop = { config, lib, pkgs, ... }: {
+    imports = [
+      inputs.phenix-de.nixosModules.desktop
+      inputs.phenix-pins.inputs.home-manager.nixosModules.home-manager
+    ];
+    nix.settings.experimental-features = [ "nix-command" "flakes" ];
+    nixpkgs.config.allowUnfree = lib.mkDefault true;
+    phenix.de.hyprland = {
+      displayManager.backend = "phenix";
+      monitors = [ { output = ""; } ];
+      enableRuntimeLuaImport = true;
+    };
+    services.displayManager.phenix.enable = true;
+    programs.phenix-lock.enable = lib.mkDefault true;
+    home-manager = {
+      useGlobalPkgs = true;
+      useUserPackages = true;
+      users = lib.mapAttrs (_: _: {
+        imports = [ inputs.phenix-de.homeModules.desktop ];
+        home.stateVersion = config.system.stateVersion;
+        home.file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
+          ln -s /run/phenix/hypr/nix-import.lua "$out"
+        '';
+      }) (lib.filterAttrs (_: user: user.isNormalUser) config.users.users);
+    };
+  };
+  live = { lib, pkgs, modulesPath, ... }: {
+    imports = [
+      (modulesPath + "/installer/cd-dvd/installation-cd-graphical-base.nix")
+      desktop
+      inputs.phenix-hosts.nixosModules.audio
+    ];
+
+    networking.hostName = "phenix-live";
+    i18n.defaultLocale = "en_US.UTF-8";
+    i18n.supportedLocales = [ "all" ];
+    time.timeZone = "Europe/Berlin";
+    services.xserver.xkb.layout = "de";
+    console.keyMap = "de";
+    services.displayManager.autoLogin = {
+      enable = true;
+      user = "nixos";
+    };
+    programs.phenix-lock.enable = lib.mkForce false;
+    services.openssh.enable = lib.mkForce false;
+    security.polkit.enablePkexecWrapper = true;
+    programs.partition-manager.enable = true;
+    environment.systemPackages = [
+      pkgs.calamares-nixos
+      pkgs.calamares-nixos-extensions
+      pkgs.glibcLocales
+      pkgs.gparted
+      pkgs.git
+      pkgs.kdePackages.dolphin
+      (pkgs.makeDesktopItem {
+        name = "phenix-install";
+        desktopName = "Install Phenix (experimental)";
+        exec = "${pkgs.calamares-nixos}/bin/calamares";
+        icon = "system-installer";
+        categories = [ "System" ];
+      })
+    ];
+    nixpkgs.overlays = [
+      (final: prev: {
+        calamares-nixos-extensions = prev.calamares-nixos-extensions.overrideAttrs (old: {
+          nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ final.python3 ];
+          postPatch = (old.postPatch or "") + ''
+            python3 ${./installer/patch-calamares.py} ${inputs.self.outPath}
+          '';
+        });
+      })
+    ];
+  };
+in {
+  flake.nixosModules.installerDesktop = desktop;
+  flake.nixosConfigurations.phenix-live = inputs.nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    modules = [ live ];
+  };
+  perSystem = { system, lib, ... }: {
+    packages = lib.optionalAttrs (system == "x86_64-linux") {
+      live-iso = inputs.self.nixosConfigurations.phenix-live.config.system.build.isoImage;
+    };
+  };
+}
