@@ -59,8 +59,11 @@ let
       imports = [
         hosts.nixosModules.workstation
         (hosts.outPath + "/modules/nixos/boot/common.nix")
+        (hosts.outPath + "/modules/nixos/users-matthisk.nix")
       ];
 
+      options.phenix.installer.provisionedIdentity = lib.mkEnableOption "provisioned SOPS identity";
+      config = {
       networking.hostName = hostName;
       phenix = {
         host.role = "laptop";
@@ -69,19 +72,19 @@ let
           monitors = [ { output = ""; } ];
           enableRuntimeLuaImport = true;
         };
-        sops.enable = lib.mkForce false;
+        sops.enable = lib.mkForce config.phenix.installer.provisionedIdentity;
         nordvpn.technology = "OPENVPN";
       };
 
       # Provision secrets separately on the new machine. Keep passwords
       # installed by Calamares rather than copying the old laptop's hash.
-      sops.secrets = lib.mkForce { };
+      sops.secrets = lib.mkIf (!config.phenix.installer.provisionedIdentity) (lib.mkForce { });
       users.mutableUsers = true;
       users.users.${userName}.extraGroups = [ "video" "audio" ];
       services.displayManager.autoLogin.enable =
         lib.mkForce (config.boot.initrd.luks.devices != { });
       services.displayManager.autoLogin.user = userName;
-      services.openssh.enable = false;
+      services.openssh.enable = lib.mkForce config.phenix.installer.provisionedIdentity;
 
       # Until the new host is enrolled in the workspace, rebuild the local
       # generated flake rather than falling back to an old host configuration.
@@ -89,18 +92,31 @@ let
         imports = [ hosts.homeModules.matthisk ];
         home.sessionVariables.PHENIX_FLAKE = lib.mkForce "/etc/nixos";
       };
+      };
     };
   live = { lib, pkgs, modulesPath, ... }:
   let
+    installerRoot = pkgs.writeShellApplication {
+      name = "phenix-installer-root";
+      runtimeInputs = [ pkgs.gnupg pkgs.coreutils ];
+      text = builtins.readFile ./installer/launch-root.sh + ''
+        ${lib.getExe pkgs.calamares-nixos} "$@" </dev/null
+      '';
+    };
     installer = pkgs.writeShellApplication {
       name = "phenix-installer";
-      runtimeInputs = [ pkgs.xorg.xhost ];
+      runtimeInputs = [ pkgs.xorg.xhost pkgs.kdePackages.kdialog ];
       text = ''
         # Calamares applies keyboard settings via X11. Keep its privileged GUI
         # on XWayland rather than passing the root process a native Wayland socket.
         xhost +SI:localuser:root >/dev/null
         trap 'xhost -SI:localuser:root >/dev/null || true' EXIT
-        sudo -E env QT_QPA_PLATFORM=xcb ${lib.getExe pkgs.calamares-nixos} "$@"
+        if test -f /iso/phenix/identity.gpg; then
+          kdialog --password "Unlock the private Phenix ISO identity" |
+            sudo -n -E env QT_QPA_PLATFORM=xcb ${lib.getExe installerRoot} "$@"
+        else
+          sudo -n -E env QT_QPA_PLATFORM=xcb ${lib.getExe installerRoot} "$@"
+        fi
       '';
     };
   in {
@@ -170,9 +186,22 @@ in {
     system = "x86_64-linux";
     modules = [ live ];
   };
-  perSystem = { system, lib, ... }: {
-    packages = lib.optionalAttrs (system == "x86_64-linux") {
-      live-iso = inputs.self.nixosConfigurations.phenix-live.config.system.build.isoImage;
+  perSystem = { system, lib, pkgs, ... }:
+    let
+      buildLiveIso = pkgs.writeShellApplication {
+        name = "build-live-iso";
+        runtimeInputs = [ pkgs.nix pkgs.gnupg pkgs.xorriso pkgs.coreutils ];
+        text = ''
+          export PHENIX_ISO_FLAKE=${lib.escapeShellArg (toString inputs.self.outPath)}
+        '' + builtins.readFile ./installer/build-live-iso.sh;
+      };
+    in {
+      packages = lib.optionalAttrs (system == "x86_64-linux") {
+        live-iso = inputs.self.nixosConfigurations.phenix-live.config.system.build.isoImage;
+        build-live-iso = buildLiveIso;
+      };
+      apps = lib.optionalAttrs (system == "x86_64-linux") {
+        build-live-iso = { type = "app"; program = lib.getExe buildLiveIso; };
+      };
     };
-  };
 }
