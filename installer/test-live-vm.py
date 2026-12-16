@@ -66,7 +66,7 @@ class RPC:
                 return result["return"]
 
 
-def guest(command, timeout=60, check=True):
+def guest(command, timeout=60, check=True, stdout_only=False):
     pid = agent.call("guest-exec", {
         "path": "/run/current-system/sw/bin/bash",
         "arg": ["-c", "export PATH=/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + command],
@@ -78,13 +78,15 @@ def guest(command, timeout=60, check=True):
     stderr = base64.b64decode(result.get("err-data", "")).decode(errors="replace")
     if check and result.get("exitcode") != 0:
         raise RuntimeError(f"{command}\n{stdout}\n{stderr}\n{result}")
+    if stdout_only:
+        return stdout
     return stdout + stderr
 
 
-def user(command, check=True):
+def user(command, check=True, stdout_only=False):
     return guest("runuser -u nixos -- env XDG_RUNTIME_DIR=/run/user/1000 "
                  "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "
-                 "bash -c " + shell_quote("export PATH=/etc/profiles/per-user/nixos/bin:/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + "eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|HYPRLAND_INSTANCE_SIGNATURE)=' | sed 's/^/export /')\"\n" + command), check=check)
+                 "bash -c " + shell_quote("export PATH=/etc/profiles/per-user/nixos/bin:/run/wrappers/bin:/run/current-system/sw/bin:$PATH\n" + "eval \"$(systemctl --user show-environment | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|HYPRLAND_INSTANCE_SIGNATURE)=' | sed 's/^/export /')\"\n" + command), check=check, stdout_only=stdout_only)
 
 
 def shell_quote(s):
@@ -152,8 +154,23 @@ try:
     def launcher_query(query, expected):
         user("phenix-shell ipc call launcher setQuery " + shell_quote(query))
         def ready():
-            raw = user("phenix-shell ipc call launcher state visual")
-            state = json.loads(raw)
+            raw = user("phenix-shell ipc call launcher state visual", stdout_only=True)
+            (OUT / ("launcher-" + expected + "-raw.log")).write_text(raw)
+            # IPC may print a status prefix before the JSON payload.
+            decoder = json.JSONDecoder()
+            state = None
+            for i, char in enumerate(raw):
+                if char != "{":
+                    continue
+                try:
+                    candidate, _ = decoder.raw_decode(raw[i:])
+                except ValueError:
+                    continue
+                if isinstance(candidate, dict) and "query" in candidate:
+                    state = candidate
+                    break
+            if state is None:
+                raise ValueError(f"No launcher state JSON in stdout: {raw[:500]!r}")
             (OUT / ("launcher-" + expected + ".json")).write_text(json.dumps(state, indent=2))
             if state.get("query") != query or state.get("modelBusy") or not state.get("resultsCount"):
                 return False
