@@ -42,6 +42,7 @@ flake = """{
       modules = [
         ./configuration.nix
         phenix.nixosModules.installerDesktop
+        { phenix.installer.user = @USERNAME@; }
       ];
     };
   };
@@ -54,7 +55,7 @@ addition = (
     '    subprocess.check_call(["pkexec", "cp", "-r", "--no-preserve=mode,ownership", '
     + repr(source) + ', os.path.join(target, "phenix-source")])\n'
     '    libcalamares.utils.host_env_process_output(["cp", "/dev/stdin", '
-    'os.path.join(target, "flake.nix")], None, ' + repr(flake) + ')\n'
+    'os.path.join(target, "flake.nix")], None, ' + repr(flake) + '.replace("@USERNAME@", __import__("json").dumps(gs.value("username"))))\n'
     '\n'
 )
 text = replace_once(text, anchor, addition + anchor)
