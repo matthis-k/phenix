@@ -3,7 +3,8 @@ let
   desktop = { config, lib, pkgs, ... }: {
     imports = [
       inputs.phenix-de.nixosModules.desktop
-      inputs.phenix-pins.inputs.home-manager.nixosModules.home-manager
+      inputs.phenix-hosts.nixosModules.homeManager
+      inputs.phenix-hosts.nixosModules.audio
     ];
     options.phenix.installer.user = lib.mkOption {
       type = lib.types.str;
@@ -11,6 +12,11 @@ let
     };
     config = {
       nix.settings.experimental-features = [ "nix-command" "flakes" ];
+      nixpkgs.config.allowUnfreePredicate = lib.mkDefault (_: true);
+      hardware.bluetooth.enable = true;
+      services.udisks2.enable = true;
+      programs.nix-ld.enable = true;
+      environment.systemPackages = [ pkgs.kdePackages.dolphin ];
       nixpkgs.config.allowUnfree = lib.mkDefault true;
       phenix.de.hyprland = {
         displayManager.backend = "phenix";
@@ -20,10 +26,18 @@ let
       services.displayManager.phenix.enable = true;
       programs.phenix-lock.enable = lib.mkDefault true;
       home-manager = {
-        useGlobalPkgs = true;
+        useGlobalPkgs = false;
         useUserPackages = true;
         users.${config.phenix.installer.user} = {
-          imports = [ inputs.phenix-de.homeModules.desktop ];
+          imports = [
+            inputs.phenix-de.homeModules.desktop
+            inputs.phenix-hosts.homeModules.devTools
+          ];
+          phenix.devTools.enable = true;
+          home.packages = [
+            inputs.phenix-nvim.packages.${pkgs.stdenv.hostPlatform.system}.nvim-nix
+            inputs.phenix-harness.packages.${pkgs.stdenv.hostPlatform.system}.default
+          ];
           home.stateVersion = config.system.stateVersion;
           home.file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
             ln -s /run/phenix/hypr/nix-import.lua "$out"
@@ -36,11 +50,11 @@ let
     imports = [
       (modulesPath + "/installer/cd-dvd/installation-cd-graphical-base.nix")
       desktop
-      inputs.phenix-hosts.nixosModules.audio
     ];
 
     phenix.installer.user = "nixos";
     networking.hostName = "phenix-live";
+    image.baseName = "phenix-live-x86_64";
     i18n.defaultLocale = "en_US.UTF-8";
     i18n.supportedLocales = [ "all" ];
     time.timeZone = "Europe/Berlin";
@@ -60,17 +74,18 @@ let
       pkgs.glibcLocales
       pkgs.gparted
       pkgs.git
-      pkgs.kdePackages.dolphin
-      (pkgs.makeDesktopItem {
-        name = "phenix-install";
-        desktopName = "Install Phenix (experimental)";
-        exec = "${pkgs.calamares-nixos}/bin/calamares";
-        icon = "system-installer";
-        categories = [ "System" ];
-      })
     ];
     nixpkgs.overlays = [
       (final: prev: {
+        # Keep the upstream launcher and command; only change its visible name.
+        calamares-nixos = prev.calamares-nixos.overrideAttrs (old: {
+          postInstall = (old.postInstall or "") + ''
+            for desktop in "$out"/share/applications/*.desktop; do
+              test -f "$desktop" || continue
+              sed -i -e 's/^Name=.*/Name=Installer/' -e '/^Name\[/d' "$desktop"
+            done
+          '';
+        });
         calamares-nixos-extensions = prev.calamares-nixos-extensions.overrideAttrs (old: {
           nativeBuildInputs = (old.nativeBuildInputs or []) ++ [ final.python3 ];
           postPatch = (old.postPatch or "") + ''
