@@ -66,4 +66,5 @@ text = replace_once(
     '            "--flake",\n'
     '            "path:" + target + "#phenix",\n',
 )
+compile(text, str(job), "exec")
 job.write_text(text)
