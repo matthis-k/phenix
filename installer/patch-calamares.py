@@ -26,6 +26,21 @@ partition.write_text(
 )
 
 text = job.read_text()
+# Use UEFI GRUB like phenix-hosts; the separate, unencrypted ESP means
+# GRUB never has to unlock the LUKS2 root itself.
+text = replace_once(
+    text,
+    '  # Use the systemd-boot EFI boot loader.\n'
+    '  boot.loader.systemd-boot.enable = true;\n',
+    '  # Use the Phenix UEFI GRUB policy.\n'
+    '  boot.loader.grub = {\n'
+    '    enable = true;\n'
+    '    efiSupport = true;\n'
+    '    device = "nodev";\n'
+    '    useOSProber = true;\n'
+    '    default = "saved";\n'
+    '  };\n',
+)
 text = replace_once(
     text,
     '    gs = libcalamares.globalstorage\n',
@@ -56,6 +71,13 @@ addition = (
     + repr(source) + ', os.path.join(target, "phenix-source")])\n'
     '    libcalamares.utils.host_env_process_output(["cp", "/dev/stdin", '
     'os.path.join(target, "flake.nix")], None, ' + repr(flake) + '.replace("@USERNAME@", __import__("json").dumps(gs.value("username"))))\n'
+    # nixos-install first resolves flake metadata to a URL containing its NAR
+    # hash, then builds that URL. Creating flake.lock during metadata changes
+    # the source tree between those operations. Lock it before resolving it.
+    '    subprocess.check_call(["pkexec"] + generateProxyStrings() + [\n'
+    '        "nix", "--extra-experimental-features", "nix-command flakes",\n'
+    '        "flake", "lock", "path:" + target,\n'
+    '    ])\n'
     '\n'
 )
 text = replace_once(text, anchor, addition + anchor)
@@ -64,7 +86,9 @@ text = replace_once(
     '            "--no-root-passwd",\n',
     '            "--no-root-passwd",\n'
     '            "--flake",\n'
-    '            "path:" + target + "#phenix",\n',
+    '            "path:" + target + "#phenix",\n'
+    '            "--no-update-lock-file",\n'
+    '            "--no-write-lock-file",\n',
 )
 compile(text, str(job), "exec")
 job.write_text(text)
