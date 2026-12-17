@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Called by the Calamares NixOS job via pkexec. The Nix wrapper supplies
-# NIXOS_INSTALL and the signed cache options (already present in "$@").
+# NIXOS_INSTALL and the signed cache options in the cache_args array.
 set -euo pipefail
 
 encrypted=false
@@ -67,4 +67,4 @@ if (( mem_kib < 24 * 1024 * 1024 && swap_kib < 8 * 1024 * 1024 )) &&
     cores=2
 fi
 printf 'Installing with max-jobs=1, cores=%s, signed substitutes and source fallback.\n' "$cores" >&2
-"$NIXOS_INSTALL" "$@" --option max-jobs 1 --option cores "$cores" --option fallback true
+"$NIXOS_INSTALL" "$@" "${cache_args[@]}" --option max-jobs 1 --option cores "$cores" --option fallback true
