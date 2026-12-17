@@ -27,7 +27,9 @@ jobs:
       - name: Check installer Python syntax
         run: |
           python3 -m py_compile installer/test-live-vm.py installer/patch-calamares.py
-          bash -n installer/install-target.sh installer/build-live-iso.sh installer/launch-root.sh
+          for script in installer/install-target.sh installer/build-live-iso.sh installer/launch-root.sh; do
+            bash -n "$script"
+          done
       - name: Prepare runner and KVM
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
