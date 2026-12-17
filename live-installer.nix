@@ -160,6 +160,16 @@ let
           ${lib.getExe pkgs.calamares-nixos} "$@" </dev/null
         '';
       };
+      verifyMedia = pkgs.writeShellApplication {
+        name = "phenix-verify-media";
+        runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.util-linux ];
+        text = ''
+          test "$(findmnt -no FSTYPE --mountpoint /nix/.ro-store)" = squashfs
+          printf 'Reading the live Nix store to detect decompression and I/O errors...\n' >&2
+          find /nix/.ro-store -xdev -type f -print0 | xargs -0 -r cat >/dev/null
+          printf 'Live media verification passed.\n' >&2
+        '';
+      };
       installer = pkgs.writeShellApplication {
         name = "phenix-installer";
         runtimeInputs = [
@@ -167,6 +177,16 @@ let
           pkgs.kdePackages.kdialog
         ];
         text = ''
+          # Catch the physical EliteBook's read failure before partitioning.
+          if [[ "''${1:-}" == --skip-media-check ]]; then
+            shift
+          else
+            kdialog --passivepopup "Checking live media before installation. This may take a few minutes." 15 || true
+            if ! ${lib.getExe verifyMedia}; then
+              kdialog --error "Live media read or decompression failed. Check the ISO, storage or RAM before installing."
+              exit 1
+            fi
+          fi
           # Calamares applies keyboard settings via X11. Keep its privileged GUI
           # on XWayland rather than passing the root process a native Wayland socket.
           xhost +SI:localuser:root >/dev/null
@@ -219,6 +239,7 @@ let
         pkgs.xdotool
         installer
         targetInstaller
+        verifyMedia
         (pkgs.makeDesktopItem {
           name = "phenix-installer";
           desktopName = "Installer";
