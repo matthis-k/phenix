@@ -15,12 +15,8 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = true
-      - name: Generate exact library lock
-        run: |
-          nix flake update --accept-flake-config phenix-flake-ci
-          echo BEGIN_PHENIX_LOCK
-          base64 -w 120 flake.lock
-          echo END_PHENIX_LOCK
+      - name: Verify locked sources
+        run: nix flake archive --refresh --accept-flake-config --no-update-lock-file
       - name: Evaluate and validate generated workflow
         run: |
           nix eval --accept-flake-config --no-update-lock-file --raw .#lib.isoCiWorkflow > /tmp/iso-ci.yml
