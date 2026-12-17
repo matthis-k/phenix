@@ -1,0 +1,27 @@
+name: Prepare ISO lock candidate
+on:
+  push:
+    branches: [fix/iso-install-interaction-lock]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+      - name: Validate installer test and lock exact desktop source
+        run: |
+          set -euo pipefail
+          python3 -m py_compile installer/test-live-vm.py installer/patch-calamares.py
+          nix flake update phenix-de --accept-flake-config
+          nix flake archive --refresh --accept-flake-config --no-update-lock-file
+          printf 'BEGIN_ISO_LOCK\n'
+          base64 -w 120 flake.lock
+          printf 'END_ISO_LOCK\n'

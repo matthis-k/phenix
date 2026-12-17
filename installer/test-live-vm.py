@@ -273,15 +273,25 @@ try:
         keys("alt+z ctrl+a")
         type_text(str(275 * 1024))
         keys("alt+l b t r f s")
-        keys("alt+m ctrl+a")
-        type_text("/")
-        keys("Tab alt+c Tab")
-        type_text(DISK_PASSWORD)
-        keys("Tab")
-        type_text(DISK_PASSWORD)
-        keys("Tab")
+        # The encrypted partition editor changes tab order when encryption
+        # is enabled. Explicitly focus the two passphrase fields and mount
+        # point instead of tabbing into an editable mount-point combo box.
+        # These coordinates are relative to the measured 1280x800 test display.
+        geometry = xdo("getdisplaygeometry").strip().split()
+        if geometry != ["1280", "800"]:
+            raise RuntimeError(f"Unexpected installer test display geometry: {geometry}")
+        keys("alt+c")
+        for x, y, value in ((550, 294, DISK_PASSWORD),
+                            (720, 294, DISK_PASSWORD),
+                            (550, 339, "/")):
+            xdo(f"mousemove {x} {y} click 1")
+            keys("ctrl+a")
+            type_text(value)
         screenshot("08-encrypted-root-dialog")
-        keys("Return")
+        xdo("mousemove 853 709 click 1")
+        def partition_dialog_closed():
+            return not user('xdotool search --onlyvisible --name "Create a Partition" 2>/dev/null || true').strip()
+        wait_for(partition_dialog_closed, 15, "valid encrypted partition accepted")
         time.sleep(3)
         screenshot("09-planned-partitions")
         keys("alt+n")
@@ -300,6 +310,7 @@ try:
         # then inspect the installed disk independently.
         deadline = time.monotonic() + 100 * 60
         saw_mount = False
+        start_deadline = time.monotonic() + 5 * 60
         while time.monotonic() < deadline:
             journal = guest(
                 "journalctl -b --no-pager -o cat _SYSTEMD_USER_UNIT=phenix-installer-smoke.service",
@@ -313,6 +324,8 @@ try:
                 saw_mount = True
             elif saw_mount:
                 break
+            elif time.monotonic() > start_deadline:
+                raise RuntimeError("Calamares did not mount the target within five minutes; installation did not start")
             time.sleep(10)
         else:
             raise RuntimeError("Installation did not complete and unmount before deadline")
