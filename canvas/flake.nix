@@ -60,6 +60,14 @@
         ANDROID_SDK_ROOT = qtSdk;
         ANDROID_NDK_HOME = "${qtSdk}/ndk/${qtNdkVersion}";
       };
+      # Phenix.Ui is shared source, not a copied component or a desktop runtime
+      # dependency. The full commit pins its QML API for desktop and Android.
+      phenixUiSource = builtins.fetchGit {
+        url = "https://github.com/matthis-k/phenix-de.git";
+        rev = "d3a6df1361a604204e32ea4182744b062be87bd9";
+        allRefs = true;
+      };
+      phenixUiQmlDir = "${phenixUiSource}/configs/phenix-shell/style/Phenix/Ui";
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
@@ -87,7 +95,7 @@
           pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook pkgs.qt6.qtshadertools ];
         buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine pkgs.qt6.qtshadertools ];
         cmakeDir = "../apps/qt";
-        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" ];
+        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" "-DPHENIX_UI_QML_DIR=${phenixUiQmlDir}" ];
         CARGO_NET_OFFLINE = "true";
         # Exercise the installed wrapper in a separate flake check. Do not
         # prevent installation of a diagnostic build when a scenario fails.
@@ -190,10 +198,12 @@
         qt-android = pkgs.mkShellNoCC (qtAndroidEnv // {
           packages = tools ++ [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.git ];
           PHENIX_CARGO_VENDOR = cargoDeps;
+          PHENIX_UI_QML_DIR = phenixUiQmlDir;
           CARGO_NET_OFFLINE = "true";
         });
         qt = pkgs.mkShell {
           inputsFrom = [ qtApp ];
+          PHENIX_UI_QML_DIR = phenixUiQmlDir;
           packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
           FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
         };

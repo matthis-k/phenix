@@ -12,6 +12,24 @@ if(NOT ANDROID)
     find_package(Qt6 6.8 REQUIRED COMPONENTS Pdf)
 endif()
 qt_standard_project_setup(REQUIRES 6.8)
+# One canonical QML source for the Shell and Canvas. Nix supplies the
+# revision-pinned directory; ordinary CMake builds can fetch the same revision.
+set(PHENIX_UI_QML_DIR "$ENV{PHENIX_UI_QML_DIR}" CACHE PATH "Pinned Phenix.Ui module source")
+if(NOT PHENIX_UI_QML_DIR)
+    include(FetchContent)
+    FetchContent_Declare(phenix_ui_source
+        GIT_REPOSITORY https://github.com/matthis-k/phenix-de.git
+        GIT_TAG d3a6df1361a604204e32ea4182744b062be87bd9
+        GIT_SHALLOW FALSE
+        SOURCE_SUBDIR configs/phenix-shell/style/Phenix/Ui
+    )
+    FetchContent_GetProperties(phenix_ui_source)
+    if(NOT phenix_ui_source_POPULATED)
+        FetchContent_Populate(phenix_ui_source)
+    endif()
+    set(PHENIX_UI_QML_DIR "${phenix_ui_source_SOURCE_DIR}/configs/phenix-shell/style/Phenix/Ui")
+endif()
+add_subdirectory("${PHENIX_UI_QML_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Ui")
 find_program(CARGO cargo REQUIRED)
 get_filename_component(REPO "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 set(RUST_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
@@ -59,7 +77,7 @@ qt_add_shaders(phenix-canvas "canvas_contact_shaders" BATCHABLE
     FILES shaders/contact.vert shaders/contact.frag)
 add_dependencies(phenix-canvas canvas_rust)
 target_include_directories(phenix-canvas PRIVATE "${REPO}/crates/canvas-app/include")
-target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg)
+target_link_libraries(phenix-canvas PRIVATE canvas_app Qt6::Quick Qt6::QuickControls2 Qt6::Svg phenix_uiplugin)
 # Native accumulation is part of the renderer, not a build option.
 target_link_libraries(phenix-canvas PRIVATE Qt6::GuiPrivate)
 set(CANVAS_BUILD_REVISION "" CACHE STRING "Source revision for build identification")
