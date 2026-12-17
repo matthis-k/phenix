@@ -25,7 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
       - name: Check installer Python syntax
-        run: python3 -m py_compile installer/test-live-vm.py installer/patch-calamares.py
+        run: |
+          python3 -m py_compile installer/test-live-vm.py installer/patch-calamares.py
+          bash -n installer/install-target.sh installer/build-live-iso.sh installer/launch-root.sh
       - name: Prepare runner and KVM
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
@@ -42,6 +44,8 @@ jobs:
             max-jobs = auto
       - name: Verify locked source hashes
         run: nix flake archive --refresh --accept-flake-config --no-update-lock-file
+      - name: Record uncached build plan
+        run: nix build --dry-run --accept-flake-config --no-update-lock-file .#live-iso 2>&1 | tee iso-build-plan.log
       - name: Build exact live ISO
         run: nix build --accept-flake-config --no-update-lock-file .#live-iso -L
       - name: Boot and exercise live installer
@@ -54,6 +58,7 @@ jobs:
         with:
           name: live-iso-vm-diagnostics
           path: |
+            iso-build-plan.log
             vm-results/*.ppm
             vm-results/*.log
             vm-results/*.json
