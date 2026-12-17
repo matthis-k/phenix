@@ -25,11 +25,13 @@ stdenv.mkDerivation {
   cmakeFlags = [ "-DQML_INSTALL_DIR=${qtbase.qtQmlPrefix}" ];
   postInstall = ''
     for source in "$src"/Phenix/*; do
-      if [ "$(basename "$source")" != Style ]; then
+      if [ "$(basename "$source")" != Style ] && [ "$(basename "$source")" != Ui ]; then
         cp -R "$source" "$out/${qtbase.qtQmlPrefix}/Phenix/"
       fi
     done
-    ln -s "${phenix-qml-style}/${qtbase.qtQmlPrefix}/Phenix/Style" "$out/${qtbase.qtQmlPrefix}/Phenix/Style"
+    for module in Style Ui; do
+      ln -s "${phenix-qml-style}/${qtbase.qtQmlPrefix}/Phenix/$module" "$out/${qtbase.qtQmlPrefix}/Phenix/$module"
+    done
     install -Dm644 "$src/examples/Gallery.qml" "$out/share/phenix-qt-controls-style/Gallery.qml"
     makeWrapper ${qtdeclarative}/bin/qml "$out/bin/phenix-qt-controls-preview" \
       --prefix QML_IMPORT_PATH : "$out/${qtbase.qtQmlPrefix}:${qtdeclarative}/${qtbase.qtQmlPrefix}" \

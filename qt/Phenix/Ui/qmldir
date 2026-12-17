@@ -1,0 +1,2 @@
+module Phenix.Ui
+EdgeDragHandle 1.0 EdgeDragHandle.qml
