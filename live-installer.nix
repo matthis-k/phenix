@@ -50,6 +50,8 @@ let
           enableRuntimeLuaImport = true;
         };
         services.displayManager.phenix.enable = true;
+        # Phenix uses its own greeter, not Stylix's obsolete ReGreet target.
+        stylix.targets.regreet.enable = lib.mkForce false;
         programs.phenix-lock.enable = lib.mkDefault true;
         home-manager = {
           useGlobalPkgs = false;
@@ -114,6 +116,7 @@ let
         ];
         services.displayManager.autoLogin.enable = lib.mkForce (config.boot.initrd.luks.devices != { });
         services.displayManager.autoLogin.user = userName;
+        stylix.targets.regreet.enable = lib.mkForce false;
 
         # Until the new host is enrolled in the workspace, rebuild the local
         # generated flake rather than falling back to an old host configuration.
