@@ -8,7 +8,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/${qtbase.qtQmlPrefix}/Phenix"
-    cp -R Phenix/Style "$out/${qtbase.qtQmlPrefix}/Phenix/"
+    cp -R Phenix/Style Phenix/Ui "$out/${qtbase.qtQmlPrefix}/Phenix/"
     runHook postInstall
   '';
 }
