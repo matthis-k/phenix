@@ -270,6 +270,7 @@ in
           pkgs.nix
           pkgs.gnupg
           pkgs.xorriso
+          pkgs.squashfsTools
           pkgs.coreutils
         ];
         text = ''
