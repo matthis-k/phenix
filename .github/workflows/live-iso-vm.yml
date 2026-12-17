@@ -47,7 +47,9 @@ jobs:
       - name: Verify locked source hashes
         run: nix flake archive --refresh --accept-flake-config --no-update-lock-file
       - name: Record uncached build plan
-        run: nix build --dry-run --accept-flake-config --no-update-lock-file .#live-iso 2>&1 | tee iso-build-plan.log
+        run: |
+          set -o pipefail
+          nix build --dry-run --accept-flake-config --no-update-lock-file .#live-iso 2>&1 | tee iso-build-plan.log
       - name: Build exact live ISO
         run: nix build --accept-flake-config --no-update-lock-file .#live-iso -L
       - name: Boot and exercise live installer
