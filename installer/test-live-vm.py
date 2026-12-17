@@ -159,6 +159,17 @@ try:
     if FULL_INSTALL:
         guest("test -b /dev/vda1 && test ! -b /dev/vda2 && mkfs.fat -F 32 /dev/vda1")
     print(guest("lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS"), flush=True)
+    # Read every file from the actual mounted live SquashFS (not just the
+    # raw ISO bytes), reproducing the physical-install corruption failure.
+    guest("set -o pipefail; test \\"$(findmnt -no FSTYPE --mountpoint /nix/.ro-store)\\" = squashfs; "
+          "find /nix/.ro-store -xdev -type f -print0 | xargs -0 -r cat >/dev/null",
+          timeout=900)
+    live_config = json.loads(guest("nix config show --json", stdout_only=True))
+    for url in ("https://cache.nixos.org", "https://nix-community.cachix.org",
+                "https://hyprland.cachix.org", "https://cache.nixos-cuda.org", "https://cache.flox.dev"):
+        assert url.rstrip("/") in [x.rstrip("/") for x in live_config["substituters"]["value"]], url
+    assert live_config["require-sigs"]["value"] is True
+    print("Live SquashFS file reads and signed cache configuration passed.", flush=True)
     screenshot("01-live-desktop")
     failures = []
     # Exercise the actual live launcher and require completed, nonempty results.
@@ -344,6 +355,7 @@ try:
             "test \"$(findmnt -no FSTYPE --target \"$target\")\" = btrfs\n"
             "mount -o ro /dev/vda1 \"$target/boot\"\n"
             "test -s \"$target/etc/nixos/flake.lock\"\n"
+            "test -z \"$(find \"$target\" -maxdepth 1 -name '.phenix-install-swap.*' -print -quit)\"\n"
             "test -s \"$target/etc/nixos/phenix-source/flake.lock\"\n"
             "test -s \"$target/boot/grub/grub.cfg\"\n"
             "test -n \"$(find \"$target/boot/EFI\" -type f -iname '*.efi' -print -quit)\"\n"
