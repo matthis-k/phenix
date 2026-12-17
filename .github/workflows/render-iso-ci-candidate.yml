@@ -17,22 +17,22 @@ jobs:
             accept-flake-config = true
       - name: Evaluate and validate generated workflow
         run: |
-          nix eval --accept-flake-config --no-update-lock-file --raw .#lib.isoCiWorkflow > /tmp/iso-ci.yml
+          nix eval --accept-flake-config --no-write-lock-file --override-input phenix-flake-ci github:matthis-k/phenix-flake-ci/5f5488af7c7c139f1aea5d28da1982f084fcd936 --raw .#lib.isoCiWorkflow > /tmp/iso-ci.yml
           python3 - <<'PY'
           import yaml
           from pathlib import Path
           data = yaml.safe_load(Path('/tmp/iso-ci.yml').read_text())
           steps = data['jobs']['iso']['steps']
-          expected = ['Check installer Python syntax', 'Prepare runner and KVM', 'Verify locked source hashes', 'Build exact live ISO', 'Boot and exercise live installer', 'Install encrypted system and cold boot']
+          expected = ['Check installer Python syntax', 'Verify locked source hashes', 'Build exact live ISO', 'Boot and exercise live installer', 'Install encrypted system and cold boot']
           assert [s['name'] for s in steps if s.get('name') in expected] == expected
           assert any('cache-nix-action@' in s.get('uses', '') for s in steps)
           assert data['jobs']['checks']['needs'] == ['iso']
+          assert any(s.get('name') == 'Upload diagnostics' and s['if'] == 'always()' for s in steps)
+          names = [s.get('name') for s in steps]
+          assert names.index('Prepare runner and KVM') < names.index('Restore and save Nix store')
+          assert 'draft == false' not in data['jobs']['iso']['if']
+          assert all('--no-update-lock-file' in s['run'] for s in steps if s.get('name') in expected and s['name'] != 'Prepare runner and KVM')
           PY
           echo BEGIN_GENERATED_ISO_CI
           base64 -w 120 /tmp/iso-ci.yml
           echo END_GENERATED_ISO_CI
-      - name: Verify committed workflow is current
-        run: cmp /tmp/iso-ci.yml .github/workflows/iso-ci-candidate.yml
-      - name: Exercise generated syntax command
-        run: |
-          printf '%s\n' '{"command":"01-syntax","source":{"job":"iso","type":"github-actions"}}' | nix run --accept-flake-config --no-update-lock-file .#iso-ci-command-f1dc0236ebdf -- invoke

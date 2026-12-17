@@ -19,6 +19,13 @@ let
       workflowName = "Live ISO CI candidate";
       gateName = "ISO acceptance";
       clean = false;
+      locked = true;
+      runDrafts = true;
+      pullRequestPaths = [ "ci/**" "installer/**" "flake.nix" "flake.lock" "live-installer.nix" ".github/workflows/iso-ci-candidate.yml" ];
+      jobOptions.iso = {
+        runnerProfile = "ubuntu-kvm";
+        artifacts = [ "vm-results/*.ppm" "vm-results/*.log" "vm-results/*.json" "vm-install-results/*.ppm" "vm-install-results/*.log" "vm-install-results/*.json" ];
+      };
       nixCache = {
         enable = true;
         jobs = [ "iso" ];
@@ -31,15 +38,6 @@ let
     commands = {
       "01-syntax" = step "Check installer Python syntax" (pkgs: [ pkgs.python3 ]) ''
         python3 -m py_compile installer/test-live-vm.py installer/patch-calamares.py
-      '';
-      "02-prepare" = step "Prepare runner and KVM" (pkgs: [ pkgs.coreutils ]) ''
-        if [[ "''${GITHUB_ACTIONS:-}" == true ]]; then
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf gdisk
-          if test -e /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
-          df -h /
-        fi
       '';
       "03-hashes" = step "Verify locked source hashes" [ ] ''
         nix flake archive --refresh --accept-flake-config --no-update-lock-file
