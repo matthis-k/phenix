@@ -4,6 +4,11 @@ let
   inventory = import (hosts.outPath + "/modules/inventory.nix");
   userName = inventory.primaryUser;
   hostName = "${userName}-elitebook-phenix";
+  # Use the same signed upstream caches for ISO builds, the live installer,
+  # and the installed system. No global accept-flake-config or signature bypass.
+  cachePolicy = {
+    nix.settings = (import ./flake.nix).nixConfig;
+  };
   desktop =
     {
       config,
@@ -13,6 +18,7 @@ let
     }:
     {
       imports = [
+        cachePolicy
         inputs.phenix-de.nixosModules.desktop
         inputs.phenix-hosts.nixosModules.homeManager
         inputs.phenix-hosts.nixosModules.audio
@@ -68,6 +74,7 @@ let
     { config, lib, ... }:
     {
       imports = [
+        cachePolicy
         hosts.nixosModules.workstation
         (hosts.outPath + "/modules/nixos/boot/common.nix")
         (hosts.outPath + "/modules/nixos/users-matthisk.nix")
