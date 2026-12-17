@@ -18,7 +18,7 @@ jobs:
             accept-flake-config = true
       - name: Regenerate active Phenix dependency pins
         run: |
-          nix flake update --accept-flake-config phenix-flake-ci phenix-pins phenix-packages phenix-stitch phenix-tools phenix-nvim phenix-de phenix-hosts phenix-shell
+          nix flake update --accept-flake-config phenix-hosts
           echo BEGIN_PHENIX_LOCK
           base64 -w 120 flake.lock
           echo END_PHENIX_LOCK

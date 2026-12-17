@@ -81,7 +81,7 @@
     };
 
     phenix-hosts = {
-      url = "github:matthis-k/phenix-hosts/6fc2e13e0da7b0391b17f77aab0329e88b2e26a6";
+      url = "github:matthis-k/phenix-hosts/65d8bcb7b53efc45180a33b5378e9de76f499772";
       inputs = {
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
