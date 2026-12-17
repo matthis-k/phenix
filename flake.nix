@@ -70,7 +70,7 @@
     };
 
     phenix-de = {
-      url = "github:matthis-k/phenix-de/e3be8e1183a8462f4fd29eccdad2784761effc62";
+      url = "github:matthis-k/phenix-de/d263aa0eff8a723f0470d981ca2d809c56c00a5c";
       inputs = {
         phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
