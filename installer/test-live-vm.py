@@ -333,27 +333,7 @@ try:
         password = shell_quote(DISK_PASSWORD)
         verification = guest(
             "set -eu\n"
-            "cryptsetup luksDump /dev/vda2 | grep -Eq '^Version:[[:space:]]+2
-    if agent:
-        try:
-            (OUT / "guest-journal.log").write_text(guest("journalctl -b --no-pager -n 2500", check=False))
-        except Exception as err:
-            print(f"Journal unavailable: {err}", file=sys.stderr)
-    if monitor:
-        try:
-            screenshot("99-final")
-        except Exception:
-            pass
-    vm.terminate()
-    try:
-        vm.wait(timeout=20)
-    except subprocess.TimeoutExpired:
-        vm.kill()
-        vm.wait()
-    log.close()
-    disk.unlink(missing_ok=True)
-    vars_file.unlink(missing_ok=True)
-\n"
+            "cryptsetup luksDump /dev/vda2 | grep -Eq '^Version:[[:space:]]+2'\n"
             f"printf %s {password} | cryptsetup open --test-passphrase --key-file - /dev/vda2\n"
             f"printf %s {password} | cryptsetup open --readonly --key-file - /dev/vda2 vm-verify-root\n"
             "target=/mnt/phenix-verify\n"
