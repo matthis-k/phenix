@@ -6,8 +6,14 @@ let
   hostName = "${userName}-elitebook-phenix";
   # Use the same signed upstream caches for ISO builds, the live installer,
   # and the installed system. No global accept-flake-config or signature bypass.
+  cacheConfig = (import ./flake.nix).nixConfig;
   cachePolicy = {
-    nix.settings = (import ./flake.nix).nixConfig;
+    nix.settings = {
+      substituters = [ "https://cache.nixos.org/" ] ++ cacheConfig.extra-substituters;
+      trusted-public-keys = [
+        "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+      ] ++ cacheConfig.extra-trusted-public-keys;
+    };
   };
   desktop =
     {
@@ -125,6 +131,22 @@ let
       ...
     }:
     let
+      targetInstaller = pkgs.writeShellApplication {
+        name = "phenix-install-target";
+        runtimeInputs = [
+          pkgs.btrfs-progs
+          pkgs.coreutils
+          pkgs.gawk
+          pkgs.util-linux
+        ];
+        text = ''
+          export NIXOS_INSTALL=${lib.getExe pkgs.nixos-install}
+          cache_args=(${lib.escapeShellArgs [
+            "--option" "extra-substituters" (lib.concatStringsSep " " cacheConfig.extra-substituters)
+            "--option" "extra-trusted-public-keys" (lib.concatStringsSep " " cacheConfig.extra-trusted-public-keys)
+          ]})
+        '' + builtins.readFile ./installer/install-target.sh;
+      };
       installerRoot = pkgs.writeShellApplication {
         name = "phenix-installer-root";
         runtimeInputs = [
@@ -178,6 +200,10 @@ let
       };
       console.keyMap = "de";
       isoImage.compressImage = false;
+      # A RAM-only safety net for low-memory live sessions; larger encrypted
+      # target swap is managed only for the duration of nixos-install.
+      zramSwap.enable = true;
+      zramSwap.memoryPercent = 50;
       programs.phenix-lock.enable = lib.mkForce false;
       security.polkit.enablePkexecWrapper = true;
       programs.partition-manager.enable = true;
@@ -189,6 +215,7 @@ let
         pkgs.git
         pkgs.xdotool
         installer
+        targetInstaller
         (pkgs.makeDesktopItem {
           name = "phenix-installer";
           desktopName = "Installer";
@@ -211,7 +238,7 @@ let
           calamares-nixos-extensions = prev.calamares-nixos-extensions.overrideAttrs (old: {
             nativeBuildInputs = (old.nativeBuildInputs or [ ]) ++ [ final.python3 ];
             postPatch = (old.postPatch or "") + ''
-              python3 ${./installer/patch-calamares.py} ${inputs.self.outPath} ${lib.escapeShellArg userName} ${lib.escapeShellArg hostName}
+              python3 ${./installer/patch-calamares.py} ${inputs.self.outPath} ${lib.escapeShellArg userName} ${lib.escapeShellArg hostName} ${lib.escapeShellArg (lib.getExe targetInstaller)}
             '';
           });
         })
