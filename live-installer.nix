@@ -39,14 +39,16 @@ let
           ];
           phenix.devTools.enable = true;
           nixpkgs.config.allowUnfree = true;
-          home.packages = [
+          home = {
+            packages = [
             inputs.phenix-nvim.packages.${pkgs.stdenv.hostPlatform.system}.nvim-nix
             inputs.phenix-harness.packages.${pkgs.stdenv.hostPlatform.system}.default
           ];
-          home.stateVersion = config.system.stateVersion;
-          home.file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
+            stateVersion = config.system.stateVersion;
+            file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" {} ''
             ln -s /run/phenix/hypr/nix-import.lua "$out"
           '';
+          };
         };
       };
     };
@@ -134,16 +136,18 @@ let
     i18n.defaultLocale = "en_US.UTF-8";
     i18n.supportedLocales = [ "all" ];
     time.timeZone = "Europe/Berlin";
-    services.xserver.xkb.layout = "de";
+    services = {
+      xserver.xkb.layout = "de";
+      displayManager.autoLogin = {
+        enable = true;
+        user = "nixos";
+      };
+      openssh.enable = lib.mkForce false;
+      qemuGuest.enable = true;
+    };
     console.keyMap = "de";
     isoImage.compressImage = false;
-    services.displayManager.autoLogin = {
-      enable = true;
-      user = "nixos";
-    };
     programs.phenix-lock.enable = lib.mkForce false;
-    services.openssh.enable = lib.mkForce false;
-    services.qemuGuest.enable = true;
     security.polkit.enablePkexecWrapper = true;
     programs.partition-manager.enable = true;
     environment.systemPackages = [
@@ -183,11 +187,15 @@ let
     ];
   };
 in {
-  flake.nixosModules.installerDesktop = desktop;
-  flake.nixosModules.installerLaptop = installed;
-  flake.nixosConfigurations.phenix-live = inputs.nixpkgs.lib.nixosSystem {
-    system = "x86_64-linux";
-    modules = [ live ];
+  flake = {
+    nixosModules = {
+      installerDesktop = desktop;
+      installerLaptop = installed;
+    };
+    nixosConfigurations.phenix-live = inputs.nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [ live ];
+    };
   };
   perSystem = { system, lib, pkgs, ... }:
     let

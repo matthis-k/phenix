@@ -1,0 +1,23 @@
+name: Installer maintenance preparation
+on:
+  push:
+    branches: [ci/installer-maintenance]
+permissions:
+  contents: read
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Format and check
+        run: |
+          nix run github:NixOS/nixpkgs/0ae2bc1419c3f345984c2629e72e7a631820fa4d#nixfmt -- live-installer.nix
+          nix run github:NixOS/nixpkgs/0ae2bc1419c3f345984c2629e72e7a631820fa4d#statix -- check live-installer.nix
+          cat live-installer.nix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formatted-installer
+          path: live-installer.nix
