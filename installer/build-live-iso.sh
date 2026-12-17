@@ -78,6 +78,15 @@ else
         -map "$work/identity.gpg" /phenix/identity.gpg \
         -boot_image any replay -commit -end
 fi
+# Verify the final image, including the keyed xorriso rewrite, before
+# publishing it. Pseudo-file output decompresses all file data without
+# storing a second, expanded copy of the Nix store.
+printf 'Verifying embedded SquashFS data...\n' >&2
+xorriso -abort_on FAILURE -osirrox on -indev "$work/image.iso" \
+    -extract /nix-store.squashfs "$work/nix-store.squashfs" -end
+unsquashfs -strict-errors -no-progress -processors 4 -pf - \
+    "$work/nix-store.squashfs" >/dev/null
+rm -- "$work/nix-store.squashfs"
 chmod 600 "$work/image.iso"
 # Same filesystem; hard-link publication refuses an existing destination.
 ln -- "$work/image.iso" "$output"
