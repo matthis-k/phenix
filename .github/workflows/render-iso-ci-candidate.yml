@@ -31,5 +31,8 @@ jobs:
           echo BEGIN_GENERATED_ISO_CI
           base64 -w 120 /tmp/iso-ci.yml
           echo END_GENERATED_ISO_CI
-      - name: Evaluate scoped commands
-        run: nix eval --accept-flake-config --no-update-lock-file --json .#apps.x86_64-linux --apply builtins.attrNames
+      - name: Verify committed workflow is current
+        run: cmp /tmp/iso-ci.yml .github/workflows/iso-ci-candidate.yml
+      - name: Exercise generated syntax command
+        run: |
+          printf '%s\n' '{"command":"01-syntax","source":{"job":"iso","type":"github-actions"}}' | nix run --accept-flake-config --no-update-lock-file .#iso-ci-command-f1dc0236ebdf -- invoke
