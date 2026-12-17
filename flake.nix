@@ -14,7 +14,7 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
 
-    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
+    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci/5f5488af7c7c139f1aea5d28da1982f084fcd936";
 
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
@@ -117,6 +117,7 @@
         ./phenix-re-exports.nix
         ./live-installer.nix
         ./ci/iso.nix
+        ./ci/root.nix
         ./workspace-apps.nix
       ];
 

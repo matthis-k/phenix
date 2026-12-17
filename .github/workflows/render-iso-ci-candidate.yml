@@ -15,9 +15,15 @@ jobs:
           extra_nix_config: |
             experimental-features = nix-command flakes
             accept-flake-config = true
+      - name: Generate exact library lock
+        run: |
+          nix flake update --accept-flake-config phenix-flake-ci
+          echo BEGIN_PHENIX_LOCK
+          base64 -w 120 flake.lock
+          echo END_PHENIX_LOCK
       - name: Evaluate and validate generated workflow
         run: |
-          nix eval --accept-flake-config --no-write-lock-file --override-input phenix-flake-ci github:matthis-k/phenix-flake-ci/5f5488af7c7c139f1aea5d28da1982f084fcd936 --raw .#lib.isoCiWorkflow > /tmp/iso-ci.yml
+          nix eval --accept-flake-config --no-update-lock-file --raw .#lib.isoCiWorkflow > /tmp/iso-ci.yml
           python3 - <<'PY'
           import yaml
           from pathlib import Path
@@ -36,3 +42,9 @@ jobs:
           echo BEGIN_GENERATED_ISO_CI
           base64 -w 120 /tmp/iso-ci.yml
           echo END_GENERATED_ISO_CI
+      - name: Render root maintenance workflow
+        run: |
+          nix eval --accept-flake-config --no-update-lock-file --raw .#lib.rootCiWorkflow > /tmp/root-ci.yml
+          echo BEGIN_GENERATED_ROOT_CI
+          base64 -w 120 /tmp/root-ci.yml
+          echo END_GENERATED_ROOT_CI
