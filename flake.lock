@@ -332,12 +332,13 @@
     "gnome-shell": {
       "flake": false,
       "locked": {
+        "host": "gitlab.gnome.org",
         "lastModified": 1776175984,
         "narHash": "sha256-RJFlFW8GiMei6oqUGrMkGEvVqOH8U7Q8abc1yK4VKD8=",
         "owner": "GNOME",
         "repo": "gnome-shell",
         "rev": "e0fdc4c13250e9a9b8ea9594c83925274f4a5dca",
-        "type": "github"
+        "type": "gitlab"
       },
       "original": {
         "host": "gitlab.gnome.org",
@@ -967,16 +968,17 @@
         "zen-flake": "zen-flake"
       },
       "locked": {
-        "lastModified": 1797320806,
-        "narHash": "sha256-t6jjbiF0eDm4eGkz39iWAM8hgPw1gG6nbvSUivC6/vw=",
+        "lastModified": 1797462522,
+        "narHash": "sha256-4WJOf2c4fbb07zOkgdmG7JtI+jLTxq4LfSm24g88a5k=",
         "owner": "matthis-k",
         "repo": "phenix-de",
-        "rev": "0221754dc54b97f63442ae8057f35d0a2a0776d5",
+        "rev": "3b1302564d53c4c30704f6202ad20871cbdfd1fd",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-de",
+        "rev": "3b1302564d53c4c30704f6202ad20871cbdfd1fd",
         "type": "github"
       }
     },
@@ -1439,11 +1441,11 @@
         "tinted-zed": "tinted-zed"
       },
       "locked": {
-        "lastModified": 1786531493,
-        "narHash": "sha256-F93yabBSW2TpxKYMcArQOnFuCqBgAdbfZsdl0w5Pojg=",
+        "lastModified": 1785672337,
+        "narHash": "sha256-oeUGZp2cD0TUv93uSAajkuj2JIILBYHa4BS6igLgCms=",
         "owner": "nix-community",
         "repo": "stylix",
-        "rev": "1e6ccadeda179d96728b4a9f20fc9d4dcf6b6059",
+        "rev": "4fa830ff900efc842425aaa88c6e41da99f2823d",
         "type": "github"
       },
       "original": {

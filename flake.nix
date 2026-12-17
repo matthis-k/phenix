@@ -81,7 +81,7 @@
     };
 
     phenix-de = {
-      url = "github:matthis-k/phenix-de";
+      url = "github:matthis-k/phenix-de/3b1302564d53c4c30704f6202ad20871cbdfd1fd";
       inputs = {
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
