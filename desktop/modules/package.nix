@@ -13,22 +13,24 @@
       mkShellSources =
         profiling:
         builtins.path {
-        name = "phenix-shell-sources";
-        path = ../configs/phenix-shell;
-        filter =
-          path: type:
-          !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini")
-          && path != "${toString ../configs/phenix-shell}/style/Phenix/Style"
-          && (
+          name = "phenix-shell-sources";
+          path = ../configs/phenix-shell;
+          filter =
+            path: type:
+            !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini")
+            && path != "${toString ../configs/phenix-shell}/style/Phenix/Style"
+            && (
               profiling
-              || !(builtins.elem path (map (name: "${toString ../configs/phenix-shell}/services/${name}") [
-                "Profiler.qml"
-                "ProfilerClock.qml"
-                "ProfilerStats.qml"
-                "ProfilerStore.qml"
-              ]))
+              || !(builtins.elem path (
+                map (name: "${toString ../configs/phenix-shell}/services/${name}") [
+                  "Profiler.qml"
+                  "ProfilerClock.qml"
+                  "ProfilerStats.qml"
+                  "ProfilerStore.qml"
+                ]
+              ))
             );
-      };
+        };
       mkShellConfig =
         profiling:
         pkgs.runCommand "phenix-shell-config${if profiling then "-profiled" else ""}" { } ''
