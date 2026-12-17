@@ -131,7 +131,7 @@ let
       installer = pkgs.writeShellApplication {
         name = "phenix-installer";
         runtimeInputs = [
-          pkgs.xorg.xhost
+          pkgs.xhost
           pkgs.kdePackages.kdialog
         ];
         text = ''
