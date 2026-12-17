@@ -3,7 +3,7 @@ import pathlib
 import re
 import sys
 
-source, username, hostname = sys.argv[1:4]
+source, username, hostname, target_installer = sys.argv[1:5]
 settings = pathlib.Path("config/settings.conf")
 partition = pathlib.Path("config/modules/partition.conf")
 users = pathlib.Path("config/modules/users.conf")
@@ -126,6 +126,13 @@ addition = (
     '\n'
 )
 text = replace_once(text, anchor, addition + anchor)
+# Route the actual build through the same resource/cache policy as recovery.
+text = replace_once(
+    text,
+    '            "nixos-install",\n',
+    '            ' + repr(target_installer) + ',\n'
+    '            *(["--encrypted-root"] if root_is_encrypted else []),\n',
+)
 text = replace_once(
     text,
     '            "--no-root-passwd",\n',
