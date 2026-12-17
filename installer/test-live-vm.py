@@ -214,7 +214,7 @@ try:
         user("phenix-shell ipc call launcher close", check=False)
     # Use the same entry point as the launcher, not a test-only root invocation.
     user("systemd-run --user --unit=phenix-installer-smoke phenix-installer -d")
-    window = wait_for(installer_window, 90, "Calamares XWayland window")
+    window = wait_for(installer_window, 900, "Calamares XWayland window after media verification")
     screenshot("02-installer-welcome")
     # Drive the actual Qt GUI. These snapshots require visual inspection to
     # confirm which page was reached; a running process alone is not a pass.
