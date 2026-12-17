@@ -187,6 +187,15 @@
                     python3 tools/test-desktop-launch.py "$shell_package/bin/phenix-desktop-launch"
                   dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
                     bash configs/phenix-shell/tests/run-headless-overview.sh "$shell_package"
+                  release_config="$(nix build --no-link --print-out-paths .#phenix-shell-config)"
+                  profiled_config="$(nix build --no-link --print-out-paths .#phenix-shell-config-profiled)"
+                  for component in ProfilerStore ProfilerClock ProfilerStats; do
+                    test ! -e "$release_config/services/$component.qml"
+                    test -f "$profiled_config/services/$component.qml"
+                  done
+                  profiled_shell="$(nix build --no-link --print-out-paths .#phenix-shell-profiled)"
+                  PHENIX_PROFILE_TEST=1 dbus-run-session --config-file=${pkgs.dbus}/share/dbus-1/session.conf -- \
+                    bash configs/phenix-shell/tests/run-headless-overview.sh "$profiled_shell"
                   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                     qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
                       -input configs/phenix-shell/components/tests/tst_StatusStrip.qml

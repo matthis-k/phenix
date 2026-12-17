@@ -80,11 +80,28 @@ check_launcher_calculator() {
     return 1
 }
 check_launcher_calculator
+profiler_target="${PHENIX_SHELL_IPC_NAMESPACE:+${PHENIX_SHELL_IPC_NAMESPACE}.}profiler"
+profiler_call() {
+    "$shell" ipc call "$profiler_target" handle "$1"
+}
+profiler_call '{"op":"status"}' | jq -e '.mode == "off" and .recording == false'
+if [[ "${PHENIX_PROFILE_TEST:-0}" == 1 ]]; then
+    profiler_call '{"op":"enable"}' | jq -e '.ok == true and .mode == "spans"'
+    check_launcher_calculator
+    profiler_call '{"op":"collect"}' | jq -e '.ok == true and .eventCount > 0 and (.stats | length) > 0'
+    profiler_call '{"op":"disable"}' | jq -e '.ok == true'
+    check_launcher_calculator
+else
+    profiler_call '{"op":"enable"}' | jq -e '.ok == false'
+fi
 if grep -E "Component creation is recursing|Profiler(Store)?.*not a function" "$XDG_RUNTIME_DIR/phenix.log"; then
     cat "$XDG_RUNTIME_DIR/phenix.log" >&2
     exit 1
 fi
 
+if [[ "${PHENIX_PROFILE_TEST:-0}" == 1 ]]; then
+    exit 0
+fi
 check_layout
 python3 configs/phenix-shell/tests/notifications-fdo.py
 python3 configs/phenix-shell/tests/mpris-fixture.py >"$XDG_RUNTIME_DIR/mpris.log" 2>&1 &
