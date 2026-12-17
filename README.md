@@ -6,14 +6,14 @@ The root repository is aggregation-only. It pins child flakes, re-exports packag
 
 ## Agent architecture
 
-Phenix uses one canonical runtime/configuration stack:
+Phenix uses the AI runtime and Neovim integration:
 
-- `phenix-conductor` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
-- `phenix-harness` owns the default Phenix policy, agent definitions, routing profiles, orchestrations, and skills, and exports a configured Conductor product.
-- `phenix-nvim` is the Neovim frontend and consumes the configured Harness product.
-- `phenix-hosts` installs the frontend and configured Harness product for concrete systems.
+- `phenix-ai` owns AI runtime and provider contracts.
+- `phenix-ai.nvim` supplies the Neovim client and runtime compositions.
+- `phenix-nvim` packages the editor with a compatible pinned client/runtime pair.
+- `phenix-hosts` installs the editor for concrete systems.
 
-Historical Pi/OpenCode repository identities are not part of the current dependency graph.
+Retired standalone runtime and harness repositories are no longer root inputs.
 
 ## Local workspace
 
@@ -30,7 +30,7 @@ nix run .#clean-workspace -- --apply
 # Run arbitrary Nix commands against the root with local flake overrides.
 nix run .#nixdev -- flake check
 nix run .#nixdev -- develop
-nix run .#nixdev -- build .#phenix
+nix run .#nixdev -- build .#nvim-nix
 ```
 
 `nixdev` changes to the Phenix root, injects `--override-input` for every local Phenix flake, and then forwards the remaining arguments directly to Nix. The convenience apps `dev` and `check-local` remain aliases for `nixdev -- develop` and `nixdev -- flake check`.

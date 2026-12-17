@@ -25,7 +25,7 @@ if [[ -e "$output" || -L "$output" ]]; then
 fi
 
 # Build the public, keyless image first. Never pass an identity to Nix.
-base=$(nix build --accept-flake-config --no-link --print-out-paths \
+base=$(nix build --accept-flake-config --no-update-lock-file --no-write-lock-file --no-link --print-out-paths \
     "path:$PHENIX_ISO_FLAKE#live-iso")
 iso="$base/iso/phenix-live-x86_64.iso"
 test -f "$iso"

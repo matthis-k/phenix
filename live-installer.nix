@@ -52,7 +52,6 @@ let
             home = {
               packages = [
                 inputs.phenix-nvim.packages.${pkgs.stdenv.hostPlatform.system}.nvim-nix
-                inputs.phenix-harness.packages.${pkgs.stdenv.hostPlatform.system}.default
               ];
               stateVersion = config.system.stateVersion;
               file.".config/hypr/nix-import.lua".source = pkgs.runCommand "phenix-hyprland-live-import" { } ''

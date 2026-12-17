@@ -40,8 +40,10 @@ jobs:
             experimental-features = nix-command flakes
             accept-flake-config = true
             max-jobs = auto
+      - name: Verify locked source hashes
+        run: nix flake archive --refresh --accept-flake-config --no-update-lock-file
       - name: Build exact live ISO
-        run: nix build --accept-flake-config .#live-iso -L
+        run: nix build --accept-flake-config --no-update-lock-file .#live-iso -L
       - name: Boot and exercise live installer
         run: python3 installer/test-live-vm.py result/iso/phenix-live-x86_64.iso vm-results
       - name: Install encrypted system and cold boot

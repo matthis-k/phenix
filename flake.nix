@@ -14,8 +14,11 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
 
+    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
+
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
+      inputs.phenix-flake-ci.follows = "phenix-flake-ci";
       inputs.flake-parts.follows = "flake-parts";
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";
@@ -28,6 +31,7 @@
     phenix-packages = {
       url = "github:matthis-k/phenix-packages";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -37,31 +41,17 @@
     phenix-stitch = {
       url = "github:matthis-k/phenix-stitch";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
       };
     };
 
-    phenix-conductor = {
-      url = "github:matthis-k/phenix-conductor";
-      inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-stitch.follows = "phenix-stitch";
-      };
-    };
-
-    phenix-harness = {
-      url = "github:matthis-k/phenix-harness";
-      inputs = {
-        nixpkgs.follows = "nixpkgs";
-        phenix-conductor.follows = "phenix-conductor";
-      };
-    };
-
     phenix-tools = {
       url = "github:matthis-k/phenix-tools";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         phenix-stitch.follows = "phenix-stitch";
         flake-parts.follows = "flake-parts";
@@ -72,17 +62,17 @@
     phenix-nvim = {
       url = "github:matthis-k/phenix-nvim";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
-        phenix-conductor.follows = "phenix-conductor";
-        phenix-harness.follows = "phenix-harness";
       };
     };
 
     phenix-de = {
-      url = "github:matthis-k/phenix-de/3b1302564d53c4c30704f6202ad20871cbdfd1fd";
+      url = "github:matthis-k/phenix-de";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -91,7 +81,7 @@
     };
 
     phenix-hosts = {
-      url = "github:matthis-k/phenix-hosts";
+      url = "github:matthis-k/phenix-hosts/6fc2e13e0da7b0391b17f77aab0329e88b2e26a6";
       inputs = {
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
@@ -100,8 +90,6 @@
         sops-nix.follows = "phenix-pins/sops-nix";
         disko.follows = "disko";
         phenix-de.follows = "phenix-de";
-        phenix-conductor.follows = "phenix-conductor";
-        phenix-harness.follows = "phenix-harness";
         phenix-nvim.follows = "phenix-nvim";
       };
     };
@@ -109,6 +97,7 @@
     phenix-shell = {
       url = "github:matthis-k/phenix-shell";
       inputs = {
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-pins.follows = "phenix-pins";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -137,15 +126,11 @@
           stitchMcp = inputs.phenix-tools.packages.${system}.stitch-mcp;
           workspace = inputs.phenix-tools.packages.${system}.phenix-workspace;
           phenixDev = inputs.phenix-tools.packages.${system}.phenix-dev;
-          conductor = inputs.phenix-conductor.packages.${system}.default;
-          harness = inputs.phenix-harness.packages.${system}.default;
         in
         {
           packages = {
             inherit stitch;
-            phenix = harness;
-            phenix-conductor = conductor;
-            phenix-harness = harness;
+            nvim-nix = inputs.phenix-nvim.packages.${system}.nvim-nix;
             phenix-dev = phenixDev;
             phenix-workspace = workspace;
             stitch-mcp = stitchMcp;
@@ -155,9 +140,6 @@
           apps = {
             stitch = inputs.phenix-tools.apps.${system}.stitch;
             stitch-mcp = inputs.phenix-tools.apps.${system}.stitch-mcp;
-            phenix = inputs.phenix-harness.apps.${system}.default;
-            phenix-conductor = inputs.phenix-conductor.apps.${system}.default;
-            phenix-harness = inputs.phenix-harness.apps.${system}.default;
             phenix-shell = inputs.phenix-de.apps.${system}.phenix-shell;
             default = inputs.phenix-tools.apps.${system}.stitch;
           };
@@ -174,7 +156,6 @@
                 pkgs.ripgrep
                 pkgs.fd
                 phenixDev
-                harness
                 stitch
                 workspace
               ];
