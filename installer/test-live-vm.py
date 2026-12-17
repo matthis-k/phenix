@@ -161,7 +161,7 @@ try:
     print(guest("lsblk -o NAME,SIZE,TYPE,MOUNTPOINTS"), flush=True)
     # Read every file from the actual mounted live SquashFS (not just the
     # raw ISO bytes), reproducing the physical-install corruption failure.
-    guest("set -o pipefail; test \\"$(findmnt -no FSTYPE --mountpoint /nix/.ro-store)\\" = squashfs; "
+    guest("set -eu -o pipefail; test \"$(findmnt -no FSTYPE --mountpoint /nix/.ro-store)\" = squashfs; "
           "find /nix/.ro-store -xdev -type f -print0 | xargs -0 -r cat >/dev/null",
           timeout=900)
     live_config = json.loads(guest("nix config show --json", stdout_only=True))
