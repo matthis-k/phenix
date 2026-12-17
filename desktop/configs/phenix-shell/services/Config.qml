@@ -260,6 +260,19 @@ Singleton {
         readonly property string statusIndicatorStyle: Quickshell.env("PHENIX_STATUS_INDICATOR_STYLE") || "underline"
     }
 
+    // Defer configuration until Config and all of its children exist.
+    function syncProfilerSettings() {
+        Profiler.applySettings({
+            devMode: behaviourObj.devMode,
+            installed: behaviourObj.profilerInstalled,
+            mode: behaviourObj.profilerMode,
+            maxEvents: behaviourObj.profilerMaxEvents,
+            maxSamplesPerName: behaviourObj.profilerMaxSamplesPerName
+        })
+    }
+
+    Component.onCompleted: Qt.callLater(root.syncProfilerSettings)
+
     PersistentProperties {
         id: behaviourObj
         reloadableId: "persistentBehaviour"
@@ -272,6 +285,12 @@ Singleton {
         property string profilerMode: "off"
         property int profilerMaxEvents: 50000
         property int profilerMaxSamplesPerName: 512
+
+        onDevModeChanged: Qt.callLater(root.syncProfilerSettings)
+        onProfilerInstalledChanged: Qt.callLater(root.syncProfilerSettings)
+        onProfilerModeChanged: Qt.callLater(root.syncProfilerSettings)
+        onProfilerMaxEventsChanged: Qt.callLater(root.syncProfilerSettings)
+        onProfilerMaxSamplesPerNameChanged: Qt.callLater(root.syncProfilerSettings)
 
         property int loggerMaxEvents: 20000
         property int loggerMaxPayloads: 10000

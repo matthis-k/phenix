@@ -61,6 +61,30 @@ check_layout() {
     fi
 }
 
+# Exercise the packaged launcher, not a stub or a process-alive check.
+launcher_target="${PHENIX_SHELL_IPC_NAMESPACE:+${PHENIX_SHELL_IPC_NAMESPACE}.}launcher"
+check_launcher_calculator() {
+    "$shell" ipc call "$launcher_target" open >/dev/null
+    "$shell" ipc call "$launcher_target" setQuery '4+6' >/dev/null
+    local raw=""
+    for attempt in $(seq 1 60); do
+        raw="$(timeout 3 "$shell" ipc call "$launcher_target" state visual 2>&1 || true)"
+        if printf '%s\n' "$raw" | jq -e '.query == "4+6" and (.modelBusy | not) and (.resultsCount > 0) and any(.rows[]; .title | contains("10"))' >/dev/null 2>&1; then
+            "$shell" ipc call "$launcher_target" close >/dev/null
+            return 0
+        fi
+        sleep 0.25
+    done
+    printf 'Launcher IPC failed: %s\n' "$raw" >&2
+    cat "$XDG_RUNTIME_DIR/phenix.log" >&2
+    return 1
+}
+check_launcher_calculator
+if grep -E "Component creation is recursing|Profiler(Store)?.*not a function" "$XDG_RUNTIME_DIR/phenix.log"; then
+    cat "$XDG_RUNTIME_DIR/phenix.log" >&2
+    exit 1
+fi
+
 check_layout
 python3 configs/phenix-shell/tests/notifications-fdo.py
 python3 configs/phenix-shell/tests/mpris-fixture.py >"$XDG_RUNTIME_DIR/mpris.log" 2>&1 &
