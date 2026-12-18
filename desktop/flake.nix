@@ -21,7 +21,7 @@
     nixpkgs.follows = "phenix-pins/nixpkgs";
     home-manager.follows = "phenix-pins/home-manager";
 
-    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/1e70189d9d3080570bfebba5f719d466f92568a6";
+    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
 
     hyprland = {
       url = "github:hyprwm/Hyprland/v0.57.2";
