@@ -21,7 +21,15 @@
     nixpkgs.follows = "phenix-pins/nixpkgs";
     home-manager.follows = "phenix-pins/home-manager";
 
-    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
+    phenix-qt-lib = {
+      url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
+      inputs = {
+        flake-parts.follows = "flake-parts";
+        nixpkgs.follows = "nixpkgs";
+        phenix-flake-ci.follows = "phenix-flake-ci";
+        phenix-pins.follows = "phenix-pins";
+      };
+    };
 
     hyprland = {
       url = "github:hyprwm/Hyprland/v0.57.2";
