@@ -3,7 +3,7 @@ import Quickshell
 import Quickshell.Services.SystemTray as Sni
 import qs.components
 import qs.services
-import Phenix.Ui 1.0 as Ui
+import "../../style/Phenix/Ui" as Ui
 
 Item {
     id: root
