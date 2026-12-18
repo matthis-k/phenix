@@ -5,9 +5,10 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, ... }:
+  outputs = { self, nixpkgs, rust-overlay, phenix-qt-lib, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -60,6 +61,9 @@
         ANDROID_SDK_ROOT = qtSdk;
         ANDROID_NDK_HOME = "${qtSdk}/ndk/${qtNdkVersion}";
       };
+      # Phenix.Ui is shared source, not a copied component or a desktop runtime
+      # dependency. The pinned input supplies the QML API for desktop and Android.
+      phenixUiQmlDir = "${phenix-qt-lib}/Phenix/Ui";
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
@@ -87,7 +91,7 @@
           pkgs.rustPlatform.cargoSetupHook pkgs.qt6.wrapQtAppsHook pkgs.qt6.qtshadertools ];
         buildInputs = [ pkgs.qt6.qtbase pkgs.qt6.qtdeclarative pkgs.qt6.qtsvg pkgs.qt6.qtwebengine pkgs.qt6.qtshadertools ];
         cmakeDir = "../apps/qt";
-        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" ];
+        cmakeFlags = [ "-DCANVAS_BUILD_REVISION=${self.rev or self.dirtyRev or "local"}" "-DPHENIX_UI_QML_DIR=${phenixUiQmlDir}" ];
         CARGO_NET_OFFLINE = "true";
         # Exercise the installed wrapper in a separate flake check. Do not
         # prevent installation of a diagnostic build when a scenario fails.
@@ -190,10 +194,12 @@
         qt-android = pkgs.mkShellNoCC (qtAndroidEnv // {
           packages = tools ++ [ pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.git ];
           PHENIX_CARGO_VENDOR = cargoDeps;
+          PHENIX_UI_QML_DIR = phenixUiQmlDir;
           CARGO_NET_OFFLINE = "true";
         });
         qt = pkgs.mkShell {
           inputsFrom = [ qtApp ];
+          PHENIX_UI_QML_DIR = phenixUiQmlDir;
           packages = [ rust pkgs.cmake pkgs.ninja pkgs.pkg-config pkgs.python3 ];
           FONTCONFIG_FILE = "${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}";
         };

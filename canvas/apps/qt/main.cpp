@@ -3,6 +3,8 @@
 #include "construction_icon_provider.h"
 #include <QQuickStyle>
 #include <QQmlError>
+#include <QtQml/qqmlextensionplugin.h>
+Q_IMPORT_QML_PLUGIN(Phenix_UiPlugin)
 #include <QLibraryInfo>
 #include <cstdio>
 #include <QEventLoop>

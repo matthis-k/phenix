@@ -5,6 +5,7 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Shapes
 import Phenix.Canvas 1.0
+import Phenix.Ui 1.0 as Ui
 
 ApplicationWindow {
     id: root
@@ -1579,22 +1580,26 @@ ApplicationWindow {
                     visible:canvas.tools.some(t=>t.id===canvas.tool && t.menu)
                     label:"Expand tool settings"
                     Accessible.description:"Tap or swipe toward canvas to expand; swipe down to dismiss"
-                    // A restrained edge indicator, with a full touch target.
-                    glyph:root.sideDock?(root.dockX>0.5?"M 15 6 L 9 12 L 15 18":"M 9 6 L 15 12 L 9 18"):"M 6 15 L 12 9 L 18 15"
                     Layout.row:0
                     Layout.column:root.sideDock?0:1
                     Layout.alignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignVCenter
                     implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
                     focusPolicy:Qt.NoFocus
+                    padding:0
                     onClicked:root.toggleFullSettings()
-                    DragHandler {
-                        target:null
-                        property point movement:Qt.point(0,0)
-                        onActiveTranslationChanged:if(active)movement=activeTranslation
-                        onActiveChanged:{
-                            if(active)movement=Qt.point(0,0)
-                            else root.settingsDisclosureSwipe(movement.x,movement.y,true)
-                        }
+                    contentItem:Ui.EdgeDragHandle {
+                        direction:root.sideDock?(root.dockX>0.5?Qt.LeftArrow:Qt.RightArrow):Qt.UpArrow
+                        edgeAlignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignBottom
+                        surfaceColor:root.uiContainer
+                        indicatorColor:root.uiPrimary
+                        activeColor:root.uiFocus
+                        highlighted:parent.hovered
+                        dragging:fullSettingsDrag.dragging
+                    }
+                    Ui.EdgeDragHandler {
+                        id:fullSettingsDrag
+                        verticalDrag:true
+                        onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,true)}
                     }
                 }
                 }
@@ -3087,10 +3092,24 @@ ApplicationWindow {
                 visible:settings.dockMode
                 label:"Collapse to quick settings"
                 Accessible.description:"Tap or swipe toward dock to collapse"
-                glyph:root.sideDock?(root.dockX>0.5?"M 9 6 L 15 12 L 9 18":"M 15 6 L 9 12 L 15 18"):"M 6 9 L 12 15 L 18 9"
                 implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
                 focusPolicy:Qt.NoFocus
+                padding:0
                 onClicked:root.toggleFullSettings()
+                contentItem:Ui.EdgeDragHandle {
+                    direction:root.sideDock?(root.dockX>0.5?Qt.RightArrow:Qt.LeftArrow):Qt.DownArrow
+                    edgeAlignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignBottom
+                    surfaceColor:root.uiContainer
+                    indicatorColor:root.uiPrimary
+                    activeColor:root.uiFocus
+                    highlighted:parent.hovered
+                    dragging:collapseSettingsDrag.dragging
+                }
+                Ui.EdgeDragHandler {
+                    id:collapseSettingsDrag
+                    verticalDrag:true
+                    onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,false)}
+                }
             }
             IconButton {
                 visible:!settings.dockMode
