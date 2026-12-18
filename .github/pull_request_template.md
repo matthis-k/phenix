@@ -1,14 +1,13 @@
-## Change and scope
+<!-- Link existing issues with Refs owner/repo#N. Keep issues open through verification on main. -->
 
-Refs <!-- canonical issue(s), including owner/repo for cross-repo work -->
+## Change
 
-<!-- Describe the concrete diff, affected consumers and any rollback risk. -->
+<!-- What changes for users? Mention affected consumers, dependencies or rollback risks when relevant. -->
 
-## Evidence
+## Verification
 
-<!-- Match acceptance criteria to checks on this revision. Note missing verification. -->
+<!-- What did you check, on which revision, and what remains unverified? -->
 
-## Release review (remove for ordinary topics)
-
-<!-- Record candidate and final lock changes. For each affected IS, OUGHT or FUTURE
-claim, give evidence, decision and follow-up. Recheck after repins. See CONTRIBUTING.md. -->
+<!-- Release PRs only. Compare the candidate and final pins. Record evidence, decisions
+and follow-ups for affected IS, OUGHT and FUTURE claims.
+https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#reconcile-documentation -->

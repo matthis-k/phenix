@@ -1,7 +1,7 @@
 # Contributing to Phenix
 
 This guide applies to humans and agents across the ecosystem. Check the
-[current locations](docs/architecture/repo-roles.md) alongside the intended
+[integration sources](https://github.com/matthis-k/phenix/blob/dev/docs/architecture/repo-roles.md) alongside the intended
 ownership below. During migration, product names and repository paths differ.
 
 ## Find the owner
@@ -37,34 +37,45 @@ agreed. Keep retired runtimes out of new dependencies.
 
 ## From report to acceptance
 
-Use the same process for human and AI contributions. An issue preserves the
-problem and its acceptance criteria. A pull request reviews a concrete change
-against a base. A branch isolates work, a commit explains a coherent step,
-and a milestone groups issues toward a release.
+### Where to respond
+
+| What you have | Where it belongs |
+| --- | --- |
+| A question or an early idea | Answer in the conversation. Ask for clarification only when the answer changes the work. |
+| A bug report | Use an issue in the owning repository. Record what happened and what should have happened. The reporter can leave the cause unknown. |
+| A feature request | Use an issue. Describe who needs what, give an example and state how to recognize success. An implementation proposal is optional. |
+| A reviewable fix, feature or documentation change | Open a PR against `dev`. Link any issue that defines the outcome. A self-contained correction can go straight to review. |
+| Feedback on an open change | Reply in the PR thread. Update the same branch for fixes, tests and CI retries. Track an independent problem separately. |
+
+A bug with a suggested fix is still a report until there is a diff to review.
+A branch isolates work, a commit explains one step and a milestone groups
+issues toward a release.
 
 ### Triage the report
 
-1. Read the report, local guidance, current implementation and relevant
-   glossary. Identify the owner and affected consumers. Answer questions
-   directly. Track actionable defects, requirements, investigations and
-   deferred work. A trivial edit can go straight to review.
-2. Search open **and closed** issues and PRs in the owner, providers,
-   consumers and root. Try the symptom, UI term, aliases and exact error
-   separately. Inspect candidate descriptions, comments, linked diffs and
-   the version the reporter used. Check again before filing if others are
-   working on the same area.
-3. Apply the decision table. When authorized, update or file the record.
-   Otherwise give the reporter the draft and state what remains unpublished.
-   Return the canonical link, related work, what differs and the next step.
+1. Identify the [owner](#find-the-owner) and affected consumers. Search open
+   and closed issues and PRs there and in relevant providers or root. Try
+   the symptom, UI term, aliases and exact error separately. Read likely
+   matches, including their comments, diffs and affected versions.
+2. Use the table below. If work overlaps, coordinate in the existing thread.
+   Check again before filing if another contributor might have opened a record.
+3. When authorized, update or file the record. Otherwise give the reporter a
+   draft and state what remains unpublished. Return the canonical link, what
+   you learned and the next step. Redact secrets and personal data.
 
 | Finding | Action |
 | --- | --- |
-| Same open problem | Add new evidence or clarify acceptance on the existing issue. Skip empty updates. |
-| Related, independently testable outcome | Open a linked issue and explain the difference. Split multi-part reports under a tracker, reusing existing issues. |
+| Same open problem | Add only new evidence or a change in scope to the existing issue. Link duplicates to it. |
+| Related, independently testable outcome | Open a linked issue and explain the difference. Reuse existing issues when splitting a report. Use a tracker when the outcomes need coordination. |
 | Closed but originally incomplete | Reopen with evidence when appropriate. Keep unresolved requirements visible. |
 | Regression after verified acceptance | File a linked regression with last known good and first known bad revisions if available. |
 | Already fixed | Link the landed change, affected versions and verification. |
-| New problem | File in the owning repository. Record the observation separately from the suspected cause. |
+| New problem or request | File in the owning repository. Separate observations from suspected causes. |
+
+Age alone says nothing about acceptance. Before retiring a stale issue or PR,
+compare the current behavior, original discussion, tests and unmerged changes.
+Link any replacement and carry forward unmet requirements and unique evidence.
+If the outcome is still uncertain, leave it open and identify the missing check.
 
 For example, search for both the shared control and its host-specific behavior.
 
@@ -75,16 +86,31 @@ gh issue list -R "$repo" --state all --search "$query" --limit 100
 gh pr list -R "$repo" --state all --search "$query" --limit 100
 ```
 
-Record the expected and actual behavior, environment, revision, reproduction,
-relevant evidence, constraints, non-goals, dependencies and testable acceptance.
-Keep requirements and major decisions current in the issue. Redact secrets
-and private data. A duplicate should point to its canonical record.
+### Report the investigation
+
+For a bug, reproduce it on a known revision. Before proposing the fix in a PR,
+comment on the issue with the shortest useful reproduction, the evidence and
+the confirmed cause. If the cause is uncertain, label the hypothesis and give
+the next check. If you cannot reproduce it, say what you tried and which
+missing detail would distinguish the possibilities.
+
+For a feature, keep the example, constraints and acceptance criteria current
+on the issue. Discuss implementation tradeoffs on the PR once a diff exists.
+A single useful update can cover the investigation and link the change.
+Skip progress comments that add no evidence, decision or blocker.
+
+For example, an issue might say “After I lift the pen, the hover ring stays
+visible. It should disappear.” A useful investigation update would be
+“Reproduced after pen lift on the tablet. The recorded input ends before the
+overlay clears. I still need to check whether the adapter sends the final
+event.” The PR can then show the fix and the result of repeating that gesture.
 
 ### Review a concrete change
 
-- Start a PR when there is a reviewable diff. Keep preliminary planning in
-  the issue. Reuse an open PR for defects in its implementation, review
-  feedback, CI corrections and missing tests. After merge use a corrective PR.
+- Give the PR a specific title describing the outcome. Keep preliminary
+  planning on the issue. For feedback, reply in the review thread with the
+  change and its check, or explain why the evidence supports another choice.
+  After merge, link a corrective PR for any new fix.
 - One issue can take several PRs. One cohesive PR can cover related issues.
   Link each outcome to its test. Keep unrelated fixes separate. Prefer short
   stacks with explicit dependencies. Explain large inseparable changes.
@@ -106,15 +132,17 @@ APIs. Link deeper design and operational material from the overview.
 
 ## Shared engineering practices
 
-Use these practices across Phenix. The linked skills are reference material
-at reviewed revisions. Read the relevant sections directly when your editor
-has no skill support. The local workflow governs where decisions live, who
-can publish changes and which checks establish readiness.
+Consult these references as needed. Local work can proceed without network
+access or extra tooling. The owning repository defines its implementation
+constraints and checks. Include regression tests for defects, measurements
+for performance claims and visual evidence for visible UI changes when
+applicable. Explain any missing verification. Resolve blocking findings
+without weakening checks.
 
 | When | Practice | Expected result |
 | --- | --- | --- |
 | A term changes meaning or crosses a repository boundary | [Domain modeling][model] | Check the definition against one concrete example and one counterexample. Update the shared vocabulary below or the owning product's glossary. |
-| A design decision affects several products or is expensive to undo | [Grill with docs][grill] combines [grilling][questions] and [domain modeling][model] | Inspect existing behavior first. Ask only unresolved questions, give a recommendation and explain the tradeoff. Keep the discussion in the PR. |
+| A design decision affects several products or is expensive to undo | [Grill with docs][grill] combines [grilling][questions] and [domain modeling][model] | Inspect existing behavior first. Ask only unresolved questions, give a recommendation and explain the tradeoff. Record the decision on the issue and review the implementation in the PR. |
 | A bug is hard to reproduce or a performance claim is disputed | [Diagnosing bugs][diagnose] | Reproduce it, isolate the cause and show the same scenario after the change. |
 | A feature changes observable behavior | [Test-driven development][tdd] | Exercise a public interface through one failing example, make it pass and refactor. Use a consumer test for shared contracts. |
 | A PR is ready for review | [Code review][review] and [PR evidence][pr] | Review the diff against the requested behavior and repository conventions separately. Include relevant before and after evidence and rollback risk. |
@@ -131,7 +159,7 @@ that the implementation is shared.
 
 Keep cross-product terminology here. Use a product's own `GLOSSARY.md` for
 specialized terms when needed. Link to the authoritative definition instead
-of copying it. Keep proposals in PR discussions until accepted.
+of copying it. Discuss proposed definitions on the issue and review edits on the PR.
 
 | Term | Meaning in Phenix |
 | --- | --- |
@@ -148,11 +176,10 @@ and promotion policy for everyone. `AGENTS.md` gives agents brief triggers,
 local commands and repository-specific constraints. Keep long rationale and
 the WIP queue out of agent instructions.
 
-- [ ] **Rollout** — Add a short link to this guide in
-  each active product's agent instructions and PR template. Test discovery
-  from a standalone clone without a harness. Review upstream revisions
-  together when updating the references. Use [writing for agents][writing]
-  to keep the instructions focused.
+Link here from each active product's agent instructions, contribution guide
+and PR template. Check that the essentials work in a standalone checkout.
+Review upstream revisions together when updating the references. See
+[writing for agents][writing] for advice on short instructions.
 
 [model]: https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/domain-modeling/SKILL.md
 [grill]: https://github.com/mattpocock/skills/blob/61703f8f71d668e40369940cc95e0d758d02e67b/skills/engineering/grill-with-docs/SKILL.md
@@ -171,7 +198,7 @@ the WIP queue out of agent instructions.
 
 | Branch | Scope and inputs | Verification |
 | --- | --- | --- |
-| `feat/<topic>`, `fix/<topic>`, `experiment/<topic>` | One outcome from verified `dev`. Inherit its lock. Override only participating providers at exact reviewed revisions. | Fast checks on pushes, including affected tests and changed interfaces. |
+| `feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `experiment/<topic>` | One outcome from verified `dev`. Inherit its lock. Override only participating providers at exact reviewed revisions. | Fast checks on pushes, including affected tests and changed interfaces. |
 | `dev` | Integrated work. Pin verified provider commits reachable from their own `dev`. | Full checks on the proposed combined tree before merge. Recheck if the base changes. |
 | `main` | Published state. Every Phenix input must be reachable from its provider's `main`. | Full release checks on the final tree and lock, including affected consumers. |
 
@@ -182,7 +209,7 @@ from a product it aggregates.
 
 1. Check the owning repository's guidance, open PRs and existing branches.
    Reuse a PR for the same outcome. Give each worktree one writer.
-2. Open a draft targeting `dev`. Link related provider and consumer PRs.
+2. Target `dev`. Use a draft while work is incomplete. Link related PRs.
    Prefer independent topics. If a stack is essential, identify the parent
    and rebase the child onto the landed squash before changing its base.
 3. Put design alternatives, experiments, screenshots and review questions
@@ -203,10 +230,20 @@ from a product it aggregates.
 
 ### AI-authored pull requests
 
-Use the same review standard for every author. Before starting, claim the
-scope in the existing discussion. Avoid parallel agents editing the same
-branch. Report what actually ran, what failed and what remains unverified.
-Do not start a new PR for a CI retry or merge without delegated authority.
+Use the same review standard for every author. Local investigation, edits
+and tests need no ticket, announcement or approval round of their own.
+Respect the requested scope. If others are working on the same change,
+coordinate ownership in the existing discussion before sharing a branch.
+
+Keep the user informed of new findings, decisions and blockers. Ask only
+when the answer changes the work and the available evidence cannot settle it.
+When handing off, link the issue and PR, name the tested revision and say
+what passed, failed or remains unverified. Distinguish proposed work, a
+merge to `dev` and verified publication on `main`.
+
+Stay within the user's permission to publish. Merge only with delegated
+authority. Passing CI alone grants no permission to merge. Use the same PR
+for retries. Verify the landed tree against the one that passed review.
 
 A useful PR description answers four questions.
 

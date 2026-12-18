@@ -1,20 +1,18 @@
 ---
-name: Report a problem or requirement
-about: Preserve the observed behavior and define what would resolve it
+name: Report a bug or request a feature
+about: Describe the problem or the outcome you need
 ---
 
-## Outcome and motivation
+<!-- If an issue already covers this, add new evidence there. Leave out secrets and personal data. -->
 
-<!-- What did you expect? What happened? Separate observations from suspected causes. -->
+## What should happen?
 
-## Reproduction or example
+<!-- For a feature, give an example of what you want to do and why. -->
 
-<!-- Include relevant revisions, environment and redacted evidence. -->
+## What happens today?
 
-## Acceptance
+<!-- For a bug, include steps, version and environment if known. No diagnosis needed. -->
 
-- [ ] Describe a verifiable result, including any consumer or device checks.
+## How can we tell it works?
 
-## Scope and related work
-
-<!-- Search open and closed issues and PRs. Link overlaps and explain the difference. -->
+<!-- One observable result is enough. Link related issues or PRs if useful. -->
