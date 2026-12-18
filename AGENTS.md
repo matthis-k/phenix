@@ -8,6 +8,11 @@
 - Local work can proceed offline. Follow the [shared guide](CONTRIBUTING.md#from-report-to-acceptance) when publishing. Merge only with delegated authority. Keep issues open until acceptance on `main`.
 - Before promotion, [reconcile documentation](CONTRIBUTING.md#reconcile-documentation). Squash topics into `dev` and releases into `main`. Merge `main` back into `dev` normally.
 
+## Code review
+
+For cross-product changes, use the [code quality guide](docs/code-quality.md).
+Identify the owner of the changed rule and check one likely follow-up edit.
+
 ## Working in the root
 
 - Keep this repository aggregation-only. Find the [owner](CONTRIBUTING.md#find-the-owner) and follow its local constraints and checks.

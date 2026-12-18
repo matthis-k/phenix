@@ -1,6 +1,7 @@
 # Phenix documentation
 
 - [Contribution and release workflow](../CONTRIBUTING.md)
+- [Code quality for Rust and Qt QML](code-quality.md)
 - [Repository goals](repo-goals.md)
 - [Flake topology](architecture/flake-topology.md)
 - [Standalone maintenance](check-execution-model.md)

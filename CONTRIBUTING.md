@@ -132,6 +132,11 @@ APIs. Link deeper design and operational material from the overview.
 
 ## Shared engineering practices
 
+Use the [code quality guide](docs/code-quality.md) for Rust and Qt QML design
+and review. Trace one likely follow-up edit. Keep the decision in its owner
+and review any extra places that would have to change. Automated reports are
+advisory. Existing required checks keep their own acceptance criteria.
+
 Consult these references as needed. Local work can proceed without network
 access or extra tooling. The owning repository defines its implementation
 constraints and checks. Include regression tests for defects, measurements
