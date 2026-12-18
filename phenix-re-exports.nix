@@ -1,61 +1,52 @@
 { inputs, ... }:
 {
   flake = {
-    nixosModules = {
-      # From phenix-hosts
-      phenix-migration-base =
-        inputs.phenix-hosts.nixosModules.phenixMigrationBase
-          or (throw "phenix-hosts.nixosModules.phenixMigrationBase not available");
-      home-manager-bridge =
-        inputs.phenix-hosts.nixosModules.homeManagerBridge
-          or (throw "phenix-hosts.nixosModules.homeManagerBridge not available");
-      sops-bridge =
-        inputs.phenix-hosts.nixosModules.sopsBridge
-          or (throw "phenix-hosts.nixosModules.sopsBridge not available");
-      sops-base =
-        inputs.phenix-hosts.nixosModules.sopsBase
-          or (throw "phenix-hosts.nixosModules.sopsBase not available");
-      nix-base =
-        inputs.phenix-hosts.nixosModules.nixBase
-          or (throw "phenix-hosts.nixosModules.nixBase not available");
-      users-matthisk =
-        inputs.phenix-hosts.nixosModules.usersMatthisk
-          or (throw "phenix-hosts.nixosModules.usersMatthisk not available");
-      locale-de-en =
-        inputs.phenix-hosts.nixosModules.localeDeEn
-          or (throw "phenix-hosts.nixosModules.localeDeEn not available");
-      audio-pipewire =
-        inputs.phenix-hosts.nixosModules.audioPipewire
-          or (throw "phenix-hosts.nixosModules.audioPipewire not available");
-      sudo-wheel-passwordless =
-        inputs.phenix-hosts.nixosModules.sudoWheelPasswordless
-          or (throw "phenix-hosts.nixosModules.sudoWheelPasswordless not available");
+    nixosConfigurations = inputs.phenix-hosts.nixosConfigurations;
 
-      # From phenix-de
-      hyprland-base =
-        inputs.phenix-de.nixosModules.hyprland-base
-          or (throw "phenix-de.nixosModules.hyprland-base not available");
-      nix-cache =
-        inputs.phenix-de.nixosModules.nix-cache or (throw "phenix-de.nixosModules.nix-cache not available");
+    nixosModules = {
+      default = inputs.phenix-hosts.nixosModules.default;
+      workstation = inputs.phenix-hosts.nixosModules.workstation;
+      laptop = inputs.phenix-hosts.nixosModules.laptop;
+      desktopHost = inputs.phenix-hosts.nixosModules.desktop;
+      homeManager = inputs.phenix-hosts.nixosModules.homeManager;
+      sops = inputs.phenix-hosts.nixosModules.sops;
+      nix = inputs.phenix-hosts.nixosModules.nix;
+      userMatthisk = inputs.phenix-hosts.nixosModules.userMatthisk;
+      locale = inputs.phenix-hosts.nixosModules.locale;
+      audio = inputs.phenix-hosts.nixosModules.audio;
+      sudo = inputs.phenix-hosts.nixosModules.sudo;
+      networking = inputs.phenix-hosts.nixosModules.networking;
+      localSend = inputs.phenix-hosts.nixosModules.localSend;
+      devMode = inputs.phenix-hosts.nixosModules.devMode;
+      nordvpn = inputs.phenix-hosts.nixosModules.nordvpn;
+      llmServer = inputs.phenix-hosts.nixosModules.llmServer;
+
+      desktop = inputs.phenix-de.nixosModules.default;
+      hyprland = inputs.phenix-de.nixosModules.hyprland;
+      phenixGreeter = inputs.phenix-de.nixosModules.phenixGreeter;
+      phenixLock = inputs.phenix-de.nixosModules.phenixLock;
+      hyprlandCache = inputs.phenix-de.nixosModules.hyprlandCache;
+      stylix = inputs.phenix-de.nixosModules.stylix;
+      fish = inputs.phenix-de.nixosModules.fish;
+      waylandTools = inputs.phenix-de.nixosModules.waylandTools;
     };
 
     homeModules = {
-      # From phenix-hosts
-      users-matthisk-base =
-        inputs.phenix-hosts.homeModules.usersMatthiskBase
-          or (throw "phenix-hosts.homeModules.usersMatthiskBase not available");
-      users-matthisk-ssh =
-        inputs.phenix-hosts.homeModules.usersMatthiskSsh
-          or (throw "phenix-hosts.homeModules.usersMatthiskSsh not available");
+      default = inputs.phenix-hosts.homeModules.default;
+      matthisk = inputs.phenix-hosts.homeModules.matthisk;
+      matthiskBase = inputs.phenix-hosts.homeModules.matthiskBase;
+      matthiskSsh = inputs.phenix-hosts.homeModules.matthiskSsh;
+      git = inputs.phenix-hosts.homeModules.git;
+      devTools = inputs.phenix-packages.homeModules.devTools;
 
-      # From phenix-packages
-      dev-tools =
-        inputs.phenix-packages.homeModules.devTools
-          or (throw "phenix-packages.homeModules.devTools not available");
-
-      # From phenix-de
-      hyprland =
-        inputs.phenix-de.homeModules.hyprland or (throw "phenix-de.homeModules.hyprland not available");
+      desktop = inputs.phenix-de.homeModules.default;
+      hyprland = inputs.phenix-de.homeModules.hyprland;
+      stylix = inputs.phenix-de.homeModules.stylix;
+      fish = inputs.phenix-de.homeModules.fish;
+      kitty = inputs.phenix-de.homeModules.kitty;
+      quickshell = inputs.phenix-de.homeModules.quickshell;
+      waylandTools = inputs.phenix-de.homeModules.waylandTools;
+      zenBrowser = inputs.phenix-de.homeModules.zenBrowser;
     };
   };
 }

@@ -1,7 +1,7 @@
 ---
 title: repo-roles
 type: note
-permalink: newxos/repo-roles
+permalink: phenix/repo-roles
 ---
 
 # Phenix repo roles
@@ -15,7 +15,7 @@ This document describes the intended Phenix workflow. Items not yet implemented 
 | `phenix-pins` | pins | 0 | external only |
 | `phenix-tend` | producer | 2 | pins |
 | `phenix-stitch` | producer | 2 | pins |
-| `phenix-nvim` | producer | 2 | pins, lib, protocols, pkgs-base |
+| `phenix-nvim` | integration | 3 | pins, producers |
 | `phenix-agent-harness` | integration | 3 | pins, producers |
 | `phenix-packages` | pkgs-aggregator | 4 | pins, pkgs-base, producers, integrations |
 | `phenix-de` | consumer | 5 | pins, pkgs, integrations, selected producers |
@@ -34,9 +34,9 @@ flakes/
   02-producers/      layer 2 — package producers
     phenix-tend/
     phenix-stitch/
-    phenix-nvim/
   03-integrations/   layer 3 — cross-producer wiring
     phenix-agent-harness/
+    phenix-nvim/
   04-pkgs/           layer 4 — aggregated package set
     phenix-packages/
   05-consumers/      layer 5 — config and composition flakes
@@ -46,7 +46,7 @@ flakes/
 
 A flake may depend on flakes in lower-numbered directories. It must not depend on flakes in same-numbered or higher-numbered directories.
 
-`phenix-agent-harness` lives in layer 3 because its wrapped OpenCode and Pi
+`phenix-agent-harness` lives in layer 3 because its wrapped Pi
 agent configuration integrates with `phenix-tend` and `phenix-stitch`. `phenix-de` remains a layer-5 consumer; any
 package or overlay outputs there are consumer-local desktop-environment
 composition, not a reusable lower-layer provider API. The current root workspace
@@ -60,7 +60,7 @@ Run:
 stitch graph verify \
   --source locks \
   --workspace . \
-  --metadata .stitch/topology.json \
+  --source locks \
   --strict
 ```
 
