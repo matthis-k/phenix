@@ -8,8 +8,7 @@
         path = ../configs/hypr;
       };
 
-      phenixStyle = pkgs.kdePackages.callPackage ../configs/phenix-shell/style/package.nix { };
-      styleModule = "${phenixStyle}/${pkgs.kdePackages.qtbase.qtQmlPrefix}/Phenix/Style";
+      phenixStyle = inputs.phenix-qt-lib.packages.${system}.phenix-qml-style;
       mkShellSources =
         profiling:
         builtins.path {
@@ -18,7 +17,6 @@
           filter =
             path: type:
             !(type == "regular" && builtins.baseNameOf path == ".qmlls.ini")
-            && path != "${toString ../configs/phenix-shell}/style/Phenix/Style"
             && (
               profiling
               || !(builtins.elem path (
@@ -39,8 +37,6 @@
           ${pkgs.lib.optionalString (!profiling) ''
             cp ${../tools/profiler-disabled.qml} "$out/services/Profiler.qml"
           ''}
-          chmod u+w "$out/style/Phenix"
-          ln -s "${styleModule}" "$out/style/Phenix/Style"
         '';
 
       shellConfig = mkShellConfig false;
@@ -236,7 +232,7 @@
             export XDG_DATA_DIRS="''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${desktopIcons.package}/share:${pkgs.papirus-icon-theme}/share:${pkgs.kdePackages.breeze-icons}/share:${pkgs.hicolor-icon-theme}/share"
 
             export PHENIX_WAYLAND_ACTIVATION=1
-            export QML_IMPORT_PATH="${waylandActivation}/share/phenix-qml''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+            export QML_IMPORT_PATH="${phenixStyle}/${pkgs.kdePackages.qtbase.qtQmlPrefix}:${waylandActivation}/share/phenix-qml''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
             export QT_PLUGIN_PATH="${pkgs.kdePackages.kwindowsystem}/${pkgs.kdePackages.qtbase.qtPluginPrefix}''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
 
             exec ${pkgs.lib.getExe quickshell} -p "$config_dir" "''${quickshell_args[@]}" "$@"
@@ -288,23 +284,8 @@
         ++ waylandTools.packages;
       };
 
-      phenixControlsStyle =
-        pkgs.kdePackages.callPackage ../configs/phenix-shell/style/controls-package.nix
-          {
-            phenix-qml-style = phenixStyle;
-          };
-
-      phenixStyleTest = pkgs.writeShellApplication {
-        name = "phenix-qml-style-test";
-        runtimeInputs = [
-          pkgs.coreutils
-          pkgs.kdePackages.qtdeclarative
-        ];
-        text = ''
-          export PHENIX_QML_IMPORT_PATH=${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix}
-          exec bash "${../configs/phenix-shell/style}/tests/run-library-tests.sh"
-        '';
-      };
+      phenixControlsStyle = inputs.phenix-qt-lib.packages.${system}.phenix-qt-controls-style;
+      phenixStyleTest = inputs.phenix-qt-lib.packages.${system}.phenix-qml-style-test;
 
       mkApp = program: description: {
         type = "app";

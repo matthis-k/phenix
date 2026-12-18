@@ -1,12 +1,18 @@
 { inputs, ... }: {
   perSystem =
-    { config, pkgs, ... }:
+    {
+      config,
+      pkgs,
+      system,
+      ...
+    }:
     let
       maintenanceLib = inputs.phenix-flake-ci.lib;
       repositoryRoot = ''
         repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
         cd "$repo_root"
       '';
+      styleQmlDir = "${config.packages.phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}";
 
       sourceCi = {
         enable = true;
@@ -175,6 +181,7 @@
                 ];
                 exec = ''
                   ${repositoryRoot}
+                  export QML_IMPORT_PATH="${styleQmlDir}''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
                   nix build --impure --no-link --file tools/test-grub-theme.nix
                   nix run .#phenix-shell -- --check-runtime
                   shell_package="$(nix build --no-link --print-out-paths .#phenix-shell)"
@@ -211,20 +218,6 @@
                   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                     qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
                       -input configs/phenix-shell/components/tests/tst_ClockFormat.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/style/tests/tst_MotionPalette.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -input configs/phenix-shell/style/tests/tst_DisclosureClip.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -import configs/phenix-shell/style \
-                      -input configs/phenix-shell/style/tests/tst_SharedMenus.qml
-                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
-                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
-                      -import configs/phenix-shell/style \
-                      -input configs/phenix-shell/style/tests/tst_ThemeBinding.qml
                   tray_preview="$(mktemp -d)"
                   trap 'rm -rf "$tray_preview"' EXIT
                   qs_package="$(nix build --no-link --print-out-paths .#quickshell)"
@@ -273,10 +266,16 @@
       };
 
       maintenancePackage = maintenanceLib.mkMaintenancePackage { inherit pkgs maintenance; };
+      maintenanceOutputs = maintenanceLib.mkMaintenanceOutputs {
+        inherit maintenance;
+        systems = [ system ];
+        pkgsFor = _: pkgs;
+        outputName = "phenix-maintenance";
+      };
     in
     {
-      packages.phenix-maintenance = maintenancePackage.package;
-      apps.phenix-maintenance = maintenancePackage.app;
+      packages = maintenanceOutputs.packages.${system};
+      apps = maintenanceOutputs.apps.${system};
 
       devShells.default = pkgs.mkShell {
         name = "phenix-de-dev";
@@ -288,6 +287,7 @@
           config.packages.quickshell
           maintenancePackage.package
         ];
+        QML_IMPORT_PATH = styleQmlDir;
         shellHook = ''
           ${maintenancePackage.shellHook}
 

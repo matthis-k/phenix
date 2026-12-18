@@ -1,8 +1,7 @@
 import QtQuick
 import QtTest
 import ".." as Shell
-import "../../style/Phenix/Style" as UI
-import "../../style/Phenix/Style/Paint.js" as Paint
+import Phenix.Style as UI
 
 Item {
     id: scene
@@ -92,10 +91,10 @@ Item {
             verify(localSwitch.visualFocus);
             const ring = findChild(localSwitch, "switchFocusRing");
             verify(ring.border.width > 0);
-            verify(Paint.contrast(ring.border.color, local.contentBackdrop) >= 3);
+            verify(UI.Paint.contrast(ring.border.color, local.contentBackdrop) >= 3);
             keyClick(Qt.Key_Space);
             verify(!localSwitch.checked);
-            verify(Paint.contrast(ring.border.color, local.contentBackdrop) >= 3);
+            verify(UI.Paint.contrast(ring.border.color, local.contentBackdrop) >= 3);
             localSwitch.accentColor = Qt.binding(() => localSwitch.tones.accent);
         }
 
@@ -106,8 +105,8 @@ Item {
             const offThumb = findChild(offSwitch, "switchThumb");
             compare(onTrack.color, light.accent);
             compare(offTrack.color, light.groove);
-            verify(Paint.contrast(onThumb.color, onTrack.color) >= 4.5);
-            verify(Paint.contrast(offThumb.color, offTrack.color) >= 4.5);
+            verify(UI.Paint.contrast(onThumb.color, onTrack.color) >= 4.5);
+            verify(UI.Paint.contrast(offThumb.color, offTrack.color) >= 4.5);
             mouseClick(localSwitch, localSwitch.width / 2, localSwitch.height / 2);
             verify(!localSwitch.checked);
             compare(onTrack.color, light.groove);

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 import qs.services
 import qs.components as Components
 import ".." as Launcher
-import "../../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 Components.SemanticColumn {
     id: root

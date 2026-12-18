@@ -1,7 +1,7 @@
 pragma Singleton
 
 import QtQuick
-import "../style/Phenix/Style" as SharedStyle
+import Phenix.Style as SharedStyle
 import "../theme" as Shared
 
 QtObject {

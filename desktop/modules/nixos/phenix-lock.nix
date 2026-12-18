@@ -11,6 +11,7 @@ let
     quickshell
     phenix-lock-config
     phenix-lock-background
+    phenix-qml-style
     ;
   keyboard = config.services.xserver.xkb;
   phenixLocker = "${lib.getExe quickshell} -p ${phenix-lock-config}/lock";
@@ -61,6 +62,7 @@ in
           ExecReload = "${phenixLocker} ipc call phenixLock request";
           Environment = [
             "PHENIX_DEFAULT_TIME_LOCALE=${config.i18n.extraLocaleSettings.LC_TIME or config.i18n.defaultLocale}"
+            "QML_IMPORT_PATH=${phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}"
             "QT_QPA_PLATFORM=wayland"
             "QS_ICON_THEME=Adwaita"
             "XDG_DATA_DIRS=${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"

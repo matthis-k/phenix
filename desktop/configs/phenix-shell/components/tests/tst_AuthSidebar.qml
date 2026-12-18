@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtTest
 import ".." as UI
-import "../../style/Phenix/Style" as Style
+import Phenix.Style as Style
 
 Item {
     id: scene

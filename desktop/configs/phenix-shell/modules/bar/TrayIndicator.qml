@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Services.SystemTray as Sni
 import qs.components
 import qs.services
+import Phenix.Ui as Ui
 
 Item {
     id: root
@@ -18,11 +19,10 @@ Item {
     property bool dragInProgress: false
     property real dragDistance: 0
 
-    // Reserve the larger hit area in the tray itself, never over the adjacent
-    // status buttons. Keep the existing thin visual marker.
-    readonly property int minimumGripWidth: Config.spacing.xs * 2
-    readonly property int gripWidth: availableWidth >= Config.spacing.lg
-        ? Config.spacing.lg : minimumGripWidth
+    // The full compact cell remains interactive; never steal neighboring status hits.
+    readonly property int minimumGripWidth: grip.markerExtent
+    readonly property int gripWidth: availableWidth >= grip.compactExtent
+        ? grip.compactExtent : minimumGripWidth
     readonly property int dividerWidth: 1
     readonly property real maximumReveal: Math.max(0, Math.min(apps.width, availableWidth - gripWidth - dividerWidth))
     property real reveal: dragInProgress
@@ -232,43 +232,18 @@ Item {
         Keys.onLeftPressed: event => { event.accepted = true; root.expanded = true; }
         Keys.onRightPressed: event => { event.accepted = true; root.expanded = false; }
 
-        DragHandler {
-            id: gripDrag
-            target: null
-            yAxis.enabled: false
-            cursorShape: Qt.SplitHCursor
+        scaleTarget: null
 
-            onActiveTranslationChanged: {
-                if (active && root.dragInProgress)
-                    root.dragDistance = centroid.scenePosition.x - centroid.scenePressPosition.x;
-            }
-            onGrabChanged: (transition, point) => {
-                if (transition === PointerDevice.GrabExclusive) {
-                    root.dragDistance = point.scenePosition.x - point.scenePressPosition.x;
-                    root.dragInProgress = true;
-                    root.closeMenu();
-                } else if (transition === PointerDevice.UngrabExclusive || transition === PointerDevice.CancelGrabExclusive) {
-                    if (transition === PointerDevice.UngrabExclusive && point.state === EventPoint.Released) {
-                        const dx = point.scenePosition.x - point.scenePressPosition.x;
-                        const threshold = Config.spacing.xs * 2;
-                        if (dx <= -threshold) root.expanded = true;
-                        else if (dx >= threshold) root.expanded = false;
-                    }
-                    root.dragInProgress = false;
-                }
-            }
-        }
-
-        contentItem: Item {
-            Rectangle {
-                objectName: "trayDragGrip"
-                anchors.left: parent.left
-                anchors.verticalCenter: parent.verticalCenter
-                width: toggle.hovered || gripDrag.active || toggle.visualFocus ? 4 : 3
-                height: Math.round(parent.height * 0.62)
-                radius: width / 2
-                color: toggle.hovered || gripDrag.active || toggle.visualFocus ? Config.styling.text0 : Config.styling.text1
-            }
+        contentItem: Ui.EdgeDragHandle {
+            id: grip
+            visualObjectName: "trayDragGrip"
+            direction: root.expanded ? Qt.RightArrow : Qt.LeftArrow
+            edgeAlignment: Qt.AlignLeft
+            surfaceColor: Config.styling.bg4
+            indicatorColor: Config.styling.primaryAccent
+            activeColor: Config.styling.text0
+            highlighted: toggle.hovered || toggle.visualFocus
+            dragging: trayDrag.dragging
 
             Rectangle {
                 anchors.top: parent.top
@@ -279,6 +254,26 @@ Item {
                 radius: width / 2
                 visible: root.reveal === 0 && root.attentionCount > 0
                 color: Config.styling.warning
+            }
+        }
+
+        Ui.EdgeDragHandler {
+            id: trayDrag
+            onDragStarted: (dx, dy) => {
+                root.dragDistance = dx;
+                root.dragInProgress = true;
+                root.closeMenu();
+            }
+            onDragMoved: (dx, dy) => {
+                if (root.dragInProgress) root.dragDistance = dx;
+            }
+            onDragFinished: (dx, dy, committed) => {
+                if (committed) {
+                    const threshold = Config.spacing.xs * 2;
+                    if (dx <= -threshold) root.expanded = true;
+                    else if (dx >= threshold) root.expanded = false;
+                }
+                root.dragInProgress = false;
             }
         }
     }

@@ -3,6 +3,7 @@
   quickshell,
   lockConfig,
   captureHelper,
+  qmlImportPath,
   lockModule,
 }:
 pkgs.testers.runNixOSTest {
@@ -27,6 +28,7 @@ pkgs.testers.runNixOSTest {
         exec >> "$XDG_RUNTIME_DIR/lock-vm.log" 2>&1
         export QT_QPA_PLATFORM=wayland
         export QT_QUICK_BACKEND=software
+        export QML_IMPORT_PATH="${qmlImportPath}"
         export QS_ICON_THEME=Adwaita
         export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:/run/current-system/sw/share"
         export XKB_DEFAULT_LAYOUT=${pkgs.lib.escapeShellArg keyboard.layout}

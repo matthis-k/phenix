@@ -17,7 +17,6 @@ def run(shell, runner):
         launcher = work / "qs" / "launcher"
         shutil.copytree(shell / "launcher", launcher)
         shutil.copytree(HERE / "Quickshell", work / "Quickshell")
-        shutil.copytree(shell / "style/Phenix/Style", work / "qs/style/Phenix/Style")
         shutil.copytree(HERE / "fixture-services", work / "qs" / "services")
 
         # Quickshell's native imports resolve .qml singleton files; plain Qt

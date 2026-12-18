@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
-import "../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 ColumnLayout {
     id: root

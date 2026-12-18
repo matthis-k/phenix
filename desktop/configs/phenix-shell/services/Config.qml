@@ -2,7 +2,7 @@ pragma Singleton
 import QtQml
 import "../components/StyleSelection.js" as Styles
 import QtQuick
-import "../style/Phenix/Style" as SharedStyle
+import Phenix.Style as SharedStyle
 import QtCore
 import Quickshell
 import Quickshell.Io

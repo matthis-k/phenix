@@ -1,18 +1,18 @@
 import QtQuick
+import Phenix.Style as Style
 import QtQuick.Controls.Basic
 
 import qs.animations as Animations
 import qs.services
-import "../style/Phenix/Style/Paint.js" as Paint
 
 Switch {
     id: root
 
-    readonly property Item paletteSurface: Paint.enclosingSurface(root)
+    readonly property Item paletteSurface: Style.Paint.enclosingSurface(root)
     readonly property var tones: paletteSurface?.tones ?? Config.controlTones
     readonly property bool localPalette: tones !== Config.controlTones
     property color accentColor: localPalette ? tones.accent : Config.styling.primaryAccent
-    property color knobColor: Paint.foreground(root.checked ? tones.onAccent : tones.text, track.color)
+    property color knobColor: Style.Paint.foreground(root.checked ? tones.onAccent : tones.text, track.color)
     readonly property real trackHeight: Math.min(height, availableWidth, Config.controlMetrics.switchTrackHeight)
 
     implicitWidth: Config.controlMetrics.switchHitWidth
@@ -52,7 +52,7 @@ Switch {
             radius: Config.controlMetrics.outerRadius > 0 ? track.radius + 1 : 0
             border.width: root.visualFocus || (root.hovered && root.enabled) ? 1 : 0
             border.color: root.visualFocus
-                ? Paint.focusInk(root.accentColor, root.paletteSurface?.contentBackdrop ?? root.tones.card, root.tones.text)
+                ? Style.Paint.focusInk(root.accentColor, root.paletteSurface?.contentBackdrop ?? root.tones.card, root.tones.text)
                 : Config.colorWithOpacity(root.accentColor, 0.48)
         }
 
