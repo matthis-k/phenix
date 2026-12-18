@@ -23,10 +23,7 @@
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";
 
-    rust-overlay = {
-      url = "github:oxalica/rust-overlay";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    rust-overlay.follows = "phenix-pins/rust-overlay";
 
     disko = {
       url = "github:nix-community/disko";
@@ -64,6 +61,8 @@
     phenix-ai-nvim = {
       url = "github:matthis-k/phenix-ai.nvim";
       inputs = {
+        nixpkgs.follows = "nixpkgs";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-ai.follows = "phenix-ai";
         phenix-ai-fbp.follows = "phenix-ai";
       };
@@ -108,6 +107,7 @@
       url = "github:matthis-k/phenix-hosts";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
         home-manager.follows = "phenix-pins/home-manager";
@@ -131,6 +131,9 @@
     phenix-canvas = {
       url = "github:matthis-k/phenix-canvas";
       inputs = {
+        flake-parts.follows = "flake-parts";
+        phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         nixpkgs.follows = "nixpkgs";
         rust-overlay.follows = "rust-overlay";
         phenix-qt-lib.follows = "phenix-qt-lib";
@@ -169,6 +172,7 @@
       imports = [
         ./phenix-re-exports.nix
         ./workspace-apps.nix
+        ./modules/development.nix
       ];
 
       perSystem =
