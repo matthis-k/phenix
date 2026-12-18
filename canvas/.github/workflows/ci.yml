@@ -1,8 +1,7 @@
 name: CI
 on:
   push:
-    branches-ignore:
-      - feat/qt-quick-migration # PR #1 already runs CI for this branch.
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
