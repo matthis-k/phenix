@@ -2,13 +2,30 @@
   description = "Phenix Canvas — standalone Rust canvas, Android APK and developer shell";
 
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    rust-overlay.url = "github:oxalica/rust-overlay";
-    rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
-    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
+    flake-parts = {
+      url = "github:hercules-ci/flake-parts";
+      inputs.nixpkgs-lib.follows = "nixpkgs";
+    };
+    phenix-pins = {
+      url = "github:matthis-k/phenix-pins";
+      inputs.flake-parts.follows = "flake-parts";
+      inputs.phenix-flake-ci.follows = "phenix-flake-ci";
+    };
+    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
+    nixpkgs.follows = "phenix-pins/nixpkgs";
+    rust-overlay.follows = "phenix-pins/rust-overlay";
+    phenix-qt-lib = {
+      url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
+      inputs = {
+        flake-parts.follows = "flake-parts";
+        nixpkgs.follows = "nixpkgs";
+        phenix-flake-ci.follows = "phenix-flake-ci";
+        phenix-pins.follows = "phenix-pins";
+      };
+    };
   };
 
-  outputs = { self, nixpkgs, rust-overlay, phenix-qt-lib, ... }:
+  outputs = { self, nixpkgs, rust-overlay, phenix-qt-lib, phenix-flake-ci, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -64,6 +81,13 @@
       # Phenix.Ui is shared source, not a copied component or a desktop runtime
       # dependency. The pinned input supplies the QML API for desktop and Android.
       phenixUiQmlDir = "${phenix-qt-lib}/Phenix/Ui";
+      checkConfig = import ./ci/flake-check-config.nix;
+      flakeCiWorkflows = phenix-flake-ci.lib.mkFlakeCiWorkflows {
+        ci = checkConfig.ci;
+        configPath = "ci/flake-check-config.nix";
+        libraryRef = phenix-flake-ci.rev;
+        name = "Phenix Canvas CI";
+      };
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {
@@ -184,7 +208,20 @@
         type = "app";
         program = "${signLocal}/bin/phenix-canvas-sign";
       };
-      checks.${system} = { inherit tests scenarios apk; qt = qtChecks; render = renderChecks; };
+      checks.${system} = {
+        inherit tests scenarios apk;
+        qt = qtChecks;
+        render = renderChecks;
+        workflow-trusted = pkgs.runCommand "phenix-canvas-workflow-trusted" { } ''
+          diff -u ${pkgs.writeText "flake-ci-trusted.yml" flakeCiWorkflows.trusted} ${./.github/workflows/flake-ci-trusted.yml}
+          touch $out
+        '';
+        workflow-pr = pkgs.runCommand "phenix-canvas-workflow-pr" { } ''
+          diff -u ${pkgs.writeText "flake-ci-pr.yml" flakeCiWorkflows.pullRequest} ${./.github/workflows/flake-ci-pr.yml}
+          touch $out
+        '';
+      };
+      lib.flakeCiWorkflows = flakeCiWorkflows;
       devShells.${system} = {
         default = pkgs.mkShell (env // {
           packages = tools;
