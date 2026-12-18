@@ -100,6 +100,7 @@
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
         home-manager.follows = "phenix-pins/home-manager";
+        phenix-qt-lib.follows = "phenix-qt-lib";
       };
     };
 
@@ -129,8 +130,31 @@
 
     phenix-canvas = {
       url = "github:matthis-k/phenix-canvas";
-      inputs.nixpkgs.follows = "nixpkgs";
-      inputs.rust-overlay.follows = "rust-overlay";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        rust-overlay.follows = "rust-overlay";
+        phenix-qt-lib.follows = "phenix-qt-lib";
+      };
+    };
+
+    phenix-plugins = {
+      url = "github:matthis-k/phenix-plugins";
+      inputs = {
+        phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
+        flake-parts.follows = "flake-parts";
+        nixpkgs.follows = "nixpkgs";
+      };
+    };
+
+    phenix-qt-lib = {
+      url = "github:matthis-k/phenix-qt-lib";
+      inputs = {
+        phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
+        flake-parts.follows = "flake-parts";
+        nixpkgs.follows = "nixpkgs";
+      };
     };
   };
 

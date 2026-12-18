@@ -5,4 +5,7 @@ flowchart TD
   tools["phenix-tools"] --> stitch["phenix-stitch"] & pins
   de & shell["phenix-shell"] & packages["phenix-packages"] & stitch --> pins
   pins & packages & tools & stitch & nvim & de & shell & ai --> ci["phenix-flake-ci"]
-  canvas["phenix-canvas"]
+  plugins["phenix-plugins"] --> pins & ci
+  qtlib["phenix-qt-lib"] --> pins & ci
+  de --> qtlib
+  canvas["phenix-canvas"] --> plugins & qtlib

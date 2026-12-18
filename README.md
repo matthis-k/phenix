@@ -11,6 +11,8 @@ Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the sel
 - `phenix-ai` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
 - `phenix-ai.nvim` owns the editor-side AI plugin and FBP preview work.
 - `phenix-nvim` is the Neovim frontend and consumes one unified `phenix-ai` runtime revision.
+- `phenix-plugins` owns the shared Rust plugin lifecycle, contribution registry, and revision leases.
+- `phenix-qt-lib` owns the shared Qt Quick Controls style, QML style modules, and UI components.
 - `phenix-de` owns the desktop environment and graphical shell integration.
 - `phenix-hosts` installs the frontend and runtime for concrete systems.
 
