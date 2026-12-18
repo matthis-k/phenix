@@ -17,6 +17,16 @@ sway_pid=
 shell_pid=
 fixture_pid=
 cleanup() {
+    local status=$?
+    if (( status != 0 )); then
+        printf 'Headless shell smoke failed (exit %s)\n' "$status" >&2
+        for log in sway phenix mpris; do
+            if [[ -f "$XDG_RUNTIME_DIR/$log.log" ]]; then
+                printf '\n--- %s.log ---\n' "$log" >&2
+                tail -n 150 "$XDG_RUNTIME_DIR/$log.log" >&2
+            fi
+        done
+    fi
     [[ -z "$fixture_pid" ]] || kill "$fixture_pid" 2>/dev/null || true
     [[ -z "$shell_pid" ]] || kill "$shell_pid" 2>/dev/null || true
     [[ -z "$sway_pid" ]] || kill "$sway_pid" 2>/dev/null || true
@@ -44,8 +54,10 @@ fi
 
 "$shell" >"$XDG_RUNTIME_DIR/phenix.log" 2>&1 &
 shell_pid=$!
+shell_ready=false
 for attempt in $(seq 1 80); do
     if timeout 3 "$shell" ipc call dashboard layout >/dev/null 2>&1; then
+        shell_ready=true
         break
     fi
     if ! kill -0 "$shell_pid" 2>/dev/null; then
@@ -54,6 +66,10 @@ for attempt in $(seq 1 80); do
     fi
     sleep 0.25
 done
+if [[ "$shell_ready" != true ]]; then
+    printf "Timed out waiting for dashboard IPC\n" >&2
+    exit 1
+fi
 check_layout() {
     if ! bash configs/phenix-shell/tests/check-overview-1080.sh; then
         cat "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/phenix.log"

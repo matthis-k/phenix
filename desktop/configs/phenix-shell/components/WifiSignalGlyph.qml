@@ -16,7 +16,8 @@ Item {
         width: 24
         height: 24
         scale: Math.min(root.width, root.height) / width
-        preferredRendererType: Shape.GeometryRenderer
+        // Analytic curve antialiasing keeps arcs crisp at small/fractional sizes.
+        preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
             strokeWidth: 2

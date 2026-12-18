@@ -1,6 +1,6 @@
 import QtQuick
 import QtTest
-import "../../style/Phenix/Style" as UI
+import Phenix.Style as UI
 import "../../launcher/logic" as State
 
 Item {

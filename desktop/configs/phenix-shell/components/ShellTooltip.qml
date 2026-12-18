@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Quickshell
 import qs.services
-import "TooltipPlacement.js" as Placement
+import Phenix.Style as Style
 
 Item {
     id: root
@@ -39,7 +39,7 @@ Item {
                 const _ = [node.x, node.y, node.scale, node.rotation];
             }
             const point = target.mapToItem(parent, Qt.rect(0, 0, width, height));
-            return Placement.place(point, { width: Math.ceil(item.implicitWidth), height: Math.ceil(item.implicitHeight) },
+            return Style.PopupPlacement.place(point, { width: Math.ceil(item.implicitWidth), height: Math.ceil(item.implicitHeight) },
                 { x: 0, y: 0, width: parent.width, height: parent.height }, root.gap);
         }
 

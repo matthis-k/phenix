@@ -26,7 +26,7 @@
           exec ${python}/bin/python3 ${../configs/phenix-greeter/fingerprint.py}
         '';
       };
-      styleModule = "${config.packages.phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}/Phenix/Style";
+      styleQmlDir = "${config.packages.phenix-qml-style}/${pkgs.kdePackages.qtbase.qtQmlPrefix}";
       sharedControls = ../configs/phenix-shell/components;
       sharedAnimations = ../configs/phenix-shell/animations;
       greeterConfig = pkgs.runCommand "phenix-greeter-config" { } ''
@@ -34,8 +34,6 @@
         cp ${../configs/phenix-greeter/shell.qml} "$out/phenix-greeter/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/phenix-greeter/theme/PhenixTheme.qml"
         cp ${sharedControls}/{SessionActionIcon,LockSessionIconButton,JoinedSurface,JoinedRow,AuthPowerRow,SessionConfirmation}.qml "$out/phenix-greeter/theme/"
-        mkdir -p "$out/phenix-greeter/style/Phenix"
-        ln -s "${styleModule}" "$out/phenix-greeter/style/Phenix/Style"
         cp ${../configs/phenix-greeter/fingerprint-blue.svg} "$out/phenix-greeter/assets/fingerprint-blue.svg"
         sed -e 's/width="3840" height="2160" viewBox="0 0 3840 2160"/width="1360" height="1260" viewBox="1240 450 1360 1260"/' \
           -e '/<rect width="3840" height="2160" fill="url(#background)"\/>/d' \
@@ -53,8 +51,6 @@
         cp ${../configs/lock/shell.qml} "$out/lock/shell.qml"
         cp ${../configs/phenix-shell/services/PhenixTheme.qml} "$out/lock/theme/PhenixTheme.qml"
         cp ${sharedControls}/{SessionActionIcon,LockSessionIconButton,JoinedSurface,JoinedRow,AuthPowerRow,SessionConfirmation}.qml "$out/lock/theme/"
-        mkdir -p "$out/lock/style/Phenix"
-        ln -s "${styleModule}" "$out/lock/style/Phenix/Style"
         cp ${../configs/phenix-shell/assets/frontal-phenix-wallpaper.svg} "$out/lock/assets/rising-phenix.svg"
         mkdir -p "$out/lock/media/icons"
         cp -r ${../configs/phenix-shell/media}/. "$out/lock/media/"
@@ -88,6 +84,7 @@
           export PHENIX_GREETER_FINGERPRINT_HELPER="${pkgs.lib.getExe fingerprint}"
           export PHENIX_GREETER_ACCOUNTS_HELPER="${pkgs.lib.getExe accounts}"
           export PHENIX_GREETER_SESSION_HELPER="${pkgs.lib.getExe sessions}"
+          export QML_IMPORT_PATH="${styleQmlDir}''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
           exec ${pkgs.lib.getExe quickshell} -p "${greeterConfig}/phenix-greeter"
         '';
       };
@@ -106,6 +103,7 @@
             lockConfig
             captureHelper
             ;
+          qmlImportPath = styleQmlDir;
           lockModule = import ./nixos/phenix-lock.nix { inherit inputs; };
         };
         phenix-greeter-vm = import ../configs/phenix-greeter/tests/vm.nix {

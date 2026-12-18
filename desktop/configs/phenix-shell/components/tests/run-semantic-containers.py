@@ -26,9 +26,8 @@ with tempfile.TemporaryDirectory(prefix="phenix-layout-") as tmp:
     metrics = re.search(r"readonly property QtObject controlMetrics: QtObject \{.*?\n    \}", config, flags=re.S)
     if metrics is None:
         raise ValueError("Shared control metrics not found")
-    shutil.copytree(source / "style/Phenix", root / "style/Phenix")
     (services / "Config.qml").write_text(
-        "pragma Singleton\nimport QtQuick\nimport \"../../style/Phenix/Style\" as Style\nQtObject {\n"
+        "pragma Singleton\nimport QtQuick\nimport Phenix.Style as Style\nQtObject {\n"
         + f"readonly property QtObject sharedTheme: QtObject {{ readonly property int unit: {unit.group(1)} }}\n"
         + metrics.group() + """
         readonly property Style.LayoutMetrics spacing: Style.LayoutMetrics {

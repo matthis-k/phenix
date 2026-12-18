@@ -19,7 +19,6 @@ def main():
         components = root / "components"
         tests = components / "tests"
         tests.mkdir(parents=True)
-        shutil.copytree(here.parents[1] / "style/Phenix/Style", root / "style/Phenix/Style")
         for name in (
             "AuthSidebar", "AuthPowerRow", "AuthInputStatus", "SessionConfirmation", "FilterComboBox", "PlainTextField",
             "PasswordField", "FieldEndSurface", "PlainButton", "LockSessionIconButton",

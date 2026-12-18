@@ -1,7 +1,7 @@
 import QtQuick
 import QtTest
 import QtQuick.Controls.Basic as Controls
-import "../../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 Item {
     id: scene

@@ -6,7 +6,7 @@ import Quickshell.Io
 import Quickshell.Services.Pam
 import Quickshell.Wayland
 import "theme" as ShellStyle
-import "style/Phenix/Style" as UI
+import Phenix.Style as UI
 import "services" as Local
 import "media" as Media
 

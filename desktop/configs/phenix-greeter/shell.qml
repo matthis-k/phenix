@@ -5,7 +5,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Services.Greetd
 import "theme" as ShellStyle
-import "style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 ShellRoot {
     id: root

@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.services
-import "../../style/Phenix/Style" as Style
+import Phenix.Style as Style
 
 PanelWindow {
     id: root

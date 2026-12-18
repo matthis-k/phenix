@@ -329,6 +329,10 @@ ShellRoot {
         if (!gripOrigin || Math.abs(gripOrigin.x) > 0.5
             || Math.abs(gripOrigin.y + grip.height / 2 - toggle.height / 2) > 0.5)
             return "Grip is not aligned with the outer edge: " + gripOrigin;
+        const indicator = named("edgeDragIndicator");
+        if (!indicator || grip.width !== 8 || toggle.width > 12
+            || indicator.rotation !== (tray.expanded ? 180 : 0))
+            return "Shared slim grip or directional indicator is incorrect";
         if (!!named("trayStatusSeparator") !== shouldExpand)
             return "Section separator should appear with the revealed tray only";
         if (step === 19 && (!tray.dragInProgress || tray.expanded || Math.abs(tray.reveal - 48) > 1))

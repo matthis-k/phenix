@@ -9,7 +9,7 @@ import "delegates" as Delegates
 import "visual" as Visual
 import "logic" as State
 import "../services/domains" as Model
-import "../style/Phenix/Style" as UI
+import Phenix.Style as UI
 import "logic/KeybindPresets.js" as KeybindPresets
 
 PanelWindow {
