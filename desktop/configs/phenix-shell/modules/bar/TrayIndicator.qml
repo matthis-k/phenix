@@ -243,6 +243,22 @@ Item {
             indicatorColor: Config.styling.primaryAccent
             activeColor: Config.styling.text0
             highlighted: toggle.hovered || toggle.visualFocus
+            dragging: trayDrag.dragging
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: Config.spacing.xxs
+                width: 5
+                height: width
+                radius: width / 2
+                visible: root.reveal === 0 && root.attentionCount > 0
+                color: Config.styling.warning
+            }
+        }
+
+        Ui.EdgeDragHandler {
+            id: trayDrag
             onDragStarted: (dx, dy) => {
                 root.dragDistance = dx;
                 root.dragInProgress = true;
@@ -258,17 +274,6 @@ Item {
                     else if (dx >= threshold) root.expanded = false;
                 }
                 root.dragInProgress = false;
-            }
-
-            Rectangle {
-                anchors.top: parent.top
-                anchors.right: parent.right
-                anchors.margins: Config.spacing.xxs
-                width: 5
-                height: width
-                radius: width / 2
-                visible: root.reveal === 0 && root.attentionCount > 0
-                color: Config.styling.warning
             }
         }
     }

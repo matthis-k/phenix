@@ -1009,17 +1009,17 @@
         "phenix-pins": "phenix-pins_2"
       },
       "locked": {
-        "lastModified": 1797574642,
-        "narHash": "sha256-BM37cdILfFvGWbzCsOuWG59lL/3qOmRMCqgT0JGRuMM=",
+        "lastModified": 1797576330,
+        "narHash": "sha256-U6rwSQgZKmfotr3V2QKY/Gr/c/+yy2L5dQqO0FUAtj8=",
         "owner": "matthis-k",
         "repo": "phenix-qt-lib",
-        "rev": "1c2e3b1b51e9cfb7167f6b758731b5cdb2edf4dd",
+        "rev": "1e70189d9d3080570bfebba5f719d466f92568a6",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-qt-lib",
-        "rev": "1c2e3b1b51e9cfb7167f6b758731b5cdb2edf4dd",
+        "rev": "1e70189d9d3080570bfebba5f719d466f92568a6",
         "type": "github"
       }
     },
