@@ -14,7 +14,9 @@ below are the identities used in the workspace under `repos/`.
 | phenix-ai | Agent implementation. The integrated revision supplies the ACP contract |
 | phenix-ai.nvim | Neovim client. Its flake input alias is `phenix-ai-nvim` |
 | phenix-nvim | Neovim distribution |
-| phenix-de | Desktop modules and the graphical Shell under `configs/phenix-shell` |
+| phenix-plugins | Shared Rust plugin lifecycle, contribution registry and revision leases |
+| phenix-qt-lib | Shared Phenix Qt Quick Controls style, QML style modules and UI components |
+| phenix-de | Desktop modules and the graphical Shell under `configs/phenix-shell`; consumes `phenix-qt-lib` |
 | phenix-hosts | Concrete workstation configurations |
 | phenix-canvas | Canvas editor and its desktop and Android outputs |
 
