@@ -107,11 +107,35 @@
       # dependency. The pinned input supplies the QML API for desktop and Android.
       phenixUiQmlDir = "${phenix-qt-lib}/Phenix/Ui";
       checkConfig = import ./ci/flake-check-config.nix;
-      flakeCiWorkflows = phenix-flake-ci.lib.mkFlakeCiWorkflows {
-        inherit (checkConfig) ci;
-        configPath = "ci/flake-check-config.nix";
-        libraryRef = phenix-flake-ci.rev;
-        name = "Phenix Canvas CI";
+      # Credential-free shared Flake CI callers until Tailscale builder
+      # secrets and tailnet grants are configured for this repository.
+      flakeCiWorkflows = {
+        trusted = phenix-flake-ci.lib.mkFlakeCiWorkflow {
+          ci = {
+            backend = "nix-dag";
+          };
+          configPath = "ci/flake-check-config.nix";
+          libraryRef = phenix-flake-ci.rev;
+          name = "Phenix Canvas CI (trusted Nix)";
+          events = {
+            pullRequest = false;
+            pushBranches = [ "main" ];
+            workflowDispatch = true;
+          };
+        };
+        pullRequest = phenix-flake-ci.lib.mkFlakeCiWorkflow {
+          ci = {
+            backend = "nix-dag";
+          };
+          configPath = "ci/flake-check-config.nix";
+          libraryRef = phenix-flake-ci.rev;
+          name = "Phenix Canvas CI (pull request)";
+          events = {
+            pullRequest = true;
+            pushBranches = [ ];
+            workflowDispatch = false;
+          };
+        };
       };
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock {
