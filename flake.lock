@@ -968,11 +968,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797584900,
-        "narHash": "sha256-/xuwPVxHRojfHpk1lRPAMufXzYhUhty3RFs0gVkCReQ=",
+        "lastModified": 1797616512,
+        "narHash": "sha256-YvWn6D7VzRHoDmKX6MxPZGFYDv3Sb6guOmGpSKYGXxw=",
         "owner": "matthis-k",
         "repo": "phenix-canvas",
-        "rev": "07aa3247c6af390e3197ca14448f412669635cf0",
+        "rev": "0161ac00fcfafb000ed4c6172e51db1837f48808",
         "type": "github"
       },
       "original": {
