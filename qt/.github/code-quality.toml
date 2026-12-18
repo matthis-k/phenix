@@ -1,0 +1,2 @@
+[imports]
+"Phenix/*.qml" = ["Quickshell"]
