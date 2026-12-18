@@ -8,6 +8,7 @@
       apps = inputs.self.apps.${system};
       packages = inputs.self.packages.${system};
       client = inputs.phenix-ai-nvim;
+      canvasVerification = inputs.phenix-canvas.packages.${system}.qt-verification;
     in
     {
       packages = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
@@ -42,7 +43,9 @@
           export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
           export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
           mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
-          timeout 240 "${apps.phenix-canvas.program}" --smoke-test
+          # The production app omits verification commands; smoke-test uses the
+          # separately packaged runner built from the same Qt application.
+          timeout 240 "${canvasVerification}/bin/phenix-canvas" --smoke-test
           touch "$out"
         '';
       };
