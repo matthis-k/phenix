@@ -1,5 +1,5 @@
 import qs.services
-import "../style/Phenix/Style" as Style
+import Phenix.Style as Style
 
 Style.ValueSlider {
     readonly property bool localPalette: tones !== Config.controlTones

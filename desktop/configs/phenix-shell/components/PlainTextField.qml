@@ -1,3 +1,3 @@
-import "../style/Phenix/Style" as SharedStyle
+import Phenix.Style as SharedStyle
 
 SharedStyle.PlainTextField {}

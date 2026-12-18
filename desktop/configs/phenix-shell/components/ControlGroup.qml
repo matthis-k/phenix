@@ -1,4 +1,4 @@
-import "../style/Phenix/Style" as SharedStyle
+import Phenix.Style as SharedStyle
 import qs.services
 
 SharedStyle.ControlGroup {

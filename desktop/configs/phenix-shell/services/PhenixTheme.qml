@@ -1,6 +1,6 @@
 import QtQuick
 import Quickshell.Io
-import "../style/Phenix/Style" as SharedStyle
+import Phenix.Style as SharedStyle
 
 QtObject {
     id: theme

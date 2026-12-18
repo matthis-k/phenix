@@ -7,7 +7,7 @@ import qs.services
 import ".." as Launcher
 import "../logic" as State
 import "../../services/domains" as Model
-import "../../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 Rectangle {
     id: root

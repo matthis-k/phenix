@@ -1,5 +1,5 @@
 import QtQuick
-import "../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 DashboardToggleSwitch {
     id: control

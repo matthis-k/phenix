@@ -3,7 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import qs.components
 import qs.services
-import "../style/Phenix/Style" as Style
+import Phenix.Style as Style
 
 DashboardScrollArea {
     id: root

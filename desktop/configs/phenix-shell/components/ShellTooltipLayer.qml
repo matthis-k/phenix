@@ -1,7 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
-import "TooltipPlacement.js" as Placement
+import Phenix.Style as Style
 
 PanelWindow {
     id: root
@@ -23,7 +23,7 @@ PanelWindow {
         // The native layer host is the full-width bar at the top of this screen.
         const _ = [panel.width, panel.height, panel.windowTransform];
         const point = anchorItem.mapToItem(panel.contentItem, Qt.rect(0, 0, w, h));
-        return Placement.place(point, { width: implicitWidth, height: implicitHeight },
+        return Style.PopupPlacement.place(point, { width: implicitWidth, height: implicitHeight },
             { x: 0, y: 0, width: panel.screen.width, height: panel.screen.height }, tooltipGap);
     }
 

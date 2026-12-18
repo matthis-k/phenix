@@ -5,7 +5,7 @@ import QtTest
 import qs.services
 import "qs/launcher" as Launcher
 import "qs/launcher/logic" as State
-import "qs/style/Phenix/Style" as UI
+import Phenix.Style as UI
 import "qs/services/domains" as Model
 import "qs/launcher/backends" as Backends
 import "qs/launcher/providers/examples" as Examples

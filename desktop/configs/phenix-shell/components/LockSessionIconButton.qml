@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Controls.Basic as Controls
-import "../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 Controls.Button {
     id: control

@@ -6,10 +6,9 @@ import QtTest
 import Quickshell
 import qs.services
 import qs.components as ShellUi
-import "components/TooltipPlacement.js" as Placement
 import "modules/bar" as Bar
 import "launcher" as Launcher
-import "style/Phenix/Style" as Style
+import Phenix.Style as Style
 
 ShellRoot {
     id: root
@@ -320,10 +319,10 @@ ShellRoot {
         const viewport = { x: 0, y: 0, width: 160, height: 80 };
         const size = { width: 44, height: 28 };
         const sideAnchor = { x: 60, y: 21, width: 35, height: 38 };
-        const top = Placement.place({ x: 2, y: 2, width: 20, height: 20 }, size, viewport, 8);
-        const bottom = Placement.place({ x: 136, y: 56, width: 22, height: 20 }, size, viewport, 8);
-        const side = Placement.place(sideAnchor, size, viewport, 8);
-        const unavailable = Placement.place({ x: 58, y: 21, width: 35, height: 38 }, size, { x: 0, y: 0, width: 116, height: 80 }, 8);
+        const top = Style.PopupPlacement.place({ x: 2, y: 2, width: 20, height: 20 }, size, viewport, 8);
+        const bottom = Style.PopupPlacement.place({ x: 136, y: 56, width: 22, height: 20 }, size, viewport, 8);
+        const side = Style.PopupPlacement.place(sideAnchor, size, viewport, 8);
+        const unavailable = Style.PopupPlacement.place({ x: 58, y: 21, width: 35, height: 38 }, size, { x: 0, y: 0, width: 116, height: 80 }, 8);
         if (top?.side !== "below" || top.x !== 8 || bottom?.side !== "above"
                 || bottom.x !== 108 || side?.side !== "right" || side.x !== 103 || unavailable !== null)
             return root.fail("Placement did not prefer below/above, then sides, then hide");

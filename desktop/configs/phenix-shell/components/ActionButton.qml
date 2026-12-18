@@ -1,8 +1,8 @@
 import QtQuick
+import Phenix.Style as Style
 
 import qs.animations as Animations
 import qs.services
-import "../style/Phenix/Style/Paint.js" as Paint
 
 InteractiveButton {
     id: control
@@ -15,7 +15,7 @@ InteractiveButton {
 
     enum Treatment { Quiet, Outlined, Tonal }
     property int treatment: ActionButton.Quiet
-    readonly property Item actionParentSurface: distinctAction ? Paint.enclosingSurface(control) : null
+    readonly property Item actionParentSurface: distinctAction ? Style.Paint.enclosingSurface(control) : null
     readonly property var actionTones: actionParentSurface?.tones ?? Config.controlTones
     property color actionSurface: actionParentSurface?.contentBackdrop ?? actionTones.card
     property color actionTint: treatment === ActionButton.Tonal ? accentColor : actionTones.text
@@ -91,7 +91,7 @@ InteractiveButton {
         color: control.paintSurface ? control.stateFill : "transparent"
         border.width: control.visualFocus ? Math.max(2, control.borderWidth) : control.borderWidth
         border.color: control.visualFocus
-            ? Paint.focusInk(control.focusBorderColor, paintedBackground, control.actionTones.text)
+            ? Style.Paint.focusInk(control.focusBorderColor, paintedBackground, control.actionTones.text)
             : control.borderColor
         radius: control.surfaceRadius >= 0 ? control.surfaceRadius : Config.styling.shapeRadius
 

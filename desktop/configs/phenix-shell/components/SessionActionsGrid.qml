@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.services
 import "../services/domains" as Model
-import "../style/Phenix/Style" as UI
+import Phenix.Style as UI
 
 ColumnLayout {
     id: root
