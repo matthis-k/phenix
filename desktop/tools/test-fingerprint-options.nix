@@ -32,21 +32,25 @@ let
     useReader = false;
     useFingerprint = true;
   };
-  pam = enabled.security.pam.services.greetd;
-  fingerprint = pam.rules.auth.fprintd;
+  defaultLogin = default.security.pam.services.login;
+  enabledLogin = enabled.security.pam.services.login;
+  fingerprint = enabledLogin.rules.auth.fprintd;
 in
 assert !default.security.pam.services.greetd.fprintAuth;
 assert lib.hasInfix "substack login" default.security.pam.services.greetd.text;
-assert lib.hasInfix "pam_unix.so" default.security.pam.services.login.text;
-assert !lib.hasInfix "pam_fprintd.so" default.security.pam.services.greetd.text;
+assert lib.hasInfix "pam_unix.so" defaultLogin.text;
+assert !lib.hasInfix "pam_fprintd.so" defaultLogin.text;
 assert default.systemd.services.greetd.environment.PHENIX_GREETER_FINGERPRINT == "0";
 assert enabled.systemd.services.greetd.environment.PHENIX_GREETER_FINGERPRINT == "1";
 assert fingerprint.enable;
 assert fingerprint.control == "sufficient";
-assert fingerprint.order < pam.rules.auth.unix.order;
+assert fingerprint.order < enabledLogin.rules.auth.unix.order;
 assert builtins.elem "max-tries=1" fingerprint.args;
 assert builtins.elem "timeout=8" fingerprint.args;
-assert pam.rules.auth.unix.enable && !pam.allowNullPassword;
+assert lib.hasInfix "pam_unix.so" enabledLogin.text;
+assert lib.hasInfix "pam_fprintd.so" enabledLogin.text;
+assert
+  enabledLogin.rules.auth.unix.enable && !enabled.security.pam.services.greetd.allowNullPassword;
 assert builtins.any (
   check:
   !check.assertion && check.message == "Phenix fingerprint sign-in requires services.fprintd.enable."
