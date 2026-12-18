@@ -1,0 +1,32 @@
+{ inputs, ... }:
+{
+  perSystem =
+    { pkgs, ... }:
+    let
+      source = pkgs.lib.cleanSource ../.;
+      cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ../Cargo.lock; };
+      plugin = pkgs.rustPlatform.buildRustPackage {
+        pname = "phenix-plugin";
+        version = "0.1.0";
+        src = source;
+        inherit cargoDeps;
+        cargoBuildFlags = [ "--lib" ];
+        doCheck = false;
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out/lib"
+          cp target/release/libphenix_plugin.rlib "$out/lib/"
+          runHook postInstall
+        '';
+      };
+    in
+    {
+      packages = {
+        inherit plugin;
+        phenix-plugin = plugin;
+        default = plugin;
+      };
+
+      checks.phenix-plugin = plugin;
+    };
+}
