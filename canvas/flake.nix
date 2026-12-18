@@ -5,9 +5,10 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/669344cc8bf2d788b8b1a90412d3b50671c954d7";
   };
 
-  outputs = { self, nixpkgs, rust-overlay, ... }:
+  outputs = { self, nixpkgs, rust-overlay, phenix-qt-lib, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -61,13 +62,8 @@
         ANDROID_NDK_HOME = "${qtSdk}/ndk/${qtNdkVersion}";
       };
       # Phenix.Ui is shared source, not a copied component or a desktop runtime
-      # dependency. The full commit pins its QML API for desktop and Android.
-      phenixUiSource = builtins.fetchGit {
-        url = "https://github.com/matthis-k/phenix-de.git";
-        rev = "d3a6df1361a604204e32ea4182744b062be87bd9";
-        allRefs = true;
-      };
-      phenixUiQmlDir = "${phenixUiSource}/configs/phenix-shell/style/Phenix/Ui";
+      # dependency. The pinned input supplies the QML API for desktop and Android.
+      phenixUiQmlDir = "${phenix-qt-lib}/Phenix/Ui";
       src = pkgs.lib.cleanSource ./.;
       cargoDeps = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; allowBuiltinFetchGit = true; };
       apkUnsigned = pkgs.stdenv.mkDerivation (env // {

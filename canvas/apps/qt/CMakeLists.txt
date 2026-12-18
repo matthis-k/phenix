@@ -18,16 +18,16 @@ set(PHENIX_UI_QML_DIR "$ENV{PHENIX_UI_QML_DIR}" CACHE PATH "Pinned Phenix.Ui mod
 if(NOT PHENIX_UI_QML_DIR)
     include(FetchContent)
     FetchContent_Declare(phenix_ui_source
-        GIT_REPOSITORY https://github.com/matthis-k/phenix-de.git
-        GIT_TAG d3a6df1361a604204e32ea4182744b062be87bd9
+        GIT_REPOSITORY https://github.com/matthis-k/phenix-qt-lib.git
+        GIT_TAG 669344cc8bf2d788b8b1a90412d3b50671c954d7
         GIT_SHALLOW FALSE
-        SOURCE_SUBDIR configs/phenix-shell/style/Phenix/Ui
+        SOURCE_SUBDIR Phenix/Ui
     )
     FetchContent_GetProperties(phenix_ui_source)
     if(NOT phenix_ui_source_POPULATED)
         FetchContent_Populate(phenix_ui_source)
     endif()
-    set(PHENIX_UI_QML_DIR "${phenix_ui_source_SOURCE_DIR}/configs/phenix-shell/style/Phenix/Ui")
+    set(PHENIX_UI_QML_DIR "${phenix_ui_source_SOURCE_DIR}/Phenix/Ui")
 endif()
 add_subdirectory("${PHENIX_UI_QML_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/Phenix/Ui")
 find_program(CARGO cargo REQUIRED)

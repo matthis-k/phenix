@@ -52,7 +52,7 @@ The Android shell forwards gestures to Rust tools and renders their paths. Full-
 - apps/qt: Qt Quick cross-platform frontend (migration in progress). See [Qt migration](apps/qt/README.md).
 - flake.nix and nix/build-apk.sh: build and packaging.
 
-Core contains no standard tool or semantic object implementations. Built-in and external contributions use the same contracts. Workspaces are configuration data. The standard composition uses the standalone phenix-plugin crate pinned to a Phenix AI source revision. Canvas Contributions is a resolved typed view retaining exact plugin revision leases, not a competing plugin manager. No FBP or agent dependencies. Semantic payloads must remain intact even when a provider is absent.
+Core contains no standard tool or semantic object implementations. Built-in and external contributions use the same contracts. Workspaces are configuration data. The standard composition uses the standalone phenix-plugin crate from the phenix-plugins repository. Canvas Contributions is a resolved typed view retaining exact plugin revision leases, not a competing plugin manager. No FBP or agent dependencies. Semantic payloads must remain intact even when a provider is absent.
 
 ## Next experiments
 
