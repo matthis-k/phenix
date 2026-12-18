@@ -6,14 +6,15 @@ The root repository is aggregation-only. It pins child flakes, re-exports packag
 
 ## Agent architecture
 
-Phenix uses one canonical runtime/configuration stack:
+Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the last verified ACP runtime revision (`phenix-ai` `dbfe3476`); the FBP preview cutover is deferred to `matthis-k/phenix-ai#1497`.
 
-- `phenix-conductor` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
-- `phenix-harness` owns the default Phenix policy, agent definitions, routing profiles, orchestrations, and skills, and exports a configured Conductor product.
-- `phenix-nvim` is the Neovim frontend and consumes the configured Harness product.
-- `phenix-hosts` installs the frontend and configured Harness product for concrete systems.
+- `phenix-ai` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
+- `phenix-ai.nvim` owns the editor-side AI plugin and FBP preview work.
+- `phenix-nvim` is the Neovim frontend and consumes one unified `phenix-ai` runtime revision.
+- `phenix-de` owns the desktop environment and graphical shell integration.
+- `phenix-hosts` installs the frontend and runtime for concrete systems.
 
-Historical Pi/OpenCode repository identities are not part of the current dependency graph.
+All Phenix inputs in this root are unified through `follows` so the root lock graph contains exactly one revision of each participating repository. Product flakes keep their standalone pins; the root resolves them to this checkpoint baseline.
 
 ## Local workspace
 

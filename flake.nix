@@ -14,11 +14,19 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
 
+    phenix-flake-ci.url = "github:matthis-k/phenix-flake-ci";
+
     phenix-pins = {
       url = "github:matthis-k/phenix-pins";
       inputs.flake-parts.follows = "flake-parts";
+      inputs.phenix-flake-ci.follows = "phenix-flake-ci";
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";
+
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
     disko = {
       url = "github:nix-community/disko";
@@ -29,6 +37,7 @@
       url = "github:matthis-k/phenix-packages";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
       };
@@ -38,24 +47,25 @@
       url = "github:matthis-k/phenix-stitch";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
       };
     };
 
-    phenix-conductor = {
-      url = "github:matthis-k/phenix-conductor";
+    phenix-ai = {
+      url = "github:matthis-k/phenix-ai/dbfe3476f50e7e84cfc2defd1d7bfc9c16cfcfa8";
       inputs = {
-        phenix-pins.follows = "phenix-pins";
-        phenix-stitch.follows = "phenix-stitch";
+        nixpkgs.follows = "nixpkgs";
+        phenix-flake-ci.follows = "phenix-flake-ci";
       };
     };
 
-    phenix-harness = {
-      url = "github:matthis-k/phenix-harness";
+    phenix-ai-nvim = {
+      url = "github:matthis-k/phenix-ai.nvim";
       inputs = {
-        nixpkgs.follows = "nixpkgs";
-        phenix-conductor.follows = "phenix-conductor";
+        phenix-ai.follows = "phenix-ai";
+        phenix-ai-fbp.follows = "phenix-ai";
       };
     };
 
@@ -63,6 +73,7 @@
       url = "github:matthis-k/phenix-tools";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         phenix-stitch.follows = "phenix-stitch";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
@@ -73,10 +84,11 @@
       url = "github:matthis-k/phenix-nvim";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
-        phenix-conductor.follows = "phenix-conductor";
-        phenix-harness.follows = "phenix-harness";
+        phenix-ai.follows = "phenix-ai";
+        phenix-ai-nvim.follows = "phenix-ai-nvim";
       };
     };
 
@@ -84,6 +96,7 @@
       url = "github:matthis-k/phenix-de";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
         home-manager.follows = "phenix-pins/home-manager";
@@ -100,8 +113,6 @@
         sops-nix.follows = "phenix-pins/sops-nix";
         disko.follows = "disko";
         phenix-de.follows = "phenix-de";
-        phenix-conductor.follows = "phenix-conductor";
-        phenix-harness.follows = "phenix-harness";
         phenix-nvim.follows = "phenix-nvim";
       };
     };
@@ -110,9 +121,16 @@
       url = "github:matthis-k/phenix-shell";
       inputs = {
         phenix-pins.follows = "phenix-pins";
+        phenix-flake-ci.follows = "phenix-flake-ci";
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
       };
+    };
+
+    phenix-canvas = {
+      url = "github:matthis-k/phenix-canvas";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.rust-overlay.follows = "rust-overlay";
     };
   };
 
@@ -132,33 +150,49 @@
       perSystem =
         { pkgs, system, ... }:
         let
+          inherit (pkgs) lib;
           stitch = inputs.phenix-tools.packages.${system}.stitch;
           stitchMcp = inputs.phenix-tools.packages.${system}.stitch-mcp;
           workspace = inputs.phenix-tools.packages.${system}.phenix-workspace;
           phenixDev = inputs.phenix-tools.packages.${system}.phenix-dev;
-          conductor = inputs.phenix-conductor.packages.${system}.default;
-          harness = inputs.phenix-harness.packages.${system}.default;
+          aiPackages = inputs.phenix-ai.packages.${system} or { };
+          hasAi = aiPackages ? phenix-basic-p1-auth-acp;
+          aiRuntime = aiPackages.phenix-basic-p1-auth-acp;
+          aiBasic = aiPackages.phenix-basic-acp;
+          aiNvim = inputs.phenix-ai-nvim.packages.${system}.default;
+          nvim = inputs.phenix-nvim.packages.${system}.default;
+          app = program: {
+            type = "app";
+            inherit program;
+          };
         in
         {
           packages = {
             inherit stitch;
-            phenix = harness;
-            phenix-conductor = conductor;
-            phenix-harness = harness;
             phenix-dev = phenixDev;
             phenix-workspace = workspace;
             stitch-mcp = stitchMcp;
             default = stitch;
+          }
+          // lib.optionalAttrs hasAi {
+            phenix = aiRuntime;
+            phenix-ai = aiRuntime;
+            phenix-ai-basic-acp = aiBasic;
+            phenix-ai-nvim = aiNvim;
+            phenix-nvim = nvim;
           };
 
           apps = {
             stitch = inputs.phenix-tools.apps.${system}.stitch;
             stitch-mcp = inputs.phenix-tools.apps.${system}.stitch-mcp;
-            phenix = inputs.phenix-harness.apps.${system}.default;
-            phenix-conductor = inputs.phenix-conductor.apps.${system}.default;
-            phenix-harness = inputs.phenix-harness.apps.${system}.default;
             phenix-shell = inputs.phenix-de.apps.${system}.phenix-shell;
+            phenix-canvas = app "${inputs.phenix-canvas.packages.${system}.qt}/bin/phenix-canvas";
             default = inputs.phenix-tools.apps.${system}.stitch;
+          }
+          // lib.optionalAttrs hasAi {
+            phenix = app "${aiRuntime}/bin/phenix-basic-p1-auth-acp";
+            phenix-ai = app "${aiRuntime}/bin/phenix-basic-p1-auth-acp";
+            phenix-nvim = app "${nvim}/bin/nvim-nix";
           };
 
           devShells = {
@@ -173,10 +207,10 @@
                 pkgs.ripgrep
                 pkgs.fd
                 phenixDev
-                harness
                 stitch
                 workspace
-              ];
+              ]
+              ++ lib.optional hasAi aiRuntime;
               shellHook = ''
                 echo "Phenix workspace"
                 echo "  local Nix:   nix run .#nixdev -- flake check"
