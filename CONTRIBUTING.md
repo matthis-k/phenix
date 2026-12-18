@@ -279,6 +279,31 @@ decision and linked fix or open issue. Hold promotion for unmet requirements
 unless the maintainer explicitly revises scope. Recheck affected behavior
 and documentation after fixes and after final provider repins.
 
+## Native dependency consistency
+
+A published root checkpoint selects one exact revision of each participating
+Phenix repository from its own `main`. At the release cut, freeze the selected
+main revisions and publish providers before consumers, with root last.
+Historical checkpoints remain immutable; they need not track later main tips.
+
+Every selected consumer's committed standalone dependency graph must already
+resolve shared Phenix providers to the same revisions as the checkpoint,
+including transitive dependencies. Check the original consumer locks and
+non-flake dependency declarations (Cargo, CMake and equivalent mechanisms)
+before applying root overrides. Shared upstream inputs intended to be unified
+must likewise agree; document any intentional independent upstream versions.
+
+Use root `follows` as a defensive consistency layer, not as a substitute for
+updating consumer locks. A graph that agrees only after root overrides is not
+release-ready. Regenerate affected consumer locks in provider order, verify
+standalone and integrated builds, and record the selected main SHAs and any
+mismatch in the release PR. Block publication until the native graphs agree.
+Do not require unrelated repositories to change or make products depend on root.
+
+During topic development, temporary divergence is allowed when explicit and
+tested. Restore the invariant before publication. The root lock is the
+checkpoint manifest; a separate pins repository is not required by this policy.
+
 ## Cut a checkpoint
 
 Review the integrated set weekly or after two or three related features,
