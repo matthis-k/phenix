@@ -50,6 +50,7 @@ Item {
                 : root.direction === Qt.DownArrow ? -90 : 0
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
+                objectName: "edgeDragIndicatorPath"
                 strokeWidth: -1
                 fillColor: root.highlighted || root.dragging ? root.activeColor : root.indicatorColor
                 PathSvg { path: "M5 0 L1 5 L5 10 L5 7 L3 5 L5 3 Z" }
@@ -59,6 +60,7 @@ Item {
 
     DragHandler {
         id: drag
+        objectName: "edgeDragHandler"
         enabled: root.dragEnabled
         target: null
         xAxis.enabled: root.horizontalDrag

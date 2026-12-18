@@ -1,12 +1,24 @@
-# Phenix Qt Quick Controls preview
+# Phenix Qt Library
 
-This is a runtime-selectable Qt Quick Controls style for standard `Button`,
-`Slider` and `Switch`. Other controls use Qt's Basic fallback for now.
-It does not replace the live Shell, greeter, or locker automatically.
+This repository owns the reusable Phenix QML/Qt style and components:
+
+- `Phenix.Style` provides palettes, tones, surfaces, layout/motion primitives and reusable controls.
+- `Phenix.Ui` provides shared interaction components such as `EdgeDragHandle`.
+- `Phenix` is the runtime-selectable Qt Quick Controls style for standard `Button`, `Slider` and `Switch`; other controls use Qt's Basic fallback for now.
+- `Phenix.Hints` is the native C++ attached-property module for the controls style.
+
+The flake exposes `phenix-qml-style` (source QML modules), `phenix-qt-controls-style`
+(native hints plug-in, complete style and preview) and `phenix-qml-style-test`.
 
 ```sh
-nix run 'path:.#phenix-qt-controls-preview'
+nix build .#phenix-qml-style .#phenix-qt-controls-style
+nix run .#phenix-qml-style-test
+nix run .#phenix-qt-controls-preview
 ```
+
+The style package is consumed by Phenix Shell, greeter and locker. `Phenix.Ui`
+is consumed by Shell and Canvas; Canvas can point `add_subdirectory` at the
+`Phenix/Ui` directory from this repository.
 
 With the package's QML import directory on `QML_IMPORT_PATH`, select
 `QT_QUICK_CONTROLS_STYLE=Phenix` before constructing your controls. In a Qt
@@ -142,14 +154,18 @@ operation from a library control.
   The center action has the same Close/Back semantics for accessibility as
   it does for pointer input.
 
-Run the fast reusable suite without a compositor. It is an opt-in flake
-app, not an additional CI gate:
+Run the fast reusable suite without a compositor. It runs in CI and is also
+exposed as a flake app:
 
     nix run .#phenix-qml-style-test
 
 Or, with a Qt 6.8+ QML test runner available:
 
-    bash configs/phenix-shell/style/tests/run-library-tests.sh
+    bash tests/run-library-tests.sh
+
+The suite currently covers 15 headless suites and 110 Qt Test cases including
+setup/cleanup. `tst_EdgeDragHandle.qml` verifies marker centering, direction
+rotation, scene-space drag deltas and disabled drag ownership.
 
 This suite deliberately mounts real QML with no Shell services. It covers
 interruption, focus, motion, pixel clipping, controlled input, catalogue
