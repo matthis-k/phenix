@@ -508,12 +508,15 @@ fn simple_construct_case(device:&str)->ToolScenario{
     steps.push(gesture(device,GUIDE_LINE,&[p(80.,100.)]));
     steps.push(gesture(device,GUIDE_LINE,&[p(220.,100.)]));
     steps.push(expect_counts(3,None));
-    // No acceptance gesture between connected segments.
-    steps.push(gesture(device,GUIDE_LINE,&[p(220.,100.),p(220.,240.)]));
+    steps.push(gesture(device,GUIDE_LINE,&[p(220.,100.),p(250.,100.)]));
+    steps.push(expect_counts(3,Some(1)));
+    steps.push(gesture(device,GUIDE_LINE,&[p(350.,100.),p(350.,240.)]));
+    steps.push(expect_counts(3,Some(0)));
+    steps.push(gesture(device,GUIDE_LINE,&[p(250.,100.),p(250.,240.)]));
     steps.push(expect_counts(5,None));
     steps.push(ScenarioStep::Check(|editor|{
         let lines:Vec<_>=editor.document().objects().iter().filter(|o|o.type_id=="phenix.geometry.guide.line").collect();
-        require(lines.len()==2&&close(endpoint(lines[0],"end")?,p(220.,100.)),"second creation modified first guide")?;
+        require(lines.len()==2&&close(endpoint(lines[0],"end")?,p(250.,100.)),"second creation modified first guide")?;
         require(lines[0].geometry_bindings["end"]==lines[1].geometry_bindings["start"],"second guide must reuse point")?;
         require(editor.render()?.groups.iter().all(|(_,paths,_)|paths.is_empty()),"construction must not paint artwork")
     }));
@@ -1021,7 +1024,7 @@ fn circle_intersection_capture(direct:bool)->Result<()>{
     let check=|e:&Editor,expected:Point|->Result<()>{
         let object=e.document().object(circle).ok_or("lost circle")?;
         require(object.geometry_bindings.get("radius").is_some_and(|b|b.object_id==crossing),"circle must retain defining intersection identity")?;
-        let anchor=GeometryAnchor{object_id:circle,feature:FeatureCoordinate{feature:"radius".into(),coordinate:Value::Null}};
+        let anchor=GeometryAnchor{weak:false,object_id:circle,feature:FeatureCoordinate{feature:"radius".into(),coordinate:Value::Null}};
         let actual=e.read(GUIDE_CIRCLE).resolve_geometry_anchor(&anchor)?.ok_or("missing named radius feature")?;
         require(close(actual,expected),"defining point does not follow crossing")?;
         let center:Point=serde_json::from_value(object.payload["center"].clone())?;
@@ -1046,4 +1049,65 @@ fn circle_intersection_capture(direct:bool)->Result<()>{
     check(&e,p(260.,230.))?;
     require(e.redo(),"missing source edit redo")?;
     check(&e,target)
+}
+
+#[test]
+fn point_link_overlay_distinguishes_real_dependencies_from_crossing_geometry()->Result<()>{
+    use canvas_core::{Color,PathCommand,Primitive};
+    let mut editor=Editor::new(canvas_core::Document::default(),canvas_standard::contributions()?)?;
+    editor.set_screen_extent(720.,480.)?;
+    editor.set_fallback_paper(Color(255,255,255));
+    let mut steps=vec![];
+    setup_lines(&mut steps,GUIDE_LINE);
+    steps.push(action(POINT,json!({"settings":{"lock_snaps":false,"geometry_snap_distance":0.}})));
+    let (free,single,both)=(p(530.,100.),p(200.,100.),p(360.,100.));
+    steps.push(gesture("mouse",POINT,&[free]));
+    steps.push(action(POINT,json!({"construction":{"kind":"cancel"}})));
+    shape(&mut steps,"mouse",GUIDE_LINE,p(90.,100.),p(650.,100.));
+    steps.push(action(POINT,json!({"settings":{"lock_snaps":true,"geometry_snap_distance":8.}})));
+    steps.push(gesture("mouse",POINT,&[single]));
+    steps.push(action(POINT,json!({"construction":{"kind":"cancel"}})));
+    for x in [single.x,both.x,free.x]{
+        shape(&mut steps,"mouse",GUIDE_LINE,p(x,33.),p(x,218.));
+    }
+    steps.push(gesture("mouse",POINT,&[both]));
+    normal_construction(&mut steps);
+    steps.push(expect_counts(15,Some(0)));
+    let case=ToolScenario{method:"point-link-visibility".into(),device:"mouse".into(),steps};
+    canvas_core::run_tool_scenario(&mut editor,POINT,&case)?;
+    let link_axes=|paths:Vec<Primitive>|{
+        let mut axes=paths.into_iter().filter_map(|path|{
+            let Primitive::Path{commands,stroke:Some(stroke),..}=path else{return None;};
+            if stroke.color!=Color(148,77,32){return None;}
+            let (Some(PathCommand::Move(a)),Some(PathCommand::Line(b)))=(commands.first(),commands.last()) else{return None;};
+            if a.y==b.y{Some('H')}else if a.x==b.x{Some('V')}else{Some('D')}
+        }).collect::<Vec<_>>();
+        axes.sort_unstable();axes
+    };
+    for (at,want) in [(free,vec![]),(single,vec!['H']),(both,vec!['H','V'])]{
+        assert_eq!(link_axes(editor.hover_overlay(NORMAL,at)?),want,"hover at {at:?}");
+        assert_eq!(link_axes(editor.preview(NORMAL,&scenario_samples("mouse",&[at]))?.paths),want,"tap preview at {at:?}");
+        editor.apply_gesture(NORMAL,0,&scenario_samples("mouse",&[at]))?;
+        assert_eq!(link_axes(editor.overlay(NORMAL)?),want,"selection at {at:?}");
+        let other=if at==both{single}else{both};
+        assert!(editor.hover_overlay(NORMAL,other)?.is_empty(),"hover must not mix two points' links");
+        editor.apply(NORMAL,0,json!({"context":"clear"}))?;
+    }
+    assert!(editor.hover_overlay(NORMAL,p(600.,160.))?.is_empty());
+    assert!(link_axes(editor.hover_overlay(POINT,both)?).contains(&'V'));
+    editor.apply(NORMAL,0,json!({"settings":{"scope":"artwork"}}))?;
+    assert!(editor.hover_overlay(NORMAL,both)?.is_empty());
+    editor.apply(NORMAL,0,json!({"settings":{"scope":"construction"}}))?;
+
+    // Add a third guide which takes the saved point as an endpoint,
+    // after the hover cache has already been warmed. Undo/redo must
+    // remove/restore that incoming edge without touching the old ones.
+    editor.apply(GUIDE_LINE,0,json!({"construction":{"kind":"cancel"}}))?;
+    editor.apply_gesture(GUIDE_LINE,0,&scenario_samples("mouse",&[single,p(275.,177.)]))?;
+    assert_eq!(link_axes(editor.hover_overlay(NORMAL,single)?),vec!['D','H']);
+    assert!(editor.undo());
+    assert_eq!(link_axes(editor.hover_overlay(NORMAL,single)?),vec!['H']);
+    assert!(editor.redo());
+    assert_eq!(link_axes(editor.hover_overlay(NORMAL,single)?),vec!['D','H']);
+    Ok(())
 }

@@ -16,6 +16,48 @@ fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
     e.apply(canvas_ink::TOOL,0,json!({"width":2,"samples":[{"position":{"x":1,"y":2},"pressure":0.2},{"position":{"x":3,"y":5},"pressure":0.8}]})).unwrap();
     assert_eq!(e.render().unwrap().groups.len(),2);
 }
+#[test]
+fn geometry_family_owns_bezier_and_round_shapes_without_a_paths_plugin() -> Result<()> {
+    let mut catalog = phenix_plugin::PluginCatalog::new();
+    let shapes = catalog.register("phenix.geometry", |()| Ok(canvas_geometry::GeometryPlugin))?;
+    let mut set = catalog.instance();
+    set.load(&shapes, ())?;
+    let entry = set.snapshot(&shapes)?;
+    for contribution in [
+        "phenix.geometry.circle", "phenix.paths.cubic", "phenix.paths.guide.cubic",
+        "phenix.paths.cubic-tool", "phenix.paths.construct.cubic",
+        "phenix.math.bernstein-power", "phenix.math.cubic-conic",
+    ] {
+        assert!(entry.keys().any(|(owner, _, id)| owner == "phenix.geometry" && id == contribution),
+            "missing geometry-family contribution: {contribution}");
+    }
+
+    let mut doc = Document::default();
+    let circle_id = doc.insert(0, "phenix.geometry.circle", 1, circle())?;
+    // This is the existing on-disk Bézier type ID, not a new alias.
+    let curve_id = doc.insert(0, "phenix.paths.cubic", 1, json!({"points":[
+        {"x":0.,"y":56.}, {"x":20.,"y":56.}, {"x":40.,"y":56.}, {"x":60.,"y":56.}
+    ]}))?;
+    let editor = Editor::new(doc.clone(), Contributions::resolve(&set)?)?;
+    assert_eq!(editor.render()?.groups.len(), 2);
+    let at = Point::new(22., 56.);
+    let snap = editor.read(canvas_geometry::BEZIER_TOOL).snap_match(at, 1.)?.unwrap();
+    assert_eq!(snap.hit.kind, canvas_core::SnapKind::Intersection);
+    assert!((snap.hit.point-at).hypot()<1e-4);
+    assert_ne!(circle_id, curve_id);
+
+    set.unload(&shapes)?;
+    // Running editors retain their leased implementation; newly composed
+    // editors preserve old payloads until the provider is available again.
+    assert!(editor.render()?.unavailable.is_empty());
+    let without = Editor::new(doc.clone(), Contributions::resolve(&set)?)?;
+    assert_eq!(without.render()?.unavailable, vec![circle_id, curve_id]);
+    assert_eq!(without.document(), &doc);
+    set.load(&shapes, ())?;
+    let reopened = Editor::new(without.document().clone(), Contributions::resolve(&set)?)?;
+    assert!(reopened.render()?.unavailable.is_empty());
+    Ok(())
+}
 #[test] fn failed_edit_is_atomic() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     let old=e.document().clone();
@@ -48,33 +90,10 @@ fn circle() -> Value { json!({"center":{"x":30,"y":50},"radius":10}) }
     e.apply("phenix.layers.manage",layer,json!({"op":"visible","id":layer,"value":false})).unwrap();
     assert!(e.render().unwrap().groups.is_empty()); assert_eq!(e.document().objects().len(),1);
 }
-struct Triangle;
-impl ObjectType for Triangle {
-    fn present(&self,s:canvas_core::PresentationSubject<'_>,out:&mut canvas_core::Presentation)->Result<()>{out.label("External metadata",s.transform.apply(Point::new(15.,10.)),Point::new(0.,-1.),10.);Ok(())}
-    fn id(&self)-> &'static str { "external.test.triangle" }
-    fn validate(&self,schema:u32,payload:&Value)->Result<()> { if schema==1 && payload.is_null() { Ok(()) } else { Err("bad triangle".into()) } }
-    fn render(&self,schema:u32,payload:&Value,out:&mut Vec<Primitive>)->Result<()> {
-        self.validate(schema,payload)?;
-        out.push(Primitive::Path{commands:vec![PathCommand::Move(Point::new(0.,0.)),PathCommand::Line(Point::new(30.,0.)),PathCommand::Line(Point::new(15.,20.)),PathCommand::Close],fill:Some(Color(0,0,0)),stroke:None}); Ok(())
-    }
-}
-impl canvas_core::Construction for Triangle {
-    fn object(&self)->&dyn canvas_core::ObjectType{self}
-    fn tool_id(&self)->&'static str{"external.test.stamp"}
-    fn label(&self)->&'static str{"Triangle"}
-    fn captures(&self,_settings:&Value)->&'static [canvas_core::Capture]{&[canvas_core::Capture::Point]}
-    fn build(&self,p:&[Point],_settings:&Value)->Result<canvas_core::ObjectDraft>{
-        Ok(canvas_core::ObjectDraft{payload:Value::Null,transform:canvas_core::Transform::translation(p[0])})
-    }
-}
-struct External;
-impl phenix_plugin::PluginInstance for External {
-    fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
-        into.add(canvas_core::ObjectContribution(Box::new(Triangle)))?;
-        into.add(canvas_core::ToolContribution(Box::new(canvas_core::ConstructionTool(Triangle))))?;
-        Ok(())
-    }
-}
+#[path = "../examples/support/triangle_stamp.rs"]
+mod triangle_stamp;
+use triangle_stamp::{External, Triangle};
+
 #[test] fn external_type_uses_same_contract() {
     let mut catalog = phenix_plugin::PluginCatalog::new();
     let external = catalog.register("external.test", |()| Ok(External)).unwrap();
@@ -83,7 +102,7 @@ impl phenix_plugin::PluginInstance for External {
     set.load(&external, ()).unwrap();
     set.load(&geometry, ()).unwrap();
     let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
-    e.apply("external.test.stamp",0,Value::Null).unwrap();
+    e.apply(triangle_stamp::TOOL_ID,0,Value::Null).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap(); assert_eq!(e.render().unwrap().groups.len(),2);
     set.unload(&external).unwrap();
     // Old editor leases remain valid; new compositions no longer see the plugin.
@@ -230,18 +249,18 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     assert!(!e.apply_gesture(canvas_ink::ERASE,0,&gesture((70.,20.),(70.,60.))).unwrap());
     assert_eq!(*e.document(),before);
 }
-#[test] fn eraser_is_ink_only_and_undoable() {
+#[test] fn eraser_removes_overlapping_ink_and_shape_art_and_is_undoable() {
     let mut e=Editor::new(Document::default(),standard()).unwrap();
     e.apply(canvas_geometry::TOOL,0,circle()).unwrap();
     e.apply_gesture("phenix.ink.highlighter",0,&gesture((10.,50.),(50.,50.))).unwrap();
     assert_eq!(e.document().objects().len(),2);
     let samples=gesture((30.,40.),(30.,60.));
-    let ink=e.document().objects()[1].id;
+    let art:Vec<_>=e.document().objects().iter().map(|o|o.id).collect();
     let preview=e.preview("phenix.ink.eraser",&samples).unwrap();
-    assert_eq!(preview.hidden_objects.into_iter().collect::<Vec<_>>(),vec![ink]);
+    assert_eq!(preview.hidden_objects.into_iter().collect::<Vec<_>>(),art);
     assert_eq!(e.document().objects().len(),2);
     e.apply_gesture("phenix.ink.eraser",0,&samples).unwrap();
-    assert_eq!(e.document().objects().len(),1);assert!(e.undo());
+    assert!(e.document().objects().is_empty());assert!(e.undo());
     assert_eq!(e.document().objects().len(),2);
     e.apply_gesture("phenix.selection.select",0,&gesture((40.,50.),(40.,50.))).unwrap();
     e.apply("phenix.selection.delete",0,Value::Null).unwrap();
@@ -506,7 +525,7 @@ fn gesture(a:(f64,f64),b:(f64,f64))->[canvas_core::PointerSample;2] {
     let external=catalog.register("external.test",|()|Ok(External)).unwrap();
     let mut set=catalog.instance();set.load(&external,()).unwrap();
     let mut e=Editor::new(Document::default(),Contributions::resolve(&set).unwrap()).unwrap();
-    let tool="external.test.stamp";
+    let tool=triangle_stamp::TOOL_ID;
     let tap=gesture((100.,100.),(100.,100.));
     assert!(!e.preview(tool,&tap).unwrap().groups.is_empty());
     assert!(e.apply_gesture(tool,0,&tap).unwrap());
@@ -795,7 +814,7 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 
 #[test] fn incremental_eraser_matches_full_sweep(){
     let mut e=Editor::new(Document::default(),standard()).unwrap();
-    let pen="phenix.ink.pen";let eraser="phenix.ink.eraser";
+    let pen="phenix.ink.pen";let eraser=canvas_ink::ERASE;
     for i in 0..20{let x=20.+i as f64*25.;e.apply_gesture(pen,0,&gesture((x,20.),(x,70.))).unwrap();}
     let samples:Vec<_>=(0..21).map(|i|canvas_core::PointerSample::new(Point::new(10.+i as f64*25.,45.),0.5)).collect();
     let first=e.preview(eraser,&samples[..10]).unwrap();
@@ -931,7 +950,10 @@ impl phenix_plugin::PluginInstance for ExternalBrushPlugin{
 
 #[test] fn compact_defaults_do_not_hide_registered_tools(){
     let c=canvas_standard::contributions().unwrap();
-    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS.len(),4);
+    assert_eq!(canvas_standard::DEFAULT_SHORTCUTS,&[
+        "phenix.ink.pen","phenix.ink.eraser","phenix.geometry.construct.line",
+        "phenix.selection.select","phenix.layers.manage","phenix.diagram.edit","phenix.text.edit",
+    ]);
     assert!(canvas_standard::DEFAULT_WORKSPACES.is_empty());
     assert!(canvas_standard::DEFAULT_SHORTCUTS.iter().all(|id|c.tool_ids().any(|t|t==*id)));
     assert_eq!(c.tool_ids().filter(|id|id.starts_with("phenix.selection.")).collect::<std::collections::BTreeSet<_>>(),
@@ -1385,7 +1407,12 @@ fn all_ink_brushes_preview_contact_without_committing_ink()->Result<()>{
     e.apply_gesture(t,0,&gesture((100.,100.),(200.,180.))).unwrap();
     let drag=gesture((100.,145.),(79.,150.));
     let preview=e.preview(t,&drag).unwrap();
-    assert!(preview.paths.iter().any(|p|matches!(p,Primitive::Path{stroke:Some(s),..} if s.color==canvas_core::Color(25,140,90))));
+    let indicator=preview.paths.iter().find_map(|p|match p{
+        Primitive::Path{commands,stroke:Some(s),..} if s.color==e.read(t).construction_accent()=>Some((commands,s.width)),
+        _=>None,
+    }).expect("snapped boundary shows a visible target indicator");
+    assert!(preview.paths.iter().any(|p|matches!(p,Primitive::Path{commands,stroke:Some(s),..}
+        if commands==indicator.0 && s.color==canvas_core::Color(255,255,255) && s.width>indicator.1)));
     e.apply_gesture(t,0,&drag).unwrap();
     let confirm=e.interaction_status(t).unwrap().unwrap().confirm.unwrap();e.apply(t,0,confirm).unwrap();
     assert_eq!(e.document().objects().last().unwrap().payload["start"],json!({"x":75.,"y":100.}));
@@ -1645,7 +1672,7 @@ fn geometry_bindings_propagate_and_reject_cycles()->Result<()>{
     let a=doc.insert(0,line,1,ends(0.,0.,90.,0.))?;
     let b=doc.insert(0,line,1,ends(60.,0.,60.,90.))?;
     let c=doc.insert(0,line,1,ends(60.,45.,100.,45.))?;
-    let target=|id,t|GeometryAnchor{object_id:id,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}};
+    let target=|id,t|GeometryAnchor{weak:false,object_id:id,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}};
     doc.bind_geometry(b,"start",target(a,2./3.))?;
     doc.bind_geometry(c,"start",target(b,0.5))?;
     let original=doc.clone();
@@ -1984,7 +2011,7 @@ fn associative_handle_preview_matches_commit_and_preserves_unrelated_objects()->
     let a=doc.insert(0,line,1,ends(10.,20.,100.,20.))?;
     let b=doc.insert(0,line,1,ends(70.,20.,70.,100.))?;
     let unrelated=doc.insert(0,line,1,ends(200.,200.,300.,300.))?;
-    doc.bind_geometry(b,"start",GeometryAnchor{object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    doc.bind_geometry(b,"start",GeometryAnchor{weak:false,object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
     let mut e=Editor::new(doc,standard())?;
     let tool="phenix.geometry.line-tool";
     let before=e.document().clone();
@@ -2009,7 +2036,7 @@ fn associative_transform_preview_updates_dependent_geometry()->Result<()>{
     let line="phenix.geometry.line";
     let a=doc.insert(0,line,1,json!({"start":{"x":20,"y":40},"end":{"x":140,"y":40}}))?;
     let b=doc.insert(0,line,1,json!({"start":{"x":100,"y":40},"end":{"x":100,"y":120}}))?;
-    doc.bind_geometry(b,"start",GeometryAnchor{object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    doc.bind_geometry(b,"start",GeometryAnchor{weak:false,object_id:a,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
     let mut e=Editor::new(doc,standard())?;
     let tool="phenix.selection.select";
     let samples=gesture((60.,40.),(70.,60.));
@@ -2034,10 +2061,13 @@ fn deferred_tools_are_unregistered_but_existing_tables_open()->Result<()>{
     let mut app=Editor::new(original.clone(),canvas_standard::contributions()?)?;
     assert_eq!(app.document(),&original);
     assert_eq!(app.render()?.groups,author.render()?.groups);
-    for id in ["phenix.table.create","phenix.media.import-pdf","phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate"]{
+    for id in ["phenix.table.create","phenix.geometry.measurement-frame-tool","phenix.geometry.calibrate"]{
         assert!(!app.contributions().tool_ids().any(|tool|tool==id));
         assert!(app.apply(id,0,Value::Null).is_err());
     }
+    let pdf="phenix.media.import-pdf";
+    assert!(app.contributions().tool_ids().any(|tool|tool==pdf));
+    assert!(app.apply(pdf,0,Value::Null).is_err(),"an enabled importer still requires staged input");
     assert_eq!(app.document(),&original);
     Ok(())
 }
@@ -2096,6 +2126,10 @@ fn infinite_line_and_ray_are_unbounded_and_clipped_to_the_view()->Result<()>{
     let segment=|a:Point,b:Point|paths.iter().any(|p|matches!(p,Primitive::Path{commands,..} if commands==&vec![PathCommand::Move(a),PathCommand::Line(b)]));
     assert!(segment(Point::new(0.,40.),Point::new(320.,40.)));
     assert!(segment(Point::new(100.,120.),Point::new(320.,120.)));
+    let tip=|p:Point|paths.iter().any(|path|matches!(path,Primitive::Path{commands,..}
+        if commands.windows(3).any(|s|matches!(s,[PathCommand::Move(_),PathCommand::Line(at),PathCommand::Line(_)] if *at==p))));
+    assert!(tip(Point::new(305.,40.))&&tip(Point::new(15.,40.)));
+    assert!(tip(Point::new(305.,120.))&&!tip(Point::new(115.,120.)));
     assert!(e.render()?.groups.iter().all(|(_,p,_)|p.is_empty()));
     Ok(())
 }
@@ -2394,7 +2428,7 @@ fn accelerated_partial_erase_reuses_fragment_material_and_matches_commit()->Resu
     e.apply_gesture_incremental(eraser,0,&samples,Some(&retained.history(samples.len())))?;
     assert_eq!(e.document().objects().len(),2);
     let mut expected=vec![];
-    for o in e.document().objects(){expected.extend(e.contributions().contact_segments(o)?.unwrap());}
+    for o in e.document().objects(){expected.extend(e.contributions().contact_segments(o,e.document().named_palette())?.unwrap());}
     assert_eq!(expected,preview.contact_groups[0].contacts);
     Ok(())
 }
@@ -2523,6 +2557,90 @@ fn same_construction_tool_accepts_outside_without_creating_a_new_point()->Result
 }
 
 #[test]
+fn shared_quick_draw_keeps_topology_and_skips_only_post_commit_adjustment()->Result<()>{
+    for tool in ["phenix.geometry.line-tool","phenix.geometry.construct.line"]{
+        let mut results=Vec::new();
+        for quick_draw in [false,true]{
+            let mut editor=Editor::new(Document::default(),standard())?;
+            editor.set_quick_draw(quick_draw);
+            let first=gesture((30.,30.),(100.,50.));
+            assert!(editor.apply_gesture(tool,0,&first)?);
+            let before=editor.document().clone();
+            let revision=editor.document_revision();
+            let object=before.objects().last().unwrap();
+            let guide=before.object(object.path_source.unwrap_or(object.id)).unwrap();
+            assert_eq!(guide.geometry_bindings.len(),2,"{tool}: both defining points survive");
+            let status=editor.interaction_status(tool)?;
+            assert_eq!(status.is_some_and(|s|s.accept_adjustment.is_some()),!quick_draw);
+            if !quick_draw{
+                assert!(!editor.apply_gesture(tool,0,&gesture((180.,150.),(182.,150.)))?);
+                assert_eq!(editor.document_revision(),revision);
+                assert_eq!(editor.document(),&before);
+            }
+            assert!(editor.selection().is_empty());
+            assert!(editor.apply_gesture(tool,0,&gesture((100.,50.),(180.,120.)))?);
+            assert!(editor.undo(),"{tool}: each capture is still a single undo");
+            assert_eq!(editor.document().objects(),before.objects());
+            results.push(before);
+        }
+        assert_eq!(results[0],results[1],"{tool}: only selection policy may differ");
+    }
+    let point="phenix.geometry.construct.point";
+    for quick_draw in [false,true]{
+        let mut editor=Editor::new(Document::default(),standard())?;
+        editor.set_quick_draw(quick_draw);
+        assert!(editor.apply_gesture(point,0,&gesture((30.,30.),(30.,30.)))?);
+        assert_eq!(editor.selection().is_empty(),quick_draw);
+        if !quick_draw{
+            assert!(!editor.apply_gesture(point,0,&gesture((160.,120.),(160.,120.)))?);
+            assert!(editor.selection().is_empty());
+        }
+        assert!(editor.apply_gesture(point,0,&gesture((160.,120.),(160.,120.)))?);
+        assert_eq!(editor.document().objects().len(),2);
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_draw_does_not_confirm_a_draft_early_or_mistake_a_loop_for_a_tap()->Result<()>{
+    let tool="phenix.geometry.construct.circle";
+    let mut editor=Editor::new(Document::default(),standard())?;
+    editor.set_quick_draw(true);
+    editor.apply(tool,0,json!({"settings":{"circle_method":"square_bounds"}}))?;
+    assert!(!editor.apply_gesture(tool,0,&gesture((60.,60.),(120.,130.)))?);
+    assert!(editor.document().objects().is_empty());
+    assert!(editor.interaction_status(tool)?.is_some_and(|s|s.pending&&s.confirm.is_some()));
+    let [a,b]=gesture((260.,220.),(320.,260.));
+    let loop_end=canvas_core::PointerSample{position:a.position,..b};
+    assert!(!editor.apply_gesture(tool,0,&[a,b,loop_end])?);
+    assert!(editor.document().objects().is_empty());
+    let confirm=editor.interaction_status(tool)?.unwrap().confirm.unwrap();
+    assert!(editor.apply(tool,0,confirm)?);
+    assert!(editor.selection().is_empty());
+    assert!(!editor.document().objects().is_empty());
+    Ok(())
+}
+
+#[test]
+fn diagnostic_replay_keeps_quick_draw_from_initial_context()->Result<()>{
+    use canvas_core::{SemanticCapture,SemanticCommand};
+    let mut editor=Editor::new(Document::default(),standard())?;
+    editor.set_quick_draw(true);
+    let mut capture=SemanticCapture::start(&editor,"quick-draw-test".into())?;
+    let tool="phenix.geometry.construct.line";
+    let samples=gesture((30.,30.),(100.,50.));
+    let started=std::time::Instant::now();
+    let result=editor.apply_gesture(tool,0,&samples);
+    capture.observe(&editor,SemanticCommand::Gesture{tool:tool.into(),samples:samples.to_vec()},started,&result);
+    assert!(result?);
+    let replay=capture.finish(&editor).replay("quick-draw-test",standard())?;
+    assert!(replay.quick_draw());
+    assert!(replay.selection().is_empty());
+    assert_eq!(replay.document(),editor.document());
+    Ok(())
+}
+
+#[test]
 fn construction_hover_and_diagonal_accept_then_snap_start()->Result<()>{
     let tool="phenix.geometry.construct.line";
     let mut e=Editor::new(Document::default(),standard())?;
@@ -2614,7 +2732,7 @@ fn construction_unlocks_bindings_across_reference_providers()->Result<()>{
     let mut doc=Document::default();
     let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":0.},"end":{"x":90.,"y":0.}}))?;
     let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":60.,"y":0.},"end":{"x":60.,"y":80.}}))?;
-    doc.bind_geometry(child,"start",GeometryAnchor{object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
+    doc.bind_geometry(child,"start",GeometryAnchor{weak:false,object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(2./3.)}})?;
     let mut e=Editor::new(doc,standard())?;
     let tool="phenix.selection.select";
     e.apply("phenix.selection.select",0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
@@ -2663,8 +2781,8 @@ fn curve_bound_point_shows_locus_and_moves_all_attached_geometry()->Result<()>{
     let source=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":220.,"y":100.}}))?;
     let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
     let child=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":100.},"end":{"x":170.,"y":160.}}))?;
-    let binding=GeometryAnchor{object_id:source,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(0.4)}};
-    let incidence=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let binding=GeometryAnchor{weak:false,object_id:source,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(0.4)}};
+    let incidence=GeometryAnchor{weak:false,object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
     doc.bind_geometry(point,"point",binding.clone())?;
     doc.bind_geometry(child,"start",incidence.clone())?;
     let mut e=Editor::new(doc,standard())?;
@@ -2673,7 +2791,9 @@ fn curve_bound_point_shows_locus_and_moves_all_attached_geometry()->Result<()>{
     e.apply(tool,0,json!({"context":"properties","object":point.to_string()}))?;
     let overlay=e.overlay(tool)?;
     assert!(overlay.iter().any(|p|matches!(p,Primitive::OverlayLabel{text,..} if text=="Move along guide")));
-    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{commands,stroke:Some(s),..} if s.color==Color(205,128,34)&&commands.first()==Some(&PathCommand::Move(Point::new(20.,100.)))&&commands.last()==Some(&PathCommand::Line(Point::new(220.,100.))))));
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{commands,stroke:Some(s),..} if s.color==canvas_core::Color(148,77,32)&&s.width==2.5&&commands.first()==Some(&PathCommand::Move(Point::new(20.,100.)))&&commands.last()==Some(&PathCommand::Line(Point::new(220.,100.))))));
+    assert!(overlay.iter().any(|p|matches!(p,Primitive::Path{commands,fill:None,..}
+        if commands.contains(&PathCommand::Line(Point::new(81.,100.)))&&commands.contains(&PathCommand::Line(Point::new(119.,100.))))));
     let before=e.document().clone();
     let drag=gesture((100.,100.),(150.,125.));
     let preview=e.preview(tool,&drag)?;
@@ -2704,7 +2824,7 @@ fn shared_point_edit_from_either_guide_preserves_incidence_and_history()->Result
     let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
     let a=doc.insert(0,"phenix.geometry.guide.line",1,ends(20.,100.,100.,100.))?;
     let b=doc.insert(0,"phenix.geometry.guide.line",1,ends(100.,100.,180.,180.))?;
-    let anchor=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let anchor=GeometryAnchor{weak:false,object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
     doc.bind_geometry(a,"end",anchor.clone())?;
     doc.bind_geometry(b,"start",anchor.clone())?;
     let mut e=Editor::new(doc,standard())?;
@@ -2744,7 +2864,7 @@ fn snapping_to_bound_reference_endpoint_reuses_point_identity()->Result<()>{
     let mut doc=Document::default();
     let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":100.,"y":100.}))?;
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":100.,"y":100.}}))?;
-    let target=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let target=GeometryAnchor{weak:false,object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
     doc.bind_geometry(guide,"end",target.clone())?;
     let mut e=Editor::new(doc,standard())?;
     let tool="phenix.geometry.construct.line";
@@ -2771,8 +2891,11 @@ fn construction_creates_and_reuses_free_defining_points()->Result<()>{
     assert_ne!(a,b);
     assert_eq!(e.document().object(a).unwrap().type_id,"phenix.geometry.guide.point");
     assert_eq!(e.document().object(b).unwrap().type_id,"phenix.geometry.guide.point");
-    // No deselection gesture is required before starting at the shared endpoint.
+    // Accept the pending first segment before starting a new one at its endpoint.
     let before=e.document().clone();
+    assert!(!e.apply_gesture(tool,0,&gesture((300.,300.),(300.,300.)))?);
+    assert!(e.selection().is_empty());
+    assert_eq!(e.document(),&before);
     assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
     let second=e.document().objects().last().unwrap().clone();
     assert_eq!(second.geometry_bindings["start"].object_id,b);
@@ -2799,6 +2922,8 @@ fn unlock_shared_defining_point_splits_incidence_without_losing_position()->Resu
     assert!(e.apply_gesture(tool,0,&gesture((20.,30.),(100.,100.)))?);
     let first=e.document().objects().last().unwrap().id;
     let shared=e.document().object(first).unwrap().geometry_bindings["end"].clone();
+    assert!(!e.apply_gesture(tool,0,&gesture((300.,300.),(300.,300.)))?);
+    assert!(e.selection().is_empty());
     assert!(e.apply_gesture(tool,0,&gesture((100.,100.),(180.,40.)))?);
     let second=e.document().objects().last().unwrap().id;
     let before=e.document().clone();
@@ -2886,7 +3011,7 @@ fn shared_geometry_transform_plan_moves_each_identity_once()->Result<()>{
     let ends=|ax:f64,ay:f64,bx:f64,by:f64|json!({"start":{"x":ax,"y":ay},"end":{"x":bx,"y":by}});
     let a=doc.insert(0,"phenix.geometry.guide.line",1,ends(20.,100.,100.,100.))?;
     let b=doc.insert(0,"phenix.geometry.guide.line",1,ends(100.,100.,180.,180.))?;
-    let target=GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let target=GeometryAnchor{weak:false,object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
     doc.bind_geometry(a,"end",target.clone())?;
     doc.bind_geometry(b,"start",target)?;
     let source=doc.insert(0,"phenix.geometry.guide.circle",1,json!({"center":{"x":300.,"y":200.},"radius":40.}))?;
@@ -3097,7 +3222,7 @@ fn linked_geometry_deletion_keeps_shared_definitions_and_detaches_removed_anchor
     let point=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":20.,"y":20.}))?;
     let ends=json!({"start":{"x":20.,"y":20.},"end":{"x":100.,"y":20.}});
     let guide=doc.insert(0,"phenix.geometry.guide.line",1,ends.clone())?;
-    doc.bind_geometry(guide,"start",GeometryAnchor{object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}})?;
+    doc.bind_geometry(guide,"start",GeometryAnchor{weak:false,object_id:point,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}})?;
     let a=doc.insert(0,"phenix.geometry.line",1,ends.clone())?;
     let b=doc.insert(0,"phenix.geometry.line",1,ends)?;
     doc.bind_path_source(a,guide)?;
@@ -3333,6 +3458,10 @@ fn persistent_intersection_point_follows_parents_and_recovers_lost_branch()->Res
     e.apply(select,0,json!({"context":"detach-intersection","ids":[id]}))?;
     assert!(e.document().object(id).unwrap().intersection.is_none());
     assert!(close(at(&e,id)?,Point::new(120.,120.)));
+    e.apply(select,0,json!({"context":"clear"}))?;
+    assert!(e.apply_gesture(select,0,&gesture((220.,140.),(220.,160.)))?);
+    assert!(close(at(&e,id)?,Point::new(120.,120.)),"detached point followed its former guide");
+    assert!(e.undo());
     assert!(e.undo());assert_eq!(e.document(),&after);
     e.apply(select,0,json!({"context":"duplicate","ids":[id]}))?;
     let copy=*e.selection().first().ok_or("missing copied point")?;
@@ -3350,7 +3479,7 @@ fn normal_line_properties_respect_dependencies_and_share_preview_transaction()->
     let a=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":20.,"y":100.}))?;
     let b=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":120.,"y":100.}))?;
     let c=doc.insert(0,"phenix.geometry.guide.point",1,json!({"x":180.,"y":160.}))?;
-    let anchor=|id|GeometryAnchor{object_id:id,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
+    let anchor=|id|GeometryAnchor{weak:false,object_id:id,feature:FeatureCoordinate{feature:"point".into(),coordinate:Value::Null}};
     let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":20.,"y":100.},"end":{"x":120.,"y":100.}}))?;
     doc.bind_geometry(line,"start",anchor(a))?;doc.bind_geometry(line,"end",anchor(b))?;
     let brace=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":120.,"y":100.},"end":{"x":180.,"y":160.}}))?;
@@ -3389,19 +3518,61 @@ fn constrained_line_properties_are_read_only_when_both_endpoints_depend_on_other
     let parent=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":0.,"y":100.},"end":{"x":200.,"y":100.}}))?;
     let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":50.,"y":100.},"end":{"x":150.,"y":100.}}))?;
     for (key,t) in [("start",0.25),("end",0.75)]{
-        doc.bind_geometry(line,key,GeometryAnchor{object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}})?;
+        doc.bind_geometry(line,key,GeometryAnchor{weak:false,object_id:parent,feature:FeatureCoordinate{feature:"segment".into(),coordinate:json!(t)}})?;
     }
     let mut e=Editor::new(doc,standard())?;
     let normal="phenix.selection.select";
     let fields=e.read(normal).geometry_properties(line)?;
-    assert_eq!(fields.len(),6);
-    assert!(fields.iter().all(|f|f.read_only_reason.is_some()));
+    let dimensions=fields.iter().filter(|f|!f.toggle).collect::<Vec<_>>();
+    assert_eq!(dimensions.len(),6);
+    assert!(dimensions.into_iter().all(|f|f.read_only_reason.is_some()));
+    for key in ["arrow_start","arrow_end"] {
+        assert!(fields.iter().find(|f|f.key==key).is_some_and(|f|f.toggle&&f.read_only_reason.is_none()));
+    }
     let before=e.document().clone();
     assert!(e.apply(normal,0,json!({"context":"set-property","ids":[line],"change":{"key":"length","value":42.}})).is_err());
     assert_eq!(e.document(),&before);
+    for key in ["arrow_start","arrow_end"] {
+        assert!(e.apply(normal,0,json!({"context":"set-property","ids":[line],"change":{"key":key,"value":1.}}))?);
+    }
+    let old=before.object(line).unwrap();
+    let new=e.document().object(line).unwrap();
+    assert_eq!(new.payload["arrowheads"],"both");
+    assert_eq!(new.payload["start"],old.payload["start"]);
+    assert_eq!(new.payload["end"],old.payload["end"]);
+    assert_eq!(new.geometry_bindings,old.geometry_bindings);
     Ok(())
 }
 
+
+#[test]
+fn pen_hold_context_respects_selection_controls_without_losing_the_group()->Result<()>{
+    let mut doc=Document::default();
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":100.},"end":{"x":220.,"y":100.}}))?;
+    let other=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":200.},"end":{"x":220.,"y":200.}}))?;
+    let mut e=Editor::new(doc,standard())?;
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"settings":{"scope":"construction"}}))?;
+    e.apply_gesture(select,0,&gesture((200.,100.),(200.,100.)))?;
+    assert_eq!(e.selection(),&std::collections::BTreeSet::from([line]));
+    let before=e.document().clone();
+    assert!(e.pen_context_menu(select,Point::new(100.,100.))?.is_none());
+    assert!(e.pen_context_menu(select,Point::new(198.,110.))?.is_some());
+    assert!(e.pen_context_menu("phenix.ink.pen",Point::new(198.,110.))?.is_none());
+    e.apply(select,0,json!({"context":"all"}))?;
+    let group=canvas_core::group_frame(&e.read(select))?.unwrap();
+    assert!(e.pen_context_menu(select,group.rotation_handle(Default::default()))?.is_none());
+    let (anchor,keyboard)=e.keyboard_selection_context(select)?.ok_or("missing keyboard selection context")?;
+    assert_eq!(anchor,e.view().to_screen(group.pivot()));
+    assert_eq!(keyboard.sections[0].tool,select);
+    assert!(e.keyboard_selection_context("phenix.ink.pen")?.is_none());
+    let routed=e.pen_context_menu(select,Point::new(135.,125.))?.ok_or("missing group context")?;
+    let delete=routed.sections[0].menu.choices.iter().find(|c|c.label=="Delete").ok_or("missing delete")?;
+    assert_eq!(serde_json::from_value::<std::collections::BTreeSet<u64>>(delete.input["ids"].clone())?,
+        std::collections::BTreeSet::from([line,other]));
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
 
 #[test]
 fn selected_line_context_halo_and_editing_representation_preserve_geometry()->Result<()>{
@@ -3660,5 +3831,599 @@ fn periodic_region_spans_merge_across_seam_without_incidental_dependency()->Resu
         assert_eq!(r.sources().collect::<Vec<_>>(),vec![circle]);
         assert_eq!(arrangement.relation_edges(&r),std::collections::BTreeSet::from([0,1,2,3]));
     }
+    Ok(())
+}
+
+#[test]
+fn paper_snap_is_opt_in_for_construction_and_art_line_only() -> canvas_core::Result<()> {
+    use canvas_core::paper::PaperGrid;
+    let art="phenix.geometry.line-tool";
+    let construction="phenix.geometry.construct.line";
+    let free="phenix.ink.pen";
+    let ruled=PaperGrid::new(1,32.,32.).unwrap();
+    let samples=gesture((21.,34.),(93.,34.));
+    let measure=|e:&Editor, kind:&str|{
+        let o=e.document().objects().iter().find(|o|o.type_id==kind).unwrap();
+        let start=serde_json::from_value::<Point>(o.payload["start"].clone()).unwrap();
+        let end=serde_json::from_value::<Point>(o.payload["end"].clone()).unwrap();
+        (start,end)
+    };
+    for (tool,kind) in [(art,"phenix.geometry.line"),(construction,"phenix.geometry.guide.line")] {
+        let mut off=Editor::new(Document::default(),standard())?;
+        let initial=off.document().clone();
+        off.set_paper_grid(ruled);
+        assert_eq!(&initial,off.document());
+        assert!(!off.undo());
+        off.apply_gesture(tool,0,&samples)?;
+        assert_eq!(measure(&off,kind),(Point::new(21.,34.),Point::new(93.,34.)));
+
+        let mut on=Editor::new(Document::default(),standard())?;
+        on.set_paper_grid(ruled);
+        on.update_parameter(tool,"snap_to_paper",json!("lines"))?;
+        assert!(!on.hover_overlay(tool,Point::new(93.,34.))?.is_empty());
+        on.apply_gesture(tool,0,&samples)?;
+        assert_eq!(measure(&on,kind),(Point::new(21.,32.),Point::new(93.,32.)));
+        let authored=on.document().clone();
+        on.set_paper_grid(PaperGrid::new(4,45.,61.).unwrap());
+        assert_eq!(on.document(),&authored);
+        assert!(on.document().objects().iter().all(|obj|obj.intersection.is_none()));
+    }
+
+    let mut blank=Editor::new(Document::default(),standard())?;
+    let mut patterned=Editor::new(Document::default(),standard())?;
+    patterned.set_paper_grid(ruled);
+    assert!(patterned.update_parameter(free,"snap_to_paper",json!("lines")).is_err());
+    patterned.update_parameter(art,"snap_to_paper",json!("lines"))?;
+    patterned.update_parameter(construction,"snap_to_paper",json!("lines"))?;
+    blank.apply_gesture(free,0,&samples)?;
+    patterned.apply_gesture(free,0,&samples)?;
+    assert_eq!(blank.document(),patterned.document());
+    Ok(())
+}
+
+#[test]
+fn paper_does_not_replace_real_construction_targets_or_create_associative_links() -> canvas_core::Result<()> {
+    use canvas_core::paper::PaperGrid;
+    let tool="phenix.geometry.construct.line";
+    let mut e=Editor::new(Document::default(),standard())?;
+    e.set_paper_grid(PaperGrid::new(1,32.,32.).unwrap());
+    e.apply("phenix.geometry.construct.point",0,json!({"x":25.,"y":38.}))?;
+    let real=e.document().objects()[0].id;
+    e.update_parameter(tool,"snap_to_paper",json!("lines"))?;
+    e.update_parameter(tool,"lock_snaps",json!(true))?;
+    e.apply_gesture(tool,0,&gesture((25.,33.),(95.,33.)))?;
+    let line=e.document().objects().iter().find(|o|o.type_id=="phenix.geometry.guide.line").unwrap();
+    assert_eq!(line.payload["start"],json!({"x":25.,"y":38.}));
+    assert_eq!(line.payload["end"],json!({"x":95.,"y":32.}));
+    assert_eq!(line.geometry_bindings["start"].object_id,real);
+    let b=e.document().object(line.geometry_bindings["end"].object_id).unwrap();
+    assert!(b.geometry_bindings.is_empty() && b.intersection.is_none() && b.path_source.is_none());
+    assert_eq!(*b.payload,json!({"x":95.,"y":32.}));
+    Ok(())
+}
+
+#[test]
+fn borrowed_angle_baseline_distinguishes_tap_drag_and_position_only()->Result<()>{
+    let tool="phenix.geometry.construct.angle";
+    let select="phenix.selection.select";
+    let mut doc=Document::default();
+    let line=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":30.,"y":100.},"end":{"x":250.,"y":100.}}))?;
+    let fixture=doc.clone();
+    let configure=|e:&mut Editor,lock|e.apply(tool,0,json!({"settings":{"snap_property":"off","lock_snaps":lock}}));
+    let pos=|o:&canvas_core::Object,key:&str|serde_json::from_value::<Point>(o.payload[key].clone()).map(|p|o.transform.apply(p));
+    let near=|p:Point,q:Point|(p.x-q.x).hypot(p.y-q.y)<1e-6;
+    let mut e=Editor::new(doc,standard())?;
+    configure(&mut e,true)?;
+    let start=gesture((100.,102.),(100.,102.));
+    let preview=e.preview(tool,&start)?;
+    assert!(!preview.paths.is_empty());
+    assert_eq!(e.document(),&fixture,"preview must not create dependencies");
+    assert!(!e.apply_gesture(tool,0,&start)?);
+    let status=e.interaction_status(tool)?.unwrap();
+    assert_eq!(status.secondary.as_ref().unwrap().label,"Position only");
+    assert_eq!(e.document(),&fixture,"only the completed angle is materialized");
+    assert!(e.apply_gesture(tool,0,&gesture((155.,45.),(155.,45.)))?);
+    let angle=e.document().objects().last().unwrap().id;
+    let o=e.document().object(angle).unwrap();
+    assert_eq!(o.geometry_bindings["vertex"].object_id,line);
+    assert_eq!(o.geometry_bindings["first"].object_id,line);
+    assert!(o.geometry_bindings.get("second").is_none());
+    let delta0=pos(o,"second")?-pos(o,"vertex")?;
+    assert!((delta0.x-55.).hypot(delta0.y+55.)<1e-6);
+    e.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+    e.apply(select,0,json!({"context":"clear"}))?;
+    e.apply_gesture(select,0,&gesture((250.,100.),(250.,100.)))?;
+    assert!(e.apply_gesture(select,0,&gesture((250.,100.),(30.,320.)))?);
+    let o=e.document().object(angle).unwrap();
+    assert!(near(pos(o,"vertex")?,Point::new(30.,170.)));
+    let rotated=pos(o,"second")?-pos(o,"vertex")?;
+    assert!((rotated.x-55.).hypot(rotated.y-55.)<1e-6,"angle should turn with its guide");
+    assert!(e.undo());
+    assert!(near(pos(e.document().object(angle).unwrap(),"vertex")?,Point::new(100.,100.)));
+
+    // A stroke retains the old path even if its down event hit the guide.
+    let mut e=Editor::new(fixture.clone(),standard())?;
+    configure(&mut e,true)?;
+    assert!(!e.apply_gesture(tool,0,&gesture((100.,100.),(160.,146.)))?);
+    assert!(e.interaction_status(tool)?.unwrap().secondary.is_none());
+    assert!(e.apply_gesture(tool,0,&gesture((155.,45.),(155.,45.)))?);
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.geometry_bindings["vertex"].object_id,line);
+    assert!(!o.geometry_bindings.contains_key("first"));
+    assert!(near(pos(o,"first")?,Point::new(160.,146.)));
+
+    // Position only keeps the vertex, even if the free first arm is tapped.
+    let mut e=Editor::new(fixture.clone(),standard())?;
+    configure(&mut e,true)?;
+    e.apply_gesture(tool,0,&start)?;
+    let action=e.interaction_status(tool)?.unwrap().secondary.unwrap();
+    e.apply(tool,0,action.input)?;
+    assert!(e.interaction_status(tool)?.unwrap().secondary.is_none());
+    e.apply_gesture(tool,0,&gesture((151.,100.),(151.,100.)))?;
+    e.apply_gesture(tool,0,&gesture((150.,49.),(150.,49.)))?;
+    let o=e.document().objects().last().unwrap();
+    assert_eq!(o.geometry_bindings.len(),1);
+    assert_eq!(o.geometry_bindings["vertex"].object_id,line);
+    assert!(near(pos(o,"first")?,Point::new(151.,100.)));
+
+    // Reusing direction when Stay attached is off is a one-time copy.
+    let mut e=Editor::new(fixture,standard())?;
+    configure(&mut e,false)?;
+    assert!(!e.apply_gesture(tool,0,&start)?);
+    assert!(e.interaction_status(tool)?.unwrap().secondary.is_some());
+    e.apply_gesture(tool,0,&gesture((150.,49.),(150.,49.)))?;
+    let o=e.document().objects().last().unwrap();
+    assert!(o.geometry_bindings.is_empty());
+    assert!(near(pos(o,"vertex")?,Point::new(100.,100.)));
+    assert_eq!(pos(o,"first")?.y,100.);
+    Ok(())
+}
+
+#[test]
+fn borrowed_baseline_uses_explicit_direction_at_crossings_and_is_shared_by_axis_tools()->Result<()>{
+    let angle="phenix.geometry.construct.angle";
+    let mut doc=Document::default();
+    let h=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":30.,"y":100.},"end":{"x":250.,"y":100.}}))?;
+    let v=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":100.,"y":35.},"end":{"x":100.,"y":240.}}))?;
+    let mut e=Editor::new(doc.clone(),standard())?;
+    e.apply(angle,0,json!({"settings":{"snap_property":"off","lock_snaps":true}}))?;
+    let tap=|e:&mut Editor,tool,x,y|e.apply_gesture(tool,0,&gesture((x,y),(x,y)));
+    assert!(!tap(&mut e,angle,100.,100.)?);
+    assert!(e.interaction_status(angle)?.unwrap().secondary.is_none(),"do not choose a direction for the user");
+    assert!(!tap(&mut e,angle,100.,164.)?);
+    assert!(e.interaction_status(angle)?.unwrap().secondary.is_some());
+    assert!(tap(&mut e,angle,155.,150.)?);
+    let o=e.document().objects().last().unwrap();
+    let cross=e.document().object(o.geometry_bindings["vertex"].object_id).unwrap().intersection.as_ref().unwrap();
+    assert_eq!(cross.curves.iter().map(|g|g.object_id).collect::<std::collections::BTreeSet<_>>(),[h,v].into());
+    assert_eq!(o.geometry_bindings["first"].object_id,v);
+
+    for tool in ["phenix.geometry.construct.rectangle","phenix.geometry.construct.ellipse","phenix.geometry.construct.oval"]{
+        let mut e=Editor::new(doc.clone(),standard())?;
+        e.apply(tool,0,json!({"settings":{"free_orientation":true,"boundaries":true,"snap_property":"off","lock_snaps":false}}))?;
+        assert!(!tap(&mut e,tool,170.,100.)?, "{tool}");
+        let status=e.interaction_status(tool)?.unwrap();
+        assert_eq!(status.secondary.as_ref().map(|action|action.label.as_str()),Some("Position only"),"{tool}: {}",status.hint);
+        assert!(e.apply_gesture(tool,0,&gesture((170.,100.),(170.,151.)))?);
+        assert_eq!(e.document().objects().len(),3);
+        let shape=e.document().objects().last().unwrap();
+        assert!(shape.geometry_bindings.is_empty(),"axis only seeds the draft");
+        let center=if tool.ends_with("rectangle"){
+            let start:Point=serde_json::from_value(shape.payload["start"].clone())?;
+            let end:Point=serde_json::from_value(shape.payload["end"].clone())?;
+            assert!((end.x-start.x-220.).abs()<1e-8,"use full segment width");
+            assert!((end.y-start.y-51.).abs()<1e-8,"use the sideways drag for height");
+            shape.transform.apply(start)
+        }else{
+            shape.transform.apply(Point::new(0.,0.))
+        };
+        let expected=if tool.ends_with("rectangle"){30.}else{140.};
+        assert!((center.x-expected).abs()<1e-8&&(center.y-100.).abs()<1e-8,"{tool}: {center:?}");
+    }
+    for tool in ["phenix.geometry.construct.rectangle","phenix.geometry.construct.ellipse","phenix.geometry.construct.oval"]{
+        let mut manual=Editor::new(doc.clone(),standard())?;
+        manual.apply(tool,0,json!({"settings":{"free_orientation":true,"boundaries":true,"snap_property":"off"}}))?;
+        assert!(!manual.apply_gesture(tool,0,&gesture((170.,100.),(230.,165.)))?);
+        assert!(manual.interaction_status(tool)?.unwrap().secondary.is_none(),"{tool}: a drag must keep manual construction");
+        assert!(tap(&mut manual,tool,128.,176.)?);
+        let shape=manual.document().objects().last().unwrap();
+        let base=shape.transform.apply(Point::new(0.,0.));
+        assert!((base.x-170.).abs()<1e-8&&(base.y-100.).abs()<1e-8,"{tool}: retain the stroke's own origin");
+        let direction=shape.transform.apply(Point::new(1.,0.))-base;
+        assert!(direction.y.abs()>0.5,"{tool}: retain the stroke's own direction");
+    }
+    let circle="phenix.geometry.construct.circle";
+    let mut manual_circle=Editor::new(doc.clone(),standard())?;
+    manual_circle.apply(circle,0,json!({"settings":{"circle_method":"diameter","lock_snaps":false}}))?;
+    assert!(manual_circle.apply_gesture(circle,0,&gesture((170.,100.),(230.,165.)))?);
+    assert_eq!(manual_circle.document().objects().last().unwrap().payload["center"],json!({"x":200.,"y":132.5}));
+    let mut diameter=Editor::new(doc.clone(),standard())?;
+    diameter.apply(circle,0,json!({"settings":{"circle_method":"diameter","lock_snaps":true}}))?;
+    assert!(tap(&mut diameter,circle,170.,100.)?);
+    let disk=diameter.document().objects().last().unwrap();
+    assert_eq!(disk.payload["center"],json!({"x":140.,"y":100.}));
+    assert_eq!(disk.payload["radius"],110.);
+    assert_eq!(disk.geometry_bindings.len(),2);
+    assert!(disk.geometry_bindings.values().all(|target|target.object_id==h));
+    let bezier="phenix.paths.construct.cubic";
+    let mut curve=Editor::new(doc.clone(),standard())?;
+    curve.apply(bezier,0,json!({"settings":{"cubic_method":"control-points","lock_snaps":true}}))?;
+    for (i,(x,y)) in [(100.,100.),(141.,58.),(173.,59.),(217.,144.)].into_iter().enumerate(){assert_eq!(tap(&mut curve,bezier,x,y)?,i==3);}
+    let cubic=curve.document().objects().last().unwrap();
+    let point=curve.document().object(cubic.geometry_bindings["start"].object_id).unwrap();
+    assert!(point.intersection.is_some(),"Bézier anchors share the same crossing identity");
+    let plain="phenix.geometry.construct.line";
+    let mut e=Editor::new(doc,standard())?;
+    assert!(!tap(&mut e,plain,170.,100.)?);
+    assert!(e.interaction_status(plain)?.unwrap().secondary.is_none());
+    assert_eq!(e.document().objects().len(),2,"a line tap is still just an endpoint");
+    Ok(())
+}
+
+#[test]
+fn borrowed_shape_axis_follows_base_during_each_drag_update_and_detaches()->Result<()>{
+    let guide="phenix.geometry.construct.line";
+    let select="phenix.selection.select";
+    let tap=|e:&mut Editor,tool,x,y|e.apply_gesture(tool,0,&gesture((x,y),(x,y)));
+    let same=|a:Point,b:Point|(a-b).hypot()<1e-6;
+    for (tool,attached) in [
+        ("phenix.geometry.construct.rectangle",true),
+        ("phenix.geometry.construct.ellipse",true),
+        ("phenix.geometry.construct.oval",true),
+        ("phenix.geometry.construct.rectangle",false),
+    ]{
+        let mut doc=Document::default();
+        let base=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":30.,"y":100.},"end":{"x":250.,"y":100.}}))?;
+        let mut e=Editor::new(doc,standard())?;
+        e.apply(tool,0,json!({"settings":{"free_orientation":true,"lock_snaps":attached,"snap_property":"off"}}))?;
+        assert!(!tap(&mut e,tool,170.,100.)?);
+        assert!(e.apply_gesture(tool,0,&gesture((170.,100.),(170.,151.)))?);
+        let id=e.document().objects().last().unwrap().id;
+        assert_eq!(e.document().object(id).unwrap().geometry_bindings.len(),if attached{2}else{0});
+        e.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+        e.apply(guide,0,json!({"construction":{"kind":"select","id":base}}))?;
+        let before=e.document().clone();
+        let origin=before.object(id).unwrap().transform.apply(Point::new(0.,0.));
+        for (dx,dy) in [(12.,14.),(24.,32.)]{
+            let drag=gesture((190.,100.),(190.+dx,100.+dy));
+            let preview=e.preview(select,&drag)?;
+            assert_eq!(e.document(),&before);
+            let transformed=preview.object_transforms.get(&id);
+            let replaced=preview.reference_overrides.contains(&id);
+            assert_eq!(transformed.is_some()||replaced,attached,"{tool}: live dependent update");
+            if attached{
+                let target=Point::new(origin.x+dx,origin.y+dy);
+                let found=transformed.is_some_and(|t|same(t.apply(Point::new(0.,0.)),target))
+                    || (replaced&&preview.groups.iter().any(|(t,_)|same(t.apply(Point::new(0.,0.)),target)));
+                assert!(found,"{tool}: expected the shape itself at {target:?} before pen-up");
+            }
+        }
+        let drag=gesture((190.,100.),(214.,132.));
+        assert!(e.apply_gesture(select,0,&drag)?);
+        let result=e.document().object(id).unwrap();
+        let expected=if attached{Point::new(origin.x+24.,origin.y+32.)}else{origin};
+        assert!(same(result.transform.apply(Point::new(0.,0.)),expected),"{tool}: commit matches preview");
+        assert_eq!(result.payload,before.object(id).unwrap().payload);
+        assert!(e.undo());
+        assert_eq!(e.document(),&before);
+        if attached{
+            assert_eq!(e.read(select).geometry_binding_handles(id)?,vec!["base".to_owned()]);
+            e.apply(select,0,json!({"context":"detach-handle","object":id.to_string(),"handle":"base"}))?;
+            let detached=e.document().object(id).unwrap();
+            assert!(detached.geometry_bindings.is_empty());
+            assert_eq!(detached.transform,before.object(id).unwrap().transform);
+            e.apply(guide,0,json!({"construction":{"kind":"select","id":base}}))?;
+            e.apply_gesture(select,0,&drag)?;
+            assert!(same(e.document().object(id).unwrap().transform.apply(Point::new(0.,0.)),origin));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn external_capture_flow_reuses_and_exposes_geometry_across_plugins()->Result<()>{
+    let mut catalog=phenix_plugin::PluginCatalog::new();
+    let external=catalog.register("external.test",|()|Ok(External))?;
+    let geometry=catalog.register("phenix.geometry",|()|Ok(canvas_geometry::GeometryPlugin))?;
+    let selection=catalog.register("phenix.selection",|()|Ok(canvas_selection::SelectionPlugin))?;
+    let mut set=catalog.instance();
+    set.load(&external,())?;set.load(&geometry,())?;set.load(&selection,())?;
+    let mut doc=Document::default();
+    let base=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":30.,"y":100.},"end":{"x":250.,"y":100.}}))?;
+    let mut e=Editor::new(doc,Contributions::resolve(&set)?)?;
+    let triangle=triangle_stamp::BASE_TRIANGLE_TOOL;
+    let choose=gesture((175.,100.),(175.,100.));
+    // Keep the explicit geometry in the draft independently of the current
+    // persistence toggle; its value on commit alone decides whether to bind.
+    e.apply(triangle,0,json!({"settings":{"lock_snaps":false}}))?;
+    assert!(!e.apply_gesture(triangle,0,&choose)?);
+    assert!(e.interaction_status(triangle)?.unwrap().secondary.is_some());
+    e.apply(triangle,0,json!({"settings":{"lock_snaps":true}}))?;
+    assert!(e.apply_gesture(triangle,0,&gesture((175.,100.),(182.,40.)))?);
+    let triangle_object=e.document().objects().last().unwrap();
+    let triangle_id=triangle_object.id;
+    assert_eq!(triangle_object.geometry_bindings.len(),2);
+    assert!(triangle_object.geometry_bindings.values().all(|target|target.object_id==base));
+    assert_eq!(triangle_object.payload.as_ref(),&json!({"base":220.,"height":-60.}));
+    let disk="phenix.geometry.construct.circle";
+    e.apply(disk,0,json!({"settings":{"circle_method":"diameter","lock_snaps":true}}))?;
+    assert!(e.apply_gesture(disk,0,&gesture((195.,70.),(195.,70.)))?);
+    let disk_object=e.document().objects().last().unwrap();
+    let disk_id=disk_object.id;
+    assert_eq!(disk_object.geometry_bindings.len(),2);
+    assert!(disk_object.geometry_bindings.values().all(|target|target.object_id==triangle_id));
+    let select="phenix.selection.select";
+    e.apply(select,0,json!({"settings":{"scope":"both","alignment_distance":0.}}))?;
+    e.apply("phenix.geometry.construct.line",0,json!({"construction":{"kind":"select","id":base}}))?;
+    let before=e.document().clone();
+    let drag=gesture((185.,100.),(215.,137.));
+    let preview=e.preview(select,&drag)?;
+    for id in [triangle_id,disk_id]{
+        assert!(preview.hidden_objects.contains(&id)||preview.object_transforms.contains_key(&id),
+            "preview should update both downstream plugins");
+    }
+    assert_eq!(e.document(),&before);
+    assert!(e.apply_gesture(select,0,&drag)?);
+    assert_eq!(e.document().object(triangle_id).unwrap().transform.apply(Point::new(0.,0.)),Point::new(60.,137.));
+    assert_eq!(e.document().object(disk_id).unwrap().payload["center"],json!({"x":225.,"y":107.}));
+    assert!(e.undo());
+    assert_eq!(e.document(),&before);
+    Ok(())
+}
+
+#[test]
+fn reused_axis_modes_follow_base_rotation_and_resizing_without_scaling_perpendicular_extent()->Result<()>{
+    let select="phenix.selection.select";
+    let line="phenix.geometry.construct.line";
+    let rect="phenix.geometry.construct.rectangle";
+    let ellipse="phenix.geometry.construct.ellipse";
+    let oval="phenix.geometry.construct.oval";
+    let close=|a:f64,b:f64|(a-b).abs()<1e-6;
+    for (tool,rect_mode,diameter) in [(rect,"base",false),(rect,"center",false),(rect,"diameter",false),
+                                      (ellipse,"",false),(ellipse,"",true),(oval,"",false),(oval,"",true)]{
+        let mut doc=Document::default();
+        let base=doc.insert(0,"phenix.geometry.guide.line",1,json!({"start":{"x":30.,"y":100.},"end":{"x":250.,"y":100.}}))?;
+        let mut e=Editor::new(doc,standard())?;
+        let mut settings=json!({"free_orientation":true,"lock_snaps":true,"snap_property":"off"});
+        if tool==rect{settings["axis_origin"]=json!(rect_mode);}else{settings["diameter"]=json!(diameter);}
+        e.apply(tool,0,json!({"settings":settings}))?;
+        assert!(!e.apply_gesture(tool,0,&gesture((175.,100.),(175.,100.)))?);
+        assert!(e.apply_gesture(tool,0,&gesture((175.,100.),(182.,151.)))?);
+        let id=e.document().objects().last().unwrap().id;
+        e.apply(select,0,json!({"settings":{"scope":"construction","alignment_distance":0.}}))?;
+        e.apply(line,0,json!({"construction":{"kind":"select","id":base}}))?;
+        let before=e.document().clone();
+        let edit=gesture((250.,100.),(30.,430.));
+        assert!(e.preview(select,&edit)?.reference_overrides.contains(&id),"{tool} {rect_mode}");
+        assert_eq!(e.document(),&before);
+        assert!(e.apply_gesture(select,0,&edit)?);
+        let o=e.document().object(id).unwrap();
+        let origin=o.transform.apply(Point::new(0.,0.));
+        assert!(close(origin.x,30.));
+        assert!(close(origin.y,if rect_mode=="base"{100.}else{265.}));
+        let tangent=o.transform.apply(Point::new(1.,0.))-origin;
+        assert!(close(tangent.x,0.)&&close(tangent.y,1.));
+        let p=&o.payload;
+        let (axial,side)=if tool==ellipse{
+            (2.*p["axis"]["x"].as_f64().unwrap(),p["minor"].as_f64().unwrap())
+        }else{
+            (p["end"]["x"].as_f64().unwrap()-p["start"]["x"].as_f64().unwrap(),
+             (p["end"]["y"].as_f64().unwrap()-p["start"]["y"].as_f64().unwrap())/
+             if rect_mode=="base"{1.}else{2.})
+        };
+        assert!(close(axial,330.)&&close(side,51.),"{tool} {rect_mode}: {axial}, {side}");
+    }
+    Ok(())
+}
+
+#[test]
+fn normal_auto_scope_follows_authoring_but_explicit_overrides_win()->Result<()>{
+    let normal="phenix.selection.select";
+    let guide="phenix.geometry.construct.line";
+    let pen="phenix.ink.pen";
+    let pan="phenix.navigation.pan";
+    let eraser=canvas_ink::ERASE;
+    let mut doc=Document::default();
+    let line=|y|json!({"start":{"x":80.,"y":y},"end":{"x":260.,"y":y}});
+    let artwork=doc.insert(0,"phenix.geometry.line",1,line(130.))?;
+    let reference=doc.insert(0,"phenix.geometry.guide.line",1,line(210.))?;
+    let mut e=Editor::new(doc.clone(),standard())?;
+    let hit=|editor:&mut Editor,y|editor.apply_gesture(normal,0,&gesture((160.,y),(160.,y)));
+    let hint=|editor:&Editor|->Result<String>{Ok(editor.interaction_status(normal)?.unwrap().hint)};
+
+    assert_eq!(e.parameter_panel(normal)?.unwrap().values["scope"],"auto");
+    e.activate_tool(normal)?;
+    assert!(hint(&e)?.starts_with("Artwork"));
+    hit(&mut e,130.)?;
+    assert_eq!(e.selection(),&[artwork].into());
+    e.activate_tool(guide)?;
+    e.activate_tool(pan)?;
+    e.activate_tool(normal)?;
+    assert!(hint(&e)?.starts_with("Construction"));
+    assert!(e.selection().is_empty(),"stale artwork shouldn't be editable in Construction");
+    assert!(!e.overlay(normal)?.is_empty(),"guides are visible before the first hit");
+    hit(&mut e,210.)?;
+    assert_eq!(e.selection(),&[reference].into());
+    // An eraser shortcut doesn't switch the editing context back to artwork.
+    e.activate_tool(eraser)?;
+    e.activate_tool(normal)?;
+    assert_eq!(e.selection(),&[reference].into());
+
+    e.activate_tool(pen)?;
+    e.activate_tool(normal)?;
+    assert!(hint(&e)?.starts_with("Artwork"));
+    assert!(e.selection().is_empty(),"stale guide shouldn't be editable in Artwork");
+    assert!(e.overlay(normal)?.is_empty(),"artwork scope does not leave guide marks on the page");
+    hit(&mut e,210.)?;
+    assert!(e.selection().is_empty());
+
+    e.apply(normal,0,json!({"settings":{"scope":"both"}}))?;
+    e.activate_tool(guide)?;
+    e.activate_tool(normal)?;
+    assert!(hint(&e)?.starts_with("Artwork and construction"));
+    e.apply(normal,0,json!({"region":[{"x":50.,"y":100.},{"x":290.,"y":100.},{"x":290.,"y":240.},{"x":50.,"y":240.}]}))?;
+    assert_eq!(e.selection(),&[artwork,reference].into());
+    e.apply(normal,0,json!({"settings":{"scope":"artwork"}}))?;
+    assert_eq!(e.selection(),&[artwork].into());
+    e.activate_tool(guide)?;
+    e.activate_tool(normal)?;
+    assert!(hint(&e)?.starts_with("Artwork"));
+    e.apply(normal,0,json!({"settings":{"scope":"auto"}}))?;
+    assert!(hint(&e)?.starts_with("Construction"));
+    let mut next=Editor::new(doc.clone(),standard())?;
+    next.inherit_selection_preferences(&e);
+    assert!(hint(&next)?.starts_with("Construction"));
+    e.apply(normal,0,json!({"settings":{"scope":"both"}}))?;
+    next.inherit_selection_preferences(&e);
+    assert!(hint(&next)?.starts_with("Artwork and construction"));
+    assert_eq!(e.document(),&doc);
+    assert!(!e.undo(),"scope changes and tool switches must not insert undo entries");
+    Ok(())
+}
+
+#[test]
+fn diagram_partial_cut_preserves_same_editor_edges_without_linking_unrelated_documents()->Result<()>{
+    let mut scene=Editor::new(Document::default(),standard())?;
+    scene.apply("phenix.diagram.edit",0,json!({"action":"import","source":"flowchart LR\nA[Start] --> B[End]"}))?;
+    let ids=scene.document().objects().iter().filter(|o|o.type_id=="phenix.diagram.node").map(|o|o.id).collect::<Vec<_>>();
+    let select="phenix.selection.select";
+    let at=json!({"x":320.,"y":500.});
+    let before=scene.document().clone();
+    let paste=json!({"context":"paste","at":at});
+    let edges=|e:&Editor|e.document().objects().iter().filter(|o|o.type_id=="phenix.diagram.connector").count();
+    let exports_link=|e:&Editor|->Result<bool>{
+        Ok(e.row_panel("phenix.diagram.edit")?.unwrap().actions.iter()
+            .filter_map(|a|a.text.as_ref()).any(|t|t.read_only&&t.initial.contains("-->")))
+    };
+    let connector=before.objects().iter().find(|o|o.type_id=="phenix.diagram.connector").unwrap().id;
+    assert!(scene.apply(select,0,json!({"context":"cut","ids":[ids[0],connector]})).is_err());
+    assert_eq!(scene.document(),&before);
+    scene.apply(select,0,json!({"context":"cut","ids":[ids[0]]}))?;
+    assert_eq!(edges(&scene),0);
+    assert!(scene.document().object(ids[1]).is_some());
+    let partial=scene.clipboard().cloned();
+    assert!(scene.undo());
+    scene.apply(select,0,paste.clone())?;
+    // The original graph was restored, so Paste is a portable copy.
+    assert_eq!(scene.document().objects().len(),4);
+    assert_eq!(edges(&scene),1);
+    assert!(scene.undo());
+    scene.apply(select,0,json!({"context":"cut","ids":[ids[0]]}))?;
+    scene.apply(select,0,paste.clone())?;
+    assert_eq!(scene.document().objects().len(),3);
+    assert_eq!(edges(&scene),1);
+    let edge=scene.document().objects().iter().find(|o|o.type_id=="phenix.diagram.connector").unwrap();
+    assert_eq!(edge.geometry_bindings.len(),4);
+    assert_eq!(edge.geometry_bindings["end"].object_id,ids[1]);
+    assert_ne!(edge.geometry_bindings["start"].object_id,ids[0]);
+    assert!(exports_link(&scene)?);
+    scene.apply(select,0,paste.clone())?;
+    assert_eq!(scene.document().objects().len(),4);
+    assert_eq!(edges(&scene),1);
+    assert!(scene.undo());
+    let mut outside=Editor::new(Document::default(),standard())?;
+    outside.set_clipboard(partial.clone());
+    outside.apply(select,0,paste.clone())?;
+    assert_eq!(outside.document().objects().len(),1);
+    assert_eq!(edges(&outside),0);
+    assert!(!exports_link(&outside)?);
+    let mut matching_ids=Editor::new(before.clone(),standard())?;
+    matching_ids.set_clipboard(partial.clone());
+    matching_ids.apply(select,0,paste.clone())?;
+    assert_eq!(edges(&matching_ids),1); // existing edge only, despite identical IDs and payload
+
+    // Cut both nodes and transfer to a document whose IDs are unrelated.
+    assert!(scene.undo()&&scene.undo());
+    assert_eq!(scene.document().objects(),before.objects());
+    scene.apply(select,0,json!({"context":"cut","ids":ids}))?;
+    assert!(scene.document().objects().is_empty());
+    outside.set_clipboard(scene.clipboard().cloned());
+    outside.apply(select,0,paste)?;
+    let edge=outside.document().objects().iter().find(|o|o.type_id=="phenix.diagram.connector").unwrap();
+    assert_eq!(edge.geometry_bindings.len(),4);
+    assert!(edge.geometry_bindings.values().all(|anchor|anchor.object_id!=1&&
+        outside.document().object(anchor.object_id).is_some_and(|o|o.type_id=="phenix.diagram.node")));
+    assert!(outside.render().is_ok());
+    assert!(exports_link(&outside)?);
+
+    // A surviving editor is insufficient if the external node no longer exists.
+    assert!(scene.undo());
+    scene.apply(select,0,json!({"context":"cut","ids":[ids[0]]}))?;
+    scene.apply(select,0,json!({"context":"delete","ids":[ids[1]]}))?;
+    scene.apply(select,0,json!({"context":"paste","at":{"x":200.,"y":580.}}))?;
+    assert_eq!(scene.document().objects().len(),1);
+    assert_eq!(edges(&scene),0);
+    Ok(())
+}
+
+#[test]
+fn reconnected_diagram_labels_and_ink_survive_backup_and_reopen()->Result<()>{
+    use canvas_core::notebook::{Notebook,PageId,PageLayout};
+    struct Scratch(std::path::PathBuf);
+    impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+    let scratch=Scratch(std::env::temp_dir().join(format!("canvas-diagram-backup-{}",std::process::id())));
+    std::fs::create_dir(&scratch.0)?;
+    let source=scratch.0.join("original.canvas");
+    let backup=scratch.0.join("backup.canvas");
+    let book=Notebook::create(&source,PageLayout::default())?;
+
+    let mut scene=Editor::new(Document::default(),standard())?;
+    let diagram="phenix.diagram.edit";
+    let select="phenix.selection.select";
+    scene.apply(diagram,0,json!({"action":"import","source":"flowchart LR\nA[Café π] --> B[学校]"}))?;
+    let start=scene.document().objects().iter().find(|o|o.type_id=="phenix.diagram.node").unwrap().id;
+    scene.apply(select,0,json!({"context":"cut","ids":[start]}))?;
+    scene.apply(select,0,json!({"context":"paste","at":{"x":200.,"y":350.}}))?;
+    let moved=scene.document().clone();
+    assert!(scene.undo()&&scene.redo());
+    assert_eq!(scene.document().objects(),moved.objects());
+    scene.apply("phenix.text.edit",0,json!({"action":"paste","text":"Cafe\u{301} → 学校","screen":{"x":90.,"y":550.}}))?;
+    scene.apply(canvas_ink::TOOL,0,json!({"width":2,"samples":[
+        {"position":{"x":30,"y":680},"pressure":0.2},{"position":{"x":100,"y":715},"pressure":0.8}
+    ]}))?;
+    let mermaid=|e:&Editor|->Result<String>{
+        let panel=e.row_panel(diagram)?.ok_or("missing diagram panel")?;
+        let source=panel.actions.into_iter().filter_map(|a|a.text)
+            .find(|a|a.read_only&&a.initial.contains("-->"))
+            .ok_or("missing Mermaid export")?.initial;
+        Ok(source)
+    };
+    let expected_source=mermaid(&scene)?;
+    assert!(expected_source.contains("Café π")&&expected_source.contains("学校"));
+    let expected_svg=canvas_core::svg(&scene.render()?,1000,800);
+
+    let page=book.append_page(PageId::FIRST,Some(scene.document()),PageLayout::default())?.info.id;
+    book.snapshot_to(&backup)?;
+    let copy=Notebook::open(&backup)?;
+    assert_eq!(copy.active_page()?.info.id,page);
+    let reopened=Editor::new(copy.load_page(PageId::FIRST)?.document,standard())?;
+    assert_eq!(mermaid(&reopened)?,expected_source);
+    assert_eq!(canvas_core::svg(&reopened.render()?,1000,800),expected_svg);
+    assert_eq!(reopened.document().objects().len(),5);
+    Ok(())
+}
+
+fn moved_diagram_edges(delete_peer:bool) -> Result<(usize,usize,usize)> {
+    let mut e=Editor::new(Document::default(),standard())?;
+    let diagram="phenix.diagram.edit";let select="phenix.selection.select";
+    e.apply(diagram,0,json!({"action":"import","source":"flowchart LR\nA[Start] --> B[First]\nA --> C[Second]"}))?;
+    let edges:Vec<_>=e.document().objects().iter().filter(|o|o.type_id=="phenix.diagram.connector")
+        .map(|o|(o.geometry_bindings["start"].object_id,o.geometry_bindings["end"].object_id)).collect();
+    assert_eq!(edges.len(),2);assert_eq!(edges[0].0,edges[1].0);assert_ne!(edges[0].1,edges[1].1);
+    e.apply(select,0,json!({"context":"cut","ids":[edges[0].0]}))?;
+    if delete_peer {e.apply(select,0,json!({"context":"delete","ids":[edges[0].1]}))?;}
+    assert!(e.document().object(edges[1].1).is_some());
+    e.apply(select,0,json!({"context":"paste","at":{"x":200.,"y":350.}}))?;
+    let live=e.document().objects().iter().filter(|o|o.type_id=="phenix.diagram.connector").count();
+    let panel=e.row_panel(diagram)?.unwrap();
+    let exported=panel.actions.iter().filter_map(|a|a.text.as_ref()).filter(|t|t.read_only)
+        .map(|t|t.initial.matches("-->").count()).max().unwrap_or(0);
+    Ok((edges.len(),live,exported))
+}
+
+#[test]
+fn cut_keeps_each_surviving_diagram_connection() -> Result<()> {
+    assert_eq!(moved_diagram_edges(false)?,(2,2,2));
+    assert_eq!(moved_diagram_edges(true)?,(2,1,1));
     Ok(())
 }

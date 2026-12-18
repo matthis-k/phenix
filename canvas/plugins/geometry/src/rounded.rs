@@ -12,14 +12,14 @@ fn free(s:&Value)->bool{s["free_orientation"].as_bool().unwrap_or(false)}
 fn diameter(s:&Value)->bool{s["diameter"].as_bool().unwrap_or(false)}
 fn representations()->Vec<(&'static str,Value)>{vec![("Quick diagonal",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":false})),("Boundaries",serde_json::json!({"free_orientation":false,"diameter":false,"boundaries":true})),("Center + extent",serde_json::json!({"free_orientation":true,"diameter":false,"boundaries":true})),("End to end + width",serde_json::json!({"free_orientation":true,"diameter":true,"boundaries":true}))]}
 fn representation_icons(path:&'static str)->Vec<canvas_core::ChoiceIcon>{
-    ["M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01",
-     "M 2 5 L 22 19 M 2 5 h .01 M 22 19 h .01 M 7 2 H 17 M 7 22 H 17 M 1 9 V 15 M 23 9 V 15",
-     "M 12 12 H 22 M 12 12 V 5 M 12 12 h .01 M 22 12 h .01 M 12 5 h .01",
-     "M 2 12 H 22 M 12 12 V 5 M 2 12 h .01 M 22 12 h .01 M 12 5 h .01"
+    ["M 3.5 6 L 20.5 18 M 3.5 6 h .01 M 20.5 18 h .01",
+     "M 3.5 6 L 20.5 18 M 3.5 6 h .01 M 20.5 18 h .01 M 8 3 H 16 M 8 21 H 16 M 2 9 V 15 M 22 9 V 15",
+     "M 12 12 H 20.5 M 12 12 V 6 M 12 12 h .01 M 20.5 12 h .01 M 12 6 h .01",
+     "M 3.5 12 H 20.5 M 12 12 V 6 M 3.5 12 h .01 M 20.5 12 h .01 M 12 6 h .01"
     ].into_iter().map(|accent|canvas_core::ChoiceIcon{path,accent:Some(accent)}).collect()
 }
 fn orientation_parameters()->Vec<canvas_core::Parameter>{vec![
-    canvas_core::Parameter::toggle("free_orientation","Free orientation",false).quick("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 21 L 21 3"),
+    canvas_core::Parameter::toggle("free_orientation","Free orientation",false).compact_caption("Free angle","").quick("M 6 4 H 18 Q 20 4 20 6 V 18 Q 20 20 18 20 H 6 Q 4 20 4 18 V 6 Q 4 4 6 4 Z M 5 19 L 19 5"),
     canvas_core::Parameter::toggle("diameter","First axis uses diameter",false),
     canvas_core::Parameter::toggle("boundaries","Adjust four boundaries",true),
 ]}
@@ -97,6 +97,7 @@ impl Ellipse{
 struct EllipseType;
 impl ObjectType for EllipseType{
     fn id(&self)->&'static str{ELLIPSE}
+    fn erasable_outline(&self)->bool{true}
     fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.ellipse")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.ellipse"{return Ok(None);}
@@ -132,7 +133,41 @@ impl GeometryProvider for EllipseType{
     fn anchors(&self,s:u32,v:&Value)->Result<Vec<Point>>{let e=ellipse(s,v)?;Ok(vec![e.center,e.at(1.,0.),e.at(-1.,0.),e.at(0.,1.),e.at(0.,-1.)])}
     fn curves(&self,s:u32,v:&Value)->Result<Vec<Box<dyn Curve>>>{Ok(vec![Box::new(ellipse(s,v)?.perimeter()?)])}
 }
+// Ellipse and oval use the same capture grammar, not the same stored geometry.
+fn rounded_defaults(profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
+    if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){
+        p.default=Value::Bool(profile.is_construction());
+    }
+}
+fn rounded_capture_parameters()->Vec<canvas_core::Parameter>{
+    let mut parameters=canvas_core::property_snap_parameters(
+        vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off"
+    );
+    parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
+    parameters
+}
+fn rounded_flow(s:&Value)->canvas_core::CaptureFlow{
+    use canvas_core::{BaselineInput,CaptureFlow};
+    if free(s){
+        CaptureFlow::new(&[Capture::Endpoints,Capture::Point]).reuse_baseline(
+            BaselineInput::axis(axis_origin(s),"Segment reused · drag sideways to set width"))
+    }else{CaptureFlow::new(&[Capture::Endpoints])}
+}
+fn rounded_capture_hint(step:usize,s:&Value)->&'static str{
+    if !free(s){
+        if crate::boundaries::enabled(s){"Drag opposite corners, then adjust bounds or rotate"}
+        else{"Drag opposite corners · release to create"}
+    }else if step>0{"Choose perpendicular radius"}
+    else if diameter(s){"Drag across first diameter"}
+    else{"Drag center to first radius"}
+}
+fn rounded_scenario_points(s:&Value)->Vec<Point>{
+    if free(s){vec![Point::new(40.,40.),Point::new(120.,40.),Point::new(65.,115.)]}
+    else{vec![Point::new(40.,40.),Point::new(120.,65.)]}
+}
+
 impl Construction for EllipseType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.ellipse")}
     fn object(&self)->&dyn ObjectType{self}
@@ -142,13 +177,9 @@ impl Construction for EllipseType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
-        if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){p.default=serde_json::json!(profile.is_construction());}
+        rounded_defaults(profile,parameters)
     }
-    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
-        let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
-        parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
-        parameters
-    }
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{rounded_capture_parameters()}
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
         capture_mapping(index,p,s,format)
     }
@@ -156,15 +187,16 @@ impl Construction for EllipseType{
     fn representations(&self)->Vec<(&'static str,Value)>{representations()}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
-    fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"}}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_flow(&self,s:&Value)->canvas_core::CaptureFlow{rounded_flow(s)}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(rounded_capture_hint(step,s))}
 
     fn tool_id(&self)->&'static str{ELLIPSE_TOOL}
     fn label(&self)->&'static str{"Ellipse"}
-    fn icon(&self)->Option<&'static str>{Some("M 22 12 C 22 8 17 5 12 5 C 6 5 2 8 2 12 C 2 16 6 19 12 19 C 17 19 22 16 22 12 Z")}
+    fn icon(&self)->Option<&'static str>{Some("M 21 12 A 9 6 0 1 1 3 12 A 9 6 0 1 1 21 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
+    fn offers_solid_fill(&self)->bool{true}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,if self.captures(s).len()>1{40.}else{65.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{Some(rounded_scenario_points(s))}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         axis_draft(p,s,|major,minor|Ok(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(major,0.),minor})?))
     }
@@ -180,6 +212,10 @@ fn rounded_mode(method:Option<&Value>)->&str{
     method.and_then(|m|m.get("editing_representation")).and_then(Value::as_str).unwrap_or("symmetric-extents")
 }
 impl PayloadEditing for EllipseType{
+    fn apply_attached_axis(&self,s:u32,v:&Value,axis:canvas_core::CapturedAxis)->Result<Option<Value>>{
+        let e=ellipse(s,v)?;
+        Ok(Some(serde_json::to_value(Ellipse{center:Point::new(0.,0.),axis:Point::new(axis.extent,0.),minor:e.minor})?))
+    }
     fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{ExtentFrame::modes()}
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         let mode=rounded_mode(method);
@@ -269,6 +305,7 @@ impl Stadium{
 struct OvalType;
 impl ObjectType for OvalType{
     fn id(&self)->&'static str{OVAL}
+    fn erasable_outline(&self)->bool{true}
     fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.oval")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.oval"{return Ok(None);}
@@ -321,6 +358,7 @@ impl GeometryProvider for OvalType{
     }
 }
 impl Construction for OvalType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.oval")}
     fn object(&self)->&dyn ObjectType{self}
@@ -330,13 +368,9 @@ impl Construction for OvalType{
     fn edit_draft(&self,p:&[Point],key:&str,d:Point,_s:&Value)->Result<Vec<Point>>{crate::boundaries::edit(p,key,d)}
 
     fn interaction_defaults(&self,profile:canvas_core::InteractionProfile,parameters:&mut [canvas_core::Parameter]){
-        if let Some(p)=parameters.iter_mut().find(|p|p.key=="boundaries"){p.default=serde_json::json!(profile.is_construction());}
+        rounded_defaults(profile,parameters)
     }
-    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
-        let mut parameters=canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"off");
-        parameters.extend(canvas_core::rotation_parameters().into_iter().map(|p|p.advanced()));
-        parameters
-    }
+    fn capture_parameters(&self)->Vec<canvas_core::Parameter>{rounded_capture_parameters()}
     fn capture_mapping(&self,index:usize,p:&[Point],s:&Value,format:canvas_core::MeasurementFormat)->Option<canvas_core::CaptureSnap>{
         capture_mapping(index,p,s,format)
     }
@@ -344,15 +378,16 @@ impl Construction for OvalType{
     fn representations(&self)->Vec<(&'static str,Value)>{representations()}
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{representation_icons(self.icon().unwrap_or(""))}
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{orientation_parameters()}
-    fn captures(&self,s:&Value)->&'static [Capture]{if free(s){&[Capture::Endpoints,Capture::Point]}else{&[Capture::Endpoints]}}
-    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(if !free(s){if self.confirm_required(s){"Drag opposite corners, then adjust bounds or rotate"}else{"Drag opposite corners · release to create"}}else if step>0{"Choose perpendicular radius"}else if diameter(s){"Drag across first diameter"}else{"Drag center to first radius"})}
+    fn capture_flow(&self,s:&Value)->canvas_core::CaptureFlow{rounded_flow(s)}
+    fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{Some(rounded_capture_hint(step,s))}
 
     fn tool_id(&self)->&'static str{OVAL_TOOL}
     fn label(&self)->&'static str{"Oval"}
-    fn icon(&self)->Option<&'static str>{Some("M 8 5 L 16 5 C 24 5 24 19 16 19 L 8 19 C 0 19 0 5 8 5 Z")}
+    fn icon(&self)->Option<&'static str>{Some("M 9 6 H 15 A 6 6 0 0 1 15 18 H 9 A 6 6 0 0 1 9 6 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
+    fn offers_solid_fill(&self)->bool{true}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
-    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{let mut p=vec![Point::new(40.,40.),Point::new(120.,if self.captures(s).len()>1{40.}else{65.})];if self.captures(s).len()>1{p.push(Point::new(65.,115.));}Some(p)}
+    fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{Some(rounded_scenario_points(s))}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{
         axis_draft(p,s,|major,minor|{
             Ok(serde_json::to_value(Oval{start:Point::new(-major,-minor),end:Point::new(major,minor)})?)
@@ -360,6 +395,11 @@ impl Construction for OvalType{
     }
 }
 impl PayloadEditing for OvalType{
+    fn apply_attached_axis(&self,s:u32,v:&Value,axis:canvas_core::CapturedAxis)->Result<Option<Value>>{
+        stadium(s,v)?;let o:Oval=serde_json::from_value(v.clone())?;
+        let h=(o.end.y-o.start.y).abs()/2.;
+        Ok(Some(serde_json::to_value(Oval{start:Point::new(-axis.extent,-h),end:Point::new(axis.extent,h)})?))
+    }
     fn editing_representations(&self)->Vec<canvas_core::EditingRepresentation>{ExtentFrame::modes()}
     fn representation_handles(&self,s:u32,v:&Value,method:Option<&Value>,_transform:Transform)->Result<Vec<CanvasControl>>{
         let mode=rounded_mode(method);

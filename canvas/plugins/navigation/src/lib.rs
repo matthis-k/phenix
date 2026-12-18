@@ -14,9 +14,10 @@ fn decode(input:&Value)->Result<Viewport> {
     view.validate()?; Ok(view)
 }
 impl Tool for Pan {
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn id(&self)-> &'static str { PAN }
     fn label(&self)-> &'static str { "Pan" }
-    fn icon(&self)->Option<&'static str>{Some("M 12 2 L 12 22 M 8 6 L 12 2 L 16 6 M 8 18 L 12 22 L 16 18 M 2 12 L 22 12 M 6 8 L 2 12 L 6 16 M 18 8 L 22 12 L 18 16")}
+    fn icon(&self)->Option<&'static str>{Some("M 12 3.5 V 20.5 M 8.5 7 L 12 3.5 L 15.5 7 M 8.5 17 L 12 20.5 L 15.5 17 M 3.5 12 H 20.5 M 7 8.5 L 3.5 12 L 7 15.5 M 17 8.5 L 20.5 12 L 17 15.5")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.navigation.tools",label:"Navigation"})}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(["drag","round-trip","stationary"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())}
@@ -53,9 +54,10 @@ impl GestureTool for Pan {
     fn preview(&self,_:&ToolRead<'_>,input:&Value)->Result<GesturePreview> { Ok(GesturePreview::new(decode(input)?)) }
 }
 impl Tool for Zoom {
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn id(&self)-> &'static str { ZOOM }
     fn label(&self)-> &'static str { "Zoom" }
-    fn icon(&self)->Option<&'static str>{Some("M 10 3 C 19 3 19 17 10 17 C 1 17 1 3 10 3 Z M 15 15 L 22 22 M 6 10 L 14 10 M 10 6 L 10 14")}
+    fn icon(&self)->Option<&'static str>{Some("M 17 10 A 7 7 0 1 1 3 10 A 7 7 0 1 1 17 10 Z M 15 15 L 20.5 20.5 M 7 10 H 13 M 10 7 V 13")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.navigation.tools",label:"Navigation"})}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{Ok(["drag","round-trip","stationary","scale-limits"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())}

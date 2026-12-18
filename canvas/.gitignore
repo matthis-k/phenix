@@ -6,3 +6,6 @@
 *.canvas-journal
 *.canvas-wal
 *.canvas-shm
+
+/build
+/dist

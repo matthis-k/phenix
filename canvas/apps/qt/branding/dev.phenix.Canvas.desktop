@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Phenix Canvas
+Comment=Draw, take notes, and construct geometry
+Exec=phenix-canvas
+Icon=phenix-canvas
+Terminal=false
+Categories=Graphics;2DGraphics;

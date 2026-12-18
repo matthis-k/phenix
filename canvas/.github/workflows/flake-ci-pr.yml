@@ -1,0 +1,17 @@
+name: "Phenix Canvas CI (pull request)"
+on:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  flake-checks:
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@496e64ead6b18b4f20384bc6a214e1c6fa0f08ea
+    with:
+      config: "ci/flake-check-config.nix"
+      library_ref: "496e64ead6b18b4f20384bc6a214e1c6fa0f08ea"

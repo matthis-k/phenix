@@ -7,7 +7,7 @@ pub struct Contact{
     pub axes:[f32;4],
     /// Recruitment, tooth loss, optical mass, edge attenuation.
     pub transfer:[f32;4],
-    /// Grain size, variation, seed, standalone contact flag.
+    /// Grain size, variation, seed, flags (1 = standalone contact, 2 = crisp pigment).
     pub grain:[f32;4],
     /// Straight RGB, optical accumulation strength in alpha.
     pub material:[f32;4],
@@ -15,6 +15,9 @@ pub struct Contact{
 impl Contact{
     pub const WIRE_STRIDE:usize=20;
     pub const CHUNK:usize=128;
+    pub fn flags(tap:bool,crisp:bool)->f32{(u8::from(tap)+2*u8::from(crisp)) as f32}
+    fn tap(&self)->bool{self.grain[3] as u8 & 1 != 0}
+    fn crisp(&self)->bool{self.grain[3]>=2.}
     pub fn bounds(&self)->Option<[f32;4]>{
         if self.start.iter().chain(&self.end).chain(&self.axes).chain(&self.transfer).chain(&self.grain).chain(&self.material).any(|v|!v.is_finite())||
             self.axes[0]<=0.||self.axes[1]<=0.||self.grain[0]<=0.||
@@ -58,7 +61,7 @@ fn quads(contacts:impl IntoIterator<Item=Option<Contact>>,mut emit:impl FnMut([V
     for c in contacts{
         let c=c?;
         c.bounds()?;
-        if c.start==c.end&&c.grain[3]==0.{continue;}
+        if c.start==c.end&&!c.tap(){continue;}
         let frame=SweepFrame::new(&c);
         // Inverse-map the support of the shared analytic shader kernel.
         // Use the conservative orthogonal world box for poorly conditioned
@@ -179,7 +182,7 @@ impl SweepFrame{
         let d=Self::ellipse(c.axes,[c.end[0]-c.start[0],c.end[1]-c.start[1]]);
         let length=d[0].hypot(d[1]);
         let direction=if length>1e-6{[d[0]/length,d[1]/length]}else{[1.,0.]};
-        Self{start:c.start,axes:c.axes,direction,length,tap:c.grain[3]>0.5}
+        Self{start:c.start,axes:c.axes,direction,length,tap:c.tap()}
     }
     fn rim_depth(&self,grain:f32)->f32{
         // Express a paper-scale inward erosion in normalized coordinates,
@@ -274,6 +277,11 @@ fn paper_rim_threshold(edge:f32,tooth:f32,lod:f32,roughness:f32,depth:f32)->f32{
     let accepted=smoothstep(cutoff-0.045,cutoff+0.045,tooth);
     mix(1.,accepted,(1.-lod)*smoothstep(0.,0.08,cutoff))
 }
+// Preserve the support while moving the shoulder closer to the outline.
+fn contact_shoulder(edge:f32)->f32{
+    let t=((edge-0.8)*5.).max(0.);
+    edge-0.12*t*(1.-t)
+}
 fn contact_dose(along:f32,edge:f32,length:f32,tap:bool)->f32{
     let radius=(1.-edge*edge).max(0.).sqrt();
     if tap{smoothstep(0.,0.25,(1.-edge*edge).max(0.))}
@@ -300,7 +308,9 @@ impl<'a> CpuContact<'a>{
         let c=self.contact;
         let [along,across,length]=self.frame.project(paper);
         let edge=if self.frame.tap{along.hypot(across)}else{across.abs()};
-        let mut dose=contact_dose(along,edge,length,self.frame.tap);
+        let crisp=c.crisp();
+        let shoulder=if crisp{contact_shoulder(edge)}else{edge};
+        let mut dose=contact_dose(along,shoulder,length,self.frame.tap);
         if dose<=0.{return [0.;4];}
         let grain=c.grain[0].max(0.0001);
         let cell=paper.map(|p|p/grain);
@@ -312,10 +322,10 @@ impl<'a> CpuContact<'a>{
         if lod<0.999{
             let tooth=paper_noise([cell[0]*0.73+13.7,cell[1]*0.73+29.1]);
             let fine=paper_noise([cell[0]*1.67+71.,cell[1]*1.67+19.]);
-            let relief=(tooth*0.72+fine*0.28).clamp(0.,1.);
+            let relief=(if crisp{tooth*0.84+fine*0.16}else{tooth*0.72+fine*0.28}).clamp(0.,1.);
             rim_tooth=relief;
             let threshold=1.-mean;
-            let spread=0.16+0.12*lod;
+            let spread=if crisp{0.105}else{0.16}+0.12*lod;
             let recruited=smoothstep(threshold-spread,threshold+spread,relief);
             let rough=1.-c.grain[1]*(1.-relief);
             let squared=mean*mean;
@@ -331,8 +341,9 @@ impl<'a> CpuContact<'a>{
         // effective cross-section for each segment, not random stamps.
         let tooth=mix(broad,rim_tooth,0.65*(1.-lod));
         if ERODE{
-            let offset=paper_rim_offset(edge,tooth,broad_lod,c.grain[1],self.rim_depth);
-            if offset>0.{dose=contact_dose(along,edge+offset,length,self.frame.tap);}
+            let depth=self.rim_depth*if crisp{0.75}else{1.};
+            let offset=paper_rim_offset(edge,tooth,broad_lod,c.grain[1],depth);
+            if offset>0.{dose=contact_dose(along,shoulder+offset,length,self.frame.tap);}
         }
         // Experimental threshold is evaluated against the ORIGINAL
         // cross-section, not per-segment longitudinal end caps. Thus
@@ -344,9 +355,10 @@ impl<'a> CpuContact<'a>{
         if dose<=0.{return [0.;4];}
         // Match the native shader's post-band valley transfer floor.
         pigment=pigment.max(mean*(0.25+0.65*mean));
-        let rim=smoothstep(0.85,1.,edge);
-        let mass=c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment*
-            paper_rim_transfer(edge,broad,broad_lod,c.grain[1]);
+        let rim=smoothstep(if crisp{0.94}else{0.85},1.,edge);
+        let rim_roughness=c.grain[1]*if crisp{0.7}else{1.};
+        let mass=(c.transfer[2]*(1.-c.transfer[3]*rim).max(0.)*pigment*
+            paper_rim_transfer(edge,broad,broad_lod,rim_roughness))*if crisp{1.16}else{1.};
         let alpha=1.-(-dose*mass*c.material[3]).exp();
         [c.material[0]*alpha,c.material[1]*alpha,c.material[2]*alpha,alpha]
     }
@@ -430,6 +442,28 @@ mod cpu_contact_tests{
     fn contact()->Contact{
         Contact{start:[2.,4.],end:[14.,4.],axes:[2.,1.5,1.,0.],
             transfer:[0.9,0.2,3.,0.7],grain:[0.4,0.6,0.,0.],material:[0.1,0.3,0.5,0.8]}
+    }
+    #[test]fn crisp_contact_extends_pigment_toward_edge_without_removing_paper_tooth(){
+        let mut ordinary=contact();
+        ordinary.start=[0.,0.];ordinary.end=[120.,0.];ordinary.axes=[5.,5.,1.,0.];
+        let mut crisp=ordinary;crisp.grain[3]=Contact::flags(false,true);
+        assert!(Contact::from_wire(&crisp.wire().collect::<Vec<_>>()).is_some_and(|c|c.crisp()&&!c.tap()));
+        let density=|contact:&Contact,y| (12..220).map(|i|
+            contact_pixel(contact,[i as f32*0.5,y],0.06).unwrap()[3]).collect::<Vec<_>>();
+        let stats=|values:&[f32]| {
+            let mean=values.iter().sum::<f32>()/values.len() as f32;
+            let range=values.iter().copied().fold(f32::NEG_INFINITY,f32::max)-
+                values.iter().copied().fold(f32::INFINITY,f32::min);
+            (mean,range)
+        };
+        let norm=|c:&Contact,y|stats(&density(c,y)).0/stats(&density(c,0.)).0;
+        assert!(norm(&crisp,4.7)>norm(&ordinary,4.7)+0.05);
+        assert!(stats(&density(&crisp,4.7)).1>0.04);
+        assert!(stats(&density(&crisp,0.)).1>0.05);
+        assert!(density(&crisp,5.).into_iter().all(|v|v==0.));
+        let mut tap=crisp;tap.end=tap.start;tap.grain[3]=Contact::flags(true,true);
+        assert!(contact_pixel(&tap,[0.,0.],0.06).unwrap()[3]>0.);
+        Some(tap).filter(|c|c.crisp()&&c.tap()).expect("crisp tap flags");
     }
     #[test]fn paper_tooth_erodes_only_resolved_contact_rims(){
         for tooth in [0.,0.5,1.]{

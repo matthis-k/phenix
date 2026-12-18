@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 set -x
-pkg=dev.phenix.canvas.qtpreview
-trap 'adb logcat -d -b crash; adb logcat -d -t 1000 | tail -200; adb exec-out screencap -p > qt-android-failure.png' ERR
+apk="${1:?APK path required}"
+python3 nix/android-package-manifest.py verify "$apk" "$(dirname "$apk")/package.json" \
+    "${GITHUB_SHA:-$(git rev-parse HEAD)}" x86_64
+pkg=dev.phenix.canvas
+if [[ -n "${CANVAS_ANDROID_EXPECT_PAGE_SIZE:-}" ]]; then
+    actual_page_size="$(adb shell getconf PAGE_SIZE | tr -d '\r')"
+    if [[ "$actual_page_size" != "$CANVAS_ANDROID_EXPECT_PAGE_SIZE" ]]; then
+        echo "Expected Android page size $CANVAS_ANDROID_EXPECT_PAGE_SIZE; got $actual_page_size" >&2
+        exit 1
+    fi
+fi
+capture_failure() {
+    adb logcat -d -b crash
+    adb logcat -d | grep -Ei "($pkg|PhenixCanvas|Canvas notebook|QFile|QtNative|qt\.qpa|ContentResolver|FATAL EXCEPTION)" | tail -100 || true
+    adb logcat -d -t 200
+    adb exec-out screencap -p > qt-android-failure.png
+}
+trap capture_failure ERR
 # Tablet-only target: 1920x1200 physical pixels at 240dpi, i.e.
 # the same 1280x800 logical viewport. The phone AVD capped the previous
 # 2560-pixel override at 1920; keep both dimensions within that limit.
@@ -32,8 +48,9 @@ wait_landscape_frame() {
     return 1
 }
 adb shell settings put secure immersive_mode_confirmations confirmed
-adb install "${1:?APK path required}"
+adb install "$apk"
 # Verify the first-launch default independently of persisted preferences.
+adb shell cmd uimode night no
 adb shell pm clear "$pkg"
 adb shell am wait-for-broadcast-idle
 adb logcat -c
@@ -48,20 +65,22 @@ adb shell pidof "$pkg"
 adb shell dumpsys window displays | grep "mCurrentFocus=.*$pkg"
 # Activity focus is not application readiness: Android can focus the Qt
 # window while native initialization is still running behind its splash.
-# Require a saved Rust notebook and an accessible drawing surface.
+# Require a saved Rust notebook and an accessible drawing surface. Qt may
+# append the page navigation hint to the name after adding a second page.
 wait_for_canvas() {
     local attempt candidate
     for attempt in {1..30}; do
         candidate="$(adb shell run-as "$pkg" find files -name default.canvas 2>/dev/null | tr -d '\r' | head -1 || true)"
         if [[ -n "$candidate" ]] &&
             adb shell uiautomator dump /sdcard/canvas-ready.xml >/dev/null 2>&1 &&
-            adb shell cat /sdcard/canvas-ready.xml | grep -q 'content-desc="Drawing surface"'; then
+            adb shell cat /sdcard/canvas-ready.xml | grep -F -e '.canvasSurface"' -e 'content-desc="Drawing surface' >/dev/null; then
             file="$candidate"
             return 0
         fi
         sleep 2
     done
     echo "Qt application did not expose a notebook and drawing surface"
+    adb exec-out cat /sdcard/canvas-ready.xml | tr '>' '\n' | grep -E 'canvasSurface|Drawing surface' || true
     adb shell dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' || true
     return 1
 }
@@ -93,7 +112,7 @@ visual_status=0
 from PIL import Image
 im=Image.open("qt-android-start.png").convert("RGB")
 w,h=im.size
-paper=(250,249,244)
+paper=(239,241,245)  # Catppuccin Latte paper on the explicitly light emulator.
 wrong=[]
 for x in (.35,.50,.65,.80,.90):
     for y in (.25,.40,.55,.70):
@@ -117,28 +136,8 @@ PY
 # Query accessible geometry instead of assuming the desktop/phone layout.
 adb shell uiautomator dump /sdcard/canvas-ui.xml
 adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml
-geometry="$(python3 - <<'PY'
-import xml.etree.ElementTree as ET,re
-nodes=list(ET.parse("/tmp/canvas-ui.xml").iter("node"))
-def bounds(name):
-    for n in nodes:
-        if n.get("content-desc")==name or n.get("text")==name:
-            b=list(map(int,re.findall(r"\d+",n.get("bounds",""))))
-            if len(b)==4 and b[2]>b[0] and b[3]>b[1]: return b
-    raise SystemExit("Missing accessible "+name)
-# The emulator uses 240 dpi (1.5 physical pixels/logical pixel).
-# Undo/redo must remain fully reachable above the Android taskbar.
-for name in ("Undo","Redo"):
-    x,y,r,b=bounds(name)
-    assert b<=1200-96, ("Dock action clipped by system bars",name,(x,y,r,b))
-    # Accessibility reports integer physical edges; allow one pixel of
-    # rounding. Desktop separately asserts the actual 48dp item size.
-    assert b-y>=71 and r-x>=71, ("Dock touch target too small",name,(x,y,r,b))
-a,b,c,d=bounds("Finger drawing")
-l,t,r,bt=bounds("Drawing surface")
-print((a+c)//2,(b+d)//2,l+(r-l)//4,t+(bt-t)//4,l+(r-l)*3//4,t+(bt-t)//2)
-PY
-)"
+adb shell dumpsys window displays > /tmp/canvas-android-display.txt
+geometry="$(python3 nix/android-dock-targets.py /tmp/canvas-ui.xml /tmp/canvas-android-display.txt)"
 read -r fx fy x1 y1 x2 y2 <<< "$geometry"
 check_strokes() {
     adb exec-out run-as "$pkg" cat "$file" > "$tmp"
@@ -147,11 +146,36 @@ import sqlite3,json,sys
 with sqlite3.connect(sys.argv[1]) as db:
     objects=json.loads(db.execute("SELECT payload FROM document WHERE id=1").fetchone()[0])["objects"]
     strokes=[o for o in objects if o["type_id"]=="phenix.ink.stroke"]
-    assert len(strokes)==int(sys.argv[2]),objects
+    assert len(strokes)==int(sys.argv[2]), ("persisted ink strokes", len(strokes), "expected", sys.argv[2])
 PY
 }
 check_strokes 0
 adb shell input swipe "$x1" "$y1" "$x2" "$y2" 400
+sleep 1
+check_strokes 0
+# A new user can opt into ink from the first-use hint. The original
+# sidebar control must then switch it off and back on independently.
+read -r hint_x hint_y < <(python3 - <<'PY'
+import re
+import xml.etree.ElementTree as ET
+nodes = list(ET.parse("/tmp/canvas-ui.xml").iter("node"))
+def button(name):
+    return next(n for n in nodes if n.get("resource-id", "").endswith("." + name))
+x, y, right, bottom = map(int, re.findall(r"-?\d+", button("startFingerDrawing").get("bounds")))
+assert right-x >= 71 and bottom-y >= 71 and button("dismissDrawingTip").get("enabled") == "true"
+print((x+right)//2, (y+bottom)//2)
+PY
+)
+adb shell input tap "$hint_x" "$hint_y"
+adb shell uiautomator dump /sdcard/canvas-ui.xml
+adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+nodes = list(ET.parse("/tmp/canvas-ui.xml").iter("node"))
+assert any(n.get("resource-id", "").endswith(".fingerDrawButton") and n.get("checked")=="true" for n in nodes)
+assert not any(n.get("resource-id", "").endswith(".startFingerDrawing") for n in nodes)
+PY
+adb shell input tap "$fx" "$fy"
 sleep 1
 check_strokes 0
 adb shell input tap "$fx" "$fy"
@@ -167,75 +191,101 @@ adb shell input swipe "$x1" "$y1" "$x2" "$y2" 400
 sleep 2
 check_strokes 1
 adb exec-out screencap -p > qt-android-finger-ink.png
+# Capture the actual Android settings panel through native accessibility
+# and touch events, not the desktop shell or a synthesized image.
+refresh_accessibility() {
+    adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
+    adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
+}
+accessible_center() {
+    refresh_accessibility
+    python3 - "$1" <<'PY'
+import re
+import sys
+import xml.etree.ElementTree as ET
+for node in ET.parse("/tmp/canvas-ui.xml").iter("node"):
+    # Qt includes the QML object name at the end of the Android resource ID.
+    # Named controls remain identifiable when TalkBack appends their description.
+    if node.get("enabled") == "true" and (sys.argv[1] in (node.get("content-desc"), node.get("text"))
+            or node.get("resource-id", "").endswith("." + sys.argv[1])):
+        bounds = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+        if len(bounds) == 4:
+            x, y, right, bottom = bounds
+            if right > x and bottom > y:
+                print((x + right) // 2, (y + bottom) // 2)
+                break
+else:
+    raise SystemExit("Missing accessible control: " + sys.argv[1])
+PY
+}
+tap_accessible() {
+    local x y
+    read -r x y < <(accessible_center "$1")
+    adb shell input tap "$x" "$y"
+    sleep 1
+}
+# Undo and redo belong to this editor session. Check both via real taps,
+# then force a cold start and verify the redone stroke is still on disk.
+tap_accessible "Undo"
+check_strokes 0
+tap_accessible "Redo"
+check_strokes 1
 adb shell am force-stop "$pkg"
 adb shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1
 wait_for_canvas
-sleep 2
 check_strokes 1
+refresh_accessibility
+if grep -q '\.startFingerDrawing"' /tmp/canvas-ui.xml; then
+    echo "First-use hint returned after a cold start"
+    exit 1
+fi
 lock_landscape
 wait_landscape_frame qt-android-reopened.png
-# Capture the actual Android settings panel through native accessibility
-# and touch events, not the desktop shell or a synthesized image.
-tap_accessible() {
-    adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
-    adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
-    local xy
-    xy="$(python3 - "$1" <<'PY'
-import sys,re,xml.etree.ElementTree as ET
-for node in ET.parse("/tmp/canvas-ui.xml").iter("node"):
-    if sys.argv[1] in (node.get("content-desc"),node.get("text")):
-        b=list(map(int,re.findall(r"\d+",node.get("bounds",""))))
-        if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
-            print((b[0]+b[2])//2,(b[1]+b[3])//2)
-            break
-else:
-    raise SystemExit("Missing accessible control: "+sys.argv[1])
-PY
-)"
-    adb shell input tap $xy
-    sleep 1
-}
-# The root starts closed. Discover the brush family and open the
-# family with a swipe, then invoke the active item with a hold.
-swipe_accessible_inward() {
-    adb shell uiautomator dump /sdcard/canvas-ui.xml >/dev/null
-    adb pull /sdcard/canvas-ui.xml /tmp/canvas-ui.xml >/dev/null
-    local xy
-    xy="$(python3 - "$1" <<'PY'
-import sys,re,xml.etree.ElementTree as ET
-for node in ET.parse("/tmp/canvas-ui.xml").iter("node"):
-    if sys.argv[1] in (node.get("content-desc"),node.get("text")):
-        b=list(map(int,re.findall(r"\d+",node.get("bounds",""))))
-        if len(b)==4 and b[2]>b[0] and b[3]>b[1]:
-            print((b[0]+b[2])//2,(b[1]+b[3])//2)
-            break
-else:
-    raise SystemExit("Missing accessible swipe origin: "+sys.argv[1])
-PY
-)"
-    local x y
-    read -r x y <<< "$xy"
-    if [[ "${2:-swipe}" == hold ]]; then
-        adb shell input swipe "$x" "$y" "$x" "$y" 1000
-    else
-        adb shell input swipe "$x" "$y" "$((x+110))" "$y" 300
-    fi
-    sleep 1
-}
-swipe_accessible_inward "Brushes"
+# Tap the family to open the picker, then hold the pen to open settings.
+tap_accessible "dockTool-phenix.ink.pen"
 adb exec-out screencap -p > qt-android-tablet-brush-family.png
-swipe_accessible_inward "Ink pen" hold
+read -r pen_x pen_y < <(accessible_center "familyTool-phenix.ink.pen")
+adb shell input swipe "$pen_x" "$pen_y" "$pen_x" "$pen_y" 1000
+sleep 1
 adb exec-out screencap -p > qt-android-tablet-gesture-settings.png
-tap_accessible "Expand tool settings"
+# Quick/full settings are width stops on the sidebar, not separate buttons.
+# Derive the grip location from Accessibility and use a real border drag.
+expect_full_settings() {
+    refresh_accessibility
+    python3 - "$1" <<'PYFULL'
+import sys
+import xml.etree.ElementTree as ET
+names = [label for node in ET.parse("/tmp/canvas-ui.xml").iter("node")
+         for label in (node.get("content-desc"), node.get("text"))]
+full = any(label in ("Pin tool", "Unpin tool") for label in names)
+assert full == (sys.argv[1] == "true"), ("Unexpected full settings visibility", full)
+PYFULL
+}
+read -r quick_x grip_y < <(accessible_center "sidebarWidthGrip")
+tap_accessible "sidebarWidthGrip"
+expect_full_settings true
+tap_accessible "sidebarWidthGrip"
+expect_full_settings false
+check_strokes 1
+direction=1
+if (( quick_x > 960 )); then direction=-1; fi
+adb shell input swipe "$quick_x" "$grip_y" "$((quick_x+direction*620))" "$grip_y" 600
+sleep 1
+expect_full_settings true
 adb exec-out screencap -p > qt-android-tablet-full-settings.png
-tap_accessible "Collapse to quick settings"
+read -r full_x grip_y < <(accessible_center "sidebarWidthGrip")
+adb shell input swipe "$full_x" "$grip_y" "$((quick_x+direction*5))" "$grip_y" 600
+sleep 1
+expect_full_settings false
+read -r restored_x _ < <(accessible_center "sidebarWidthGrip")
+test "$quick_x" = "$restored_x"
 adb exec-out screencap -p > qt-android-tablet-compact-settings.png
 # Exercise the default accelerated path without enabling a hidden setting.
 adb logcat -d | grep -F "Canvas contact renderer: GPU"
-tap_accessible "All tools"
+tap_accessible "allToolsButton"
 # The library opens in the current ink category. Graphite has its own
 # accessible tile, independent of whether it is pinned in the dock.
-tap_accessible "Graphite"
+tap_accessible "library-tool-phenix.ink.pencil"
 wait_landscape_frame qt-android-gpu-before.png
 adb shell input swipe "$x1" "$((y2+140))" "$x2" "$((y2+140))" 600
 sleep 2
@@ -266,21 +316,45 @@ with sqlite3.connect(sys.argv[1]) as db:
     assert objects[-1]["payload"]["texture"] is not None, "Expected a persisted graphite stroke"
 PY
 adb exec-out screencap -p > qt-android-gpu-graphite.png
+# Make the inked page inactive, then export via Qt and Android DocumentsUI.
+# A copy containing only the active page must fail the full database comparison.
+tap_accessible "Notebook"
+tap_accessible "Add matching page"
+start_notebook_copy() {
+    if ! accessible_center "Share / Export" >/dev/null 2>&1; then
+        tap_accessible "Notebook"
+    fi
+    tap_accessible "Share / Export"
+    editor_pid="$(adb shell pidof -s "$pkg" | tr -d '\r')"
+    tap_accessible "Save editable copy…"
+}
+start_notebook_copy
+if [[ "$CANVAS_ANDROID_EXPECT_PAGE_SIZE" == 4096 ]]; then
+    python3 nix/verify-android-notebook-copy.py --cancel "$pkg"
+    wait_for_canvas
+    start_notebook_copy
+fi
+python3 nix/verify-android-notebook-copy.py "$pkg" "$file" "${CANVAS_ANDROID_EXPECT_PAGE_SIZE:?}" "$editor_pid"
+adb logcat -d | grep -F "Canvas notebook copy verified"
 # Diagnostic comparison only, not a replacement for the accelerated smoke.
 activity="$(adb shell cmd package resolve-activity --brief "$pkg" | tr -d '\r' | tail -1)"
 adb shell am force-stop "$pkg"
-if adb shell am start -n "$activity" --es applicationArguments "--software-scenegraph"; then
+if adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$activity" --es applicationArguments "--software-scenegraph"; then
     if wait_for_canvas; then
         sleep 2
         adb exec-out screencap -p > qt-android-software-diagnostic.png
         adb logcat -d | grep -F "Canvas diagnostic: software scenegraph requested" || echo "Software backend request not confirmed"
     else
         adb exec-out screencap -p > qt-android-software-not-ready.png
+        diagnostic_pid="$(adb shell pidof -s "$pkg" | tr -d '\r' || true)"
+        if [[ -n "$diagnostic_pid" ]]; then
+            adb logcat -d --pid="$diagnostic_pid" | tail -80
+        fi
         echo "::warning::Software diagnostic did not initialize a drawing surface; no valid comparison"
     fi
 fi
 rm -f "$tmp"
-if adb logcat -d -b crash | grep -Fq "Process: $pkg"; then
+if adb logcat -d -b crash | grep -F "Process: $pkg" >/dev/null; then
     exit 1
 fi
 exit "$visual_status"

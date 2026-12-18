@@ -1,6 +1,7 @@
 //! Build a local planar arrangement from plugin-provided parametric curves.
 //! Polygonal samples seed crossing searches; the curve evaluator refines
 //! native parameters. Finite endpoints and clip endpoints are distinct.
+//! Proven shared straight boundaries are split and represented once.
 //! Unsupported degeneracies must fail rather than create invented faces.
 use crate::{Point,Result,Curve,Transform,CurveSpan,ArrangementEdge,ArrangementFace};
 use std::collections::{BTreeMap,BTreeSet};
@@ -12,6 +13,9 @@ pub struct SampledCurve{
     pub samples:Vec<(f64,Point)>,
     pub closed:bool,
     pub clipped:[bool;2],
+    /// The provider supplied an exact affine parameterization, not merely
+    /// a sequence of chords that happens to look straight at this zoom.
+    pub affine:bool,
 }
 /// Generic adaptive interaction sampling. The evaluator remains the
 /// provider's curve; a sampled chord never becomes authoritative geometry.
@@ -33,8 +37,13 @@ pub fn sample_arrangement_curve(object_id:u64,feature:&str,curve:&dyn Curve,tran
         (lo,hi,[lo!=domain.min,hi!=domain.max])
     };
     if !lo.is_finite()||!hi.is_finite()||hi<=lo{return Ok(None);}
-    let samples=sample_curve_interval(curve,transform,lo,hi,error)?;
-    Ok(Some(SampledCurve{object_id,feature:feature.into(),samples,closed:curve.closed(),clipped}))
+    let mut views=crate::RepresentationSet::default();
+    curve.mathematical_views(transform,&mut views);
+    let affine=!curve.closed()&&views.get::<crate::AffineParametric>().is_some();
+    let samples=if affine{
+        vec![(lo,transform.apply(curve.point_at(lo))),(hi,transform.apply(curve.point_at(hi)))]
+    }else{sample_curve_interval(curve,transform,lo,hi,error)?};
+    Ok(Some(SampledCurve{object_id,feature:feature.into(),samples,closed:curve.closed(),clipped,affine}))
 }
 /// Adaptive samples of an oriented native interval, including reversed
 /// traversal and unwrapped closed-curve seams.
@@ -143,22 +152,31 @@ fn vertex(vertices:&mut Vec<Point>,clipped:&mut Vec<bool>,cut:Cut,eps:f64)->usiz
     }
     let i=vertices.len();vertices.push(cut.p);clipped.push(cut.clipped);i
 }
-fn chord_hit(a:Chord,b:Chord,eps:f64)->Result<Option<(f64,f64)>>{
+enum ChordHit{Cross(f64,f64),Overlap([(f64,f64);2])}
+fn chord_hit(a:Chord,b:Chord,eps:f64,affine:bool)->Result<Option<ChordHit>>{
     let d=a.b-a.a;let e=b.b-b.a;
-    let det=cross(d,e);let len=d.hypot();let other=e.hypot();
-    if len<=eps||other<=eps{return Ok(None);}
-    if det.abs()<=1e-10*len*other{
-        // Collinear overlap is a degenerate arrangement; don't silently
-        // build duplicate parallel half-edges with ambiguous topology.
-        if cross(b.a-a.a,d).abs()<=eps*len&&cross(b.b-a.a,d).abs()<=eps*len{
-            let u=(b.a-a.a).dot(d)/(len*len);let v=(b.b-a.a).dot(d)/(len*len);
-            if u.max(v).min(1.)-u.min(v).max(0.)>eps/len{return Err("overlapping coincident construction edges".into());}
+    let len=d.hypot();let other=e.hypot();
+    if !len.is_finite()||!other.is_finite()||len<=eps||other<=eps{return Ok(None);}
+    let du=d/len;let eu=e/other;let det=cross(du,eu);
+    if det.abs()<=1e-10{
+        let side=cross(b.a-a.a,du).abs().max(cross(b.b-a.a,du).abs());
+        if side<=eps{
+            let u=(b.a-a.a).dot(du)/len;let v=(b.b-a.a).dot(du)/len;
+            let lo=u.min(v).max(0.);let hi=u.max(v).min(1.);
+            if hi-lo>eps/len{
+                let scale=[a.a,a.b,b.a,b.b].into_iter().map(|p|p.x.abs().max(p.y.abs())).fold(1.,f64::max);
+                let roundoff=(64.*f64::EPSILON*scale).min(eps*0.25);
+                if !affine||side>roundoff{return Err("overlapping coincident construction edges".into());}
+                let at=|s:f64|(s,((a.a+d*s-b.a).dot(eu)/other).clamp(0.,1.));
+                return Ok(Some(ChordHit::Overlap([at(lo),at(hi)])));
+            }
         }
         return Ok(None);
     }
-    let u=cross(b.a-a.a,e)/det;let v=cross(b.a-a.a,d)/det;
+    let u=(cross(b.a-a.a,eu)/det)/len;
+    let v=(cross(b.a-a.a,du)/det)/other;
     let slack=(eps/len.min(other)).min(0.01);
-    Ok((u>=-slack&&u<=1.+slack&&v>=-slack&&v<=1.+slack).then_some((u.clamp(0.,1.),v.clamp(0.,1.))))
+    Ok((u>=-slack&&u<=1.+slack&&v>=-slack&&v<=1.+slack).then_some(ChordHit::Cross(u.clamp(0.,1.),v.clamp(0.,1.))))
 }
 /// Build bounded faces and native-parameter spans. The callback refines
 /// seed crossings against the actual curves. The caller must report an
@@ -183,6 +201,8 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
     // Sweep by x extent, keeping only potentially intersecting chords.
     chords.sort_by(|a,b|a.a.x.min(a.b.x).total_cmp(&b.a.x.min(b.b.x)).then(a.curve.cmp(&b.curve)).then(a.index.cmp(&b.index)));
     let mut active:Vec<Chord>=vec![];let mut comparisons=0usize;
+    let mut coincident=BTreeSet::new();
+    let pair=|a:usize,b:usize|(a.min(b),a.max(b));
     for c in chords{
         let left=c.a.x.min(c.b.x);
         active.retain(|p|p.a.x.max(p.b.x)+eps>=left);
@@ -193,8 +213,27 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
                 let n=curves[c.curve].samples.len()-1;
                 if p.index.abs_diff(c.index)<=1||(curves[c.curve].closed&&p.index.abs_diff(c.index)==n-1){continue;}
             }
-            let Some((u,v))=chord_hit(p,c,eps)?else{continue;};
+            let affine=p.curve!=c.curve&&curves[p.curve].affine&&curves[c.curve].affine;
+            let Some(hit)=chord_hit(p,c,eps,affine)?else{continue;};
             let seed=|ch:Chord,t:f64|{let s=&curves[ch.curve].samples;s[ch.index].0+(s[ch.index+1].0-s[ch.index].0)*t};
+            let (u,v)=match hit{
+                ChordHit::Cross(u,v)=>(u,v),
+                ChordHit::Overlap(ends)=>{
+                    coincident.insert(pair(p.curve,c.curve));
+                    for (u,v) in ends{
+                        let point=p.a+(p.b-p.a)*u;
+                        let at_end=|ch:Chord|[0,1].into_iter().find(|&i|{
+                            let curve=&curves[ch.curve];
+                            let end=if i==0{curve.samples[0].1}else{curve.samples.last().unwrap().1};
+                            (end-point).hypot()<=eps
+                        }).map(|i|curves[ch.curve].clipped[i]);
+                        let clipped=matches!((at_end(p),at_end(c)),(Some(true),None|Some(true))|(None,Some(true)));
+                        cuts[p.curve].push(Cut{t:seed(p,u),p:point,clipped});
+                        cuts[c.curve].push(Cut{t:seed(c,v),p:point,clipped});
+                    }
+                    continue;
+                }
+            };
             let pu=seed(p,u);let cv=seed(c,v);
             let Some((u,v,point))=refine(p.curve,pu,c.curve,cv)?else{
                 return Err(format!("unresolved construction crossing: {}:{} at {:.9} versus {}:{} at {:.9}",
@@ -211,8 +250,9 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
         }
         active.push(c);
     }
-    let mut vertices=vec![];let mut clipped=vec![];let mut edges=vec![];
-    for (c,mut split) in curves.iter().zip(cuts){
+    let mut vertices=vec![];let mut clipped=vec![];let mut edges:Vec<ArrangementEdge>=vec![];
+    let mut straight_edges=BTreeMap::<(usize,usize),Vec<(usize,usize)>>::new();
+    for (i,(c,mut split)) in curves.iter().zip(cuts).enumerate(){
         split.sort_by(|a,b|a.t.total_cmp(&b.t));
         split.dedup_by(|a,b|(a.t-b.t).abs()<=1e-10&&(a.p-b.p).hypot()<=eps);
         for w in split.windows(2){
@@ -222,7 +262,22 @@ pub fn build_arrangement(curves:&[SampledCurve],eps:f64,
             samples.extend(c.samples.iter().filter(|(t,_)|*t>a.t&&*t<b.t).map(|(_,p)|*p));
             samples.push(vertices[vb]);
             if samples.windows(2).all(|p|(p[1]-p[0]).hypot()<=eps){continue;}
-            edges.push(ArrangementEdge{span:CurveSpan{object_id:c.object_id,feature:c.feature.clone(),start:a.t,end:b.t},vertices:[va,vb],samples});
+            let edge=ArrangementEdge{span:CurveSpan{object_id:c.object_id,feature:c.feature.clone(),start:a.t,end:b.t},vertices:[va,vb],samples};
+            if c.affine{
+                let candidates=straight_edges.entry(pair(va,vb)).or_default();
+                if let Some((prior,position))=candidates.iter_mut().find(|(prior,_)|coincident.contains(&pair(*prior,i))){
+                    // Keep a deterministic, real source for reconciliation;
+                    // a duplicate geometric boundary is not a second face.
+                    let old=&edges[*position].span;
+                    if (c.object_id,c.feature.as_str())<(old.object_id,old.feature.as_str()){
+                        edges[*position]=edge;
+                        *prior=i;
+                    }
+                    continue;
+                }
+                candidates.push((i,edges.len()));
+            }
+            edges.push(edge);
         }
     }
     let mut periodic_features=BTreeMap::<u64,BTreeSet<String>>::new();
@@ -479,7 +534,7 @@ mod tests{
     use super::*;
     use crate::trace_area_faces;
     fn p(x:f64,y:f64)->Point{Point::new(x,y)}
-    fn line(id:u64,a:Point,b:Point)->SampledCurve{SampledCurve{object_id:id,feature:"line".into(),samples:vec![(0.,a),(1.,b)],closed:false,clipped:[false;2]}}
+    fn line(id:u64,a:Point,b:Point)->SampledCurve{SampledCurve{object_id:id,feature:"line".into(),samples:vec![(0.,a),(1.,b)],closed:false,clipped:[false;2],affine:true}}
     fn build(curves:&[SampledCurve])->Arrangement{
         build_arrangement(curves,1e-7,|i,u,_j,v|{
             let c=&curves[i];let point=c.samples.windows(2).find(|w|u>=w[0].0&&u<=w[1].0).map(|w|w[0].1+(w[1].1-w[0].1)*((u-w[0].0)/(w[1].0-w[0].0))).unwrap();
@@ -489,7 +544,7 @@ mod tests{
     #[test]fn periodic_region_membership_preserves_unwrapped_and_reversed_spans(){
         use crate::{RegionRelation,RegionPath,RegionSpan};
         let vertices=vec![p(0.,0.),p(10.,0.),p(10.,10.),p(0.,10.),p(0.,0.)];
-        let loop_curve=SampledCurve{object_id:1,feature:"loop".into(),samples:vertices.into_iter().enumerate().map(|(i,p)|(i as f64/4.,p)).collect(),closed:true,clipped:[false;2]};
+        let loop_curve=SampledCurve{object_id:1,feature:"loop".into(),samples:vertices.into_iter().enumerate().map(|(i,p)|(i as f64/4.,p)).collect(),closed:true,clipped:[false;2],affine:false};
         let mut a=build(&[loop_curve]);
         assert_eq!(a.faces.len(),1);
         let relation=|start,end|RegionRelation{paths:vec![RegionPath{closed:true,spans:vec![RegionSpan{
@@ -560,7 +615,7 @@ mod tests{
         let mut c=vec![];
         for (id,x,w) in [(1,0.,30.),(2,10.,10.)]{
             let points=[p(x,x),p(x+w,x),p(x+w,x+w),p(x,x+w),p(x,x)];
-            c.push(SampledCurve{object_id:id,feature:"loop".into(),samples:points.into_iter().enumerate().map(|(i,p)|(i as f64/4.,p)).collect(),closed:true,clipped:[false;2]});
+            c.push(SampledCurve{object_id:id,feature:"loop".into(),samples:points.into_iter().enumerate().map(|(i,p)|(i as f64/4.,p)).collect(),closed:true,clipped:[false;2],affine:false});
         }
         let a=build(&c);assert_eq!(a.faces.len(),2);
         assert_eq!(a.faces.iter().filter(|f|f.rings.len()==2).count(),1);
@@ -610,7 +665,16 @@ mod tests{
         let a=build(&[a,b]);assert!(a.faces.is_empty());assert_eq!(a.edges.len(),4);
     }
     #[test]fn coincident_overlap_is_not_an_invented_face(){
-        let c=[line(1,p(0.,0.),p(20.,0.)),line(2,p(5.,0.),p(15.,0.))];
-        assert!(build_arrangement(&c,1e-7,|_,_,_,_|Ok(None)).is_err());
+        let c=[line(1,p(0.,0.),p(20.,0.)),line(2,p(15.,0.),p(5.,0.))];
+        let a=build_arrangement(&c,1e-7,|_,_,_,_|Ok(None)).unwrap();
+        assert!(a.faces.is_empty());
+        assert_eq!(a.edges.len(),3);
+        assert!(a.edges.iter().all(|edge|edge.span.object_id==1));
+        let mut unknown=c;
+        unknown[1].affine=false;
+        assert!(build_arrangement(&unknown,1e-7,|_,_,_,_|Ok(None)).is_err());
+        let near=[line(1,p(0.,0.),p(20.,0.)),line(2,p(5.,1e-8),p(15.,1e-8))];
+        assert!(build_arrangement(&near,1e-7,|_,_,_,_|Ok(None)).is_err(),
+            "sampling tolerance must not turn a real gap into a shared boundary");
     }
 }

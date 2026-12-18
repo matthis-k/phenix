@@ -11,6 +11,7 @@ pub struct EllipticArc {
     y_axis:Point,
     start:f64,
     sweep:f64,
+    support_coordinates:bool,
 }
 impl EllipticArc {
     pub fn new(center:Point,x_axis:Point,y_axis:Point,start:f64,sweep:f64)->Result<Self>{
@@ -19,11 +20,17 @@ impl EllipticArc {
             ||det==0.||sweep==0.||sweep.abs()>TAU{
             return Err("invalid elliptic arc".into());
         }
-        Ok(Self{center,x_axis,y_axis,start,sweep})
+        Ok(Self{center,x_axis,y_axis,start,sweep,support_coordinates:false})
     }
     pub fn circular(center:Point,radius:f64,start:f64,sweep:f64)->Result<Self>{
         if !radius.is_finite()||radius<=0.{return Err("invalid arc radius".into());}
         Self::new(center,Point::new(radius,0.),Point::new(0.,radius),start,sweep)
+    }
+    /// Keep a point at its angular location when a trimmed arc's limits move.
+    /// Existing full-curve providers continue to use normalized unit coordinates.
+    pub fn with_support_coordinates(mut self)->Self{
+        self.support_coordinates=true;
+        self
     }
     fn world_frame(&self,t:Transform)->(Point,kurbo::Vec2,kurbo::Vec2){
         let [a,b,c,d,_,_]=t.0;
@@ -37,6 +44,27 @@ impl EllipticArc {
 }
 impl Curve for EllipticArc{
     fn closed(&self)->bool{self.sweep.abs()==TAU}
+    fn capture_coordinate(&self,t:f64)->Option<serde_json::Value>{
+        if !CurveDomain::UNIT.contains(t){return None;}
+        if !self.support_coordinates{return Some(serde_json::Value::from(t));}
+        // Store the exact traversal parameter for unchanged trims. Re-deriving
+        // it from a rounded angle ever so slightly moves short-arc samples.
+        Some(serde_json::json!({"angle":self.start+self.sweep*t,"t":t,"start":self.start,"sweep":self.sweep}))
+    }
+    fn resolve_coordinate(&self,coordinate:&serde_json::Value)->Option<f64>{
+        if !self.support_coordinates{return coordinate.as_f64().filter(|t|CurveDomain::UNIT.contains(*t));}
+        let angle=coordinate.get("angle")?.as_f64()?;
+        let t=coordinate.get("t")?.as_f64()?;
+        let original_start=coordinate.get("start")?.as_f64()?;
+        let original_sweep=coordinate.get("sweep")?.as_f64()?;
+        if !CurveDomain::UNIT.contains(t)||!angle.is_finite()||!original_start.is_finite()||!original_sweep.is_finite()||
+            (angle-(original_start+original_sweep*t)).abs()>32.*f64::EPSILON*TAU{return None;}
+        if original_start==self.start&&original_sweep==self.sweep{return Some(t);}
+        let error=32.*f64::EPSILON*TAU;
+        let mut offset=((angle-self.start)*self.sweep.signum()).rem_euclid(TAU);
+        if TAU-offset<=error{offset=0.;}
+        (offset<=self.sweep.abs()+error).then_some((offset/self.sweep.abs()).clamp(0.,1.))
+    }
     fn mathematical_views(&self,t:Transform,out:&mut crate::RepresentationSet){
         let (center,x,y)=self.world_frame(t);
         if let Some(arc)=crate::EllipticArcView::new(center,x,y,self.start,self.sweep){out.insert(arc);}

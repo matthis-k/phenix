@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v31
-      - run: nix build .#qt --print-build-logs
+      - run: nix build .#qt-verification --print-build-logs
       - name: Capture every plugin scenario with the Qt renderer
         run: |
           mkdir -p gallery

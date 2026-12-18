@@ -30,12 +30,15 @@ impl PayloadEditing for FrameType{
     fn edit(&self,s:u32,p:&Value,key:&str,at:Point)->Result<Value>{let mut f=decode(s,p)?;if key!="corner"{return Err("unknown frame handle".into());}f.rect[2]=(at.x-f.rect[0]).max(1.);f.rect[3]=(at.y-f.rect[1]).max(1.);Ok(serde_json::to_value(f)?)}
 }
 impl Construction for FrameType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{FRAME_TOOL}
     fn label(&self)->&'static str{"Measurement frame"}
-    fn icon(&self)->Option<&'static str>{Some("M 3 3 L 21 3 L 21 21 L 3 21 Z M 3 8 L 7 8 M 3 13 L 7 13 M 3 18 L 7 18")}
-    fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints]}
+    fn icon(&self)->Option<&'static str>{Some("M 6 3.5 H 18 Q 20 3.5 20 5.5 V 18.5 Q 20 20.5 18 20.5 H 6 Q 4 20.5 4 18.5 V 5.5 Q 4 3.5 6 3.5 Z M 4 8 H 9 M 4 12 H 7 M 4 16 H 9")}
+    fn capture_flow(&self,_:&Value)->canvas_core::CaptureFlow{
+        canvas_core::CaptureFlow::new(&[Capture::Endpoints])
+    }
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(30.,30.),Point::new(120.,90.)])}
     fn capture_hint(&self,_:usize,_:&Value)->Option<&'static str>{Some("Drag the frame bounds; set scale in Calibration")}
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{let(a,b)=(p[0],p[1]);Ok(ObjectDraft::local(json!({"rect":[a.x.min(b.x),a.y.min(b.y),(a.x-b.x).abs(),(a.y-b.y).abs()],"units_per_mm":null})))}
@@ -45,11 +48,12 @@ struct Calibration;
 struct Reference{start:Point,end:Point,frame:Option<u64>}
 impl Reference{fn length(self)->f64{(self.end.x-self.start.x).hypot(self.end.y-self.start.y)}}
 fn reference(ctx:&ToolRead<'_>)->Result<Option<Reference>>{Ok(serde_json::from_value(ctx.settings.get("reference").cloned().unwrap_or(Value::Null))?)}
-fn action(label:&str,input:Value,selected:bool)->RowAction{RowAction{label:label.into(),icon:"M 3 12 L 21 12 M 5 8 L 5 16 M 12 8 L 12 16 M 19 8 L 19 16".into(),input,enabled:true,selected,text:None,confirm:None}}
+fn action(label:&str,input:Value,selected:bool)->RowAction{RowAction{label:label.into(),icon:"M 4 12 H 20 M 5 8.5 V 15.5 M 12 9.5 V 14.5 M 19 8.5 V 15.5".into(),input,enabled:true,selected,text:None,confirm:None}}
 impl Tool for Calibration{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::SIDEBAR_SURFACE]}
     fn id(&self)->&'static str{CALIBRATE}
     fn label(&self)->&'static str{"Calibration"}
-    fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 L 21 18 L 3 18 Z M 7 6 L 7 12 M 12 6 L 12 10 M 17 6 L 17 12")}
+    fn icon(&self)->Option<&'static str>{Some("M 5 6 H 19 Q 21 6 21 8 V 16 Q 21 18 19 18 H 5 Q 3 18 3 16 V 8 Q 3 6 5 6 Z M 7 6 V 11 M 12 6 V 9 M 17 6 V 11")}
     fn has_menu(&self)->bool{true}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
@@ -84,16 +88,16 @@ impl Tool for Calibration{
     }
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
         let pending=reference(ctx)?.is_some();let physical=ctx.document.measurement().unit!=LengthUnit::Canvas;
-        Ok(Some(InteractionStatus{hint:if !physical{"Open Calibration settings and choose a unit"}else if pending{"Open Calibration settings · enter known length"}else{"Drag a known distance · then open Calibration settings"}.into(),pending,cancel:pending.then(||json!({"clear_reference":true})),back:None,confirm:None}))
+        Ok(Some(InteractionStatus{hint:if !physical{"Open Calibration settings and choose a unit"}else if pending{"Open Calibration settings · enter known length"}else{"Drag a known distance · then open Calibration settings"}.into(),pending,cancel:pending.then(||json!({"clear_reference":true})),back:None,confirm:None,accept_adjustment:None,secondary:None}))
     }
     fn row_panel(&self,ctx:&ToolRead<'_>)->Result<Option<RowPanel>>{
         let m=ctx.document.measurement();
         let unit=m.unit.millimeters().unwrap_or(1.);
-        let scale_action=|id:Option<u64>,scale:f64|{let mut a=action("Set canvas units per displayed unit",json!({"frame":id}),false);a.enabled=m.unit!=LengthUnit::Canvas;a.text=Some(TextPrompt{key:"scale".into(),initial:format!("{}",scale*unit)});a};
+        let scale_action=|id:Option<u64>,scale:f64|{let mut a=action("Set canvas units per displayed unit",json!({"frame":id}),false);a.enabled=m.unit!=LengthUnit::Canvas;a.text=Some(TextPrompt::line("scale",format!("{}",scale*unit)));a};
         let mut rows=vec![];
         if let Some(r)=reference(ctx)?{
             let mut a=action("Enter known length",json!({"calibrate_reference":true}),false);a.enabled=m.unit!=LengthUnit::Canvas;
-            a.text=Some(TextPrompt{key:"known".into(),initial:String::new()});
+            a.text=Some(TextPrompt::line("known",""));
             rows.push(ActionRow{key:json!("reference"),label:format!("Known length ({}) · {}",m.unit.suffix(),r.frame.map_or("document".into(),|id|format!("frame {id}"))),selected:true,primary:None,actions:vec![a,action("Clear reference",json!({"clear_reference":true}),false)]});
         }
         rows.push(ActionRow{key:json!("document"),label:if m.unit==LengthUnit::Canvas{"Document · canvas units".into()}else{format!("Document: {:.3} u / {}",m.units_per_mm*unit,m.unit.suffix())},selected:false,primary:None,actions:vec![scale_action(None,m.units_per_mm)]});

@@ -1,12 +1,12 @@
-"""Summarize the resolved plugin matrix; missing fixtures are advisory."""
+"""Summarize the resolved plugin matrix, including gaps and failures."""
 import csv, sys
 from collections import defaultdict, Counter
 rows=list(csv.DictReader(open(sys.argv[1],encoding="utf-8"),delimiter="\t"))
 totals=Counter(r["status"] for r in rows)
 print("### Plugin input × construction/gesture scenario coverage")
-print(f'{totals["pass"]} passed · {totals["missing"]} missing (advisory) · {totals["fail"]} failed')
+print(f'{totals["pass"]} passed · {totals["missing"]} missing · {totals["fail"]} failed')
 if totals["missing"]:
-    print(f'::warning::{totals["missing"]} plugin scenario cells missing; see plugin-scenario-matrix artifact', file=sys.stderr)
+    print(f'::error::{totals["missing"]} plugin scenario cells missing; see plugin-scenario-matrix artifact', file=sys.stderr)
 tools=defaultdict(list)
 for row in rows: tools[row["tool"]].append(row)
 for tool,cells in tools.items():

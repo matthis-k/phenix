@@ -1,8 +1,10 @@
-use canvas_core::{Brush,BrushTool,Parameter,PointerSample,ToolRead,Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Tool};
+use canvas_core::{Brush,BrushTool,Parameter,PointerSample,ToolRead,Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub mod texture;
 mod erase;
+mod eraser_tool;
+pub use eraser_tool::ERASE;
 use texture::Texture;
 
 pub const TYPE: &str = "phenix.ink.stroke";
@@ -12,8 +14,13 @@ pub type Sample=PointerSample;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ink {
     pub samples: Vec<Sample>, pub width: f64,
+    /// Optional second pigment for a split nib. Ordinary ink stays unchanged.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub secondary_color:Option<[u8;3]>,
     #[serde(default)] pub smoothing: f64,
+    /// Literal color, also the saved fallback of an explicitly linked slot.
     #[serde(default = "default_color")] pub color: [u8;3],
+    #[serde(default,skip_serializing_if="Option::is_none")] pub color_slot:Option<String>,
     #[serde(default = "opaque")] pub opacity: f64,
     #[serde(default = "yes")] pub pressure: bool,
     #[serde(default)] pub pressure_opacity:f64,
@@ -37,10 +44,14 @@ fn decode(schema: u32, value: &Value) -> Result<Ink> {
     Ok(ink)
 }
 fn validate_ink(ink:&Ink)->Result<()>{
+    if let Some(key)=ink.color_slot.as_deref(){canvas_core::validate_named_color_key(key)?;}
     if ink.samples.is_empty() || !(0.01..=1.).contains(&ink.opacity) || !(0. ..=1.).contains(&ink.pressure_opacity) || !(0.01..=1.).contains(&ink.flow) || !ink.width.is_finite() || ink.width <= 0. || !(0. ..=1.).contains(&ink.smoothing) || ink.samples.iter().any(|s|s.validate().is_err()) { return Err("invalid ink".into()); }
     let [lo,hi]=ink.pressure_range;
     if !(0. ..=1.).contains(&lo)||!(lo..=1.).contains(&hi){return Err("invalid pressure range".into());}
     if ink.uniform_coverage&&(ink.texture.is_some()||ink.pressure||ink.pressure_opacity!=0.){return Err("uniform coverage requires constant-width, constant-opacity ink".into());}
+    if ink.secondary_color.is_some()&&(!ink.pressure||ink.texture.is_some()){
+        return Err("split nib requires untextured pressure ink".into());
+    }
     if let Some(t)=ink.texture{
         t.validate()?;
         // Analytic contacts do not expand into explicit grain candidates.
@@ -70,6 +81,43 @@ pub struct InkType;
 impl ObjectType for InkType {
     fn id(&self) -> &'static str { TYPE }
     fn erasable(&self)->bool{true}
+    fn closed_paint_boundary(&self,schema:u32,payload:&Value)->Result<Option<Vec<PathCommand>>>{
+        let ink=decode(schema,payload)?;
+        if ink.texture.is_some()||ink.samples.len()<4{return Ok(None);}
+        let first=ink.samples[0];
+        let last=*ink.samples.last().unwrap();
+        let style=InkStyle{ink:&ink,profile:None};
+        let cap_diameter=|s:Sample|style.contact_width((s.position,map_pressure(s.pressure,ink.pressure_range)));
+        // Close only under overlapping endpoint caps, never merely
+        // because a touch radius or zoom makes an open gap look small.
+        let reach=(cap_diameter(first)+cap_diameter(last))*0.45;
+        if (last.position-first.position).hypot()>reach{return Ok(None);}
+        let samples:Vec<_>=(0..ink.samples.len()).map(|i|smooth_at(&ink.samples,i,ink.smoothing)).collect();
+        let mut path=vec![PathCommand::Move(first.position)];
+        path.extend((0..samples.len()-1).map(|i|segment(&samples,i,ink.smoothing,ink.pressure)));
+        path.push(PathCommand::Close);
+        Ok(Some(path))
+    }
+    fn named_color_binding<'a>(&self,schema:u32,payload:&'a Value)->Option<canvas_core::NamedColorBinding<'a>>{
+        if schema!=1{return None;}
+        let key=payload.get("color_slot")?.as_str()?;
+        let fallback=payload.get("color").and_then(|v|<[u8;3]>::deserialize(v).ok()).unwrap_or_else(default_color);
+        Some(canvas_core::NamedColorBinding{key,fallback})
+    }
+    fn edit_named_color_binding(&self,schema:u32,payload:&Value,key:Option<&str>)->Result<Value>{
+        if schema!=1{return Err("unsupported ink schema".into());}
+        let mut next=payload.clone();
+        let fields=next.as_object_mut().ok_or("invalid ink payload")?;
+        if let Some(key)=key{
+            canvas_core::validate_named_color_key(key)?;
+            fields.insert("color_slot".into(),Value::String(key.into()));
+            // The fallback remains original authored RGB, never the active
+            // palette sample. Make it explicit for older default-color ink.
+            fields.entry("color").or_insert_with(||serde_json::json!(default_color()));
+        }else{fields.remove("color_slot");}
+        Ok(next)
+    }
+
     fn contact_segments(&self,schema:u32,payload:&Value)->Result<Option<Vec<canvas_render::textured::Contact>>>{
         textured_contacts(schema,payload)
     }
@@ -94,16 +142,25 @@ impl ObjectType for InkType {
         render_ink(decode(schema,payload)?,out)
     }
 }
-type CenterPoint=(Point,f64);
+/// The radius response can be smoothed without changing pigment response.
+type CenterPoint=(Point,f64,f64); // position, width pressure, opacity pressure
+type RibbonHistory=canvas_core::LocalSequence<CenterPoint,RibbonJoin>;
+#[derive(Clone)]
+enum RibbonJoin{Single(canvas_core::RibbonSection),Round(std::sync::Arc<[canvas_core::RibbonSection]>)}
+impl RibbonJoin{
+    fn append(&self,out:&mut Vec<canvas_core::RibbonSection>){
+        match self{Self::Single(section)=>out.push(*section),Self::Round(sections)=>out.extend_from_slice(sections)}
+    }
+}
 use canvas_core::{ParameterProfile,ParameterSweep,SweepViewport};
 struct InkStyle<'a>{ink:&'a Ink,profile:Option<&'a ParameterProfile<'a>>}
 impl InkStyle<'_>{
     fn value(&self,key:&str,p:Point,base:f64)->f64{self.profile.map_or(base,|f|f.value(key,p.x,base))}
     fn width(&self,p:Point)->f64{self.value("width",p,self.ink.width)}
-    fn contact_width(&self,(p,pressure):CenterPoint)->f64{
+    fn contact_width(&self,(p,pressure):(Point,f64))->f64{
         self.width(p)*if self.ink.pressure{0.1+0.9*pressure}else{1.}
     }
-    fn alpha(&self,(p,pressure):CenterPoint)->f64{
+    fn alpha(&self,(p,pressure):(Point,f64))->f64{
         let response=self.value("pressure_opacity",p,self.ink.pressure_opacity);
         self.value("opacity",p,self.ink.opacity)*self.ink.flow*(1.-response+response*(0.06+0.94*pressure))
     }
@@ -121,6 +178,8 @@ impl InkStyle<'_>{
 }
 #[derive(Clone,PartialEq)]
 struct CurvePiece{start:Sample,end:Sample,command:PathCommand}
+#[derive(Clone,PartialEq)]
+struct RibbonPiece{curve:CurvePiece,width_pressure:[f64;2]}
 type GpuPolylineCache=canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<Sample>>>;
 type GpuContactCache=canvas_core::LocalSequence<Sample,Option<canvas_render::textured::Contact>>;
 struct InkGeometry {
@@ -130,9 +189,11 @@ struct InkGeometry {
     segments:canvas_core::LocalSequence<Sample,PathCommand>,
     width:f64,
     pressure:bool,
-    flattened:Option<canvas_core::LocalSequence<CurvePiece,std::sync::Arc<Vec<CenterPoint>>>>,
+    flow_ink:bool,
+    width_pressures:Option<canvas_core::LocalSequence<Sample,f64>>,
+    flattened:Option<canvas_core::LocalSequence<RibbonPiece,std::sync::Arc<Vec<CenterPoint>>>>,
     ribbon_style:(f64,bool,f64,f64,f64,f64),
-    ribbon_history:Option<std::sync::Arc<canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>>,
+    ribbon_history:Option<std::sync::Arc<RibbonHistory>>,
     texture_style:Option<(Texture,f64,bool,f64,f64,f64)>,
     texture_history:Option<std::sync::Arc<texture::TextureHistory>>,
     gpu_polyline:Option<std::sync::Arc<GpuPolylineCache>>,
@@ -151,12 +212,25 @@ impl InkGeometry{
             sample
         });
         let points=samples.values();
-        let segments=canvas_core::LocalSequence::update(previous.map(|p|&p.segments),points,points.len()-1,2,|i|segment(points,i,style.smoothing(points[i].position)));
+        let flow_ink=ink.pressure&&ink.texture.is_none();
+        let same_policy=previous.filter(|p|p.flow_ink==flow_ink);
+        let segments=canvas_core::LocalSequence::update(same_policy.map(|p|&p.segments),points,points.len()-1,2,
+            |i|segment(points,i,style.smoothing(points[i].position),flow_ink));
         let has_base=ink.texture.map_or(1.,Texture::base_factor)>0.||profile.is_some_and(|p|p.parameter.key=="base");
-        let varying=has_base&&points.len()>1&&(profile.is_some()||(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
+        let varying=has_base&&points.len()>1&&(ink.secondary_color.is_some()||profile.is_some()||(ink.pressure||ink.pressure_opacity!=0.)&&points.iter().any(|p|p.pressure!=points[0].pressure));
+        let same_width=same_policy.filter(|p|p.width==ink.width&&p.pressure==ink.pressure);
+        let width_pressures=(varying&&flow_ink).then(||{
+            canvas_core::LocalSequence::update(same_width.and_then(|p|p.width_pressures.as_ref()),points,points.len(),WIDTH_NEIGHBORS,|i|{
+                let p=points[i].position;
+                smooth_width_pressure(points,i,style.width(p),style.smoothing(p))
+            })
+        });
+        let width_pressure=|i:usize|width_pressures.as_ref().map_or(points[i].pressure,|pressures|pressures.values()[i]);
         let flattened=if varying{
-            let pieces:Vec<_>=points.windows(2).zip(segments.values()).map(|(w,c)|CurvePiece{start:w[0],end:w[1],command:c.clone()}).collect();
-            let previous=previous.filter(|p|p.width==ink.width&&p.pressure==ink.pressure).and_then(|p|p.flattened.as_ref());
+            let pieces:Vec<_>=points.windows(2).zip(segments.values()).enumerate().map(|(i,(w,c))|RibbonPiece{
+                curve:CurvePiece{start:w[0],end:w[1],command:c.clone()},width_pressure:[width_pressure(i),width_pressure(i+1)]
+            }).collect();
+            let previous=same_width.and_then(|p|p.flattened.as_ref());
             Some(canvas_core::LocalSequence::update_independent(previous,&pieces,pieces.len(),0,|i|{
                 let width=|p:f64|if ink.pressure{ink.width*(0.1+0.9*p)}else{ink.width};
                 std::sync::Arc::new(flatten_piece(&pieces[i],width))
@@ -168,8 +242,8 @@ impl InkGeometry{
         let gpu_flattened=previous.filter(|p|p.texture_style==texture_style).and_then(|p|p.gpu_flattened.clone());
         let gpu_contacts=previous.filter(|p|p.texture_style==texture_style&&p.gpu_color==ink.color).and_then(|p|p.gpu_contacts.clone());
         let ribbon_style=(ink.width,ink.pressure,ink.opacity,ink.flow,ink.pressure_opacity,ink.texture.map_or(1.,Texture::base_factor));
-        let ribbon_history=previous.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
-        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_flattened,gpu_contacts,gpu_color:ink.color}
+        let ribbon_history=same_policy.filter(|p|p.ribbon_style==ribbon_style).and_then(|p|p.ribbon_history.clone());
+        Self{smoothing:ink.smoothing,pressure_range:ink.pressure_range,samples,segments,width:ink.width,pressure:ink.pressure,flow_ink,width_pressures,flattened,ribbon_style,ribbon_history,texture_style,texture_history,gpu_polyline,gpu_flattened,gpu_contacts,gpu_color:ink.color}
     }
 }
 fn render_ink(ink:Ink,out:&mut Vec<Primitive>)->Result<()>{
@@ -185,25 +259,54 @@ fn render_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Option<&ParameterPr
         let segments=geometry.segments.values();
         let [r,g,b]=ink.color;
         let color=Color(r,g,b);
-        let alpha=|point:CenterPoint|style.alpha(point)*style.base(point.0);
-        let width_at=|point:CenterPoint|style.contact_width(point);
+        let alpha=|(p,_,pressure):CenterPoint|style.alpha((p,pressure))*style.base(p);
+        let width_at=|(p,pressure,_):CenterPoint|style.contact_width((p,pressure));
         let has_base=style.base(samples[0].position)>0.||profile.is_some_and(|p|p.parameter.key=="base");
         if has_base {
             // Constant native path is the fast path; the same ribbon used
             // for variable-pressure ink also supports spatial properties.
             // A stationary contact can contain multiple pressure updates.
             // A ribbon has no direction in this case and would be empty.
-            let stationary=samples.iter().all(|s|s.position==samples[0].position);
-            if stationary || (profile.is_none() && ((!ink.pressure && ink.pressure_opacity==0.) || samples.iter().all(|s|s.pressure==samples[0].pressure))) {
+            let first=samples[0].position;
+            let stationary=samples.iter().all(|s|s.position==first);
+            let held=if geometry.flow_ink&&profile.is_none()&&!stationary&&
+                samples.iter().all(|s|(s.position-first).hypot()<=ink.width*0.06){
+                let pressure=samples.iter().map(|s|s.pressure).fold(0.,f64::max);
+                let reach=0.06*style.contact_width((first,pressure));
+                samples.iter().all(|s|(s.position-first).hypot()<=reach).then_some(pressure)
+            }else{None};
+            if let Some([r,g,b])=ink.secondary_color{
+                let first_sample=samples[0];
+                let sections=if stationary||held.is_some(){
+                    // A dot gets a stable horizontal nib direction so a
+                    // stationary pressure update cannot spin the pigments.
+                    let pressure=held.unwrap_or_else(||samples.iter().map(|s|s.pressure).fold(0.,f64::max));
+                    let end=Point::new(first.x+0.001,first.y);
+                    let piece=std::sync::Arc::new(vec![(end,pressure,pressure)]);
+                    ribbon((first,pressure,pressure),&[piece],width_at,alpha,None,true).0
+                }else{
+                    let pressure=geometry.width_pressures.as_ref().map_or(first_sample.pressure,|p|p.values()[0]);
+                    let (sections,history)=ribbon((first,pressure,first_sample.pressure),
+                        geometry.flattened.as_ref().ok_or("missing split-nib tessellation")?.values(),
+                        width_at,alpha,geometry.ribbon_history.as_deref(),geometry.flow_ink);
+                    geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
+                    sections
+                };
+                paint_split_nib(sections,color,Color(r,g,b),out);
+            } else if stationary || held.is_some() || (profile.is_none() && ((!ink.pressure && ink.pressure_opacity==0.) || samples.iter().all(|s|s.pressure==samples[0].pressure))) {
                 let first=samples[0].position;
-                let pressure=if stationary{samples.iter().map(|s|s.pressure).fold(0.,f64::max)}else{samples[0].pressure};
-                let point=(first,pressure);
+                let pressure=held.unwrap_or_else(||if stationary{samples.iter().map(|s|s.pressure).fold(0.,f64::max)}else{samples[0].pressure});
+                let point=(first,pressure,pressure);
                 let mut commands=vec![PathCommand::Move(first)];
-                if stationary { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
+                if stationary||held.is_some() { commands.push(PathCommand::Line(Point::new(first.x+0.001,first.y))); }
                 else { commands.extend_from_slice(segments); }
                 out.push(Primitive::Path {commands,fill:None,stroke:Some(Stroke{color,width:width_at(point),opacity:alpha(point)})});
             } else {
-                let (sections,history)=ribbon(samples,geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,alpha,geometry.ribbon_history.as_deref());
+                let first=samples[0];
+                let width_pressure=geometry.width_pressures.as_ref().map_or(first.pressure,|p|p.values()[0]);
+                let (sections,history)=ribbon((first.position,width_pressure,first.pressure),
+                    geometry.flattened.as_ref().ok_or("missing ribbon tessellation")?.values(),width_at,alpha,
+                    geometry.ribbon_history.as_deref(),geometry.flow_ink);
                 geometry.ribbon_history=retain.then(||std::sync::Arc::new(history));
                 out.push(Primitive::Ribbon{sections,color});
             }
@@ -220,9 +323,25 @@ fn render_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Option<&ParameterPr
         }
         Ok(())
 }
+fn paint_split_nib(sections:Vec<canvas_core::RibbonSection>,primary:Color,secondary:Color,out:&mut Vec<Primitive>){
+    if primary==secondary{
+        out.push(Primitive::Ribbon{sections,color:primary});
+        return;
+    }
+    let middle=|s:&canvas_core::RibbonSection|s.left+(s.right-s.left)*0.5;
+    let secondary_side=sections.iter().map(|s|canvas_core::RibbonSection{left:middle(s),right:s.right,opacity:s.opacity}).collect();
+    // An opaque base makes the antialiased color seam blend into pigment
+    // instead of the paper. For translucent ink use separate half-widths
+    // so the combined stroke does not double its opacity.
+    let primary_side=if sections.iter().all(|s|s.opacity==1.){sections}else{
+        sections.iter().map(|s|canvas_core::RibbonSection{left:s.left,right:middle(s),opacity:s.opacity}).collect()
+    };
+    out.push(Primitive::Ribbon{sections:primary_side,color:primary});
+    out.push(Primitive::Ribbon{sections:secondary_side,color:secondary});
+}
 /// Adaptive centerline tessellation follows the actual cubic, not the
 /// sampling frequency. Pressure is interpolated along each segment.
-fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
+fn flatten_piece(piece:&RibbonPiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
     fn mix(a:Point,b:Point,t:f64)->Point{Point::new(a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t)}
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
     fn subdivide(a:Point,b:Point,c:Point,d:Point,t0:f64,t1:f64,tol:f64,depth:u32,out:&mut Vec<(Point,f64)>){
@@ -236,22 +355,33 @@ fn flatten_piece(piece:&CurvePiece,width:impl Fn(f64)->f64)->Vec<CenterPoint>{
         subdivide(a,ab,abc,mid,t0,tm,tol,depth+1,out);subdivide(mid,bcd,cd,d,tm,t1,tol,depth+1,out);
     }
 
-    let a=piece.start;let b=piece.end;
+    let a=piece.curve.start;let b=piece.curve.end;let [wa,wb]=piece.width_pressure;
     let mut points=vec![];
-    match piece.command.clone(){
-        PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(a.pressure).min(width(b.pressure))*0.015).clamp(0.005,0.15),0,&mut points),
+    match piece.curve.command.clone(){
+        PathCommand::Cubic(p,q,r)=>subdivide(a.position,p,q,r,0.,1.,(width(wa).min(width(wb))*0.015).clamp(0.005,0.15),0,&mut points),
         _=>points.push((b.position,1.))
     }
-    points.into_iter().map(|(p,t)|(p,a.pressure+(b.pressure-a.pressure)*t)).collect()
+    points.into_iter().map(|(p,t)|(p,wa+(wb-wa)*t,a.pressure+(b.pressure-a.pressure)*t)).collect()
 }
-fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(CenterPoint)->f64,alpha:impl Fn(CenterPoint)->f64,previous:Option<&canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>>)->(Vec<canvas_core::RibbonSection>,canvas_core::LocalSequence<CenterPoint,canvas_core::RibbonSection>){
+fn round_steps(r:f64,angle:f64)->usize{
+    // Bound the chord error of wide outlines, while keeping small brush
+    // joins cheap. The ceiling bounds work for pathological imported widths.
+    let max_angle=(2.*(1.-0.02/r.max(0.02)).acos()).min(std::f64::consts::PI/12.);
+    (angle.abs()/max_angle).ceil().clamp(1.,64.) as usize
+}
+fn ribbon(first:CenterPoint,pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:impl Fn(CenterPoint)->f64,
+    alpha:impl Fn(CenterPoint)->f64,previous:Option<&RibbonHistory>,round:bool)
+    ->(Vec<canvas_core::RibbonSection>,RibbonHistory){
+
     use canvas_core::RibbonSection;
     fn dist(a:Point,b:Point)->f64{(a.x-b.x).hypot(a.y-b.y)}
-    let mut points=Vec::with_capacity(samples.len());
-    points.push((samples[0].position,samples[0].pressure));
+    let mut points=Vec::with_capacity(pieces.len()+1);
+    points.push(first);
     for piece in pieces{
-        for &(p,pressure) in piece.iter(){
-            if points.last().is_none_or(|(last,_)|dist(*last,p)>1e-8){points.push((p,pressure));}
+        for &point in piece.iter(){
+            let last=points.last_mut().unwrap();
+            if dist(last.0,point.0)>1e-8{points.push(point);}
+            else if round&&point.1>last.1{*last=point;}
         }
     }
     if points.len()<2{return (vec![],canvas_core::LocalSequence::update(None,&points,0,0,|_|unreachable!()));}
@@ -263,13 +393,27 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
     let end=unit(points[points.len()-2].0,points[points.len()-1].0);
     let cap=|out:&mut Vec<RibbonSection>,p:Point,t:Point,r:f64,a:f64,start:bool|{
         let n=Point::new(-t.y,t.x);
-        for i in 0..=12{
-            let angle=(i as f64/12.)*std::f64::consts::FRAC_PI_2;
+        let sweeps=if round{round_steps(r,std::f64::consts::FRAC_PI_2)}else{12};
+        for i in 0..=sweeps{
+            let angle=(i as f64/sweeps as f64)*std::f64::consts::FRAC_PI_2;
             let (long,wide)=if start{(-angle.cos(),angle.sin())}else{(angle.sin(),angle.cos())};
             out.push(section(offset(p,t,r*long),n,r*wide,a));
         }
     };
-    cap(&mut out,points[0].0,start,width(points[0])/2.,alpha(points[0]),true);
+    let add_round=|out:&mut Vec<RibbonSection>,p:Point,t:Point,r:f64,a:f64,angle:f64|{
+        let steps=round_steps(r,angle);
+        for i in 0..=steps{
+            let (s,c)=(angle*i as f64/steps as f64).sin_cos();
+            out.push(section(p,Point::new(-t.y*c-t.x*s,t.x*c-t.y*s),r,a));
+        }
+    };
+    let steep=|outer:CenterPoint,inner:CenterPoint|
+        0.5*(width(outer)-width(inner))>dist(outer.0,inner.0);
+    let first=points[0];let r=width(first)/2.;let a=alpha(first);
+    cap(&mut out,first.0,start,r,a,true);
+    if round&&steep(first,points[1]){
+        add_round(&mut out,first.0,start,r,a,std::f64::consts::TAU);
+    }
     // The output at index i depends on center points i, i+1 and i+2.
     // The shared local-sequence cache therefore retains every interior
     // section whose complete three-point neighborhood is unchanged.
@@ -279,35 +423,63 @@ fn ribbon(samples:&[Sample],pieces:&[std::sync::Arc<Vec<CenterPoint>>],width:imp
         let n=Point::new(-before.y-after.y,before.x+after.x);
         let l=n.x.hypot(n.y);
         let n=if l>1e-8{Point::new(n.x/l,n.y/l)}else{Point::new(-after.y,after.x)};
-        // Miter only at a true corner, with a bound against cusps.
+        let r=width(points[i])/2.;
+        let a=alpha(points[i]);
+        if round{
+            let turn=(before.x*after.y-before.y*after.x).atan2(before.x*after.x+before.y*after.y);
+            // Reversals can be real corners or subpixel pen jitter. The
+            // swept round tip must never stick out beyond its local radius.
+            // A pressure peak can fully contain the neighboring tip.
+            // Retain a whole round contact at the peak, not a half-disc
+            // cut across by a suddenly narrower strip.
+            let peak=width(points[i])>=width(points[i-1])&&width(points[i])>=width(points[i+1])
+                &&(steep(points[i],points[i-1])||steep(points[i],points[i+1]));
+            if peak||turn.abs()>std::f64::consts::PI/8.{
+                let sweep=if peak{turn+std::f64::consts::TAU.copysign(turn)}else{turn};
+                let mut join=Vec::new();
+                add_round(&mut join,p,before,r,a,sweep);
+                return RibbonJoin::Round(join.into());
+            }
+            return RibbonJoin::Single(section(p,n,r,a));
+        }
         let m=(n.x*(-after.y)+n.y*after.x).abs().max(0.5);
-        section(p,n,width(points[i])/(2.*m),alpha(points[i]))
+        RibbonJoin::Single(section(p,n,r/m,a))
     });
-    out.extend_from_slice(history.values());
-    let last=*points.last().unwrap();
-    cap(&mut out,last.0,end,width(last)/2.,alpha(last),false);
+    for join in history.values(){join.append(&mut out);}
+    let last=*points.last().unwrap();let r=width(last)/2.;let a=alpha(last);
+    if round&&steep(last,points[points.len()-2]){
+        add_round(&mut out,last.0,end,r,a,std::f64::consts::TAU);
+    }
+    cap(&mut out,last.0,end,r,a,false);
     (out,history)
 }
+pub const SPLIT:&str="phenix.ink.split";
 pub const FINELINER:&str="phenix.ink.fineline";
 pub const PENCIL:&str="phenix.ink.pencil";
 /// Presets are ordinary brush values. External brushes can instead supply
 /// another ObjectType and any build/render algorithm they need.
 #[derive(Clone,Copy)]
 pub struct InkBrush{
-    id:&'static str,label:&'static str,icon:&'static str,width:f64,color:[u8;3],
+    id:&'static str,label:&'static str,icon:&'static str,color_sample:&'static str,width:f64,color:[u8;3],
     opacity:f64,smoothing:f64,pressure:bool,pressure_opacity:f64,flow:f64,
     texture:Option<Texture>,
 }
-const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 3 21 L 5 14 L 15 4 Q 17 2 19 4 L 20 5 Q 22 7 20 9 L 10 19 Z M 5 14 L 10 19 M 13 6 L 18 11",width:4.,color:[39,72,108],opacity:1.,smoothing:0.75,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
-const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 4 20 L 5 15 L 16 4 L 20 8 L 9 19 Z M 13 7 L 17 11 M 5 15 L 9 19",width:1.5,pressure:false,..PEN};
-const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 3 21 L 6 13 L 16 3 L 21 8 L 11 18 Z M 6 13 L 11 18 M 14 5 L 19 10 M 3 21 L 7 19",width:3.5,color:[90,90,90],opacity:0.95,smoothing:0.35,pressure:false,pressure_opacity:1.,flow:0.9,
-    texture:Some(Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)}),..PEN};
-const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 3 17 L 12 8 L 18 14 L 9 23 L 3 23 Z M 12 8 L 16 4 Q 17 3 18 4 L 21 7 Q 22 8 21 9 L 18 14 M 3 20 L 6 23",width:16.,color:[244,207,45],opacity:0.32,smoothing:0.35,pressure:false,..PEN};
+const PEN:InkBrush=InkBrush{id:TOOL,label:"Ink pen",icon:"M 8 17 Q 8.9 14.7 8.6 11.2 L 12 6.4 L 18 2.6 L 22.5 7.1 L 18.7 13.1 L 13.9 16.5 Q 10.6 16.2 8 17 Z M 12 6.4 L 18.7 13.1 M 8 17 L 11.9 13.1 M 12 11.3 Q 13 10.3 14 11.3 Q 15 12.3 14 13.3 Q 13 14.3 12 13.3 Q 11 12.3 12 11.3 Z",color_sample:"M 8.2 16.7 C 7.8 18 6.7 16.8 5.6 18.4 C 4.3 20.2 6.1 21.3 8 20.1 C 9.2 19.4 10.1 19 11.6 19.4 C 10.1 19.5 9.7 20 8.7 20.8 C 5.4 23.3 1.8 21.8 3.5 19 C 4.6 17.1 6.9 17.8 8.2 16.7 Z",width:4.,color:[39,72,108],opacity:1.,smoothing:0.75,pressure:true,pressure_opacity:0.,flow:1.,texture:None};
+const SPLIT_NIB:InkBrush=InkBrush{id:SPLIT,label:"Split nib",width:12.,color:[40,119,197],
+    icon:"M 5 19 L 6 13 L 15 3 L 21 9 L 12 19 Z M 5 19 L 15.5 8.5 M 10 14 L 13 17 M 13 11 L 16 14",..PEN};
+const SPLIT_SECONDARY:[u8;3]=[221,107,48];
+const FINE:InkBrush=InkBrush{id:FINELINER,label:"Fineliner",icon:"M 8.10 16.35 L 10.72 13.73 M 9.90 12.92 L 11.95 10.87 10.96 9.88 12.70 8.15 13.09 6.20 16.13 3.16 Q 16.76 2.53 17.43 3.20 L 21.25 7.02 Q 21.92 7.69 21.29 8.32 L 18.25 11.36 16.30 11.75 14.57 13.49 13.58 12.50 11.53 14.55 Z",color_sample:"M 8.8 16.7 Q 6.5 19.3 3.4 21.9 Q 2.8 22.45 2.3 21.85 Q 1.85 21.3 2.45 20.8 Q 5.4 18.35 7.7 15.8 Z",width:1.5,pressure:false,..PEN};
+const GRAPHITE:InkBrush=InkBrush{id:PENCIL,label:"Graphite",icon:"M 7.80 17.10 L 11.23 6.67 14.98 2.92 Q 15.61 2.29 16.29 2.96 L 21.94 8.61 Q 22.61 9.29 21.98 9.92 L 18.23 13.67 Z M 9.38 12.31 L 12.59 15.52 M 11.23 6.67 Q 13.28 11.62 18.23 13.67 M 14.38 10.52 L 19.11 5.79",color_sample:"M 8.2 16.4 L 8.9 17.2 L 3.2 22 L 2.3 21.1 Z M 6.3 17.35 L 6.9 17.95 L 2.15 21.25 L 1.75 20.6 Z M 8.8 18.1 L 9.35 18.75 L 5.05 22.2 L 4.45 21.55 Z M 6.3 21.05 L 6.8 21.6 L 5.95 22.2 L 5.45 21.68 Z",width:3.5,color:[90,90,90],opacity:0.95,smoothing:0.35,pressure:false,pressure_opacity:1.,flow:0.9,
+    texture:Some(Texture{crisp:false,strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)}),..PEN};
+const MARKER:InkBrush=InkBrush{id:HIGHLIGHT,label:"Highlight",icon:"M 5.25 12.39 L 8.65 9.00 13.24 6.52 15.93 3.83 Q 16.64 3.13 17.35 3.83 L 20.32 6.80 Q 21.02 7.51 20.32 8.22 L 17.63 10.91 15.15 15.50 11.76 18.90 Q 11.44 19.21 10.89 18.92 L 4.97 13.73 Q 4.40 13.25 5.25 12.39 Z M 8.83 8.90 L 15.25 15.32",color_sample:"M 4.48 13.41 L 11.31 19.06 9.32 19.71 3.88 20.42 1.40 20.27 1.90 16.39 Z",width:16.,color:[244,207,45],opacity:0.32,smoothing:0.35,pressure:false,..PEN};
 static INK_TYPE:InkType=InkType;
 impl Brush for InkBrush{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn tool_id(&self)->&'static str{self.id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{Some(self.icon)}
+    fn icon_color_sample(&self)->Option<&'static str>{Some(self.color_sample)}
+    fn palette_foreground(&self)->Option<&'static str>{(self.id!=HIGHLIGHT).then_some("color")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.ink.brushes",label:"Brushes"})}
     fn object_type(&self)->&dyn ObjectType{&INK_TYPE}
     fn follow_guides_by_default(&self)->bool{self.id==FINELINER}
@@ -321,6 +493,8 @@ impl Brush for InkBrush{
             methods.push(canvas_core::ScenarioMethod::new("tilt-pressure",&["pen"]));
             methods.push(canvas_core::ScenarioMethod::pointer("pigment-buildup"));
             methods.push(canvas_core::ScenarioMethod::new("paper-contour",&["pen"]));
+            methods.push(canvas_core::ScenarioMethod::new("pigment-standard",&["pen"]));
+            methods.push(canvas_core::ScenarioMethod::new("pigment-crisp",&["pen"]));
         }
         methods
     }
@@ -377,6 +551,28 @@ impl Brush for InkBrush{
             }
             contour.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
             cases.push(ToolScenario{method:"paper-contour".into(),device:"pen".into(),steps:contour});
+            for (method,crisp) in [("pigment-standard",false),("pigment-crisp",true)]{
+                // Same document positions, dynamics and tilt in both modes.
+                // Upright pressure ramp, tilted ramp, then crossed shading.
+                let mut steps=vec![ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"width":11.,"crisp":crisp}})}];
+                for (start,end,angle,ramp) in [
+                    ([25.,32.],[220.,32.],0.,true),
+                    ([25.,81.],[220.,81.],1.2,true),
+                    ([44.,124.],[205.,163.],1.2,false),
+                    ([44.,140.],[205.,123.],1.2,false),
+                    ([44.,156.],[205.,141.],1.2,false),
+                ]{
+                    let samples=(0..97).map(|i|{
+                        let t=i as f64/96.;
+                        let mut sample=Sample::new(Point::new(start[0]+(end[0]-start[0])*t,start[1]+(end[1]-start[1])*t),if ramp{0.12+0.88*t}else{0.62});
+                        sample.tilt=Some(canvas_core::PenTilt{inclination:angle,azimuth:Some(0.)});
+                        sample.time_ms=Some(i as f64*8.);sample
+                    }).collect();
+                    steps.push(ScenarioStep::Gesture{tool:None,samples});
+                }
+                steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(5),object_type:Some(TYPE.into()),..Default::default()}));
+                cases.push(ToolScenario{method:method.into(),device:"pen".into(),steps});
+            }
             // Repeated independent passes over one area. Undo/redo must
             // remove/restore only that pass while retaining the paper grain.
             for device in POINTER_DEVICES{
@@ -398,16 +594,25 @@ impl Brush for InkBrush{
     }
     fn parameters(&self)->Vec<Parameter>{
         let mut values=vec![
-            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().slider_style("width").describe("Stroke width in document units before pressure or tilt effects.").quick("M 3 5 L 21 5 M 3 12 L 21 12 M 3 19 L 21 19"),
-            Parameter::color("color","Color",self.color).describe("Pigment color of new strokes.").quick("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z"),
-            Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().slider_style("opacity").describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 2 C 9 7 4 12 4 16 C 4 24 20 24 20 16 C 20 12 15 7 12 2 Z"),
+            Parameter::number("width","Size",self.width,0.1,100.,&[0.5,1.,1.5,2.5,4.,7.,12.,16.,24.,40.]).logarithmic().slider_style("width").describe("Stroke width in document units before pressure or tilt effects.").quick("M 4 6 H 20 M 6 12 H 18 M 8 18 H 16"),
+            Parameter::color("color",if self.id==SPLIT{"Primary"}else{"Color"},self.color).describe("Pigment color of new strokes.").quick("M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z"),
+            Parameter::number("opacity","Opacity",self.opacity*self.flow,0.01,1.,&[0.1,0.25,0.5,0.75,1.]).percent().slider_style("opacity").describe("Controls overall mark intensity. Hardness and pressure still affect graphite deposition.").quick("M 12 3.5 C 15 8.1 18.5 11.4 18.5 15 C 18.5 18.6 15.6 21 12 21 C 8.4 21 5.5 18.6 5.5 15 C 5.5 11.4 9 8.1 12 3.5 Z M 8.5 15 C 8.5 16.8 9.6 18 11 18.3"),
             {
                 let range=Parameter::range("pressure_range","Pressure effect range",[0.,1.],0.,1.).percent().describe("Map physical pressure into these effective endpoints. Equal endpoints give constant pressure. Affects only pressure-driven brush properties.");
-                if self.pressure||self.pressure_opacity>0.||self.texture.is_some(){range}else{range.advanced()}
+                if self.pressure||self.pressure_opacity>0.||self.texture.is_some(){range.quick("M 4 12 H 20 M 8 8 V 16 M 16 8 V 16")}else{range.advanced()}
             },
             Parameter::number("pressure_opacity","Pressure → opacity",self.pressure_opacity,0.,1.,&[0.,0.5,1.]).percent().advanced().describe("How strongly effective stylus pressure changes mark opacity, independently of width and lead hardness."),
         ];
-        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,&[0.,0.35,0.6,0.75,1.]).percent().quick("M 3 16 Q 8 4 12 12 T 21 8").describe("Filters input jitter and smooths the centerline. Higher values reduce small irregularities."));
+        if self.id==SPLIT{
+            values.insert(2,Parameter::color("secondary_color","Secondary",SPLIT_SECONDARY)
+                .describe("Pigment on the other side of the split nib.")
+                .quick("M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z"));
+        }
+        values.push(Parameter::named_color_slot());
+        let (stops,help):(&[f64],_)=if matches!(self.id,TOOL|SPLIT){
+            (&[],"Smooths the path and pressure-driven width without changing pressure opacity. Increase it to reduce edge chatter.")
+        }else{(&[0.,0.35,0.6,0.75,1.],"Filters input jitter and smooths the centerline. Higher values reduce small irregularities.")};
+        values.push(Parameter::number("smoothing","Smoothing",self.smoothing,0.,1.,stops).percent().quick("M 4 16 C 7 16 7.5 8 11 8 C 14.5 8 15.5 16 19.5 11 L 20 10.5").describe(help));
         if self.id==HIGHLIGHT{
             // Highlighters have constant coverage, independently of stylus force.
             values.retain(|p|!matches!(p.key,"pressure_range"|"pressure_opacity"));
@@ -417,6 +622,7 @@ impl Brush for InkBrush{
             if let Some(h)=t.hardness{
                 values.push(Parameter::number("hardness","Lead hardness",h,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().marks(&[(0.,"6B"),(0.25,"3B"),(0.5,"HB"),(0.75,"3H"),(1.,"6H")]).describe("Soft lead transfers more pigment at light pressure; hard lead transfers less even under heavy pressure. Pencil grades are approximate reference points on the continuous scale."));
             }
+            values.push(Parameter::toggle("crisp","Crisp pigment",t.crisp).describe("More defined graphite deposits and a shorter edge fade. Retains paper tooth, tilt shading and pigment buildup."));
             values.extend([
                 Parameter::number("texture_strength","Texture strength",t.strength,0.,1.,&[0.,0.25,0.5,0.75,1.]).percent().advanced().describe("Intensity of the grain deposits relative to the smooth base."),
                 Parameter::number("grain","Grain size",t.grain,0.1,20.,&[0.2,0.5,1.,2.,4.]).advanced().describe("Size of individual pigment grains in document units."),
@@ -458,8 +664,8 @@ impl Brush for InkBrush{
         out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(90,90,90),width:1./ctx.view.scale,opacity:0.85})});
         Ok(())
     }
-    fn render_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
-        render_ink(self.ink(samples,settings)?,out)
+    fn render_samples(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
+        render_ink(self.preview_ink(samples,settings,ctx)?,out)
     }
     fn settings_preview(&self,settings:&Value,viewport:SweepViewport,ctx:&ToolRead<'_>)->Result<Option<ParameterSweep>>{
         let width=settings["width"].as_f64().ok_or("missing preview width")?;
@@ -483,7 +689,7 @@ impl Brush for InkBrush{
         // input beginning outside the snap radius.
         let mut settings=settings.clone();
         settings["follow_guides"]=Value::Bool(false);
-        let ink=self.ink(&samples,&settings)?;
+        let ink=self.preview_ink(&samples,&settings,ctx)?;
         if let Some(contacts)=contacts_for_ink(&ink)?{
             return Ok(Some(ParameterSweep{scale,paths,contacts}));
         }
@@ -516,7 +722,7 @@ impl Brush for InkBrush{
             if tilt>0.{s.tilt=Some(PenTilt{inclination:tilt,azimuth:Some(0.6)});}
             s
         }).collect::<Vec<_>>();
-        let ink=self.ink(&samples,&sample_settings)?;
+        let ink=self.preview_ink(&samples,&sample_settings,ctx)?;
         let profile=ParameterProfile{parameter,start:0.,end:length};
         let mut geometry=InkGeometry::update_profile(&ink,None,Some(&profile));
         let mut paths=vec![];
@@ -531,34 +737,44 @@ impl Brush for InkBrush{
         render_profile(&ink,&mut geometry,Some(&profile),false,&mut paths)?;
         Ok(Some(ParameterSweep{scale,paths,contacts:vec![]}))
     }
-    fn contact_samples(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<canvas_core::PreviewState>)>>{
+    fn contact_samples(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>)->Result<Option<(Vec<canvas_render::textured::Contact>,Option<canvas_core::PreviewState>)>>{
         if self.texture.is_none(){return Ok(None);}
-        let ink=self.ink(samples,settings)?;
+        let ink=self.preview_ink(samples,settings,ctx)?;
         if !ink.texture.is_some_and(analytic_contact_material){return Ok(None);}
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
         let contacts=contacts_for_geometry(&ink,&mut geometry,true)?;
         Ok(contacts.map(|contacts|(contacts,Some(canvas_core::PreviewState::new(geometry)))))
     }
-    fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,_ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
-        let ink=self.ink(samples,settings)?;
+    fn render_samples_incremental(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewState>,out:&mut Vec<Primitive>)->Result<Option<canvas_core::PreviewState>>{
+        let ink=self.preview_ink(samples,settings,ctx)?;
         let mut geometry=InkGeometry::update(&ink,previous.and_then(|p|p.get::<InkGeometry>()));
         render_geometry(&ink,&mut geometry,true,out)?;
         Ok(Some(canvas_core::PreviewState::new(geometry)))
     }
 }
 impl InkBrush{
+    fn preview_ink(&self,samples:&[PointerSample],settings:&Value,ctx:&ToolRead<'_>)->Result<Ink>{
+        let mut ink=self.ink(samples,settings)?;
+        if let Some(key)=ink.color_slot.as_deref(){
+            let Color(r,g,b)=ctx.document.named_palette().resolve(canvas_core::NamedColorBinding{key,fallback:ink.color}).color;
+            ink.color=[r,g,b];
+        }
+        Ok(ink)
+    }
     fn ink(&self,samples:&[PointerSample],settings:&Value)->Result<Ink>{
         let samples=samples.to_vec();
         let number=|key:&str|->Result<f64>{settings[key].as_f64().ok_or_else(||format!("missing parameter {key}").into())};
         let texture=if self.texture.is_some(){
             let first=samples.first().ok_or("empty texture stroke")?.position;
-            Some(Texture{strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
+            Some(Texture{crisp:settings["crisp"].as_bool().unwrap_or(false),strength:number("texture_strength")?,grain:number("grain")?,coverage:number("coverage")?,
                 base:number("base")?,edge:number("edge")?,variation:number("variation")?,
                 seed:first.x.to_bits().rotate_left(17)^first.y.to_bits(),
                 tilt_gain:number("tilt_gain")?,pressure_width:number("pressure_width")?,accumulation:number("accumulation")?,
                 hardness:self.texture.and_then(|t|t.hardness).map(|_|number("hardness")).transpose()?})
         }else{None};
         let ink=Ink{samples,texture,width:number("width")?,color:serde_json::from_value(settings["color"].clone())?,
+            secondary_color:if self.id==SPLIT{Some(serde_json::from_value(settings["secondary_color"].clone())?)}else{None},
+            color_slot:settings["color_slot"].as_str().filter(|key|!key.is_empty()).map(str::to_owned),
             opacity:number("opacity")?,flow:1.,pressure:self.pressure,
             pressure_range:settings.get("pressure_range").map(|v|serde_json::from_value(v.clone())).transpose()?.unwrap_or_else(full_pressure_range),
             uniform_coverage:self.uniform_coverage(settings),
@@ -620,8 +836,9 @@ impl phenix_plugin::PluginInstance for InkPlugin {
     fn contribute(&self, into: &mut phenix_plugin::Registrar) -> std::result::Result<(), phenix_plugin::Failure> {
         into.add(canvas_core::ObjectContribution(Box::new(InkType)))?;
         into.add(canvas_core::ObjectContribution(Box::new(FinelinerPathType)))?;
-        for brush in [PEN,FINE,GRAPHITE,MARKER]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
-        into.add(canvas_core::ToolContribution(Box::new(Eraser)))?;
+        // Split nib stays in the development composition as a multi-color test brush.
+        for brush in [PEN,FINE,GRAPHITE,MARKER,SPLIT_NIB]{into.add(canvas_core::ToolContribution(Box::new(BrushTool(brush))))?;}
+        into.add(canvas_core::ToolContribution(Box::new(eraser_tool::Eraser)))?;
         into.add(canvas_core::Workspace::new("phenix.ink.notes", "Notes", &[TOOL,FINELINER,PENCIL,HIGHLIGHT,ERASE]))?;
         Ok(())
     }
@@ -629,7 +846,7 @@ impl phenix_plugin::PluginInstance for InkPlugin {
 
 // Interpolate the filtered centerline with shared tangents. Raw mode stays a
 // polyline. Limit handle length to avoid large overshoot at tight corners.
-fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
+fn segment(samples:&[Sample],i:usize,strength:f64,continuous:bool)->PathCommand {
     let a=samples[i].position;
     let b=samples[i+1].position;
     let len=(b.x-a.x).hypot(b.y-a.y);
@@ -651,9 +868,32 @@ fn segment(samples:&[Sample],i:usize,strength:f64)->PathCommand {
     // Both neighboring segments use the same tangent direction.
     // Strength controls handle length, not a blend with two different
     // chord directions (which introduced visible tangent discontinuities).
-    let k=(0.15+0.85*strength)*len/3.;
+    let k=if continuous{strength+0.15*strength*(1.-strength)}else{0.15+0.85*strength};
+    let k=k*len/3.;
     PathCommand::Cubic(Point::new(a.x+ta.x*k,a.y+ta.y*k),
         Point::new(b.x-tb.x*k,b.y-tb.y*k),b)
+}
+const WIDTH_NEIGHBORS:usize=4;
+fn smooth_width_pressure(samples:&[Sample],i:usize,width:f64,strength:f64)->f64{
+    let pressure=samples[i].pressure;
+    if strength==0.{return pressure;}
+    // Work in travelled document distance, not time or screen zoom. A
+    // bounded symmetric neighborhood catches slow-pen pressure changes
+    // without delaying the stroke or invalidating its stable preview.
+    let reach=(width*0.22).clamp(0.5,20.);
+    let mut sum=pressure;let mut total=1.;
+    for direction in [-1,1]{
+        let mut index=i;let mut distance=0.;
+        for _ in 0..WIDTH_NEIGHBORS{
+            let Some(j)=index.checked_add_signed(direction).filter(|j|*j<samples.len())else{break;};
+            distance+=(samples[j].position-samples[index].position).hypot();
+            if distance>=reach{break;}
+            let weight=(1.-distance/reach).powi(2);
+            sum+=weight*samples[j].pressure;total+=weight;
+            index=j;
+        }
+    }
+    pressure+(sum/total-pressure)*(0.85*strength)
 }
 fn smooth_at(samples:&[Sample],i:usize,strength:f64)->Sample{
     let mut dst=samples[i];
@@ -685,314 +925,10 @@ mod tests {
 }
 
 pub const HIGHLIGHT:&str="phenix.ink.highlighter";
-pub const ERASE:&str="phenix.ink.eraser";
-use std::collections::{BTreeMap,BTreeSet};
-fn eraser_parameters()->Vec<Parameter>{
-    use canvas_core::ChoiceIcon;
-    vec![
-        Parameter::icon_choices("mode","Erase mode",serde_json::json!("stroke"),vec![
-            ("Whole stroke",serde_json::json!("stroke"),ChoiceIcon{path:"M 2 17 C 8 4 15 5 22 15",accent:Some("M 8 5 L 16 19 M 16 5 L 8 19")}),
-            ("Partial stroke",serde_json::json!("partial"),ChoiceIcon{path:"M 2 17 Q 5 9 9 9 M 16 9 Q 20 11 22 15",accent:Some("M 9 7 L 16 7 M 9 12 L 16 12 M 12 5 V 14")}),
-        ]),
-        Parameter::number("radius","Size",10.,1.,100.,&[2.,5.,10.,20.,40.]).logarithmic().slider_style("width").quick("M 12 3 A 9 9 0 1 0 12 21 A 9 9 0 1 0 12 3").describe("Eraser radius in screen pixels, independent of zoom."),
-        Parameter::toggle("selection_only","Selected objects only",false).quick("M 3 8 V 3 H 8 M 16 3 H 21 V 8 M 21 16 V 21 H 16 M 8 21 H 3 V 16").describe("Do not erase objects outside the current selection. An empty selection erases nothing."),
-    ]
-}
-fn erase_settings(ctx:&ToolRead<'_>)->Result<Value>{canvas_core::resolve_parameters(&eraser_parameters(),ctx.settings)}
-fn may_erase(ctx:&ToolRead<'_>,id:u64,settings:&Value)->bool{
-    ctx.document.editable_object(id).is_some()&&ctx.erasable(id)&&(!settings["selection_only"].as_bool().unwrap_or(false)||ctx.selection.contains(&id))
-}
-// Immutable individual fragments allow repeated eraser sweeps to share
-// unaffected pieces, including their potentially large sample arrays.
-struct EraseFragment{
-    ink:Ink,
-    // Conservative bounds of the raw centerline and its maximum contact
-    // radius, matching the splitter (not a substitute for paint hit tests).
-    bounds:[f64;4],
-    rendered:std::sync::OnceLock<Vec<Primitive>>,
-    contacts:std::sync::OnceLock<Vec<canvas_render::textured::Contact>>,
-}
-impl EraseFragment{
-    fn new(ink:Ink,transform:canvas_core::Transform)->Self{
-        let bounds=erase::fragment_bounds(&ink,transform);
-        Self{ink,bounds,rendered:Default::default(),contacts:Default::default()}
-    }
-    fn overlaps(&self,sweep:[f64;4],radius:f64)->bool{
-        // Nonfinite bounds must never cull a candidate.
-        if !self.bounds.iter().chain(sweep.iter()).all(|v|v.is_finite()){return true;}
-        self.bounds[0]<=sweep[2]+radius&&self.bounds[2]>=sweep[0]-radius&&
-        self.bounds[1]<=sweep[3]+radius&&self.bounds[3]>=sweep[1]-radius
-    }
-    fn paths(&self)->Result<&[Primitive]>{
-        if self.rendered.get().is_none(){
-            let mut paths=vec![];render_ink(self.ink.clone(),&mut paths)?;
-            let _=self.rendered.set(paths);
-        }
-        Ok(self.rendered.get().unwrap())
-    }
-    fn contact_geometry(&self)->Result<&[canvas_render::textured::Contact]>{
-        if self.contacts.get().is_none(){
-            let contacts=contacts_for_ink(&self.ink)?.ok_or("unsupported fragment material")?;
-            let _=self.contacts.set(contacts);
-        }
-        Ok(self.contacts.get().unwrap())
-    }
-}
-type Fragments=BTreeMap<u64,std::sync::Arc<Vec<std::sync::Arc<EraseFragment>>>>;
-#[derive(Clone,Default)]
-struct EraseState{fragments:Fragments,rendered:BTreeMap<u64,std::sync::Arc<Vec<Primitive>>>,contacts:BTreeMap<u64,std::sync::Arc<Vec<canvas_render::textured::Contact>>>}
-pub struct Eraser;
-impl Tool for Eraser {
-    fn radial_layout(&self,_:&ToolRead<'_>)->canvas_core::RadialLayout{
-        use canvas_core::{RadialControl,RadialLayout};
-        RadialLayout::Custom{controls:[("radius",120.),("mode",120.),("selection_only",120.)].into_iter().map(|(key,angle)|RadialControl::new(key,angle)).collect(),palette:None}
-    }
-    fn id(&self)-> &'static str { ERASE }
-    fn scenario_methods(&self)->Result<Vec<canvas_core::ScenarioMethod>>{
-        Ok(["tap","sweep","miss","retrace-multiple","partial-crossing","partial-long-sweep","partial-retrace-complete","partial-retrace-gaps","selected-only"].into_iter().map(canvas_core::ScenarioMethod::pointer).collect())
-    }
-    fn scenarios(&self)->Result<Vec<canvas_core::ToolScenario>>{
-        use canvas_core::{ScenarioStep,ScenarioExpectation,ToolScenario,POINTER_DEVICES,scenario_gesture,scenario_samples};
-        let mut out=vec![];
-        for device in POINTER_DEVICES{
-            let mut steps=Vec::new();
-            for i in 0..12{
-                let y=30.+i as f64*30.;
-                steps.push(ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,y),Point::new(130.,y)])});
-            }
-            steps.push(ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":10.}})});
-            let sweep:Vec<_>=(0..=120).map(|i|Point::new(80.,10.+i as f64*3.)).collect();
-            steps.push(scenario_gesture(device,&sweep));
-            steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(24),object_type:Some(TYPE.into()),..Default::default()}));
-            out.push(ToolScenario{method:"partial-long-sweep".into(),device:(*device).into(),steps});
-            out.push(ToolScenario{method:"partial-retrace-complete".into(),device:(*device).into(),steps:vec![
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(60.,40.),Point::new(70.,40.)])},
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(60.,100.),Point::new(70.,100.)])},
-                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":20.}})},
-                scenario_gesture(device,&[Point::new(65.,20.),Point::new(65.,60.),Point::new(65.,20.),Point::new(65.,120.),Point::new(65.,20.)]),
-                ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()})
-            ]});
-            // A long retrace crosses already erased gaps and cuts a second
-            // location; untouched fragments must not be regenerated.
-            let mut gap_steps=vec![
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(20.,100.),Point::new(220.,100.)])},
-                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial","radius":8.}})},
-            ];
-            let mut retrace=vec![Point::new(70.,60.)];
-            for i in 0..24{retrace.push(Point::new(70.,if i%2==0{140.}else{60.}));}
-            retrace.extend([Point::new(170.,60.),Point::new(170.,140.)]);
-            gap_steps.push(scenario_gesture(device,&retrace));
-            gap_steps.push(ScenarioStep::Expect(ScenarioExpectation{objects:Some(3),object_type:Some(TYPE.into()),..Default::default()}));
-            out.push(ToolScenario{method:"partial-retrace-gaps".into(),device:(*device).into(),steps:gap_steps});
-            out.push(ToolScenario{method:"partial-crossing".into(),device:(*device).into(),steps:vec![
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(130.,40.)])},
-                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"mode":"partial"}})},
-                scenario_gesture(device,&[Point::new(80.,10.),Point::new(80.,70.)]),
-                ScenarioStep::Expect(ScenarioExpectation{objects:Some(2),object_type:Some(TYPE.into()),..Default::default()})
-            ]});
-            out.push(ToolScenario{method:"selected-only".into(),device:(*device).into(),steps:vec![
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,100.),Point::new(100.,100.)])},
-                ScenarioStep::Gesture{tool:Some("phenix.selection.select".into()),samples:scenario_samples(device,&[Point::new(65.,40.)])},
-                ScenarioStep::Action{tool:None,input:serde_json::json!({"settings":{"selection_only":true}})},
-                scenario_gesture(device,&[Point::new(65.,15.),Point::new(65.,125.)]),
-                ScenarioStep::Expect(ScenarioExpectation{objects:Some(1),object_type:Some(TYPE.into()),..Default::default()})
-            ]});
-            out.push(ToolScenario{method:"retrace-multiple".into(),device:(*device).into(),steps:vec![
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
-                ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,100.),Point::new(100.,100.)])},
-                scenario_gesture(device,&[Point::new(65.,15.),Point::new(65.,125.),Point::new(65.,15.)]),
-                ScenarioStep::Expect(ScenarioExpectation{objects:Some(0),..Default::default()})
-            ]});
-            for method in ["tap","sweep","miss"]{
-                let points=match method{"tap"=>vec![Point::new(65.,40.)],"sweep"=>vec![Point::new(65.,15.),Point::new(65.,65.)],_=>vec![Point::new(65.,100.),Point::new(95.,110.)]};
-                out.push(ToolScenario{method:method.into(),device:(*device).into(),steps:vec![
-                    ScenarioStep::Gesture{tool:Some(TOOL.into()),samples:scenario_samples(device,&[Point::new(30.,40.),Point::new(100.,40.)])},
-                    scenario_gesture(device,&points),
-                    ScenarioStep::Expect(ScenarioExpectation{objects:Some(if method=="miss"{1}else{0}),..Default::default()})
-                ]});
-            }
-        }
-        Ok(out)
-    }
-    fn label(&self)-> &'static str { "Erase" }
-    fn icon(&self)->Option<&'static str>{Some("M 4 13 L 13 4 Q 15 2 17 4 L 21 8 Q 23 10 21 12 L 12 21 H 9 L 4 16 Q 2.5 14.5 4 13 Z M 8 9 L 17 18 M 12 21 H 22")}
-    fn gesture(&self)->Option<&dyn canvas_core::GestureTool> { Some(self) }
-    fn has_menu(&self)->bool{true}
-    fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ParameterPanel>>{
-        canvas_core::ParameterPanel::new(eraser_parameters(),ctx.settings)
-    }
-    fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::ToolMenu>>{
-        Ok(Some(canvas_core::ToolMenu{title:"Eraser settings".into(),choices:canvas_core::parameter_choices(&eraser_parameters(),ctx.settings)?}))
-    }
-    fn apply(&self,ctx:&mut canvas_core::ToolContext<'_>,input:Value)->Result<()>{
-        if let Some(settings)=input.get("settings"){*ctx.settings=canvas_core::update_parameters(&eraser_parameters(),ctx.settings,settings)?;return Ok(());}
-        let settings=erase_settings(&ctx.read())?;
-        let ids:BTreeSet<u64>=serde_json::from_value(input["ids"].clone())?;
-        if ids.iter().any(|id|!may_erase(&ctx.read(),*id,&settings)){return Err("object not erasable".into());}
-        if let Some(value)=input.get("fragments"){
-            let fragments:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
-            if settings["mode"]!="partial"||fragments.keys().copied().collect::<BTreeSet<_>>()!=ids{return Err("invalid partial erase".into());}
-            for (id,pieces) in fragments{
-                if ctx.document.object(id).is_none_or(|o|o.type_id!=TYPE){return Err("unsupported partial erase object".into());}
-                for payload in &pieces{INK_TYPE.validate(1,payload)?;}
-                let selected=ctx.selection.contains(&id);
-                let new_ids=ctx.document.replace_fragments(id,pieces)?;
-                if selected{ctx.selection.extend(new_ids);}
-            }
-            Ok(())
-        }else{ctx.document.remove_many(&ids)}
-    }
-}
-fn eraser_hits(ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<(Option<Point>,BTreeSet<u64>,EraseState)>{
-    let settings=erase_settings(ctx)?;
-    let partial=settings["mode"]=="partial";
-    let radius=settings["radius"].as_f64().ok_or("invalid eraser size")?/ctx.view.scale;
-    let previous=previous.filter(|p|p.sample_count>0&&p.sample_count<=samples.len());
-    let start=previous.map_or(0,|p|p.sample_count-1);
-    let points:Vec<_>=samples[start..].iter().map(|s|ctx.view.to_document(s.position)).collect();
-    let mut hidden=previous.map_or_else(BTreeSet::new,|p|p.hidden_objects.clone());
-    let mut state=previous.and_then(|p|p.state.as_ref()).and_then(|p|p.get::<EraseState>()).cloned().unwrap_or_default();
-    if previous.is_none_or(|p|p.sample_count<samples.len()){
-        let sweep=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|b,p|
-            [b[0].min(p.x),b[1].min(p.y),b[2].max(p.x),b[3].max(p.y)]);
-        let hits=ctx.hits_along_where(&points,radius,|object|{
-            // A whole-stroke hit is terminal. In partial mode only a
-            // completely removed source is terminal; surviving fragments
-            // may still be cut by a subsequent sweep.
-            if partial{
-                if object.type_id!=TYPE||object.attachment.is_some()||!object.geometry_bindings.is_empty()||
-                    state.fragments.get(&object.id).is_some_and(|pieces|!pieces.iter().any(|piece|piece.overlaps(sweep,radius))){return false;}
-            }else if hidden.contains(&object.id){return false;}
-            may_erase(ctx,object.id,&settings)
-        })?;
-        for id in hits{
-            if !partial{hidden.insert(id);continue;}
-            let Some(o)=ctx.document.object(id).filter(|o|o.type_id==TYPE)else{continue;};
-            if o.attachment.is_some()||!o.geometry_bindings.is_empty(){continue;}
-            let old=match state.fragments.get(&id){
-                Some(pieces) if pieces.is_empty()=>continue,
-                Some(pieces)=>pieces.clone(),
-                None=>std::sync::Arc::new(vec![std::sync::Arc::new(EraseFragment::new(decode(o.schema,&o.payload)?,o.transform))]),
-            };
-            let mut pieces=vec![];let mut changed=false;
-            for piece in old.iter(){
-                if piece.overlaps(sweep,radius){
-                    if let Some(next)=erase::split(&piece.ink,o.transform,&points,radius){
-                        pieces.extend(next.into_iter().map(|ink|std::sync::Arc::new(EraseFragment::new(ink,o.transform))));
-                        changed=true;continue;
-                    }
-                }
-                pieces.push(piece.clone());
-            }
-            if changed{hidden.insert(id);state.fragments.insert(id,std::sync::Arc::new(pieces));state.rendered.remove(&id);state.contacts.remove(&id);}
-        }
-    }
-    Ok((points.last().copied(),hidden,state))
-}
-fn fragment_values(state:&EraseState)->Result<BTreeMap<u64,Vec<Value>>>{
-    state.fragments.iter().map(|(id,pieces)|Ok((*id,pieces.iter().map(|p|serde_json::to_value(&p.ink)).collect::<std::result::Result<Vec<_>,_>>()?))).collect()
-}
-impl canvas_core::GestureTool for Eraser {
-    fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{self.commit_input(samples,ctx,None)}
-    fn commit_input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>,previous:Option<&canvas_core::PreviewHistory>)->Result<Option<Value>>{
-        let (last,ids,state)=eraser_hits(ctx,samples,previous)?;
-        if ids.is_empty(){return Ok(None);}
-        let mut input=serde_json::json!({"ids":ids,"last":last});
-        if erase_settings(ctx)?["mode"]=="partial"{input["fragments"]=serde_json::to_value(fragment_values(&state)?)?;}
-        Ok(Some(input))
-    }
-    fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<Option<canvas_core::GesturePreview>>{
-        let (last,hidden,state)=eraser_hits(ctx,samples,previous)?;
-        Ok(Some(eraser_preview(ctx,last,hidden,state,true)?))
-    }
-    fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&canvas_core::PreviewHistory>)->Result<canvas_core::GesturePreview>{
-        let (last,hidden,state)=eraser_hits(ctx,samples,previous)?;
-        eraser_preview(ctx,last,hidden,state,false)
-    }
-    fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<canvas_core::GesturePreview>{
-        let mut state=EraseState::default();
-        if let Some(value)=input.get("fragments"){
-            let pieces:BTreeMap<u64,Vec<Value>>=serde_json::from_value(value.clone())?;
-            for (id,values) in pieces{
-                let transform=ctx.document.object(id).ok_or("missing fragment source")?.transform;
-                state.fragments.insert(id,std::sync::Arc::new(values.iter().map(|v|decode(1,v).map(|ink|std::sync::Arc::new(EraseFragment::new(ink,transform)))).collect::<Result<Vec<_>>>()?));
-            }
-        }
-        eraser_preview(ctx,serde_json::from_value(input["last"].clone())?,serde_json::from_value(input["ids"].clone())?,state,false)
-    }
-}
-fn eraser_preview(ctx:&ToolRead<'_>,last:Option<Point>,hidden:BTreeSet<u64>,mut state:EraseState,accelerated:bool)->Result<canvas_core::GesturePreview>{
-    let mut p=canvas_core::GesturePreview::new(ctx.view);p.hidden_objects=hidden;
-    for (id,pieces) in &state.fragments{
-        let Some(o)=ctx.document.object(*id)else{continue;};
-        // All fragments share the original material. Use the same
-        // negotiated representation as the committed object and keep its
-        // layer/stack position. Empty fragment lists need no geometry.
-        if pieces.is_empty(){continue;}
-        if accelerated&&o.outline.is_none()&&pieces.iter().all(|piece|piece.ink.texture.is_some_and(analytic_contact_material)){
-            if !state.contacts.contains_key(id){
-                let mut contacts=vec![];
-                for piece in pieces.iter(){
-                    contacts.extend_from_slice(piece.contact_geometry()?);
-                }
-                state.contacts.insert(*id,std::sync::Arc::new(contacts));
-            }
-            p.contact_groups.push(canvas_core::ContactPreviewGroup{source:Some(*id),transform:o.transform,contacts:state.contacts[id].as_ref().clone()});
-            continue;
-        }
-        if !state.rendered.contains_key(id){
-            let mut paths=vec![];
-            for piece in pieces.iter(){paths.extend_from_slice(piece.paths()?);}
-            state.rendered.insert(*id,std::sync::Arc::new(paths));
-        }
-        // The preview transport still owns its group vector; reuse the
-        // expensive brush tessellation for every unchanged erased object.
-        p.replacement_sources.insert(p.groups.len(),*id);
-        p.groups.push((o.transform,state.rendered[id].as_ref().clone()));
-    }
-    p.state=Some(canvas_core::PreviewState::new(state));
-    if let Some(last)=last {
-        let radius=erase_settings(ctx)?["radius"].as_f64().ok_or("invalid eraser size")?/ctx.view.scale;
-        let commands=(0..=24).map(|n| {
-            let theta=n as f64/24.*std::f64::consts::TAU;
-            let q=Point::new(last.x+radius*theta.cos(),last.y+radius*theta.sin());
-            if n==0 {PathCommand::Move(q)} else {PathCommand::Line(q)}
-        }).collect();
-        p.paths.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(120,120,120),width:1./ctx.view.scale,opacity:1.})});
-    }
-    Ok(p)
-}
 
 #[cfg(test)]
 mod typed_preview_tests{
     use super::*;
-    #[test]
-    fn retained_eraser_fragment_has_conservative_bounds_and_reuses_geometry()->Result<()>{
-        use canvas_core::Transform;
-        let ink=Ink{samples:(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect(),
-            width:2.,smoothing:0.,color:[25,40,55],opacity:0.8,pressure:false,pressure_opacity:0.,
-            uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
-        let transform=Transform::rotation(0.3).then(Transform::translation(Point::new(25.,70.)));
-        let piece=EraseFragment::new(ink,transform);
-        let point=transform.apply(Point::new(750.,0.));
-        let miss=transform.apply(Point::new(750.,1000.));
-        assert!(piece.overlaps([point.x,point.y,point.x,point.y],5.));
-        assert!(!piece.overlaps([miss.x,miss.y,miss.x,miss.y],5.));
-        let shared=std::sync::Arc::new(piece);
-        let alias=shared.clone();
-        let paths=shared.paths()?;
-        assert!(!paths.is_empty());
-        assert!(std::ptr::eq(paths,alias.paths()?));
-        let cut=erase::split(&shared.ink,transform,&[point],5.).ok_or("missing cut")?;
-        assert_eq!(cut.len(),2);
-        let pieces:Vec<_>=cut.into_iter().map(|ink|EraseFragment::new(ink,transform)).collect();
-        let start=transform.apply(Point::new(50.,0.));
-        let query=[start.x,start.y,start.x,start.y];
-        assert!(pieces[0].overlaps(query,5.));
-        assert!(!pieces[1].overlaps(query,5.));
-        Ok(())
-    }
 
     #[test]
     fn pressure_range_maps_raw_input_and_preserves_stored_samples()->Result<()>{
@@ -1117,6 +1053,29 @@ mod incremental_geometry_tests{
 mod spatial_profile_tests{
     use super::*;
     #[test]
+    fn crisp_graphite_is_opt_in_and_committed_with_its_material()->Result<()>{
+        use canvas_core::{resolve_parameters,scenario_samples};
+        let samples=scenario_samples("pen",&[Point::new(0.,2.),Point::new(48.,2.)]);
+        let settings=resolve_parameters(&GRAPHITE.parameters(),&Value::Null)?;
+        let default=GRAPHITE.ink(&samples,&settings)?;
+        assert!(serde_json::to_value(&default)?["texture"].get("crisp").is_none());
+        let ordinary=contacts_for_ink(&default)?.ok_or("missing default contacts")?;
+        assert!(ordinary.iter().all(|c|c.grain[3]<2.));
+        let settings=resolve_parameters(&GRAPHITE.parameters(),&serde_json::json!({"crisp":true}))?;
+        let marked=GRAPHITE.ink(&samples,&settings)?;
+        let saved=serde_json::to_value(&marked)?;
+        assert_eq!(saved["texture"]["crisp"],true);
+        let reopened:Ink=serde_json::from_value(saved)?;
+        let contacts=contacts_for_ink(&reopened)?.ok_or("missing crisp contacts")?;
+        assert_eq!(contacts,contacts_for_ink(&marked)?.ok_or("missing initial crisp contacts")?);
+        assert_eq!(ordinary.len(),contacts.len());
+        for (mut plain,marked) in ordinary.into_iter().zip(contacts){
+            plain.grain[3]+=2.;
+            assert_eq!(plain,marked);
+        }
+        Ok(())
+    }
+    #[test]
     fn constant_graphite_profile_matches_normal_pigment_exactly()->Result<()>{
         let samples=(0..129).map(|i|Sample::new(Point::new(i as f64*0.75,24.),0.75)).collect::<Vec<_>>();
         let settings=canvas_core::resolve_parameters(&GRAPHITE.parameters(),&Value::Null)?;
@@ -1207,7 +1166,7 @@ fn contacts_for_geometry_profile(ink:&Ink,geometry:&mut InkGeometry,profile:Opti
             start:[a.position.x as f32,a.position.y as f32],end:[b.position.x as f32,b.position.y as f32],
             axes:[(major*0.5) as f32,(minor*0.5) as f32,x as f32,y as f32],
             transfer:[(texture.coverage*recruitment) as f32,tooth_loss as f32,(style.alpha((sample.position,sample.pressure))*texture.strength*mass/side.sqrt()) as f32,texture.edge as f32],
-            grain:[texture.grain.min(style.width(sample.position)).max(0.05) as f32,texture.variation as f32,(texture.seed%65521) as f32,if dot{1.}else{0.}],
+            grain:[texture.grain.min(style.width(sample.position)).max(0.05) as f32,texture.variation as f32,(texture.seed%65521) as f32,canvas_render::textured::Contact::flags(dot,texture.crisp)],
             material:[color[0],color[1],color[2],texture.accumulation as f32],
         }
     };
@@ -1246,7 +1205,7 @@ pub fn textured_contact_mesh(schema:u32,payload:&Value)->Result<Option<Vec<canva
 fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
     let mut samples=vec![Sample::new(Point::new(10.,20.),0.2),Sample::new(Point::new(110.,20.),0.8)];
     let t=GRAPHITE.texture.unwrap();
-    let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
+    let mut ink=Ink{samples:samples.clone(),width:20.,smoothing:0.,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:false,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:Some(t)};
     let original_contacts=contacts_for_ink(&ink).unwrap().unwrap();
     let original=textured_contact_mesh(1,&serde_json::to_value(&ink).unwrap()).unwrap().unwrap();
     // A pressure ramp requires more than one contact even on a straight
@@ -1267,7 +1226,7 @@ fn textured_mesh_preserves_pressure_tilt_and_stationary_contact(){
 #[cfg(test)]
 #[test]
 fn gpu_preview_retains_subdivision_and_matches_full_rebuild()->Result<()>{
-    let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:GRAPHITE.texture};
+    let mut ink=Ink{samples:(0..64).map(|i|Sample::new(Point::new(i as f64*2.,(i as f64*0.2).sin()*20.),0.2+i as f64/100.)).collect(),width:20.,smoothing:0.75,color:GRAPHITE.color,secondary_color:None,color_slot:None,opacity:GRAPHITE.opacity,pressure:true,pressure_opacity:1.,uniform_coverage:false,pressure_range:[0.,1.],flow:GRAPHITE.flow,texture:GRAPHITE.texture};
     let mut previous=None;
     for step in 0..6{
         let mut geometry=InkGeometry::update(&ink,previous.as_ref());
@@ -1318,4 +1277,92 @@ fn long_analytic_zigzag_is_not_rejected_by_dab_allocation_budget()->Result<()>{
         previous=Some(geometry);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod flowing_outline_tests{
+    use super::*;
+    fn jitter()->Vec<Sample>{
+        [(0.,0.,0.95),(0.14,0.03,1.),(0.01,-0.01,0.96),(-0.16,0.13,0.78),
+         (0.03,0.08,0.98),(-0.02,-0.02,0.83),(-0.2,0.17,0.94)]
+            .into_iter().map(|(x,y,p)|Sample::new(Point::new(x,y),p)).collect()
+    }
+    #[test]
+    fn wide_ink_does_not_spike_during_nearly_stationary_reversal()->Result<()>{
+        let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["width"]=serde_json::json!(100.);
+        let mut samples=jitter();
+        // Keep the jitter within a real stroke, so it exercises the ribbon
+        // geometry rather than being simplified into a stationary contact.
+        samples.push(Sample::new(Point::new(0.8,9.),0.95));
+        for strength in [0.,0.35,0.75,1.]{
+            settings["smoothing"]=serde_json::json!(strength);
+            let ink=PEN.ink(&samples,&settings)?;
+            let mut out=vec![];
+            render_ink(ink,&mut out)?;
+            let [Primitive::Ribbon{sections,..}]=out.as_slice()else{panic!("expected a variable-width ribbon");};
+            let extent=sections.iter().flat_map(|s|[s.left,s.right]).map(|p|p.x.abs()).fold(0.,f64::max);
+            assert!(extent<=50.9,"static 50-unit radius inflated to {extent} at smoothing {strength}");
+        }
+        Ok(())
+    }
+    #[test]
+    fn broad_held_contact_marks_a_single_round_peak_for_pressure_changes()->Result<()>{
+        let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["width"]=serde_json::json!(100.);
+        settings["smoothing"]=serde_json::json!(0.75);
+        let samples=[Sample::new(Point::new(50.,50.),0.1),Sample::new(Point::new(50.7,51.2),0.9),
+            Sample::new(Point::new(49.8,50.7),0.16)];
+        let ink=PEN.ink(&samples,&settings)?;
+        let mut out=vec![];render_ink(ink,&mut out)?;
+        let [Primitive::Path{commands,stroke:Some(stroke),..}]=out.as_slice()else{panic!("expected one round native contact");};
+        assert_eq!(commands.as_slice(),&[PathCommand::Move(samples[0].position),PathCommand::Line(Point::new(50.001,50.))]);
+        assert!((stroke.width-91.).abs()<1e-10);
+        Ok(())
+    }
+    #[test]
+    fn smoothing_is_continuous_and_filters_radius_without_filtering_pigment()->Result<()>{
+        let control=PEN.parameters().into_iter().find(|p|p.key=="smoothing").unwrap();
+        assert!(matches!(control.kind,canvas_core::ParameterKind::Number{choices,..} if choices.is_empty()));
+        let mut settings=canvas_core::resolve_parameters(&PEN.parameters(),&Value::Null)?;
+        settings["width"]=serde_json::json!(100.);
+        settings["pressure_opacity"]=serde_json::json!(0.8);
+        let samples:Vec<_>=(0..9).map(|i|Sample::new(Point::new(i as f64*1.1,0.),if i==4{0.95}else{0.3})).collect();
+        let mut prior_width=1.;
+        for strength in [0.,0.01,0.1,0.37,0.62,0.75,1.]{
+            settings["smoothing"]=serde_json::json!(strength);
+            let ink=PEN.ink(&samples,&settings)?;
+            let geometry=InkGeometry::update(&ink,None);
+            let width=geometry.width_pressures.as_ref().unwrap().values()[4];
+            assert!(width<prior_width&&width>=0.3);
+            prior_width=width;
+            assert_eq!(geometry.samples.values().iter().map(|s|s.pressure).collect::<Vec<_>>(),
+                samples.iter().map(|s|s.pressure).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod split_review_tests{
+    use super::*;
+    #[test]
+    fn split_nib_has_a_complete_round_dot_and_opposite_sides()->Result<()>{
+        let mut settings=canvas_core::resolve_parameters(&SPLIT_NIB.parameters(),&Value::Null)?;
+        settings["opacity"]=serde_json::json!(0.7);
+        let sample=|x,p|Sample::new(Point::new(x,40.),p);
+        for samples in [vec![sample(20.,1.)],vec![sample(20.,1.),sample(95.,1.)]]{
+            let mut out=vec![];
+            render_ink(SPLIT_NIB.ink(&samples,&settings)?,&mut out)?;
+            let [Primitive::Ribbon{sections:a,color:primary},Primitive::Ribbon{sections:b,color:secondary}]=out.as_slice()
+                else{panic!("expected two solid pigments");};
+            assert_ne!(primary,secondary);
+            assert!(a.len()>=14,"expected both sampled semicircles");
+            assert_eq!(a.len(),b.len());
+            assert!(a.iter().zip(b).all(|(a,b)|a.right==b.left&&a.opacity==b.opacity));
+            assert!(a.iter().any(|a|a.left.y>40.5));
+            assert!(b.iter().any(|b|b.right.y<39.5));
+        }
+        Ok(())
+    }
 }

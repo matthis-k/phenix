@@ -89,7 +89,7 @@ impl ToolRead<'_>{
     /// Resolve a single context for an entire presentation/gesture. Visible
     /// overlapping regions follow document paint order (topmost wins).
     pub fn measurement_region_at(&self,at:Point)->Result<Option<(u64,MeasurementRegion)>>{
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+        for layer in self.document.scoped_layers(self.document.layer_scope(self.active_layer)).rev().filter(|l|self.document.layer_access(l.id,false)){
             for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
                 let Some(region)=provider.0.measurement_region(o.schema,&o.payload)?else{continue;};

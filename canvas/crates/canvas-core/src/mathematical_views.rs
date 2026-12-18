@@ -432,6 +432,46 @@ impl RepresentationCache{
     pub(crate) fn remove_object(&mut self,id:u64){self.storage.invalidate(|(key,_)|*key==id);}
 }
 
+/// Complete transverse roots for two full, circular views. Unlike a
+/// general conic seed, a circle pair has at most one crossing of each
+/// orientation, even when a single drag moves it far from its old seed.
+pub(crate) fn circle_pair_crossings(a:&RepresentationSet,b:&RepresentationSet)->SolverOutcome<Vec<Point>>{
+    fn circle(v:&EllipticArcView)->Option<(Point,f64)>{
+        if v.sweep.abs()!=std::f64::consts::TAU{return None;}
+        let rx=v.x.hypot();let ry=v.y.hypot();
+        if !rx.is_finite()||!ry.is_finite()||rx<=0.||ry<=0.{return None;}
+        let tolerance=32.*f64::EPSILON;
+        if (rx-ry).abs()>tolerance*rx.max(ry)||(v.x/rx).dot(v.y/ry).abs()>tolerance{return None;}
+        Some((v.center,rx))
+    }
+    let Some((a,ra))=a.get::<EllipticArcView>().and_then(circle)else{return SolverOutcome::Inconclusive;};
+    let Some((b,rb))=b.get::<EllipticArcView>().and_then(circle)else{return SolverOutcome::Inconclusive;};
+    let axis=b-a;
+    let distance=axis.hypot();
+    if !distance.is_finite(){return SolverOutcome::Inconclusive;}
+    if distance==0.{return SolverOutcome::Solved(vec![]);}
+    let scale=ra.max(rb).max(distance);
+    let sum=ra/scale+rb/scale;
+    let diff=(ra-rb)/scale;
+    let d=distance/scale;
+    let outside=sum-d;
+    let inside=(distance-(ra-rb).abs())/scale;
+    // Within floating-point uncertainty a tangent has no two distinct
+    // oriented branches. Do not feed it to a residual-only fallback.
+    let roundoff=8.*f64::EPSILON;
+    if outside<=roundoff||inside<=roundoff*d.max(diff.abs()){return SolverOutcome::Solved(vec![]);}
+    // Factored triangle area avoids subtracting two nearly equal squared
+    // radii at either (internal or external) tangency.
+    if d==0.{return SolverOutcome::Inconclusive;}
+    let height=((sum+d)*outside).sqrt()*((1.+diff.abs()/d)*(inside/d)).sqrt()*0.5;
+    let along=(d+(diff/d)*sum)*0.5;
+    let unit=axis/distance;let perp=Vec2::new(-unit.y,unit.x);
+    let foot=a+unit*(along*scale);
+    let points=[foot+perp*(height*scale),foot-perp*(height*scale)];
+    if points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return SolverOutcome::Inconclusive;}
+    SolverOutcome::Solved(points.to_vec())
+}
+
 /// Intersection of two normalized implicit supporting lines.
 pub struct LineLineSolver;
 impl IntersectionSolver<LineEquation,LineEquation> for LineLineSolver{
@@ -903,6 +943,27 @@ mod tests{
     use super::*;
     use crate::{AffineCurve,CurveDomain,Document};
     fn p(x:f64,y:f64)->Point{Point::new(x,y)}
+    #[test]
+    fn complete_circle_pair_classifies_both_tangencies_without_a_dead_zone(){
+        let arc=|x,rx,ry,sweep|{
+            let mut views=RepresentationSet::default();
+            views.insert(EllipticArcView::new(p(x,0.),Vec2::new(rx,0.),Vec2::new(0.,ry),0.,sweep).unwrap());
+            views
+        };
+        let turn=std::f64::consts::TAU;
+        let a=arc(0.,5.,5.,turn);
+        for (x,count) in [(2.-1e-10,0),(2.,0),(2.+1e-10,2),(8.-1e-10,2),(8.,0),(8.+1e-10,0)]{
+            let b=arc(x,3.,3.,turn);
+            let SolverOutcome::Solved(points)=circle_pair_crossings(&a,&b)else{panic!("circle pair was inconclusive");};
+            assert_eq!(points.len(),count,"center distance {x}");
+            for point in points{
+                assert!(((point-p(0.,0.)).hypot()-5.).abs()<1e-12);
+                assert!(((point-p(x,0.)).hypot()-3.).abs()<1e-12);
+            }
+        }
+        assert!(matches!(circle_pair_crossings(&a,&arc(4.,3.,2.,turn)),SolverOutcome::Inconclusive));
+        assert!(matches!(circle_pair_crossings(&a,&arc(4.,3.,3.,turn/2.)),SolverOutcome::Inconclusive));
+    }
     #[test]
     fn typed_strategy_supports_swapped_capabilities_and_all_conic_roots(){
         let mut a=RepresentationSet::default();let mut b=RepresentationSet::default();

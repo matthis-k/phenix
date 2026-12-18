@@ -21,6 +21,17 @@ This repository owns the document model, plugin composition, tools and input beh
 - Test actual behavior: core-only composition, external plugin symmetry, transactional rollback, preservation with absent providers.
 - Keep documentation concise and central. Add implementation details in code only where non-obvious.
 
+## What ought to be a plugin
+
+- A plugin is a capability or cohesive family that has a reason to be enabled, omitted, or replaced as a unit. One plugin can contribute several tools, object providers, mathematical adapters, and workspaces.
+- Use internal modules for variants that share an authored model or implementation invariants and normally ship together. Do not create a plugin for every tool, setting, file, renderer primitive, or toolbar category.
+- Put domain behavior and replaceable UI policy in ordinary contributions. Put document integrity, routing, lifetime, authority, storage transactions, and rendering contracts in core or the host. Put defaults and activation choices in composition, not in special cases for a bundled provider.
+- Tool plugins opt into surface capabilities independently. A presenter owns its layout, visuals, and local gestures; it consumes shared commands and settings rather than owning tool state. The host arbitrates input, canvas occlusion, focus, and component lifetime.
+- A bundled plugin must use the same registration and service contract as a replacement. Preserve stable object/tool IDs and keep documents round-trippable with absent providers. Do not make a larger plugin “generic” by leaking its private model into an unrelated provider.
+- Require executable evidence for a new boundary: resolve the family in isolation when practical, exercise an independent consumer or replacement, and show that omission does not break unrelated work. If the second use case is hypothetical, keep a module before introducing a public extension protocol.
+
+See [Canvas plugin families](docs/plugin-families.md) and [frontend presenters](docs/frontend-presenters.md).
+
 ## Interaction rules
 
 - Stylus creates and edits; touch navigates by default, with opt-in finger drawing. Ignore incidental touch while a pen stroke owns the gesture. Never commit canceled input.

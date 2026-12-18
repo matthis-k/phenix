@@ -75,7 +75,7 @@ impl ContainerLayout for TableType{
 fn glyph(lines:&[(f64,f64,f64,f64)])->Vec<PathCommand>{
     lines.iter().flat_map(|&(a,b,c,d)|[PathCommand::Move(Point::new(a,b)),PathCommand::Line(Point::new(c,d))]).collect()
 }
-fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),target:ControlTarget::Point,radius:10.,icon,gesture,selected:false}}
+fn control(key:String,x:f64,y:f64,gesture:ControlGesture,icon:Vec<PathCommand>)->CanvasControl{CanvasControl{key,position:Point::new(x,y),target:ControlTarget::Point,radius:10.,icon,gesture,shape:Default::default(),selected:false}}
 fn focus(ctx:&ToolRead<'_>,o:&Object,t:&Table)->(usize,usize){
     if let Some(focus)=ctx.focus.filter(|f|f.parent==o.id){
         for (r,row) in t.rows.iter().enumerate(){for (c,col) in t.columns.iter().enumerate(){if key(row.id,col.id)==focus.slot{return(r,c);}}}
@@ -335,9 +335,10 @@ fn target(ctx:&ToolRead<'_>,p:Point)->Option<(u64,u64,u64)>{
 }
 fn bounds(a:Point,b:Point)->(Point,f64,f64){(Point::new(a.x.min(b.x),a.y.min(b.y)),(a.x-b.x).abs(),(a.y-b.y).abs())}
 impl Tool for TableTool{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::SIDEBAR_SURFACE]}
     fn id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Table"}
-    fn icon(&self)->Option<&'static str>{Some("M 3 4 L 21 4 L 21 20 L 3 20 Z M 3 10 L 21 10 M 3 15 L 21 15 M 12 4 L 12 20")}
+    fn icon(&self)->Option<&'static str>{Some("M 5.5 4.5 H 18.5 Q 20 4.5 20 6 V 18 Q 20 19.5 18.5 19.5 H 5.5 Q 4 19.5 4 18 V 6 Q 4 4.5 5.5 4.5 Z M 4 9.5 H 20 M 4 14.5 H 20 M 12 4.5 V 19.5")}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         Ok(["create","select-cell","move","alignment-range","row-column-header","resize-control"].into_iter().map(ScenarioMethod::pointer).collect())
@@ -393,7 +394,7 @@ impl Tool for TableTool{
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{ParameterPanel::new(params(),ctx.settings.get("params").unwrap_or(&Value::Null))}
     fn menu(&self,_:&ToolRead<'_>)->Result<Option<ToolMenu>>{Ok(Some(ToolMenu{title:"Table dimensions".into(),choices:vec![]}))}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None,confirm:None}))}
+    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<InteractionStatus>>{Ok(Some(InteractionStatus{hint:"Drag to create · alignment mode: drag cells or tap row/column headers".into(),pending:false,cancel:None,back:None,confirm:None,accept_adjustment:None,secondary:None}))}
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(p)=input.get("settings"){
             let p=canvas_core::update_parameters(&params(),ctx.settings.get("params").unwrap_or(&Value::Null),p)?;

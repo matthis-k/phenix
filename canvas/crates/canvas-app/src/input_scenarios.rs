@@ -32,6 +32,10 @@ impl Harness {
                         }
                     },
                     "app.save"=>self.session.save()?,
+                    "app.paste"=>{
+                        let tool=input["target"].as_str().ok_or("missing clipboard provider")?;
+                        self.action(tool,input["input"].clone())?;
+                    },
                     _=>self.action(&target,input)?,
                 }
             }

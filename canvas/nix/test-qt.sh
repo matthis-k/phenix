@@ -3,9 +3,10 @@
 set -euo pipefail
 exe="$(realpath "${1:?Qt executable required}")"
 out="$(realpath -m "${2:?artifact directory required}")"
+manifest="${3:-apps/qt/executable-checks.tsv}"
 mkdir -p "$out"
 export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
-export CANVAS_RENDER_ARTIFACT_DIR="$out"
+rm -f "$out/benchmark-complete"
 # Keep the benchmark machine fingerprint next to the timing table.
 if [[ -f nix/performance-metadata.sh ]]; then bash nix/performance-metadata.sh "$out/environment.txt"; fi
 work="$(mktemp -d)"
@@ -20,10 +21,15 @@ chmod 700 "$XDG_RUNTIME_DIR"
 printf 'scenario\tstatus\texit_code\n' > "$out/results.tsv"
 failed=0
 run_case() {
-    local name="$1" code=0
-    shift
+    local name="$1" artifact_dir="$2" code=0
+    shift 2
+    local -a environment=()
+    if [[ "${1:-}" == *=* ]]; then environment+=("$1"); shift; fi
     printf '\n=== %s ===\n' "$name"
-    timeout 240 "$exe" "$@" > "$out/$name.log" 2>&1 || code=$?
+    local state="$work/$name"
+    mkdir -p "$state/home" "$state/config" "$state/data" "$state/cache" "$artifact_dir"
+    HOME="$state/home" CANVAS_RENDER_ARTIFACT_DIR="$artifact_dir" XDG_CONFIG_HOME="$state/config" XDG_DATA_HOME="$state/data" \
+        XDG_CACHE_HOME="$state/cache" env "${environment[@]}" timeout 240 "$exe" "$@" > "$out/$name.log" 2>&1 || code=$?
     cat "$out/$name.log"
     if ((code)); then
         printf '%s\tfail\t%s\n' "$name" "$code" >> "$out/results.tsv"
@@ -33,13 +39,33 @@ run_case() {
         printf '%s\tpass\t0\n' "$name" >> "$out/results.tsv"
     fi
 }
-run_case renderer --smoke-test
-run_case shell --shell-test
-QT_SCALE_FACTOR=2 run_case icons-hidpi --icon-test
-for kind in mouse keyboard pen touch trackpad mixed media parity; do
-    run_case "$kind" --input-scenario "$kind"
-done
-run_case benchmark --benchmark
+# Run the provider failure cases on the same Qt runtime as the verifier.
+provider="$(dirname "$exe")/../libexec/phenix-canvas-tests/canvas-notebook-provider-test"
+if [[ ! -x "$provider" ]]; then provider="$(dirname "$exe")/canvas-notebook-provider-test"; fi
+provider_status=0
+"$provider" > "$out/canvas-notebook-provider.log" 2>&1 || provider_status=$?
+cat "$out/canvas-notebook-provider.log"
+if (( provider_status )); then failed=1; provider_result=fail; else provider_result=pass; fi
+printf 'canvas-notebook-provider\t%s\t%s\n' "$provider_result" "$provider_status" >> "$out/results.tsv"
+# CTest and the installed-app gate consume the same app-level cases.
+check_count=0
+while IFS='|' read -r name override arguments; do
+    [[ "$name" == canvas-* ]] || continue
+    check_count=$((check_count + 1))
+    artifact_dir="$out/$name"
+    if [[ "$name" == canvas-input-diagnostic-native ]]; then artifact_dir="$out/canvas-input-diagnostic"; fi
+    if [[ "$name" == canvas-input-diagnostic ]]; then rm -f "$artifact_dir/qt-diagnostic.json"; fi
+    read -r -a args <<< "$arguments"
+    for i in "${!args[@]}"; do args[i]="${args[i]/@ARTIFACTS@/$artifact_dir}"; done
+    if [[ "$override" == - ]]; then
+        run_case "$name" "$artifact_dir" "${args[@]}"
+    else
+        run_case "$name" "$artifact_dir" "$override" "${args[@]}"
+    fi
+done < "$manifest"
+if ((check_count == 0)); then echo 'No executable Qt checks were configured' >&2; exit 1; fi
+# Performance reporting stays in the installed-app benchmark path.
+run_case benchmark "$out" --benchmark
 cat "$out/results.tsv"
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {

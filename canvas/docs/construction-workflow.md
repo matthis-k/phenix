@@ -6,6 +6,8 @@ The dock exposes Normal (universal edit), Insert (painted content creation) and 
 
 Normal tap selects visible, editable artwork or reference geometry. Expose actual mathematical handles, with a clear reference-visibility control. Point markers have priority at their visible handles; for coincident equivalent appearance/definition prefer the artwork and expose the definition in its properties or the construction-only scope. Retain the remembered artwork/construction/both filters for selection, and provide rectangle/lasso as region strategies, not independent construction modes. A stationary tap outside clears selection; drag from an existing handle edits, drag from empty space creates a region selection; secondary action opens the object's context menu. A pen hold, touch hold and desktop right-click resolve to the same context intent. Two-finger navigation does not commit a draft.
 
+**Normal → Selection scope** defaults to **Auto**. Activating a guide-construction tool makes Auto target Construction; activating an ink, quick-shape, Fill, or Outline tool makes it target Artwork. Pan, zoom, and the eraser leave the previous context intact. Choose Artwork, Construction, or Both to pin the scope, or return to Auto. This is a selection filter, not a document layer change. An out-of-scope selection is cleared when entering Normal; scope preferences survive page changes in the current session.
+
 ## Property editor
 
 One Properties context action opens a nonmodal, content-sized panel. Providers describe typed properties, units, labels, validation and mathematical edits; core resolves the authoritative geometry, exposes current input constraints, previews the affected dependency closure and commits atomically. Use existing parameter widgets and measurement formatting rather than hardcoding shape IDs in Qt. Use the same path for numeric entry and drag handles.
@@ -15,6 +17,15 @@ For a line show endpoint coordinates, length, angle and reference endpoint. A sh
 ## Persistent intersections
 
 Capture exact named features plus seeds for both curves, not just the current crossing coordinate. Reuse the existing directed dependency graph, expanding relation inputs to multiple sources. Core provides feature resolution, topological reconciliation, cycle detection, transactions, dependency lifetime/remapping and preview; the point/relation provider chooses the mathematical relation and branch. Use the existing bounded curve intersection solver as a starting primitive, with branch continuity and finite-domain validation. Persist the selected branch and refine from the previous materialized solution, updating the seeds only on a successful transaction. Reject edits that remove the required branch rather than choosing an unrelated crossing or silently freezing/detaching it. Explicit detach makes a free point at its current position; deletion must disclose/remove or explicitly detach affected relations. A point at an existing independent point should reuse that identity for subsequent construction; a new intersection point depends on both parents and has zero independent degrees of freedom.
+
+## Reusing position and direction
+
+- Quick rectangles keep corner snaps attached by default. A corner placed on another rectangle's edge retains that edge and its relative position, not just the coordinates it had during the drag. Two corners snapped to opposite edges follow those edges when the source is resized. Turn Stay attached off for placement only. Existing placement-only rectangles are not silently relinked.
+- Position snaps share the existing named point, curve coordinate, or crossing. Stay attached controls persistence. A positional snap never implies a direction lock.
+- In Angle, tap a straight guide's body to set the vertex and first arm, then place the second arm. A drag from the same guide draws the first arm normally. A tap at an endpoint or crossing sets only the vertex; tap a line through it to choose that direction explicitly. The active guide highlights; **Position only** preserves the vertex and returns to a manual first arm.
+- An attached Angle follows its baseline. If the second arm has no independent attachment, it preserves the measured angle when the guide turns. With Stay attached off, the same tap copies the guide once.
+- In a rotated rectangle method, tap a finite segment as a base edge, diameter, or center-to-extent reference, as appropriate to the method, then drag sideways to set the perpendicular extent. Rotated ellipse and oval take the same segment as their first diameter; center-first methods use its midpoint and one end. These shapes copy the segment's true dimensions rather than choosing an arbitrary visible length. With Stay attached on, moving or turning the base updates the shape while you drag. The base controls its first extent while the perpendicular extent stays independent. Detach base keeps the current shape in place and releases both bindings at once. Stay attached off makes a one-time copy. Circle's explicit Diameter method can also use the entire segment in one tap, attached if requested. Axis-aligned/diagonal presets and pen gestures don't borrow direction.
+- The construction adapter handles gesture intent and transient highlighting. Shape plugins opt in only where their first capture is a real axis, and decide how a persistent reference changes their mathematical payload. There are no shape IDs in the adapter or Qt frontend.
 
 ## Guide traversal
 
@@ -57,3 +68,46 @@ Region edit and final-subtraction previews now use the same snapshot reconciliat
 The four region tools now declare plugin-owned coordinate-only scenarios for all four pointer devices, covering direct sweep/trace construction and the corresponding filled/outlined render output. Replays share identical pointer dynamics because these tools ignore pressure, tilt and timing. Composed workflow tests remain the authority for multi-tool transitions and dependent appearance edits. Native device testing remains separate; CI pending.
 
 User-test follow-up: the stadium/oval provider previously exposed an unnamed curve, so persistent arrangement collection omitted it entirely. Its perimeter now has a stable name and normalized arc-length parameterization with a local positive-X seam, including the circular case and long-axis transitions. Added a composed three-sided outline intersecting an oval, with an actual linked fill checkpoint. CI pending. Tangent/coincident degeneracies and other reported sweep errors still need separate investigation.
+
+## Plugin capture flows and source audit
+
+Implement `Construction::capture_flow` for each representation. It replaces separate rules for gesture stages, bound handles, crossing factories, and borrowed axes. The same flow drives manual capture, tap-to-reuse, preview and commit, and the normal gesture scenario expansion. For example, an external triangle can define:
+
+```rust
+CaptureFlow::new(&[Capture::Endpoints, Capture::Point])
+    .reuse_baseline(BaselineInput::axis(
+        AxisCaptureOrigin::Base, "Drag sideways to set triangle height",
+    ))
+```
+
+The triangle implements its dimensions and `apply_attached_axis`; it does not implement pointer routing, attachment storage, detach, or dependent updates. To bind single captures, declare `.bind(&[(slot, "provider-handle")])`. For an Angle-style definition, `BaselineInput::direction` uses slots 0 and 1; a Circle-style diameter uses `BaselineInput::segment`. Both require those two handle declarations. An `axis` receives the two positions as one frame and detaches as a unit. Providers publish stable curve names and mathematical views to make their own geometry available to another plugin.
+
+| Construction family | Inputs retained with Stay attached | Intentionally not inferred |
+| --- | --- | --- |
+| Point; line, ray, infinite line | Captured point or named positions; a stored crossing follows both sources | A normal endpoint drag does not borrow a whole line |
+| Angle | Vertex and a deliberately borrowed first direction; the second arm can have its own point source | A tap on an ambiguous crossing doesn't choose a direction for you |
+| Circle | Center/radius, three circumference points, or both ends of a selected diameter | Bounding-square corners are placement aids |
+| Rectangle | Quick diagonal can bind its corners; free-orientation methods can retain the base or axis | The four-boundary draft can still be adjusted or rotated without imposing a source relationship |
+| Ellipse and oval | First axis in oriented methods, with independent perpendicular extent | Axis-aligned quick diagonal and boundary methods remain placement gestures |
+| Bézier | Start and end positions, including saved crossings | Tangent assistance and independent control points are not invented as live constraints |
+| Segment, area, fill, outline | Existing native span/region and outline relations | These selection/tracing tools don't need to pretend to be endpoint gestures |
+
+The composition replays cover a standard guide driving an independent plugin's triangle, its published side driving a standard circle, and both updating in the same preview/commit. Built-in axis replays check translation, rotation, resizing, independent height, copy-only placement, and detach. Ordinary drags remain valid alternatives to explicit reuse; turning Stay attached off makes a snapshot, not another geometry type.
+
+### Values versus variants
+
+Use a continuous number with soft ticks for common angles, rather than a different method for every preset. This applies to guide-relative lines, arc bounds, orientation, and construction/selection rotation increments. A tick influences pointer input nearby; it never limits exact typed values. The actual drawing snap increment remains independent of the slider's detents. For **On guide** and **Through point**, drag around the compact Guide angle dial directly in quick or full settings. Tap its value (or the compass button in full settings) to open the expanded dial and exact field. Twelve o’clock is zero; clockwise is positive, and the continuous signed angle softly snaps near 45° marks.
+
+Keep a selector when it changes the mathematical constraint or the capture gesture. Point has one position; line extent controls its domain; constructing from a radius, diameter or three points consumes different inputs. An arc needs distinct start and end bearings plus the choice of which sweep to keep. A stadium is not an ellipse, and the four-sided variants keep different corner constraints when edited. Bézier modes define the curve through different inputs. Curve extraction and area extraction have different targets. For symmetry, a half-turn is an even two-sector rotation; adding reflection changes the result and remains an explicit choice.
+
+The Line family's **Start arrow** and **End arrow** are independent toggles. A segment exposes both, a ray exposes only its finite start, and an infinite line has neither. Arrowheads decorate the shaft without changing its extent, snaps, or direction.
+
+**Polygon** starts at four sides. The Sides control steers the next construction, not an already placed polygon. Free places one corner per tap. Regular starts from one dragged edge and keeps equal sides and equal angles; four sides is a square. Equal angles starts with a dragged edge and a tap to position the far side; its side lengths remain independent. It is only listed from five sides upward because at three it is Regular, and at four it is Rectangle. Rectangle and Parallelogram remain available at four sides.
+
+### Adjusting a placed guide
+
+With Quick draw off, the placed guide keeps its handles. A gesture that starts on a handle adjusts the guide; a gesture that starts away from its adjustment affordances accepts it without creating another guide. Start a fresh gesture to place the next guide. Quick draw skips that acceptance step. Changing the capture method also leaves the previous adjustment so the first gesture can pick the new method’s input.
+
+For Through point, pick the direction source first. The next pen-down can snap to a nearby point or crossing. Dragging from there still sets length and side relative to the snapped start without pulling the tip to another point. Stay attached links the direction source; the chosen through-point position remains independently editable.
+
+Erasing construction uses the same reference overlay in both preview backends. While using the barrel eraser, the current scope decides what is eligible; surviving guides remain visible during the stroke.

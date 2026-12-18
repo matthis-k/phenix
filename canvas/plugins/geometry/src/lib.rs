@@ -1,16 +1,27 @@
+mod arcs;
+mod quadrilateral;
+mod polygon;
+mod polygon_equal;
+pub use polygon::{FREE as POLYGON_FREE_TOOL,REGULAR as REGULAR_POLYGON_TOOL,EQUAL as EQUAL_POLYGON_TOOL};
+mod fill_paint;
 use canvas_core::{Color, ObjectType, PathCommand, Point, Primitive, Result, Stroke, Capture, Construction, ConstructionTool, ObjectDraft, PayloadEditing, CanvasControl};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 mod straight;
 mod rounded;
 mod boundaries;
+mod bezier;
+mod bezier_chain;
 mod calibration;
 mod point;
 mod angle;
 mod regions;
+mod symmetry;
+pub use symmetry::TOOL as SYMMETRY_TOOL;
 pub use regions::{SEGMENT_TOOL,AREA_TOOL,FILL_TOOL,OUTLINE_TOOL};
 pub use angle::ANGLE_TOOL;
 pub use point::POINT_TOOL;
+pub use bezier::TOOL as BEZIER_TOOL;
 pub const TYPE: &str = "phenix.geometry.circle";
 pub const TOOL: &str = "phenix.geometry.circle-tool";
 /// Construction parameters survive independently of the supporting circle.
@@ -176,6 +187,7 @@ impl ObjectType for CircleType {
     fn geometry(&self)->Option<&dyn canvas_core::GeometryProvider> { Some(self) }
     fn editing(&self)->Option<&dyn PayloadEditing>{Some(self)}
     fn id(&self) -> &'static str { TYPE }
+    fn erasable_outline(&self)->bool{true}
     fn equivalent_geometry_source_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
     fn apply_source_geometry(&self,s:u32,_payload:&Value,source_type:&str,source_schema:u32,source:&Value)->Result<Option<Value>>{
         if source_type!="phenix.geometry.guide.circle"{return Ok(None);}
@@ -205,6 +217,7 @@ fn square_method(s:&Value)->bool{
     matches!(s["circle_method"].as_str(),Some("square_diagonal"|"square_bounds"))
 }
 impl Construction for CircleType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn confirm_required(&self,s:&Value)->bool{s["circle_method"]=="square_bounds"}
     fn draft_controls(&self,p:&[Point],s:&Value,v:canvas_core::Viewport)->Vec<CanvasControl>{
         if self.confirm_required(s){boundaries::square_controls(p,v)}else{vec![]}
@@ -214,33 +227,23 @@ impl Construction for CircleType{
     }
     fn scenario_position_only(&self)->bool{true}
     fn linked_reference_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.circle")}
-    fn intersection_point_type(&self)->Option<&'static str>{Some("phenix.geometry.guide.point")}
-    fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{
-        match s["circle_method"].as_str(){
-            Some("diameter")=>vec![(0,"radius"),(1,"point-2")],
-            Some("three_points")=>vec![(0,"radius"),(1,"point-2"),(2,"point-3")],
-            // Square corners are not on the circle. Do not bind a corner
-            // capture as a center or circumference point.
-            Some("square_diagonal"|"square_bounds")=>vec![],
-            _=>vec![(0,"center"),(1,"radius")],
-        }
-    }
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{TOOL}
     fn label(&self)->&'static str{"Circle"}
-    fn icon(&self)->Option<&'static str>{Some("M 12 3 C 17 3 21 7 21 12 C 21 17 17 21 12 21 C 7 21 3 17 3 12 C 3 7 7 3 12 3 Z")}
+    fn icon(&self)->Option<&'static str>{Some("M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z")}
     fn group(&self)->Option<canvas_core::ToolGroup>{Some(canvas_core::ToolGroup{id:"phenix.geometry.shapes",label:"Shapes"})}
+    fn offers_solid_fill(&self)->bool{true}
     fn outline_color(&self)->Option<[u8;3]>{Some([36,107,93])}
     fn representations(&self)->Vec<(&'static str,Value)>{
         ["radius","diameter","three_points","square_diagonal","square_bounds"].into_iter().zip(["Radius","Diameter","Three points","Quick diagonal","Boundaries"]).map(|(id,label)|(label,serde_json::json!({"circle_method":id}))).collect()
     }
     fn representation_icons(&self)->Vec<canvas_core::ChoiceIcon>{
-        const C:&str="M 21 12 A 9 9 0 1 0 3 12 A 9 9 0 1 0 21 12 Z";
-        [ "M 12 12 H 21 M 12 12 h .01 M 21 12 h .01",
-          "M 3 12 H 21 M 3 12 h .01 M 21 12 h .01",
-          "M 12 3 h .01 M 4.2 16.5 h .01 M 19.8 16.5 h .01",
-          "M 3 3 L 21 21 M 3 3 h .01 M 21 21 h .01",
-          "M 3 3 H 21 V 21 H 3 Z M 1 10 V 14 M 23 10 V 14 M 10 1 H 14 M 10 23 H 14"
+        const C:&str="M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 Z";
+        [ "M 12 12 H 20 M 12 12 h .01 M 20 12 h .01",
+          "M 4 12 H 20 M 4 12 h .01 M 20 12 h .01",
+          "M 12 4 h .01 M 5.1 16 h .01 M 18.9 16 h .01",
+          "M 4 4 L 20 20 M 4 4 h .01 M 20 20 h .01",
+          "M 6 4 H 18 Q 20 4 20 6 V 18 Q 20 20 18 20 H 6 Q 4 20 4 18 V 6 Q 4 4 6 4 Z M 2 10 V 14 M 22 10 V 14 M 10 2 H 14 M 10 22 H 14"
         ].into_iter().map(|accent|canvas_core::ChoiceIcon{path:C,accent:Some(accent)}).collect()
     }
     fn construction_parameters(&self)->Vec<canvas_core::Parameter>{
@@ -256,15 +259,26 @@ impl Construction for CircleType{
         (index==1&&!square_method(s)&&s["circle_method"]!="three_points").then(||p.first().copied()).flatten()
             .map(|origin|canvas_core::CaptureSnap::radial(origin,format))
     }
-    fn captures(&self,s:&Value)->&'static [Capture]{
-        if s["circle_method"]=="three_points"{&[Capture::Point,Capture::Point,Capture::Point]}else{&[Capture::Endpoints]}
+    fn capture_flow(&self,s:&Value)->canvas_core::CaptureFlow{
+        use canvas_core::{BaselineInput,CaptureFlow};
+        let pair=CaptureFlow::new(&[Capture::Endpoints]);
+        let flow=match s["circle_method"].as_str(){
+            Some("diameter")=>pair.bind(&[(0,"radius"),(1,"point-2")])
+                .reuse_baseline(BaselineInput::segment("Use segment as diameter")),
+            Some("three_points")=>CaptureFlow::new(&[Capture::Point,Capture::Point,Capture::Point])
+                .bind(&[(0,"radius"),(1,"point-2"),(2,"point-3")]),
+            // A corner used as a placement aid is not a circle point.
+            Some("square_diagonal"|"square_bounds")=>pair,
+            _=>pair.bind(&[(0,"center"),(1,"radius")]),
+        };
+        flow.crossing_point("phenix.geometry.guide.point")
     }
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{
         Some(if s["circle_method"]=="three_points"{vec![Point::new(100.,50.),Point::new(150.,100.),Point::new(100.,150.)]}else{vec![Point::new(40.,40.),Point::new(100.,70.)]})
     }
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{
         Some(match s["circle_method"].as_str(){
-            Some("diameter")=>"Drag between opposite points",
+            Some("diameter")=>"Tap a segment or drag between opposite points",
             Some("square_diagonal")=>"Drag opposite corners of the square",
             Some("square_bounds")=>"Drag opposite corners, then adjust square bounds",
             Some("three_points")=>["Choose first circumference point","Choose second circumference point","Choose third circumference point"][step.min(2)],
@@ -453,10 +467,16 @@ impl phenix_plugin::PluginInstance for GeometryPlugin {
         canvas_core::register_reference(into,||CircleType,"phenix.geometry.guide.circle","phenix.geometry.construct.circle","Construct circle")?;
         straight::register(into)?;
         rounded::register(into)?;
+        arcs::register(into)?;
+        quadrilateral::register(into)?;
+        polygon::register(into)?;
+        bezier::register(into)?;
+        bezier_chain::register(into)?;
         calibration::register(into)?;
         point::register(into)?;
         angle::register(into)?;
         regions::register(into)?;
+        symmetry::register(into)?;
         into.add(canvas_core::Workspace::new("phenix.geometry.technical", "Technical", &[TOOL,rounded::ELLIPSE_TOOL,rounded::OVAL_TOOL,straight::LINE_TOOL,straight::RECT_TOOL]))?;
         Ok(())
     }
@@ -624,7 +644,7 @@ mod circle_definition_tests{
         let c=decode(1,&draft.payload)?;
         close(c.center,p(40.,50.));assert_eq!(c.radius,30.);
         assert!(c.definition.is_none());
-        assert!(t.attachment_handles(&settings).is_empty());
+        assert!(t.capture_flow(&settings).bindings().is_empty());
         let points=boundaries::edit_square(&[p(10.,20.),p(90.,60.)],"right",p(20.,0.))?;
         close(points[0],p(10.,10.));close(points[1],p(90.,90.));
         let captured=t.build(&[p(10.,20.),p(13.,24.)],&json!({"circle_method":"radius"}))?.payload;
