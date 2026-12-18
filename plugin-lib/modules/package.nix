@@ -15,7 +15,11 @@
         installPhase = ''
           runHook preInstall
           mkdir -p "$out/lib"
-          cp target/release/libphenix_plugin.rlib "$out/lib/"
+          if [ -f target/release/libphenix_plugin.rlib ]; then
+            cp target/release/libphenix_plugin.rlib "$out/lib/"
+          else
+            cp target/*/release/libphenix_plugin.rlib "$out/lib/"
+          fi
           runHook postInstall
         '';
       };
