@@ -21,6 +21,7 @@ ActionList 1.0 ActionList.qml
 RadialMenu 1.0 RadialMenu.qml
 RadialSurface 1.0 RadialSurface.qml
 RadialGeometry 1.0 RadialGeometry.js
+Paint 1.0 Paint.js
 PopupPlacement 1.0 PopupPlacement.js
 RadialChoiceWedge 1.0 RadialChoiceWedge.qml
 ValueSlider 1.0 ValueSlider.qml
