@@ -5,7 +5,7 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
     rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
-    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/669344cc8bf2d788b8b1a90412d3b50671c954d7";
+    phenix-qt-lib.url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
   };
 
   outputs = { self, nixpkgs, rust-overlay, phenix-qt-lib, ... }:

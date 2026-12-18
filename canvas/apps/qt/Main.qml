@@ -1594,6 +1594,10 @@ ApplicationWindow {
                         indicatorColor:root.uiPrimary
                         activeColor:root.uiFocus
                         highlighted:parent.hovered
+                        dragging:fullSettingsDrag.dragging
+                    }
+                    Ui.EdgeDragHandler {
+                        id:fullSettingsDrag
                         verticalDrag:true
                         onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,true)}
                     }
@@ -3099,6 +3103,10 @@ ApplicationWindow {
                     indicatorColor:root.uiPrimary
                     activeColor:root.uiFocus
                     highlighted:parent.hovered
+                    dragging:collapseSettingsDrag.dragging
+                }
+                Ui.EdgeDragHandler {
+                    id:collapseSettingsDrag
                     verticalDrag:true
                     onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,false)}
                 }
