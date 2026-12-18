@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import Phenix.Ui as Ui
 
@@ -8,17 +9,44 @@ Rectangle {
     height: 200
     color: "transparent"
 
-    Ui.EdgeDragHandle {
-        id: handle
+    property int hostClicks: 0
+
+    Item {
+        id: handleHost
         x: 50
         y: 50
-        surfaceColor: "#505050"
-        activeColor: "#ff8800"
+        width: handle.implicitWidth
+        height: handle.implicitHeight
+
+        Ui.EdgeDragHandle {
+            id: handle
+            anchors.fill: parent
+            surfaceColor: "#505050"
+            activeColor: "#ff8800"
+        }
+
+        Ui.EdgeDragHandler {
+            id: handler
+        }
     }
 
-    SignalSpy { id: started; target: handle; signalName: "dragStarted" }
-    SignalSpy { id: moved; target: handle; signalName: "dragMoved" }
-    SignalSpy { id: finished; target: handle; signalName: "dragFinished" }
+    Button {
+        id: host
+        x: 120
+        y: 50
+        width: 44
+        height: 44
+        padding: 0
+        onClicked: scene.hostClicks++
+        contentItem: Ui.EdgeDragHandle {}
+        Ui.EdgeDragHandler {
+            id: hostHandler
+        }
+    }
+
+    SignalSpy { id: started; target: handler; signalName: "dragStarted" }
+    SignalSpy { id: moved; target: handler; signalName: "dragMoved" }
+    SignalSpy { id: finished; target: handler; signalName: "dragFinished" }
 
     TestCase {
         name: "EdgeDragHandle"
@@ -28,12 +56,13 @@ Rectangle {
             handle.direction = Qt.LeftArrow
             handle.edgeAlignment = Qt.AlignLeft
             handle.highlighted = false
-            handle.dragEnabled = true
-            handle.horizontalDrag = true
-            handle.verticalDrag = false
+            handler.dragEnabled = true
+            handler.horizontalDrag = true
+            handler.verticalDrag = false
             started.clear()
             moved.clear()
             finished.clear()
+            scene.hostClicks = 0
         }
 
         function test_markerGeometryAndIndicatorCenter() {
@@ -74,8 +103,6 @@ Rectangle {
         }
 
         function test_enabledHorizontalDragReportsSceneDeltas() {
-            const handler = findChild(handle, "edgeDragHandler")
-            verify(handler)
             compare(handler.enabled, true)
             compare(handler.xAxis.enabled, true)
             compare(handler.yAxis.enabled, false)
@@ -107,8 +134,8 @@ Rectangle {
         function test_verticalOnlyDragReportsOnlyVerticalDelta() {
             handle.direction = Qt.UpArrow
             handle.edgeAlignment = Qt.AlignBottom
-            handle.horizontalDrag = false
-            handle.verticalDrag = true
+            handler.horizontalDrag = false
+            handler.verticalDrag = true
 
             mousePress(handle, 6, 6, Qt.LeftButton)
             wait(10)
@@ -135,9 +162,7 @@ Rectangle {
         }
 
         function test_disabledDragOwnsNoPointer() {
-            const handler = findChild(handle, "edgeDragHandler")
-            verify(handler)
-            handle.dragEnabled = false
+            handler.dragEnabled = false
             compare(handler.enabled, false)
 
             mousePress(handle, 6, 6, Qt.LeftButton)
@@ -151,7 +176,13 @@ Rectangle {
             compare(started.count, 0)
             compare(moved.count, 0)
             compare(finished.count, 0)
-            compare(handle.dragging, false)
+            compare(handler.dragging, false)
+        }
+
+        function test_siblingHandlerPreservesHostClick() {
+            verify(hostHandler)
+            mouseClick(host, host.width / 2, host.height / 2)
+            compare(scene.hostClicks, 1)
         }
     }
 }

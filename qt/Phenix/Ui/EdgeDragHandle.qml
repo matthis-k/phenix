@@ -1,8 +1,8 @@
 import QtQuick
 import QtQuick.Shapes
 
-// Shared edge affordance. Host owns the button's activation and disclosure
-// state; this component owns the marker, pointer grab and scene-space delta.
+// Shared edge affordance. Host owns the button's activation, disclosure state
+// and a sibling EdgeDragHandler so the host button keeps pointer clicks.
 Item {
     id: root
 
@@ -12,17 +12,11 @@ Item {
     property color indicatorColor: "white"
     property color activeColor: indicatorColor
     property bool highlighted: false
-    property bool dragEnabled: true
-    property bool horizontalDrag: true
-    property bool verticalDrag: false
+    property bool dragging: false
     property string visualObjectName: "edgeDragGrip"
     readonly property int compactExtent: 12
     readonly property int markerExtent: 8
     readonly property bool verticalMarker: direction === Qt.LeftArrow || direction === Qt.RightArrow
-    readonly property bool dragging: drag.active
-    signal dragStarted(real dx, real dy)
-    signal dragMoved(real dx, real dy)
-    signal dragFinished(real dx, real dy, bool committed)
 
     implicitWidth: compactExtent
     implicitHeight: compactExtent
@@ -55,29 +49,6 @@ Item {
                 fillColor: root.highlighted || root.dragging ? root.activeColor : root.indicatorColor
                 PathSvg { path: "M5 0 L1 5 L5 10 L5 7 L3 5 L5 3 Z" }
             }
-        }
-    }
-
-    DragHandler {
-        id: drag
-        objectName: "edgeDragHandler"
-        enabled: root.dragEnabled
-        target: null
-        xAxis.enabled: root.horizontalDrag
-        yAxis.enabled: root.verticalDrag
-        cursorShape: root.horizontalDrag ? Qt.SplitHCursor : Qt.SplitVCursor
-        onActiveTranslationChanged: {
-            if (active)
-                root.dragMoved(centroid.scenePosition.x - centroid.scenePressPosition.x,
-                    centroid.scenePosition.y - centroid.scenePressPosition.y);
-        }
-        onGrabChanged: (transition, point) => {
-            const dx = point.scenePosition.x - point.scenePressPosition.x;
-            const dy = point.scenePosition.y - point.scenePressPosition.y;
-            if (transition === PointerDevice.GrabExclusive)
-                root.dragStarted(dx, dy);
-            else if (transition === PointerDevice.UngrabExclusive || transition === PointerDevice.CancelGrabExclusive)
-                root.dragFinished(dx, dy, transition === PointerDevice.UngrabExclusive && point.state === EventPoint.Released);
         }
     }
 }
