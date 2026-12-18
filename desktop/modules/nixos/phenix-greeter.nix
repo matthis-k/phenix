@@ -10,16 +10,17 @@ let
   cfg = dm.phenix;
   fingerprint = cfg.fingerprint.enable;
   greeterPam = config.security.pam.services.greetd;
+  pamStack = if greeterPam.useDefaultRules then greeterPam else config.security.pam.services.login;
   hasLaterRequiredFactor = lib.any (
     rule:
     rule.enable
-    && rule.order > greeterPam.rules.auth.fprintd.order
-    && rule.order < greeterPam.rules.auth.unix.order
+    && rule.order > pamStack.rules.auth.fprintd.order
+    && rule.order < pamStack.rules.auth.unix.order
     && !(builtins.elem rule.control [
       "optional"
       "sufficient"
     ])
-  ) (builtins.attrValues greeterPam.rules.auth);
+  ) (builtins.attrValues pamStack.rules.auth);
   sessionDir = "${dm.sessionData.desktops}/share/wayland-sessions";
   defaultSession = if dm.defaultSession == null then "" else dm.defaultSession;
   keyboard = config.services.xserver.xkb;
@@ -114,11 +115,11 @@ in
         message = "Phenix fingerprint sign-in requires services.fprintd.enable.";
       }
       {
-        assertion = greeterPam.useDefaultRules && greeterPam.unixAuth && greeterPam.rules.auth.unix.enable;
+        assertion = pamStack.useDefaultRules && pamStack.unixAuth && pamStack.rules.auth.unix.enable;
         message = "Phenix fingerprint sign-in requires the default greetd PAM stack with password fallback.";
       }
       {
-        assertion = !greeterPam.useDefaultRules || !hasLaterRequiredFactor;
+        assertion = !pamStack.useDefaultRules || !hasLaterRequiredFactor;
         message = "Phenix fingerprint sign-in cannot skip a required factor in the greetd PAM stack.";
       }
     ];
@@ -127,9 +128,12 @@ in
 
     security.pam.services.greetd = {
       allowNullPassword = lib.mkForce false;
-      # nixpkgs normally inherits the global fprintd setting; an installed reader
-      # must not silently change the Phenix authentication flow.
+      # Current nixpkgs greetd delegates its PAM stack to the login service.
       fprintAuth = fingerprint;
+    };
+    security.pam.services.login = {
+      # An installed reader must not silently change the Phenix greeter flow.
+      fprintAuth = lib.mkDefault fingerprint;
     }
     // lib.optionalAttrs fingerprint {
       rules.auth.fprintd.settings = {
