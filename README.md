@@ -58,12 +58,13 @@ The local commands use `git+file:` input overrides and do not modify the product
 
 ## Maintenance
 
-Repository checks are defined locally in `maintenance.nix` and executed through standalone devenv:
+Repository checks are defined through the shared `phenix-flake-ci` interface in `modules/development.nix`:
 
 ```sh
-devenv test
-devenv tasks run maintenance:check
-devenv tasks run maintenance:fix
+nix run .#phenix-maintenance -- all
+nix run .#phenix-maintenance -- check
+nix run .#phenix-maintenance -- test
+nix run .#phenix-maintenance -- fix
 ```
 
 ## Workspace coordination
