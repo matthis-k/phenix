@@ -1,12 +1,10 @@
 # Agent check flow
 
-```text
-inspect scope
-  -> run narrow maintenance task
-  -> implement and format
-  -> run repository `devenv test`
-  -> use Stitch for affected consumer/provider closure when required
-  -> publish focused PR
-```
+Run the narrow check for the change while iterating. Before merge, verify
+the proposed tree with the owning repository's checks. Follow its
+`AGENTS.md` for commands. Use Stitch to identify affected consumers when
+a shared contract changes.
 
-Check definitions remain local and deterministic.
+In the [PR](../../CONTRIBUTING.md#review-a-concrete-change), link the issue
+when applicable. State the tested revision, results and any remaining gaps.
+Recheck if the base or diff changes.
