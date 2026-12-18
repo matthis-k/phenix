@@ -22,7 +22,7 @@
     home-manager.follows = "phenix-pins/home-manager";
 
     phenix-qt-lib = {
-      url = "github:matthis-k/phenix-qt-lib/c788d5ceb5fdfee61d8b71258b3a3ae3f5efaffe";
+      url = "github:matthis-k/phenix-qt-lib/517e22ac8093aa0acef253a4cc5f0f6c23a4643c";
       inputs = {
         flake-parts.follows = "flake-parts";
         nixpkgs.follows = "nixpkgs";
