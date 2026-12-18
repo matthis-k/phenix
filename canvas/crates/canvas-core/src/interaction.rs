@@ -206,9 +206,9 @@ pub struct ContactPreviewGroup{
     pub transform:Transform,
     pub contacts:Vec<canvas_render::textured::Contact>,
 }
-pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64>, pub reference_overrides:BTreeSet<u64> }
+pub struct GesturePreview { pub state:Option<PreviewState>, pub view: Viewport, pub paths: Vec<Primitive>, pub hidden_objects: BTreeSet<u64>, pub object_transforms:BTreeMap<u64,Transform>, pub replace_overlay:bool, pub groups:Vec<(Transform,Vec<Primitive>)>, pub contact_groups:Vec<ContactPreviewGroup>, pub replacement_sources:BTreeMap<usize,u64>, pub uniform_groups:BTreeSet<usize>, pub reference_overrides:BTreeSet<u64> }
 impl GesturePreview {
-    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new(),reference_overrides:BTreeSet::new() } }
+    pub fn new(view: Viewport) -> Self { Self { state:None,view, paths: vec![], hidden_objects:BTreeSet::new(),object_transforms:BTreeMap::new(),replace_overlay:false,groups:vec![],contact_groups:vec![],replacement_sources:BTreeMap::new(),uniform_groups:BTreeSet::new(),reference_overrides:BTreeSet::new() } }
 }
 
 /// Every tool has one contribution and may optionally support pointer gestures.
@@ -219,17 +219,33 @@ pub struct ToolGroup{pub id:&'static str,pub label:&'static str}
 /// without opening a general document transaction. Scene refresh is
 /// conservative unless the contributing adapter knows its overlay contract.
 pub struct ParameterSettingsEdit{pub settings:Value,pub refresh_scene:bool}
+/// Open capability IDs, not presenter/plugin identities. A replacement
+/// presenter can consume the same contributions without changes to tools.
+pub const WHEEL_SURFACE: &str = "canvas.surface.wheel";
+pub const SIDEBAR_SURFACE: &str = "canvas.surface.sidebar";
+
 pub trait Tool: Send + Sync {
     fn id(&self) -> &'static str;
     fn label(&self) -> &'static str;
+    /// A headless tool or a tool in discovery need not opt in to a surface.
+    fn surfaces(&self) -> &'static [&'static str] { &[] }
     /// Optional 24×24 outline icon, using absolute M/L/Q/C/Z path commands.
     /// Presentation data supplied by the contribution, not an ID-to-icon table.
     fn icon(&self)->Option<&'static str>{None}
+    /// Optional filled path in the icon's 24×24 space, painted with the
+    /// tool's primary selected color rather than the neutral outline.
+    fn icon_color_sample(&self)->Option<&'static str>{None}
+    /// A color parameter that may take the application writing default.
+    fn palette_foreground(&self)->Option<&'static str>{None}
     /// Optional presentation-only grouping; IDs are open, namespaced values.
     fn group(&self)->Option<ToolGroup>{None}
     fn apply(&self, ctx: &mut ToolContext<'_>, input: Value) -> Result<()>;
+    /// Explicit opt-in for imported diagnostic action commands. Must only
+    /// authorize self-contained document/editor mutations, never file or
+    /// network access. The ordinary apply path still validates the action.
+    fn diagnostic_action(&self,_input:&Value)->bool{false}
     fn gesture(&self) -> Option<&dyn GestureTool> { None }
-    /// Recommended interaction coverage; missing cases are advisory in CI.
+    /// Declared interaction coverage; bundled CI requires a fixture for each cell.
     /// Override with the actual supported gestures/methods for complex tools.
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         Ok(vec![if self.gesture().is_some(){ScenarioMethod::pointer("gesture")}else{ScenarioMethod::action("action")}])
@@ -247,6 +263,10 @@ pub trait Tool: Send + Sync {
     /// The number of leading preview primitives opting into uniform coverage.
     fn uniform_preview_coverage(&self,_ctx:&ToolRead<'_>)->usize{0}
     fn selection_editor(&self)->bool{false}
+    /// An explicit authoring tool may set the context that Auto selection
+    /// follows. Navigation and transient operations normally leave it alone.
+    fn authoring_context(&self)->Option<AuthoringContext>{None}
+    fn selection_scope(&self,_ctx:&ToolRead<'_>)->Option<SelectionScope>{None}
     /// Optional flat parameter overrides for one gesture invocation.
     /// These keys are read-only invocation inputs, not persistent edits.
     /// Plugins opt in and validate the merged values.
@@ -260,10 +280,22 @@ pub trait Tool: Send + Sync {
     /// Editing tools may keep construction references visible without making them document paint.
     fn selection_reference_overlay(&self)->bool{false}
     fn edit_selection_after_action(&self)->bool{false}
+    /// An editor requested by a completed gesture. The host can present
+    /// a native text field on the canvas without knowing the tool kind.
+    fn interaction_prompt(&self,_:&ToolRead<'_>)->Result<Option<InlineTextPrompt>>{Ok(None)}
     fn row_panel(&self,_:&ToolRead<'_>)->Result<Option<RowPanel>>{Ok(None)}
     fn context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
+    /// Opt in a specific target to press-and-hold settings. The command
+    /// selects the target before the host presents this tool's own panel.
+    fn hold_settings(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<Value>>{Ok(None)}
+    /// Actions for the explicit selection, without hit-testing a pointer.
+    fn selection_context_menu(&self,_:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
     /// Opt in to context lookup outside this tool's active gesture.
     fn global_context_menu(&self)->bool{false}
+    /// MIME capabilities for host-mediated file import. The host chooses
+    /// the appropriate picker and staging adapter from the media type,
+    /// then applies that adapter's manifest to the selected provider.
+    /// This does not grant filesystem access to a gesture or replay.
     fn file_input(&self) -> Option<&'static [&'static str]> { None }
     fn menu(&self,_ctx:&ToolRead<'_>)->Result<Option<ToolMenu>> {Ok(None)}
     fn parameter_panel(&self,_:&ToolRead<'_>)->Result<Option<ParameterPanel>>{Ok(None)}
@@ -283,7 +315,15 @@ pub trait Tool: Send + Sync {
 }
 /// Optional transient guidance; actions are opaque tool commands.
 #[derive(Serialize)]
-pub struct InteractionStatus{pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>,pub confirm:Option<Value>}
+pub struct InteractionStatus{
+    pub hint:String,pub pending:bool,pub cancel:Option<Value>,pub back:Option<Value>,pub confirm:Option<Value>,
+    /// An adjustment is actionable and can be finished without moving focus.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub accept_adjustment:Option<Value>,
+    /// Optional secondary action for the current tool and selection.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub secondary:Option<MenuChoice>,
+}
 /// The host supplies history only within a single uninterrupted gesture.
 #[derive(Clone)]
 pub struct PreviewState(std::sync::Arc<dyn std::any::Any+Send+Sync>);
@@ -317,7 +357,11 @@ pub struct ToolMenu {pub title:String,pub choices:Vec<MenuChoice>}
 #[derive(Serialize)]
 pub struct RoutedMenu{pub sections:Vec<ContextSection>}
 #[derive(Serialize)]
-pub struct ContextSection{pub tool:String,pub menu:ToolMenu}
+pub struct ContextSection{
+    pub tool:String,pub menu:ToolMenu,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub open_settings:Option<Value>,
+}
 #[derive(Serialize)]
 pub struct MenuChoice {pub label:String,pub input:Value}
 /// Generic row-based action panel; no semantic layer IDs or operations in host.
@@ -334,8 +378,33 @@ pub struct RowAction{
     pub label:String,pub icon:String,pub input:Value,pub enabled:bool,
     pub selected:bool,pub text:Option<TextPrompt>,pub confirm:Option<String>,
 }
+/// A temporary native editor in the local coordinates of a canvas object.
 #[derive(Serialize)]
-pub struct TextPrompt{pub key:String,pub initial:String}
+pub struct InlineTextPrompt {
+    pub transform: Transform,
+    pub width: f64,
+    pub size: f64,
+    pub color: [u8; 3],
+    pub font_family: &'static str,
+    pub object: Option<String>,
+    pub initial: String,
+    pub caret: Option<Point>,
+    pub input: Value,
+}
+#[derive(Serialize)]
+pub struct TextPrompt{
+    pub key:String,
+    pub initial:String,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    pub multiline:bool,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    pub read_only:bool,
+}
+impl TextPrompt{
+    pub fn line(key:impl Into<String>,initial:impl Into<String>)->Self{
+        Self{key:key.into(),initial:initial.into(),multiline:false,read_only:false}
+    }
+}
 
 /// Interaction intent is runtime presentation state, not document geometry.
 /// New profiles can reuse the same tools and capture mechanisms.
@@ -352,8 +421,35 @@ impl InteractionProfile {
     pub fn alignment_angle(self)->f64{if self.is_construction(){5.}else{2.}}
 }
 
+/// The most recently activated content-creating tool. This is separate
+/// from the document's layer stack and capture profile.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum AuthoringContext{#[default] Artwork,Construction}
+impl AuthoringContext{
+    pub(crate) fn is_artwork(&self)->bool{*self==Self::Artwork}
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub enum SelectionScope{Artwork,Construction,Both}
+impl SelectionScope{
+    pub fn from_setting(value:&Value,context:AuthoringContext)->Self{
+        match value.as_str(){
+            Some("artwork")=>Self::Artwork,
+            Some("construction")=>Self::Construction,
+            Some("both")=>Self::Both,
+            _=>match context{AuthoringContext::Artwork=>Self::Artwork,AuthoringContext::Construction=>Self::Construction},
+        }
+    }
+    pub fn accepts(self,ctx:&ToolRead<'_>,id:u64)->bool{
+        match self{Self::Artwork=>!ctx.is_reference_only(id),Self::Construction=>ctx.is_reference_only(id),Self::Both=>true}
+    }
+}
 pub struct ToolContext<'a> {
+    pub(crate) fallback_paper:Color,
+    pub(crate) paper_grid:crate::paper::PaperGrid,
     pub profile:InteractionProfile,
+    pub authoring_context:AuthoringContext,
+    pub quick_draw:bool,
     pub input_precision:f64,
     pub screen_extent:[f64;2],
     pub document: &'a mut Document,
@@ -366,15 +462,22 @@ pub struct ToolContext<'a> {
     pub control_state:&'a mut BTreeMap<u64,Value>,
     pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:&'a mut Option<ClipboardFragment>,
+    pub(crate) initial_spatial:Option<&'a spatial::SpatialCaches>,
+    pub(crate) gesture_origin:Option<Point>,
+    pub(crate) clipboard_owner:Option<&'a std::sync::Arc<()>>,
     pub(crate) contributions: &'a Contributions,
 }
 impl ToolContext<'_> {
     pub fn read(&self) -> ToolRead<'_> {
-        ToolRead { profile:self.profile,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,selection_pivot:self.selection_pivot,clipboard:self.clipboard.as_ref() }
+        ToolRead { fallback_paper:self.fallback_paper,paper_grid:self.paper_grid,profile:self.profile,authoring_context:self.authoring_context,quick_draw:self.quick_draw,spatial:None,input_precision:self.input_precision,screen_extent:self.screen_extent, document: self.document, view: *self.view, selection: self.selection, contributions: self.contributions, active_layer:*self.active_layer,settings:self.settings,focus:self.focus.as_ref(),control_state:self.control_state,selection_pivot:self.selection_pivot,clipboard:self.clipboard.as_ref(),clipboard_owner:self.clipboard_owner }
     }
 }
 pub struct ToolRead<'a> {
+    pub(crate) fallback_paper:Color,
+    pub(crate) paper_grid:crate::paper::PaperGrid,
     pub profile:InteractionProfile,
+    pub authoring_context:AuthoringContext,
+    pub quick_draw:bool,
     pub(crate) spatial:Option<&'a spatial::SpatialCaches>,
     pub input_precision:f64,
     pub screen_extent:[f64;2],
@@ -387,6 +490,7 @@ pub struct ToolRead<'a> {
     pub control_state:&'a BTreeMap<u64,Value>,
     pub(crate) selection_pivot:Option<&'a SelectionPivot>,
     pub clipboard:Option<&'a ClipboardFragment>,
+    pub(crate) clipboard_owner:Option<&'a std::sync::Arc<()>>,
     pub(crate) contributions: &'a Contributions,
 }
 /// The resolved displacement and the actual visual alignments responsible for it.
@@ -402,6 +506,10 @@ pub fn draw_alignment_guides(guides:&[(Point,Point)],view:Viewport,out:&mut Vec<
     }
 }
 impl ToolRead<'_> {
+    /// Contrast-adjusted guide accent, independent of authored brush colors.
+    pub fn construction_accent(&self)->Color{
+        crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper).blue
+    }
     pub fn control_tolerance(&self,pixels:f64)->f64{pixels*self.input_precision/self.view.scale}
     /// Nearby visual edge/center alignment. Resolve each axis independently
     /// without altering dimensions or creating a persistent relationship.
@@ -491,20 +599,122 @@ impl ToolRead<'_> {
     pub fn erasable(&self,id:u64)->bool{
         self.document.object(id)
             .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
-            .is_some_and(|p|p.0.erasable())
+            .is_some_and(|p|!p.0.reference_only()&&(p.0.erasable()||p.0.erasable_outline()))
+    }
+    pub fn erasable_outline(&self,id:u64)->bool{
+        self.document.object(id).filter(|o|o.outline.is_some())
+            .and_then(|o|self.contributions.objects.get(o.type_id.as_str()))
+            .is_some_and(|p|!p.0.reference_only()&&p.0.erasable_outline())
+    }
+    /// Same portable paths used by committed paint, export and hit testing.
+    pub fn erased_outline_paths(&self,id:u64,style:&OutlineStyle)->Result<Vec<Primitive>>{
+        let o=self.document.editable_object(id).filter(|_|self.erasable_outline(id)).ok_or("outline not erasable")?;
+        let original=o.outline.as_ref().unwrap();
+        if style.color!=original.color||style.width!=original.width||style.opacity!=original.opacity||
+            style.stroke_pattern!=original.stroke_pattern||style.solid_fill!=original.solid_fill||!style.extends_erase_sweeps(original){return Err("erase cannot change outline style or restore erased paint".into());}
+        style.validate()?;
+        let mut proposed=o.clone();proposed.outline=Some(style.clone());
+        let provider=self.contributions.objects.get(&o.type_id).ok_or("missing outline provider")?;
+        let mut paths=Vec::new();
+        render_object(provider.0.as_ref(),&proposed,&mut paths)?;
+        paths.retain(|p|!matches!(p,Primitive::Path{commands,..} if commands.is_empty()));
+        Ok(paths)
+    }
+    pub fn erase_stroke_outline(&self,id:u64,previous:Option<(&OutlineStyle,&[Primitive])>,points:&[Point],radius:f64)
+        ->Result<Option<(OutlineStyle,Vec<Primitive>)>>{
+        let Some(o)=self.document.editable_object(id).filter(|_|self.erasable_outline(id))else{return Ok(None);};
+        let paint=if previous.is_none(){self.paths(o)?}else{None};
+        let (style,paths)=match previous{
+            Some(pair)=>pair,
+            None=>{let Some(paths)=paint.as_deref()else{return Ok(None);};(o.outline.as_ref().unwrap(),paths.as_slice())}
+        };
+        if !paths.iter().any(|path|primitive_hit(path,o.transform,points,radius)){return Ok(None);}
+        let mut style=style.clone();
+        style.add_erase_sweep(o.transform,points,radius)?;
+        let replacement=self.erased_outline_paths(id,&style)?;
+        Ok((replacement!=paths).then_some((style,replacement)))
+    }
+    /// Match an appearance to its quick-shape guide using the same semantic
+    /// equivalence declared by the provider for snapping and editing.
+    pub fn paired_outline_guide(&self,paint:u64)->Option<u64>{
+        let object=self.document.object(paint)?;
+        let guide=self.document.object(object.path_source?)?;
+        let p=self.contributions.objects.get(&object.type_id)?;
+        (p.0.erasable_outline()&&p.0.equivalent_geometry_source_type()==Some(guide.type_id.as_str())
+            &&self.is_reference_only(guide.id)).then_some(guide.id)
+    }
+    pub fn paired_outline_paints(&self,guide:u64)->impl Iterator<Item=u64>+'_{
+        self.document.objects().iter().filter(move|o|o.path_source==Some(guide)&&self.paired_outline_guide(o.id)==Some(guide)).map(|o|o.id)
+    }
+    /// A shared guide remains complete for its surviving consumers.
+    pub fn exclusive_outline_guide(&self,paint:u64)->Option<u64>{
+        let guide=self.paired_outline_guide(paint)?;
+        (self.document.editable_object(guide).is_some()&&!self.document.objects().iter()
+            .any(|o|o.id!=paint&&o.relation_sources(|_|true).any(|(_,source)|source==guide))).then_some(guide)
+    }
+    pub fn erased_guide_paths(&self,guide:u64,style:&OutlineStyle)->Result<Vec<Primitive>>{
+        let o=self.document.editable_object(guide).filter(|_|self.is_reference_only(guide)).ok_or("guide not editable")?;
+        let p=self.contributions.objects.get(&o.type_id).ok_or("missing guide provider")?;
+        let mut proposed=o.clone();proposed.outline=Some(style.clone());
+        Ok(crate::geometry::reference_object_paths(p.0.as_ref(),&proposed,o.transform,self.view,self.screen_extent,0.42,
+            crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper))?.unwrap_or_default())
+    }
+    /// If one eraser gesture touches an edge and its endpoint marker,
+    /// treat the marker as part of the edge hit, not a second point delete.
+    pub fn erase_endpoint_markers(&self,targets:impl IntoIterator<Item=u64>)->BTreeSet<u64>{
+        targets.into_iter().filter_map(|id|self.document.object(self.paired_outline_guide(id).unwrap_or(id)))
+            .flat_map(|o|o.geometry_bindings.values().map(|anchor|anchor.object_id))
+            .filter(|&id|self.document.object(id).and_then(|o|self.contributions.objects.get(&o.type_id))
+                .and_then(|p|p.0.geometry()).and_then(|g|g.independent_point_handle()).is_some())
+            .collect()
+    }
+    /// Include private companion guides, but never cascade through a
+    /// surviving unrelated path, attachment, or constraint.
+    pub fn coupled_erase_ids(&self,targets:&BTreeSet<u64>)->BTreeSet<u64>{
+        let mut ids=targets.clone();
+        let direct_guides:Vec<_>=targets.iter().copied().filter(|id|self.is_reference_only(*id)).collect();
+        for guide in direct_guides{
+            ids.extend(self.paired_outline_paints(guide).filter(|id|self.document.editable_object(*id).is_some()));
+        }
+        let counterparts:Vec<_>=ids.iter().filter_map(|&id|self.paired_outline_guide(id))
+            .filter(|&id|self.document.editable_object(id).is_some()).collect();
+        ids.extend(counterparts);
+        loop{
+            let retained_sources:BTreeSet<_>=self.document.objects().iter().filter(|o|!ids.contains(&o.id))
+                .flat_map(|o|o.relation_sources(|_|true).map(|(_,source)|source)).collect();
+            let count=ids.len();
+            ids.retain(|id|!self.is_reference_only(*id)||!retained_sources.contains(id));
+            if ids.len()==count{return self.document.removal_closure(&ids).unwrap_or(ids);}
+        }
+    }
+    pub fn reference_hits_along_where(&self,points:&[Point],radius:f64,mut eligible:impl FnMut(&Object)->bool)->Result<Vec<u64>>{
+        if points.is_empty(){return Ok(vec![]);}
+        if !radius.is_finite()||radius<0.||points.iter().any(|p|!p.x.is_finite()||!p.y.is_finite()){return Err("invalid guide hit query".into());}
+        let bounds=points.iter().fold([f64::INFINITY,f64::INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY],|b,p|
+            [b[0].min(p.x-radius),b[1].min(p.y-radius),b[2].max(p.x+radius),b[3].max(p.y+radius)]);
+        let ink=crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper);
+        let mut hits=vec![];
+        for o in self.semantic_candidates(bounds){
+            if self.document.editable_object(o.id).is_none()||!self.is_reference_only(o.id)||!eligible(o){continue;}
+            let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
+            if crate::geometry::reference_object_paths(provider.0.as_ref(),o,o.transform,self.view,self.screen_extent,0.42,ink)?
+                .is_some_and(|paths|paths.iter().any(|p|primitive_hit(p,Transform::default(),points,radius))){hits.push(o.id);}
+        }
+        Ok(hits)
     }
     /// Shared broad phase. A mutable/speculative context always uses the
     /// exhaustive reference; an immutable editor revision shares one index.
     fn spatial_candidates(&self,bounds:[f64;4])->Result<Vec<&Object>>{
+        let scope=self.document.layer_scope(self.active_layer);
         if let Some(caches)=self.spatial{
             let cache=&caches.hit;
             if let Some(index)=cache.get_or_build(self.document,self.contributions,spatial::Domain::Hit)?{
-                return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).collect());
+                return Ok(index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).filter(|o|self.document.layer_scope(o.layer)==scope&&self.document.layer_access(o.layer,true)).collect());
             }
             cache.observe(self.document.objects().len());
         }
         let mut out=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible&&!l.locked){
+        for layer in self.document.scoped_layers(scope).rev().filter(|l|self.document.layer_access(l.id,true)){
             for o in self.document.objects().iter().rev().filter(|o|o.layer==layer.id){
                 if let Some(b)=self.contributions.hit_bounds(o)?{
                     if b[0]<=bounds[2]&&b[2]>=bounds[0]&&b[1]<=bounds[3]&&b[3]>=bounds[1]{out.push(o);}
@@ -514,17 +724,18 @@ impl ToolRead<'_> {
         Ok(out)
     }
     pub(crate) fn semantic_candidates(&self,bounds:spatial::Bounds)->Vec<&Object>{
+        let scope=self.document.layer_scope(self.active_layer);
         if bounds.iter().all(|v|v.is_finite()){
             if let Some(caches)=self.spatial{
                 let cache=&caches.semantic;
                 if let Ok(Some(index))=cache.get_or_build(self.document,self.contributions,spatial::Domain::Semantic){
-                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).filter(|o|!o.geometry_unavailable).collect();
+                    return index.query(bounds).into_iter().map(|i|&self.document.objects()[i]).filter(|o|!o.geometry_unavailable&&self.document.layer_scope(o.layer)==scope&&self.document.layer_access(o.layer,false)).collect();
                 }
                 cache.observe(self.document.objects().len());
             }
         }
         let mut out=vec![];
-        for layer in self.document.layers().iter().rev().filter(|l|l.visible){
+        for layer in self.document.scoped_layers(scope).rev().filter(|l|self.document.layer_access(l.id,false)){
             out.extend(self.document.objects().iter().rev().filter(|o|o.layer==layer.id&&!o.geometry_unavailable));
         }
         out
@@ -566,12 +777,19 @@ impl ToolRead<'_> {
         }
         Ok(self.selection_roots(&ids))
     }
+    /// Test one known placement (e.g. the enclosing frame border).
+    /// Visibility, scope and paint order are the caller's responsibility.
+    pub fn paths_hit(&self,id:u64,point:Point,tolerance:f64)->Result<bool>{
+        let Some(o)=self.document.object(id)else{return Ok(false);};
+        Ok(self.paths(o)?.is_some_and(|paths|paths.iter().any(|p|
+            primitive_hit(p,o.transform,&[point],tolerance))))
+    }
     pub fn hit_test(&self, point: Point, tolerance: f64) -> Result<Option<u64>> {
         if !tolerance.is_finite()||tolerance<0.||!point.x.is_finite()||!point.y.is_finite(){return Err("invalid hit query".into());}
         // A bounded raw probe only on the top editable layer avoids the
         // dense-overlap index gather and never skips a higher-ranked hit.
         if self.spatial.is_some(){
-            if let Some(layer)=self.document.layers().iter().rev().find(|l|l.visible&&!l.locked){
+            if let Some(layer)=self.document.scoped_layers(self.document.layer_scope(self.active_layer)).rev().find(|l|self.document.layer_access(l.id,true)){
                 for object in self.document.objects().iter().rev().take(8).filter(|o|o.layer==layer.id){
                     if let Some(paths)=self.paths(object)?{
                         if paths.iter().any(|p|primitive_hit(p,object.transform,&[point],tolerance)){return Ok(Some(object.id));}
@@ -657,6 +875,19 @@ impl ToolRead<'_> {
             true
         }).collect()
     }
+    /// Candidate contours on the editable destination layer, ordered front to back.
+    /// The caller still performs exact containment against these world-space paths.
+    pub fn closed_paint_boundaries(&self,at:Point)->Result<Vec<(u64,Vec<PathCommand>)>>{
+        let mut out=vec![];
+        for object in self.spatial_candidates([at.x,at.y,at.x,at.y])?{
+            if object.layer!=self.active_layer||object.geometry_unavailable{continue;}
+            let Some(provider)=self.contributions.objects.get(&object.type_id)else{continue;};
+            if let Some(path)=provider.0.closed_paint_boundary(object.schema,&object.payload)?{
+                out.push((object.id,path.iter().map(|command|command.transformed(object.transform)).collect()));
+            }
+        }
+        Ok(out)
+    }
     pub fn selection_bounds(&self,ids:&BTreeSet<u64>)->Result<Option<[f64;4]>>{
         if ids.len()<=1{return match ids.first(){Some(id)=>self.bounds(*id),None=>Ok(None)};}
         let mut bounds:Option<[f64;4]>=None;
@@ -684,6 +915,7 @@ impl ToolRead<'_> {
             let image_path;
             let (commands,pad)=match primitive {
                 Primitive::Path{commands,stroke,..}=>(commands,stroke.as_ref().map_or(0.,|s|s.width*scale(transform)/2.)),
+                Primitive::PaintedPath{commands,..}=>(commands,0.),
                 Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,0.)},
                 Primitive::Ribbon{sections,..}=>{image_path=RibbonSection::contour(sections);(&image_path,0.)},
                 Primitive::OverlayLabel{..}=>continue,
@@ -773,8 +1005,8 @@ pub(crate) fn conservative_bounds(paths:&[Primitive],t:Transform)->Option<[f64;4
             bounds=Some(match bounds{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]});
         };
         match primitive{
-            Primitive::Path{commands,stroke,..}=>{
-                let pad=stroke.as_ref().map_or(0.,|s|s.width*stroke_scale/2.);
+            Primitive::Path{commands,..}|Primitive::PaintedPath{commands,..}=>{
+                let pad=if let Primitive::Path{stroke:Some(s),..}=primitive{s.width*stroke_scale/2.}else{0.};
                 for cmd in commands{
                     match *cmd{
                         PathCommand::Move(p)|PathCommand::Line(p)=>add(p,pad),
@@ -801,13 +1033,14 @@ fn point_in_polygon(p:Point,polygon:&[Point])->bool{
 fn region_intersects(primitive:&Primitive,t:Transform,edge:&[Point])->bool{
     if primitive_hit(primitive,t,edge,0.){return true;}
     let image;
-    let commands=match primitive{Primitive::Path{commands,..}=>commands,Primitive::Image{rect,..}=>{image=rect_path(*rect);&image},Primitive::Ribbon{sections,..}=>{image=RibbonSection::contour(sections);&image},Primitive::OverlayLabel{..}=>return false};
+    let commands=match primitive{Primitive::Path{commands,..}|Primitive::PaintedPath{commands,..}=>commands,Primitive::Image{rect,..}=>{image=rect_path(*rect);&image},Primitive::Ribbon{sections,..}=>{image=RibbonSection::contour(sections);&image},Primitive::OverlayLabel{..}=>return false};
     flatten(commands,t).iter().any(|path|path.iter().any(|p|point_in_polygon(*p,edge)))
 }
-fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
+pub(crate) fn primitive_hit(primitive: &Primitive, transform: Transform, points:&[Point], tolerance: f64) -> bool {
     let image_path;
     let (commands,filled,stroke)=match primitive {
         Primitive::Path{commands,fill,stroke}=>(commands,fill.is_some(),stroke.as_ref()),
+        Primitive::PaintedPath{commands,..}=>(commands,true,None),
         Primitive::Image{rect,..}=>{image_path=rect_path(*rect);(&image_path,true,None)},
         Primitive::Ribbon{sections,..}=>{image_path=RibbonSection::contour(sections);(&image_path,true,None)},
         Primitive::OverlayLabel{..}=>return false

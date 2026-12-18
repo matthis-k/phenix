@@ -10,9 +10,14 @@ extern "C" {
 // Consume the last synchronous native error on this thread, or null.
 char *canvas_take_error(void);
 bool canvas_open(const char *path);
+bool canvas_open_with_paper(const char *path, uint8_t r, uint8_t g, uint8_t b);
+// Creates a new standalone copy of committed data; ignores live editor state.
+bool canvas_notebook_snapshot_to(const char *source, const char *destination);
+bool canvas_notebook_check_open(const char *path);
 // Negotiate an alternate contact mesh in typed scene and preview packets.
 bool canvas_contact_rendering(bool enabled);
 char *canvas_tools(void);
+char *canvas_frontend_presenters(const char *manifest);
 // Test-only replay, using the ordinary session and renderer.
 char *canvas_scenario_catalog(void);
 bool canvas_scenario_replay(const char *tool,size_t index,const char *temporary_path);
@@ -44,6 +49,10 @@ bool canvas_commit_samples(const char *tool,const CanvasPointerSample *samples,s
 // stride 7 (opcode 0 move, 1 line, 2 cubic, 3 close), points stride 2,
 // ribbons stride 5. Patch base_len/keep retain the JSON sequence units.
 typedef struct CanvasGeometryPacket CanvasGeometryPacket;
+// A compact packet may carry order_append {base_revision, order_prefix,
+// live_prefix, ids} instead of order/live_ids. Match the retained revision
+// and both array lengths before appending ids to both. Retain scene_revision
+// only after applying a packet. On mismatch, request a reset.
 CanvasGeometryPacket *canvas_scene_geometry(const char *tool,bool reset,bool compact);
 CanvasGeometryPacket *canvas_preview_geometry(const char *tool,const CanvasPointerSample *samples,size_t count,int64_t epoch,size_t start);
 const char *canvas_geometry_metadata(const CanvasGeometryPacket *packet);
@@ -58,13 +67,63 @@ char *canvas_action_result(const char *tool, const char *input);
 char *canvas_object_properties(const char *tool, const char *object_id);
 bool canvas_view(const char *input);
 bool canvas_input_precision(double factor);
+bool canvas_set_fallback_paper(uint8_t r,uint8_t g,uint8_t b);
+bool canvas_set_paper_grid(uint32_t pattern,double x,double y);
+typedef void (*CanvasPaperMarkCallback)(void *user,bool dot,double ax,double ay,double bx,double by);
+void canvas_paper_visit(uint32_t pattern,double x,double y,double scale,double left,double top,double right,double bottom,
+    CanvasPaperMarkCallback emit_mark,void *user);
+bool canvas_activate_tool(const char *tool);
 bool canvas_interaction_profile(bool construction);
+bool canvas_set_quick_draw(bool enabled);
 bool canvas_screen_extent(double width,double height);
 bool canvas_navigate(const char *base, double from_x, double from_y, double to_x, double to_y, double factor, double rotation);
+char *canvas_document_paint(void);
+bool canvas_set_document_paint(const char *catalog_json);
+char *canvas_stage_pdf_notebook(const char *path, const char *input_json);
+char *canvas_pdf_frame_create(const char *source_path,const char *input_json);
+char *canvas_pdf_frame_update(uint64_t id,const char *input_json);
+char *canvas_pdf_frames(void);
+char *canvas_media_frame_create(const char *source_path,const char *input_json);
+char *canvas_media_frames(void);
+char *canvas_frame_rows(const char *type_id);
+char *canvas_index_placements(const char *types);
+char *canvas_context_placement(double x,double y,bool selected);
+char *canvas_manage_placement(const char *id,const char *op,const char *label);
+bool canvas_reveal_placement(const char *id,double x,double y,double width,double height);
+char *canvas_saved_destinations_json(void);
+char *canvas_notebook_resources_json(void);
+bool canvas_notebook_resource_add(const char *expected, const char *name, const char *mime, const char *url, const char *source);
+bool canvas_notebook_resource_materialize(const char *expected, int64_t id, const char *target);
+bool canvas_notebook_resource_remove(int64_t id);
+char *canvas_capture_viewport(double x,double y,double width,double height);
+char *canvas_fit_viewport_target(const char *json,double x,double y,double width,double height);
+bool canvas_save_viewport_destination(const char *label,double x,double y,double width,double height);
+bool canvas_restore_viewport_destination(int64_t id,double x,double y,double width,double height);
+bool canvas_add_saved_destination(const char *label,const char *provider,uint32_t schema,const char *payload_json);
+bool canvas_rename_saved_destination(int64_t id,const char *label);
+bool canvas_remove_saved_destination(int64_t id);
+bool canvas_select_named_brush_color(const char *tool,const char *key);
 bool canvas_undo(void);
 bool canvas_redo(void);
 bool canvas_save(void);
-bool canvas_export(const char *path);
+// Explicit local diagnostic recording. Stop returns an owned JSON string.
+bool canvas_diagnostic_start(const char *build);
+char *canvas_diagnostic_stop(bool *partial);
+bool canvas_diagnostic_verify(const char *build,const char *bundle);
+bool canvas_diagnostic_native_start(const char *build,const char *bundle,const char *scratch);
+bool canvas_diagnostic_native_finish(const char *bundle);
+char *canvas_notebook_pages(void);
+typedef struct CanvasPageOutput CanvasPageOutput;
+CanvasPageOutput *canvas_page_output(const char *id);
+CanvasPageOutput *canvas_page_output_related(const CanvasPageOutput *root,const char *id);
+char *canvas_page_output_placements(const CanvasPageOutput *snapshot,const char *kind);
+CanvasGeometryPacket *canvas_page_output_scene(CanvasPageOutput *snapshot);
+size_t canvas_page_output_asset_len(const CanvasPageOutput *snapshot,uint64_t id);
+bool canvas_page_output_asset_copy(const CanvasPageOutput *snapshot,uint64_t id,uint8_t *out,size_t len);
+void canvas_page_output_free(CanvasPageOutput *snapshot);
+bool canvas_notebook_page_action(const char *input);
+bool canvas_recover_notebook(const char *path);
+bool canvas_export_notebook(const char *path);
 size_t canvas_asset_len(uint64_t id);
 bool canvas_asset_copy(uint64_t id, uint8_t *dst, size_t len);
 char *canvas_menu(const char *tool);
@@ -75,6 +134,10 @@ char *canvas_parameter_preview_sweeps(const CanvasParameterPreviewSnapshot *snap
 size_t canvas_parameter_preview_asset_len(const CanvasParameterPreviewSnapshot *snapshot,uint64_t id);
 bool canvas_parameter_preview_asset_copy(const CanvasParameterPreviewSnapshot *snapshot,uint64_t id,uint8_t *dst,size_t len);
 char *canvas_context_menu(const char *tool, double x, double y, bool global);
+char *canvas_pen_context_menu(const char *tool, double x, double y);
+char *canvas_hold_settings(const char *tool, double x, double y);
+char *canvas_touch_context_menu(const char *tool,double x,double y);
+char *canvas_keyboard_selection_context(const char *tool);
 void canvas_free_string(char *value);
 // Per-frontend input router, independent of the open notebook.
 typedef struct CanvasInputRouter CanvasInputRouter;

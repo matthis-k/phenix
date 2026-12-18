@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/paths", "plugins/media", "plugins/layers", "plugins/table"]
+members = ["crates/canvas-render", "crates/canvas-core", "plugins/ink", "plugins/geometry", "apps/demo", "crates/canvas-app", "crates/canvas-input", "crates/canvas-standard", "plugins/navigation", "plugins/selection", "plugins/media", "plugins/layers", "plugins/table", "plugins/diagram", "plugins/text", "plugins/wireframe"]
 
 [workspace.package]
 version = "0.1.0"
@@ -9,20 +9,22 @@ license = "MIT"
 
 [workspace.dependencies]
 canvas-render = { path = "crates/canvas-render" }
-phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "cb13a97ecc6085603da567c9f9239b717fa082c1" }
+phenix-plugin = { git = "https://github.com/matthis-k/phenix-plugins.git", rev = "8ad35acb3101ade0a8a0533b108df12bcdc8f907" }
 canvas-input = { path = "crates/canvas-input" }
 canvas-standard = { path = "crates/canvas-standard" }
 canvas-navigation = { path = "plugins/navigation" }
 canvas-selection = { path = "plugins/selection" }
-canvas-paths = { path = "plugins/paths" }
 canvas-media = { path = "plugins/media" }
 canvas-layers = { path = "plugins/layers" }
 canvas-table = { path = "plugins/table" }
+canvas-diagram = { path = "plugins/diagram" }
+canvas-wireframe = { path = "plugins/wireframe" }
+canvas-text = { path = "plugins/text" }
 canvas-core = { path = "crates/canvas-core" }
 canvas-ink = { path = "plugins/ink" }
 canvas-geometry = { path = "plugins/geometry" }
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1.0.157"
+rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
 
 kurbo = { version = "0.13.1", features = ["serde"] }

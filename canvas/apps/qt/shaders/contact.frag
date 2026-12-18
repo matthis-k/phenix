@@ -28,9 +28,12 @@ float contactDose(float along,float edge,float length,bool tap){
     return 0.5*max(0.0,min(length,along+radius)-max(0.0,along-radius))/max(radius,0.5);
 }
 void main(){
-    bool tap=vGrain.w>0.5;
+    bool crisp=vGrain.w>=2.0;
+    bool tap=mod(vGrain.w,2.0)>0.5;
     float edge=tap?length(vContact):abs(vContact.y);
-    float dose=contactDose(vContact.x,edge,vLength,tap);
+    float t=max(0.0,(edge-0.8)*5.0);
+    float shoulder=crisp?edge-0.12*t*(1.0-t):edge;
+    float dose=contactDose(vContact.x,shoulder,vLength,tap);
     vec2 cell=paper/max(vGrain.x,0.0001);
     // Derivatives must be evaluated before non-uniform discard.
     float footprint=max(fwidth(cell.x),fwidth(cell.y));
@@ -52,10 +55,10 @@ void main(){
         // independent of where an individual stroke started.
         float tooth=paperNoise(cell*0.73+vec2(13.7,29.1));
         float fine=paperNoise(cell*1.67+vec2(71.0,19.0));
-        float relief=clamp(tooth*0.72+fine*0.28,0.0,1.0);
+        float relief=clamp(crisp?tooth*0.84+fine*0.16:tooth*0.72+fine*0.28,0.0,1.0);
         rimTooth=relief;
         float threshold=1.0-meanCoverage;
-        float spread=0.16+0.12*lod;
+        float spread=(crisp?0.105:0.16)+0.12*lod;
         float recruited=smoothstep(threshold-spread,threshold+spread,relief);
         float rough=1.0-vGrain.y*(1.0-relief);
         // Allow deposition in valleys instead of permanently excluding
@@ -76,9 +79,9 @@ void main(){
     // Erode the true support, in paper units, rather than only dimming
     // a mathematically smooth edge. Never extend beyond the original quad.
     float tooth=mix(broad,rimTooth,0.65*(1.0-lod));
-    float offset=vGrain.z*clamp(vGrain.y,0.0,1.0)*(1.0-broadLod)*
+    float offset=vGrain.z*(crisp?0.75:1.0)*clamp(vGrain.y,0.0,1.0)*(1.0-broadLod)*
         (1.0-smoothstep(0.18,0.82,tooth))*smoothstep(0.72,0.91,edge);
-    if(offset>0.0)dose=contactDose(vContact.x,edge+offset,vLength,tap);
+    if(offset>0.0)dose=contactDose(vContact.x,shoulder+offset,vLength,tap);
     if(dose<=0.0)discard;
     // Valleys have a load-dependent minimum transfer AFTER every
     // paper-frequency modulation. The old floor applied only to the
@@ -90,10 +93,10 @@ void main(){
     // existing support and additive sweep integral, but allow valleys
     // to interrupt the contour instead of producing an airbrushed rim.
     // Reuse the resolved broad tooth; unresolved grain leaves no pattern.
-    float rim=smoothstep(0.85,1.0,edge);
-    float edgeLoss=clamp(vGrain.y,0.0,1.0)*(1.0-broadLod)*
+    float rim=smoothstep(crisp?0.94:0.85,1.0,edge);
+    float edgeLoss=clamp(vGrain.y*(crisp?0.7:1.0),0.0,1.0)*(1.0-broadLod)*
         (1.0-smoothstep(0.2,0.8,broad))*smoothstep(0.72,0.96,edge);
-    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*rim)*pigment*(1.0-edgeLoss);
+    float mass=vTransfer.z*max(0.0,1.0-vTransfer.w*rim)*pigment*(1.0-edgeLoss)*(crisp?1.16:1.0);
     float alpha=(1.0-exp(-dose*mass*vMaterial.a))*ubuf.qt_Opacity;
     fragColor=vec4(vMaterial.rgb*alpha,alpha);
 }

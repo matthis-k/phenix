@@ -66,12 +66,18 @@ impl AdaptiveIndex{
 #[derive(Default)]
 pub(crate) struct SpatialCaches{
     pub(crate) hit:AdaptiveIndex,
+    pub(crate) containers:crate::layout::ContainerPositions,
     pub(crate) semantic:AdaptiveIndex,
+    pub(crate) geometry_dependents:crate::relations::GeometryDependents,
+    pub(crate) brush_replication:crate::brush_replication::ReplicationCache,
 }
 impl SpatialCaches{
     pub(crate) fn update(&mut self,doc:&Document,c:&Contributions,changes:&DocumentChanges){
         self.hit.update(doc,c,changes);
+        self.containers.update(c,changes);
         self.semantic.update(doc,c,changes);
+        self.geometry_dependents.update(changes);
+        self.brush_replication.invalidate(changes,c);
     }
 }
 fn union(a:Bounds,b:Bounds)->Bounds{[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]}
@@ -155,7 +161,7 @@ mod tests{
         assert_eq!(index.query([1.,1.,2.,2.]),vec![0]);
         index.delta.insert(2,Some(unknown));
         assert_eq!(index.query([101.,101.,102.,102.]),vec![2,1]);
-        let locked=Layer{id:0,name:"reference".into(),visible:true,locked:true};
+        let locked=Layer{id:0,name:"reference".into(),visible:true,locked:true,frame:None};
         assert!(Domain::Semantic.editable(&locked));
         assert!(!Domain::Hit.editable(&locked));
     }

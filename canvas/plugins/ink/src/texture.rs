@@ -8,6 +8,7 @@ use canvas_core::{KeyedFold,LocalSequence};
 
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
 pub struct Texture{
+    #[serde(default,skip_serializing_if="is_false")] pub crisp:bool,
     pub strength:f64,
     pub grain:f64,
     pub coverage:f64,
@@ -23,6 +24,7 @@ pub struct Texture{
     /// have no lead-hardness parameter.
     #[serde(default,skip_serializing_if="Option::is_none")] pub hardness:Option<f64>,
 }
+fn is_false(value:&bool)->bool{!*value}
 impl Texture{
     pub fn validate(self)->Result<()>{
         if !(0.1..=20.).contains(&self.grain) || !(0. ..=4.).contains(&self.tilt_gain) || !(0. ..=0.5).contains(&self.pressure_width) ||
@@ -407,7 +409,7 @@ mod tests{
     #[test]
     fn graphite_contact_has_two_dimensional_coverage_and_matches_preview()->Result<()>{
         let sample=Sample::new(Point::new(30.,40.),1.);
-        let texture=Texture{strength:1.,grain:0.4,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:0.,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
+        let texture=Texture{crisp:false,strength:1.,grain:0.4,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:0.,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
         let style=|_:Sample|DepositStyle{texture,width:16.,contact_width:16.,alpha:1.};
         let grain=effective_grain(texture,16.);
         let mut full=vec![];let mut preview=vec![];
@@ -426,7 +428,7 @@ mod tests{
     #[test]
     fn graphite_contact_geometry_and_transfer_are_independent(){
         use canvas_core::PenTilt;
-        let texture=Texture{strength:1.,grain:0.3,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)};
+        let texture=Texture{crisp:false,strength:1.,grain:0.3,coverage:1.,base:0.,edge:0.,variation:0.,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.25)};
         let sample=|p,angle|{let mut s=Sample::new(Point::new(0.,0.),p);s.tilt=Some(PenTilt{inclination:angle,azimuth:Some(0.)});s};
         let low=texture.contact_axes(4.,sample(0.,0.));
         let high=texture.contact_axes(4.,sample(1.,0.));
@@ -449,7 +451,7 @@ mod tests{
     }
     #[test]
     fn swept_graphite_mass_responds_to_soft_lead_and_pressure(){
-        let soft=Texture{strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
+        let soft=Texture{crisp:false,strength:1.,grain:0.32,coverage:0.92,base:0.,edge:0.25,variation:0.55,seed:0,tilt_gain:2.8,pressure_width:0.15,accumulation:1.,hardness:Some(0.)};
         let hard=Texture{hardness:Some(1.),..soft};
         assert!((soft.swept_transfer(1.).2-6.5).abs()<1e-12);
         assert!(soft.swept_transfer(0.2).2<2.);

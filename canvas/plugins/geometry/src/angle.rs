@@ -6,7 +6,11 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub const ANGLE_TOOL:&str="phenix.geometry.construct.angle";
 #[derive(Clone,Copy,Serialize,Deserialize)]
-struct Angle{vertex:Point,first:Point,second:Point}
+struct Angle{
+    vertex:Point,first:Point,second:Point,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    follow_baseline:bool,
+}
 struct AngleType;
 fn decode(s:u32,v:&Value)->Result<Angle>{
     if s!=1{return Err("unsupported angle schema".into());}
@@ -62,16 +66,29 @@ impl PayloadEditing for AngleType{
     fn edit(&self,s:u32,v:&Value,key:&str,p:Point)->Result<Value>{let mut a=decode(s,v)?;a.set(key,p)?;let result=serde_json::to_value(a)?;decode(s,&result)?;Ok(result)}
     fn apply_geometry_points(&self,s:u32,v:&Value,points:&BTreeMap<String,Point>)->Result<Option<Value>>{
         let mut a=decode(s,v)?;
+        let old=a;
         for (key,&p) in points{a.set(key,p)?;}
+        if a.follow_baseline&&points.contains_key("vertex")&&points.contains_key("first")
+            &&!points.contains_key("second")&&(a.vertex!=old.vertex||a.first!=old.first){
+            let previous=old.first-old.vertex;
+            let current=a.first-a.vertex;
+            if current.hypot()>1e-12{
+                let turn=current.y.atan2(current.x)-previous.y.atan2(previous.x);
+                let free=old.second-old.vertex;
+                let (sin,cos)=turn.sin_cos();
+                a.second=Point::new(a.vertex.x+cos*free.x-sin*free.y,a.vertex.y+sin*free.x+cos*free.y);
+            }
+        }
         let result=serde_json::to_value(a)?;decode(s,&result)?;Ok(Some(result))
     }
 }
 impl Construction for AngleType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{ANGLE_TOOL}
     fn label(&self)->&'static str{"Angle"}
-    fn icon(&self)->Option<&'static str>{Some("M 21 20 L 3 20 L 16 5 M 9 20 Q 10 15 7 15")}
+    fn icon(&self)->Option<&'static str>{Some("M 20.5 19.5 H 4 L 16 4.5 M 10.5 19.5 A 6.5 6.5 0 0 0 8.2 14.5")}
     fn capture_parameters(&self)->Vec<canvas_core::Parameter>{
         canvas_core::property_snap_parameters(vec![canvas_core::SnapProperty::angle(),canvas_core::SnapProperty::length()],"angle")
     }
@@ -80,13 +97,21 @@ impl Construction for AngleType{
         let reference=if index==2{let arm=*p.get(1)?;(arm.y-origin.y).atan2(arm.x-origin.x).to_degrees()}else{0.};
         if index==1||index==2{canvas_core::endpoint_mapping(origin,reference,s,format)}else{None}
     }
-    fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Endpoints,Capture::Point]}
-    fn capture_hint(&self,step:usize,_:&Value)->Option<&'static str>{Some(if step==0{"Drag vertex to first arm"}else{"Choose second arm"})}
+    fn capture_flow(&self,_:&Value)->canvas_core::CaptureFlow{
+        canvas_core::CaptureFlow::new(&[Capture::Endpoints,Capture::Point])
+            .bind(&[(0,"vertex"),(1,"first"),(2,"second")])
+            .crossing_point("phenix.geometry.guide.point")
+            .reuse_baseline(canvas_core::BaselineInput::direction("Guide sets first arm · choose the second"))
+    }
+    fn capture_hint(&self,step:usize,_:&Value)->Option<&'static str>{Some(if step==0{"Tap a guide or drag the first arm"}else{"Choose second arm"})}
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(40.,100.),Point::new(120.,100.),Point::new(80.,60.)])}
-    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"vertex"),(1,"first"),(2,"second")]}
+    fn finish_attached_baseline(&self,shape:&mut ObjectDraft)->Result<()>{
+        shape.payload["follow_baseline"]=Value::Bool(true);
+        Ok(())
+    }
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{
         if p.len()!=3{return Err("angle needs three points".into());}
-        let v=serde_json::to_value(Angle{vertex:p[0],first:p[1],second:p[2]})?;decode(1,&v)?;Ok(ObjectDraft::local(v))
+        let v=serde_json::to_value(Angle{vertex:p[0],first:p[1],second:p[2],follow_baseline:false})?;decode(1,&v)?;Ok(ObjectDraft::local(v))
     }
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{

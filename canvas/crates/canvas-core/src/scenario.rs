@@ -35,6 +35,8 @@ pub enum ScenarioStep {
 }
 #[derive(Clone,Debug,Default,PartialEq)]
 pub struct ScenarioExpectation {
+    /// Optional exact semantic snapshot, including object identities.
+    pub document:Option<Document>,
     pub objects:Option<usize>,
     pub object_type:Option<String>,
     pub payload:Option<Value>,
@@ -167,6 +169,7 @@ pub fn run_tool_scenario_observed(editor:&mut Editor,tool:&str,case:&ToolScenari
             ScenarioStep::Check(check)=>{assertions+=1;check(editor)?;}
             ScenarioStep::Expect(e)=>{
                 assertions+=1;
+                if e.document.as_ref().is_some_and(|d|d!=editor.document()){return Err("unexpected scenario document snapshot".into());}
                 let objects=editor.document().objects();
                 if e.objects.is_some_and(|n|objects.len()!=n){return Err(format!("expected {:?} objects, got {}",e.objects,objects.len()).into());}
                 if let Some(id)=&e.object_type{

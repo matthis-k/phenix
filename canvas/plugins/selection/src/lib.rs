@@ -62,20 +62,12 @@ fn selection_scenarios(lasso:bool)->Vec<ToolScenario>{
     out
 }
 
-#[derive(Clone,Copy,PartialEq,Eq)]
-enum Scope{Artwork,Construction,Both}
-impl Scope{
-    fn read(ctx:&ToolRead<'_>)->Self{
-        match ctx.settings["scope"].as_str(){
-            Some("construction")=>Self::Construction,Some("both")=>Self::Both,_=>Self::Artwork
-        }
-    }
-    fn accepts(self,ctx:&ToolRead<'_>,id:u64)->bool{
-        match self{Self::Artwork=>!ctx.is_reference_only(id),Self::Construction=>ctx.is_reference_only(id),Self::Both=>true}
-    }
+use canvas_core::SelectionScope as Scope;
+fn selection_scope(ctx:&ToolRead<'_>)->Scope{
+    Scope::from_setting(&ctx.settings["scope"],ctx.authoring_context)
 }
 fn scoped_hit(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
-    let scope=Scope::read(ctx);
+    let scope=selection_scope(ctx);
     if scope!=Scope::Construction{
         if let Some(id)=ctx.hit_test(a,8./ctx.view.scale)?{return Ok(Some(id));}
     }
@@ -85,7 +77,7 @@ fn scoped_hit(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     Ok(None)
 }
 fn scoped_region(ctx:&ToolRead<'_>,polygon:&[Point],contained:bool)->Result<BTreeSet<u64>>{
-    let scope=Scope::read(ctx);
+    let scope=selection_scope(ctx);
     let mut ids=BTreeSet::new();
     if scope!=Scope::Construction{ids.extend(ctx.region_hits_mode(polygon,contained)?);}
     if scope!=Scope::Artwork{ids.extend(ctx.reference_region_hits(polygon,contained)?);}
@@ -98,7 +90,7 @@ fn target(ctx:&ToolRead<'_>,a:Point)->Result<Option<u64>>{
     // The core adjustment resolver handles those controls before this
     // fallback; scoped_hit handles ordinary reference contact.
     for &id in ctx.selection {
-        if ctx.document.editable_object(id).is_none()||!Scope::read(ctx).accepts(ctx,id)||ctx.is_reference_only(id){continue;}
+        if ctx.document.editable_object(id).is_none()||!selection_scope(ctx).accepts(ctx,id)||ctx.is_reference_only(id){continue;}
         if let Some(o)=ctx.document.object(id){
             if let Some(frame)=canvas_core::object_frame(ctx,o)?{
                 if frame.contains(a){return Ok(Some(id));}
@@ -119,6 +111,7 @@ fn selection_outline(ctx:&ToolRead<'_>,id:u64,delta:Point,out:&mut Vec<Primitive
 }
 
 impl Tool for Select {
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn radial_layout(&self,_:&ToolRead<'_>)->canvas_core::RadialLayout{
         use canvas_core::{RadialControl,RadialLayout};
         RadialLayout::Custom{controls:[("scope",75.),("strategy",75.),("operation",75.),("contained",60.),("alignment_distance",75.)].into_iter().map(|(key,angle)|RadialControl::new(key,angle)).collect(),palette:None}
@@ -126,7 +119,7 @@ impl Tool for Select {
     fn selection_reference_overlay(&self)->bool{true}
     fn id(&self)-> &'static str { SELECT }
     fn label(&self)-> &'static str { "Normal" }
-    fn icon(&self)->Option<&'static str>{Some("M 4 2 L 4 20 L 9 15 L 14 22 L 17 20 L 13 13 L 21 13 Z")}
+    fn icon(&self)->Option<&'static str>{Some("M 5 3.5 V 19 L 9 15.5 L 13 21 L 16 19 L 12.5 13.5 H 19.5 Z")}
     fn gesture(&self)->Option<&dyn GestureTool> { Some(self) }
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
         let mut methods=selection_methods(false);
@@ -198,6 +191,7 @@ impl Tool for Select {
     }
     fn object_controls(&self)->bool{true}
     fn selection_editor(&self)->bool{true}
+    fn selection_scope(&self,ctx:&ToolRead<'_>)->Option<Scope>{Some(selection_scope(ctx))}
     fn validate_gesture_settings(&self,ctx:&ToolRead<'_>,patch:&Value)->Result<()>{
         let fields=patch.as_object().ok_or("invalid temporary selection settings")?;
         if fields.keys().any(|key|!matches!(key.as_str(),"strategy"|"operation"|"contained")){
@@ -213,51 +207,40 @@ impl Tool for Select {
         canvas_core::ParameterPanel::new(selection_parameters(false,ctx.profile),ctx.settings)
     }
     fn touch_target(&self,_:&ToolRead<'_>,_:Point)->Result<bool>{Ok(true)}
-    fn interaction_status(&self,_:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
-        Ok(Some(canvas_core::InteractionStatus{hint:"Tap object · drag empty area to select · hold for actions · two fingers navigate".into(),pending:false,cancel:None,back:None,confirm:None}))
+    fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<canvas_core::InteractionStatus>>{
+        let secondary=detach_crossing_choice(ctx,ctx.selection);
+        let hint=if secondary.is_some(){"Follows both guides"}else{match selection_scope(ctx){
+            Scope::Artwork=>"Artwork · tap or drag to select",
+            Scope::Construction=>"Construction · tap or drag to select",
+            Scope::Both=>"Artwork and construction · tap or drag to select",
+        }};
+        Ok(Some(canvas_core::InteractionStatus{hint:hint.into(),pending:false,cancel:None,back:None,confirm:None,accept_adjustment:None,secondary}))
     }
     fn context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
         let hit=target(ctx,at)?;
         let in_group=group_hit(ctx,at)?;
         // About one centimeter at nominal 96-dpi logical scaling.
         // Screen-space grace applies exclusively to an existing selection.
-        let in_selected=ctx.selected_context_hit(at,38.)?;
+        let in_selected=!in_group
+            && (ctx.selection.len()==1 || hit.is_none_or(|id|ctx.selection.contains(&id)))
+            && ctx.selected_context_hit(at,38.)?;
         let ids:std::collections::BTreeSet<u64>=if in_group||in_selected{ctx.selection.clone()}else{match hit{
             Some(id) if ctx.selection.contains(&id)=>ctx.selection.clone(),
             Some(id)=>std::collections::BTreeSet::from([id]),
             None=>std::collections::BTreeSet::new(),
         }};
-        let mut choices=vec![];
-        if ids.len()==1{
-            let id=*ids.first().unwrap();
-            choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":id.to_string()})});
-            if let Ok((modes,active))=ctx.geometry_editing_representations(id){
-                for mode in modes.into_iter().filter(|m|active.as_deref()!=Some(m.id)){
-                    choices.push(canvas_core::MenuChoice{label:format!("Edit as: {}",mode.label),input:json!({"context":"editing-representation","object":id.to_string(),"mode":mode.id})});
-                }
-            }
-            if let Ok(handles)=ctx.geometry_binding_handles(id){
-                for handle in handles{
-                    choices.push(canvas_core::MenuChoice{label:format!("Detach {handle}"),input:json!({"context":"detach-handle","object":id.to_string(),"handle":handle})});
-                }
-            }
-        }
-        if ids.len()==1&&ids.first().and_then(|id|ctx.document.object(*id)).is_some_and(|o|o.intersection.is_some()){
-            choices.push(canvas_core::MenuChoice{label:"Detach intersection".into(),input:json!({"context":"detach-intersection","ids":ids})});
-        }
-        for (label,op) in [("Copy","copy"),("Cut","cut"),("Duplicate","duplicate"),("Delete","delete")]{
-            if !ids.is_empty(){choices.push(canvas_core::MenuChoice{label:label.into(),input:json!({"context":op,"ids":ids})});}
-        }
-        if ctx.clipboard.is_some(){choices.push(canvas_core::MenuChoice{label:"Paste here".into(),input:json!({"context":"paste","at":at})});}
-        if choices.is_empty(){return Ok(None);}
-        Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
+        selection_context_choices(ctx,at,&ids)
+    }
+    fn selection_context_menu(&self,ctx:&ToolRead<'_>,at:Point)->Result<Option<canvas_core::ToolMenu>>{
+        if ctx.selection.is_empty(){return Ok(None);}
+        selection_context_choices(ctx,at,ctx.selection)
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()> {
         if let Some(settings)=input.get("settings"){
             *ctx.settings=canvas_core::update_parameter_overrides(&selection_parameters(false,ctx.profile),ctx.settings,settings)?;
             if settings.get("scope").is_some(){
                 let read=ctx.read();
-                let scope=Scope::read(&read);
+                let scope=selection_scope(&read);
                 let selected=ctx.selection.iter().copied().filter(|id|scope.accepts(&read,*id)).collect();
                 *ctx.selection=selected;
             }
@@ -289,12 +272,51 @@ impl Tool for Select {
         }
         Ok(())
     }
+    fn pointer_hover(&self,ctx:&ToolRead<'_>,sample:PointerSample,out:&mut Vec<Primitive>)->Result<()> {
+        if selection_scope(ctx)!=Scope::Artwork{
+            ctx.draw_point_link_hover(sample.position,out)?;
+        }
+        Ok(())
+    }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()> {
         if ctx.selection.len()>1{
             if let Some(frame)=canvas_core::group_frame(ctx)?{frame.draw(ctx.view,out);canvas_core::draw_selection_pivot(canvas_core::selection_rotation_pivot(ctx,frame),ctx.view,out);}
         }else{for id in ctx.selection{canvas_core::adjustment_overlay(ctx,*id,out)?;}}
         Ok(())
     }
+}
+fn detach_crossing_choice(ctx:&ToolRead<'_>,ids:&BTreeSet<u64>)->Option<canvas_core::MenuChoice>{
+    let id=*ids.first()?;
+    if ids.len()!=1||ctx.document.editable_object(id)?.intersection.is_none(){return None;}
+    Some(canvas_core::MenuChoice{label:"Detach".into(),input:json!({"context":"detach-intersection","ids":ids})})
+}
+fn selection_context_choices(ctx:&ToolRead<'_>,at:Point,ids:&BTreeSet<u64>)->Result<Option<canvas_core::ToolMenu>>{
+    let mut choices=vec![];
+    if ids.len()==1{
+        let id=*ids.first().unwrap();
+        choices.push(canvas_core::MenuChoice{label:"Properties".into(),input:json!({"context":"properties","object":id.to_string()})});
+        if let Ok((modes,active))=ctx.geometry_editing_representations(id){
+            for mode in modes.into_iter().filter(|m|active.as_deref()!=Some(m.id)){
+                choices.push(canvas_core::MenuChoice{label:format!("Edit as: {}",mode.label),input:json!({"context":"editing-representation","object":id.to_string(),"mode":mode.id})});
+            }
+        }
+        if ctx.breakable_boundary(id)?{
+            choices.push(canvas_core::MenuChoice{label:"Break apart into points and edges".into(),
+                input:json!({"context":"break-boundary","object":id.to_string()})});
+        }
+        if let Ok(handles)=ctx.geometry_binding_handles(id){
+            for handle in handles{
+                choices.push(canvas_core::MenuChoice{label:format!("Detach {handle}"),input:json!({"context":"detach-handle","object":id.to_string(),"handle":handle})});
+            }
+        }
+    }
+    if let Some(action)=detach_crossing_choice(ctx,ids){choices.push(action);}
+    for (label,op) in [("Copy","copy"),("Cut","cut"),("Duplicate","duplicate"),("Delete","delete")]{
+        if !ids.is_empty(){choices.push(canvas_core::MenuChoice{label:label.into(),input:json!({"context":op,"ids":ids})});}
+    }
+    if ctx.clipboard.is_some(){choices.push(canvas_core::MenuChoice{label:"Paste here".into(),input:json!({"context":"paste","at":at})});}
+    if choices.is_empty(){return Ok(None);}
+    Ok(Some(canvas_core::ToolMenu{title:if ids.is_empty(){"Canvas"}else{"Selection"}.into(),choices}))
 }
 fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     if op=="paste"{
@@ -306,7 +328,7 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     if op=="clear"{ctx.selection.clear();return Ok(());}
     if op=="all"{
         let read=ctx.read();
-        let scope=Scope::read(&read);
+        let scope=selection_scope(&read);
         let ids=ctx.document.objects().iter().filter(|o|ctx.document.editable_object(o.id).is_some()&&scope.accepts(&read,o.id)).map(|o|o.id).collect();
         *ctx.selection=ids;
         return Ok(());
@@ -324,6 +346,10 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
         if ids.len()!=1{return Err("select one object to change editing representation".into());}
         let mode=input["mode"].as_str().ok_or("missing editing representation")?;
         return canvas_core::set_geometry_editing_representation(ctx,*ids.first().unwrap(),mode);
+    }
+    if op=="break-boundary"{
+        if ids.len()!=1{return Err("select one boundary to break apart".into());}
+        return canvas_core::break_geometry_boundary(ctx,*ids.first().unwrap());
     }
     if op=="detach-handle"{
         if ids.len()!=1{return Err("select one object to detach a handle".into());}
@@ -356,13 +382,26 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
     }
     if op=="delete"{
         if ids.iter().any(|id|!ctx.document.editable_object(*id).is_some()){return Err("selection not editable".into());}
-        ctx.document.remove_many(&ids)?;ctx.selection.clear();return Ok(());
+        let companions=ctx.read().coupled_erase_ids(&ids);
+        ctx.document.remove_many(&ids.union(&companions).copied().collect())?;
+        ctx.selection.clear();return Ok(());
     }
-    let fragment=if op=="cut"{canvas_core::ClipboardFragment::capture_for_cut(&ctx.read(),&ids)?}else{canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?};
     match op{
-        "copy"=>{*ctx.clipboard=Some(fragment);*ctx.selection=ids;}
-        "cut"=>{ctx.document.remove_many(&ids)?;*ctx.clipboard=Some(fragment);ctx.selection.clear();}
-        "duplicate"=>{let at=fragment.origin();let shift=20./ctx.view.scale;*ctx.selection=fragment.paste(ctx,Point::new(at.x+shift,at.y+shift))?;}
+        "copy"=>{
+            *ctx.clipboard=Some(canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?);
+            *ctx.selection=ids;
+        }
+        "cut"=>{
+            let (fragment,removed)=canvas_core::ClipboardFragment::capture_for_cut(&ctx.read(),&ids)?;
+            ctx.document.remove_many(&removed)?;
+            *ctx.clipboard=Some(fragment);
+            ctx.selection.clear();
+        }
+        "duplicate"=>{
+            let fragment=canvas_core::ClipboardFragment::capture(&ctx.read(),&ids)?;
+            let at=fragment.origin();let shift=20./ctx.view.scale;
+            *ctx.selection=fragment.paste(ctx,Point::new(at.x+shift,at.y+shift))?;
+        }
         _=>return Err("unknown context action".into())
     }
     Ok(())
@@ -370,23 +409,20 @@ fn context_action(ctx:&mut ToolContext<'_>,op:&str,input:&Value)->Result<()>{
 fn selection_parameters(lasso:bool,profile:canvas_core::InteractionProfile)->Vec<canvas_core::Parameter>{
     use canvas_core::{ChoiceIcon,Parameter};
     let icon=|path,accent|ChoiceIcon{path,accent};
-    let rectangle="M 3 4 L 18 4 L 18 19 L 3 19 Z";
+    let rectangle="M 5.5 5 H 15.5 Q 17 5 17 6.5 V 16.5 Q 17 18 15.5 18 H 5.5 Q 4 18 4 16.5 V 6.5 Q 4 5 5.5 5 Z";
     let mut parameters=vec![
         Parameter::icon_choices("strategy","Selection strategy",json!(if lasso{"lasso"}else{"rectangle"}),vec![
-            ("Rectangle",json!("rectangle"),icon("M 3 4 L 21 4 L 21 20 L 3 20 Z",None)),
-            ("Lasso",json!("lasso"),icon("M 5 16 C 1 10 5 3 13 3 C 20 3 23 8 21 13 C 19 17 12 17 7 17 M 7 17 C 3 21 9 23 10 17",None))]),
+            ("Rectangle",json!("rectangle"),icon("M 5.5 5 H 18.5 Q 20 5 20 6.5 V 17.5 Q 20 19 18.5 19 H 5.5 Q 4 19 4 17.5 V 6.5 Q 4 5 5.5 5 Z",None)),
+            ("Lasso",json!("lasso"),icon("M 7 16 C 3 15 2.5 10 6 6 C 9.5 2 16.5 3.5 19.5 7 C 24 12.5 17 18 9 17 C 6 16.5 5 20.5 7.5 21 C 9.5 21.5 10.5 19 10 17",None))]),
         Parameter::icon_choices("operation","Selection operation",json!("new"),vec![
             ("New",json!("new"),icon(rectangle,None)),
-            ("Add",json!("add"),icon(rectangle,Some("M 15 19 L 23 19 M 19 15 L 19 23"))),
-            ("Subtract",json!("subtract"),icon(rectangle,Some("M 15 19 L 23 19")))]),
+            ("Add",json!("add"),icon(rectangle,Some("M 16 18.5 H 22 M 19 15.5 V 21.5"))),
+            ("Subtract",json!("subtract"),icon(rectangle,Some("M 16 18.5 H 22")))]),
         Parameter::icon_choices("contained","Object inclusion",json!(false),vec![
-            ("Touching",json!(false),icon("M 2 3 L 16 3 L 16 17 L 2 17 Z",Some("M 10 10 L 22 10 L 22 22 L 10 22 Z"))),
-            ("Contained",json!(true),icon("M 2 2 L 22 2 L 22 22 L 2 22 Z",Some("M 7 7 L 17 7 L 17 17 L 7 17 Z")))])
+            ("Touching",json!(false),icon("M 5 4 H 13 Q 15 4 15 6 V 14 Q 15 16 13 16 H 5 Q 3 16 3 14 V 6 Q 3 4 5 4 Z",Some("M 12 10 H 19 Q 21 10 21 12 V 19 Q 21 21 19 21 H 12 Q 10 21 10 19 V 12 Q 10 10 12 10 Z"))),
+            ("Contained",json!(true),icon("M 5 3 H 19 Q 21 3 21 5 V 19 Q 21 21 19 21 H 5 Q 3 21 3 19 V 5 Q 3 3 5 3 Z",Some("M 8.5 7.5 H 15.5 Q 16.5 7.5 16.5 8.5 V 15.5 Q 16.5 16.5 15.5 16.5 H 8.5 Q 7.5 16.5 7.5 15.5 V 8.5 Q 7.5 7.5 8.5 7.5 Z")))])
     ];
-    parameters.push(Parameter::icon_choices("scope","Selection scope",json!("artwork"),vec![
-        ("Artwork",json!("artwork"),icon("M 4 20 L 20 4",None)),
-        ("Construction",json!("construction"),icon("M 3 12 H 21 M 12 3 V 21",None)),
-        ("Both",json!("both"),icon("M 4 20 L 20 4 M 3 12 H 21 M 12 3 V 21",None))]));
+    parameters.push(canvas_core::scope_parameter("Selection scope"));
     parameters.push(canvas_core::selection_frame_parameter());
     parameters.push(canvas_core::alignment_parameter(profile));
     parameters.extend(canvas_core::rotation_parameters_for(profile).into_iter().map(|p|p.advanced()));
@@ -521,12 +557,15 @@ impl phenix_plugin::PluginInstance for SelectionPlugin {
 pub const DELETE:&str="phenix.selection.delete";
 pub struct Delete;
 impl Tool for Delete {
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::SIDEBAR_SURFACE]}
     fn id(&self)-> &'static str { DELETE }
     fn scenarios(&self)->Result<Vec<ToolScenario>>{Ok(ACTION_DEVICES.iter().map(|device|ToolScenario{method:"action".into(),device:(*device).into(),steps:vec![seed_stroke("mouse",40.),select_first("mouse"),ScenarioStep::Action{tool:None,input:Value::Null},expectation(0,0)]}).collect())}
     fn label(&self)-> &'static str { "Delete" }
-    fn icon(&self)->Option<&'static str>{Some("M 3 6 L 21 6 M 8 6 L 8 3 L 16 3 L 16 6 M 5 6 L 7 21 L 17 21 L 19 6 M 10 9 L 10 17 M 14 9 L 14 17")}
+    fn icon(&self)->Option<&'static str>{Some("M 4 6 H 20 M 9 6 V 4 H 15 V 6 M 6 6 L 7 18 Q 7 20 9 20 H 15 Q 17 20 17 18 L 18 6 M 10 9.5 V 16.5 M 14 9.5 V 16.5")}
     fn apply(&self,ctx:&mut ToolContext<'_>,_:Value)->Result<()> {
-        ctx.document.remove_many(ctx.selection)?;
+        let companions=ctx.read().coupled_erase_ids(ctx.selection);
+        let ids=ctx.selection.union(&companions).copied().collect();
+        ctx.document.remove_many(&ids)?;
         ctx.selection.clear(); Ok(())
     }
 }

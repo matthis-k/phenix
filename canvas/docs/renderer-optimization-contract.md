@@ -49,3 +49,11 @@ CPU contact groups with known bounds can use the same spatial index because they
 GPU coverage compilation now also skips complete disconnected components outside a conservative full-frame raster/prefetch envelope. The filter is frame-wide rather than strip-local because compiled fills are shared across strips; component keys, global color order, complete overlap chains and unsupported fallback primitives remain intact. The coverage-order regression uses two distinct translucent colors and asserts that incorrectly reordering them changes pixels. No timing claims before CI. Input collection and partitioning still scan all coverage sources.
 
 User-test graphite placement follow-up: committed contact tile runs previously reconstructed an axis-aligned camera from m11, losing rotation and settled fractional phase. The committed contact executor now uses the full physical camera linear map, includes that map and settled fractional phase in tile identity, and preserves integer translation reuse. The real-window contact benchmark captures rotated, zoomed, fractionally translated live/committed strokes when entering the three-member tile-run path; changed-pixel support must overlap by >85% (allowing minor raster intensity/antialias differences). CI pending; this is a confirmed transform defect but the user's exact device reproduction remains unverified.
+
+Compact native scene transport can append a suffix when the authoritative
+change contains only new, visible objects at the end of paint order. The
+consumer checks the base revision and both retained array lengths before
+applying it. Replacement, reordering, skipped revisions, and reset still
+send full order arrays. Ordinary JSON and noncompact native consumers
+retain their existing contract. This optimizes scene publication, not
+document persistence or the cost of the editor transaction.

@@ -4,49 +4,7 @@
 use super::{Ink,Sample};
 use canvas_core::{Point,Transform};
 
-type Interval=(f64,f64);
-fn dot(a:Point,b:Point)->f64{a.x*b.x+a.y*b.y}
-fn sub(a:Point,b:Point)->Point{Point::new(a.x-b.x,a.y-b.y)}
-fn slab(origin:f64,delta:f64,lo:f64,hi:f64)->Option<Interval>{
-    if delta.abs()<1e-12{return (origin>=lo&&origin<=hi).then_some((0.,1.));}
-    let a=(lo-origin)/delta;let b=(hi-origin)/delta;
-    let l=a.min(b).max(0.);let h=a.max(b).min(1.);
-    (l<=h).then_some((l,h))
-}
-fn disk(a:Point,d:Point,c:Point,r:f64)->Option<Interval>{
-    let q=sub(a,c);let aa=dot(d,d);let cc=dot(q,q)-r*r;
-    if aa<1e-24{return (cc<=0.).then_some((0.,1.));}
-    let bb=dot(q,d);let discriminant=bb*bb-aa*cc;
-    if discriminant<0.{return None;}
-    let root=discriminant.sqrt();
-    let l=((-bb-root)/aa).max(0.);let h=((-bb+root)/aa).min(1.);
-    (l<=h).then_some((l,h))
-}
-fn capsule(a:Point,b:Point,c:Point,e:Point,r:f64)->Option<Interval>{
-    // A capsule is convex: the intervals from its rectangle and endpoint
-    // disks form one continuous interval on the candidate line.
-    if a.x.min(b.x)>c.x.max(e.x)+r||a.x.max(b.x)<c.x.min(e.x)-r
-        ||a.y.min(b.y)>c.y.max(e.y)+r||a.y.max(b.y)<c.y.min(e.y)-r{return None;}
-    let d=sub(b,a);let axis=sub(e,c);let len=axis.x.hypot(axis.y);
-    if len<1e-12{return disk(a,d,c,r);}
-    let u=Point::new(axis.x/len,axis.y/len);let n=Point::new(-u.y,u.x);
-    let q=sub(a,c);
-    let middle=slab(dot(q,u),dot(d,u),0.,len).zip(slab(dot(q,n),dot(d,n),-r,r))
-        .and_then(|(x,y)|{let l=x.0.max(y.0);let h=x.1.min(y.1);(l<=h).then_some((l,h))});
-    [disk(a,d,c,r),middle,disk(a,d,e,r)].into_iter().flatten()
-        .reduce(|x,y|(x.0.min(y.0),x.1.max(y.1)))
-}
-fn intervals(a:Point,b:Point,sweep:&[Point],radius:f64)->Vec<Interval>{
-    if sweep.len()==1{return capsule(a,b,sweep[0],sweep[0],radius).into_iter().collect();}
-    let mut cuts:Vec<_>=sweep.windows(2).filter_map(|w|capsule(a,b,w[0],w[1],radius)).collect();
-    cuts.sort_by(|a,b|a.0.total_cmp(&b.0));
-    let mut merged:Vec<Interval>=vec![];
-    for cut in cuts{
-        if let Some(last)=merged.last_mut().filter(|x|cut.0<=x.1+1e-10){last.1=last.1.max(cut.1);}
-        else{merged.push(cut);}
-    }
-    merged
-}
+use canvas_core::swept_capsule_intervals as intervals;
 fn world_scale(t:Transform)->f64{
     let [a,b,c,d,_,_]=t.0;
     let x=a*a+b*b;let y=c*c+d*d;let cross=a*c+b*d;
@@ -91,7 +49,7 @@ pub(super) fn split(ink:&Ink,transform:Transform,sweep:&[Point],radius:f64)->Opt
         if !current.is_empty(){
             // Clone only brush metadata, never the entire original stroke
             // for every emitted fragment.
-            let piece=Ink{samples:std::mem::take(current),width:ink.width,smoothing:ink.smoothing,color:ink.color,opacity:ink.opacity,
+            let piece=Ink{samples:std::mem::take(current),width:ink.width,smoothing:ink.smoothing,color:ink.color,secondary_color:ink.secondary_color,color_slot:ink.color_slot.clone(),opacity:ink.opacity,
                 pressure:ink.pressure,pressure_opacity:ink.pressure_opacity,uniform_coverage:ink.uniform_coverage,
                 pressure_range:ink.pressure_range,flow:ink.flow,texture:ink.texture};
             result.push(piece);
@@ -143,7 +101,7 @@ mod tests{
     }
     #[test]fn split_preserves_prefix_and_metadata_after_late_cut(){
         let samples:Vec<_>=(0..=1000).map(|i|Sample::new(Point::new(i as f64,0.),0.6)).collect();
-        let ink=Ink{samples,width:2.,smoothing:0.75,color:[25,40,55],opacity:0.8,pressure:false,pressure_opacity:0.,uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
+        let ink=Ink{samples,width:2.,smoothing:0.75,color:[25,40,55],secondary_color:None,color_slot:Some("Ink".into()),opacity:0.8,pressure:false,pressure_opacity:0.,uniform_coverage:false,pressure_range:[0.,1.],flow:0.7,texture:None};
         let transform=Transform::default();
         assert!(split(&ink,transform,&[Point::new(950.,100.)],3.).is_none());
         let result=split(&ink,transform,&[Point::new(950.,-10.),Point::new(950.,10.)],3.5).unwrap();
@@ -152,8 +110,18 @@ mod tests{
         assert!((result[0].samples.last().unwrap().position.x-945.5).abs()<1e-9);
         assert!((result[1].samples[0].position.x-954.5).abs()<1e-9);
         assert_eq!(result[0].color,ink.color);
+        assert!(result.iter().all(|piece|piece.color_slot==ink.color_slot));
         assert_eq!(result[1].flow,ink.flow);
         assert_eq!(result[1].samples.last(),ink.samples.last());
+    }
+    #[test]fn partial_erasing_preserves_the_two_pigments(){
+        use canvas_core::Brush;
+        let samples=[Sample::new(Point::new(0.,0.),0.5),Sample::new(Point::new(100.,0.),0.95)];
+        let settings=canvas_core::resolve_parameters(&super::super::SPLIT_NIB.parameters(),&serde_json::Value::Null).unwrap();
+        let ink=super::super::SPLIT_NIB.ink(&samples,&settings).unwrap();
+        let pieces=split(&ink,Transform::default(),&[Point::new(50.,-40.),Point::new(50.,40.)],5.).unwrap();
+        assert_eq!(pieces.len(),2);
+        assert!(pieces.iter().all(|p|p.color==ink.color&&p.secondary_color==ink.secondary_color));
     }
     #[test]fn disjoint_passes_and_retrace_merge_without_gaps(){
         let a=Point::new(0.,0.);let b=Point::new(100.,0.);

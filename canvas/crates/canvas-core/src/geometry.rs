@@ -113,15 +113,16 @@ impl SnapProperty{
     }
     pub fn angle()->Self{
         Self{id:"angle",label:"Angle",period:Some(360.),
-            icon:ChoiceIcon{path:"M 3 20 H 22 M 3 20 L 18 4",accent:Some("M 11 20 A 8 8 0 0 0 8.5 14")},
-            step:Parameter::number("angle_step","Angle step (°)",5.,0.,360.,&[0.,0.1,0.5,1.,5.,10.,15.,30.,45.,90.]),
+            icon:ChoiceIcon{path:"M 4 19 H 20.5 M 4 19 L 17 4.5",accent:Some("M 11 19 A 7 7 0 0 0 8.7 13.8")},
+            step:Parameter::number("angle_step","Angle step (°)",5.,0.,360.,&[])
+                .marks(&[(0.,"Off"),(45.,"45°"),(90.,"90°"),(180.,"180°")]).snap_marks(),
             targets:Parameter::number_list("snap_angles","Priority angles (°)",&[0.,45.,90.,135.,180.,225.,270.,315.],0.,360.,128),
             tolerance:Parameter::number("angle_snap_tolerance","Priority snap radius (°)",3.,0.,45.,&[0.,0.5,1.,2.,3.,5.,10.]).advanced(),
         }
     }
     pub fn length()->Self{
         Self{id:"length",label:"Length",period:None,
-            icon:ChoiceIcon{path:"M 3 6 V 18 M 21 6 V 18",accent:Some("M 3 12 H 21 M 7 9 L 3 12 L 7 15 M 17 9 L 21 12 L 17 15")},
+            icon:ChoiceIcon{path:"M 4 6.5 V 17.5 M 20 6.5 V 17.5",accent:Some("M 4 12 H 20 M 7 9 L 4 12 L 7 15 M 17 9 L 20 12 L 17 15")},
             step:Parameter::number("distance_step","Distance step",1.,0.,1e6,&[0.,0.1,0.5,1.,5.,10.,25.,50.,100.]).describe("In the active measurement unit."),
             targets:Parameter::number_list("snap_distances","Priority distances",&[],0.,1e9,128),
             tolerance:Parameter::number("distance_snap_tolerance","Priority distance tolerance",0.5,0.,1e6,&[0.,0.1,0.5,1.,2.,5.]).advanced(),
@@ -129,10 +130,10 @@ impl SnapProperty{
     }
 }
 pub fn property_snap_parameters(properties:Vec<SnapProperty>,default:&'static str)->Vec<Parameter>{
-    let mut choices=vec![("Off",serde_json::json!("off"),ChoiceIcon{path:"M 4 18 L 20 6",accent:Some("M 4 4 L 20 20")})];
+    let mut choices=vec![("Off",serde_json::json!("off"),ChoiceIcon{path:"M 5 17 L 19 7",accent:Some("M 5 5 L 19 19")})];
     choices.extend(properties.iter().map(|p|(p.label,serde_json::json!(p.id),p.icon.clone())));
     let mut result=vec![Parameter::icon_choices("snap_property","Property snapping",serde_json::json!(default),choices)
-        .quick("M 3 18 L 12 5 L 21 18 M 6 14 H 18 M 12 5 V 21").describe("Constrain one property at a time. Existing geometric snap targets take precedence.")];
+        .quick("M 4 18 L 12 5 L 20 18 M 7 14 H 17 M 12 5 V 20").describe("Constrain one property at a time. Existing geometric snap targets take precedence.")];
     for property in properties{result.extend(property.parameters());}
     result
 }
@@ -545,9 +546,25 @@ pub struct FeatureCoordinate {
 pub struct GeometryAnchor {
     pub object_id:u64,
     pub feature:FeatureCoordinate,
+    /// Follows the source without giving the receiver authority to move
+    /// or delete a source point. Existing authored bindings default strong.
+    #[serde(default,skip_serializing_if="not_weak")]
+    pub weak:bool,
 }
+fn not_weak(value:&bool)->bool{!*value}
 
 /// Optional capability of a semantic object provider. Curves and anchors use
+/// A provider's decomposition of a finite boundary into named vertices
+/// and straight edges. It is an explicit editing conversion, not the
+/// internal representation or authority for the intact shape.
+pub struct BoundaryParts{
+    pub point_type:&'static str,
+    pub segment_type:&'static str,
+    pub painted_segment_type:&'static str,
+    pub vertices:Vec<(&'static str,Point)>,
+    pub edges:Vec<(usize,usize)>,
+}
+
 /// object-local coordinates; callers can apply the generic object transform.
 pub trait GeometryProvider: Send + Sync {
     /// Conservative local bounds of all semantic anchors and curves. Unknown
@@ -555,6 +572,9 @@ pub trait GeometryProvider: Send + Sync {
     fn snap_bounds(&self,_schema:u32,_payload:&Value)->Result<Option<[f64;4]>>{Ok(None)}
     fn anchors(&self, schema:u32,payload:&Value)->Result<Vec<Point>>;
     fn curves(&self, schema:u32,payload:&Value)->Result<Vec<Box<dyn Curve>>>;
+    /// Optional local editor decoration preserved when reference curves
+    /// are replaced by view-clipped paths. Not used for snapping or tracing.
+    fn unbounded_reference_decorations(&self,_schema:u32,_payload:&Value)->Result<Vec<Vec<PathCommand>>>{Ok(vec![])}
     /// Stable semantic names in the order returned by anchors()/curves().
     /// Empty by default: transient snapping does not imply persistent support.
     fn anchor_names(&self)->&[&str]{&[]}
@@ -563,6 +583,8 @@ pub trait GeometryProvider: Send + Sync {
     /// even if its provider declares this capability.
     fn independent_point_handle(&self)->Option<&str>{None}
     /// Provider of independent defining positions for this geometry.
+    fn boundary_parts(&self,_schema:u32,_payload:&Value)->Result<Option<BoundaryParts>>{Ok(None)}
+    fn create_segment(&self,_start:Point,_end:Point)->Result<Option<(u32,Value,[&'static str;2])>>{Ok(None)}
     fn defining_point_type(&self)->Option<&'static str>{None}
     /// Construct an independent point at a document-space position, with
     /// identity placement. Providers own schema and payload mathematics.
@@ -695,6 +717,10 @@ fn refine_crossing(c:&Contributions,a:&CurveGuide<'_>,b:&CurveGuide<'_>,u:f64,v:
 }
 fn refine_with_views(c:&Contributions,a:&dyn Curve,ta:Transform,ra:Option<&RepresentationSet>,b:&dyn Curve,tb:Transform,rb:Option<&RepresentationSet>,u:f64,v:f64,error:f64)->Option<(Point,f64,f64,i8)>{
     if let (Some(ra),Some(rb))=(ra,rb){
+        if let crate::SolverOutcome::Solved(points)=mathematical_views::circle_pair_crossings(ra,rb){
+            let (u,v)=mathematical_views::candidate_seeds(a,ta,b,tb,u,v,error,points)?;
+            return refine_curve_crossing(a,ta,b,tb,u,v,error);
+        }
         if let Some(hit)=mathematical_views::optimized_crossing(&c.intersection_solvers,a,ta,ra,b,tb,rb,u,v,error){
             return Some(hit);
         }
@@ -749,17 +775,11 @@ pub(crate) fn refine_curve_crossing(a:&dyn Curve,ta:Transform,b:&dyn Curve,tb:Tr
     }
     None
 }
-impl SnapHit{
-    /// Screen-sized diamond, cross or ring indicates the actual snap target.
-    pub fn draw(self,view:Viewport,out:&mut Vec<Primitive>){
-        let p=self.point;let r=5./view.scale;
-        let at=|x:f64,y:f64|Point::new(p.x+x*r,p.y+y*r);
-        let commands=match self.kind{
-            SnapKind::Anchor=>vec![PathCommand::Move(at(0.,-1.)),PathCommand::Line(at(1.,0.)),PathCommand::Line(at(0.,1.)),PathCommand::Line(at(-1.,0.)),PathCommand::Close],
-            SnapKind::Intersection=>vec![PathCommand::Move(at(-1.,-1.)),PathCommand::Line(at(1.,1.)),PathCommand::Move(at(-1.,1.)),PathCommand::Line(at(1.,-1.))],
-            SnapKind::Curve=>(0..=16).map(|i|{let a=i as f64*std::f64::consts::TAU/16.;let p=at(a.cos(),a.sin());if i==0{PathCommand::Move(p)}else{PathCommand::Line(p)}}).collect(),
-        };
-        out.push(Primitive::Path{commands,fill:None,stroke:Some(Stroke{color:Color(25,140,90),width:1.5/view.scale,opacity:1.})});
+impl SnapHit {
+    /// Shared fallback for callers drawing standalone snap feedback.
+    pub fn draw(self, view: Viewport, out: &mut Vec<Primitive>) {
+        crate::construction_ink::ConstructionInk::new(Color(255,255,255))
+            .snap(self, view, None, out);
     }
 }
 // Opt-in equivalence is stronger than path consumption or reverse editing.
@@ -863,7 +883,8 @@ impl ToolRead<'_> {
     pub(crate) fn reference_overlay_except(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>)->Result<()>{
         self.reference_overlay_transformed(out,excluded,&BTreeMap::new())
     }
-    pub(crate) fn selection_references_visible(&self)->Result<bool>{
+    pub(crate) fn selection_references_visible(&self,scope:Option<crate::SelectionScope>)->Result<bool>{
+        if let Some(scope)=scope{return Ok(scope!=crate::SelectionScope::Artwork);}
         if self.profile.is_construction()||matches!(self.settings["scope"].as_str(),Some("construction"|"both")){return Ok(true);}
         for id in self.selection{
             if let Some(o)=self.document.object(*id){
@@ -875,32 +896,41 @@ impl ToolRead<'_> {
         Ok(false)
     }
     pub(crate) fn reference_overlay_transformed(&self,out:&mut Vec<Primitive>,excluded:&BTreeSet<u64>,transforms:&BTreeMap<u64,Transform>)->Result<()>{
-        for layer in self.document.layers().iter().filter(|l|l.visible){
+        let ink = crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper);
+        let mut points = Vec::new();
+        for layer in self.document.scoped_layers(self.document.layer_scope(self.active_layer)).filter(|l|self.document.layer_access(l.id,false)){
             for o in self.document.objects().iter().filter(|o|o.layer==layer.id&&!o.geometry_unavailable&&!excluded.contains(&o.id)){
                 let Some(provider)=self.contributions.objects.get(&o.type_id)else{continue;};
                 let transform=transforms.get(&o.id).copied().unwrap_or(o.transform);
-                if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,transform,self.view,self.screen_extent,0.55)?{
-                    out.extend(paths);
-                    // Show provider-defined anchors, not arbitrary samples of
-                    // a curve. This does not create independent point objects.
-                    // Selected objects already display their editing handles.
-                    if !self.selection.contains(&o.id){
-                        if let Some(g)=provider.0.geometry(){
-                            let r=2.5/self.view.scale;
-                            for p in g.anchors(o.schema,&o.payload)?{
-                                let p=transform.apply(p);
-                                let screen=self.view.to_screen(p);
-                                if screen.x < -5.||screen.y < -5.||screen.x > self.screen_extent[0]+5.||screen.y > self.screen_extent[1]+5.{continue;}
-                                out.push(Primitive::Path{commands:vec![
-                                    PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x+r,p.y)),
-                                    PathCommand::Line(Point::new(p.x,p.y+r)),PathCommand::Line(Point::new(p.x-r,p.y)),PathCommand::Close
-                                ],fill:None,stroke:Some(Stroke{color:Color(36,107,93),width:1./self.view.scale,opacity:0.8})});
-                            }
-                        }
+                if let Some(paths)=reference_object_paths(provider.0.as_ref(),o,transform,self.view,self.screen_extent,0.42,ink)?{
+                    if provider.0.geometry().and_then(|g|g.independent_point_handle()).is_some() {
+                        points.extend(paths);
+                    } else { out.extend(paths); }
+                }
+            }
+        }
+        // A guide must never overpaint a saved point, irrespective of creation order.
+        out.extend(points);
+        Ok(())
+    }
+
+    pub(crate) fn draw_snap_marker(&self, hit: SnapHit, out: &mut Vec<Primitive>) -> Result<()> {
+        let p = hit.point;
+        let r = 1e-6 / self.view.scale;
+        let mut saved = None;
+        if hit.kind != SnapKind::Curve {
+            for object in self.semantic_candidates([p.x-r,p.y-r,p.x+r,p.y+r]) {
+                let Some(provider)=self.contributions.objects.get(&object.type_id)else{continue;};
+                if !provider.0.reference_only() || !self.document.layers().iter().any(|layer|layer.visible&&layer.id==object.layer){continue;}
+                if let Some(anchor)=point_reference(provider.0.as_ref(),object,object.transform)? {
+                    if (anchor.x-p.x).hypot(anchor.y-p.y)<=r {
+                        let crossing=object.intersection.is_some();
+                        saved=Some(saved.unwrap_or(false)||crossing);
                     }
                 }
             }
         }
+        crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper).snap(hit,self.view,saved,out);
         Ok(())
     }
     /// Pick an editable reference of the requested type, including anchors
@@ -967,12 +997,25 @@ impl ToolRead<'_> {
             !error.is_finite()||error<=0.{return Err("invalid construction scope".into());}
         let mut sources=vec![];
         let mut sampled=vec![];
-        for object in self.semantic_candidates(bounds){
+        // Identical closed provider geometry is one boundary, not a second
+        // face. Require exactly the same authored/materialized inputs;
+        // sampled proximity alone cannot prove coincident geometry.
+        let mut seen_closed=BTreeSet::new();
+        let mut candidates=self.semantic_candidates(bounds);
+        candidates.sort_unstable_by_key(|object|object.id);
+        for object in candidates{
             if !self.unique_snap_candidate(object,excluded){continue;}
             let Some(provider)=self.contributions.objects.get(&object.type_id)else{continue;};
             if !provider.0.reference_only(){continue;}
             let Some(geometry)=provider.0.geometry()else{continue;};
-            for (index,curve) in geometry.curves(object.schema,&object.payload)?.into_iter().enumerate(){
+            let curves=geometry.curves(object.schema,&object.payload)?;
+            let duplicate_closed=if curves.iter().any(|curve|curve.closed()){
+                let key=(object.type_id.as_str(),object.schema,object.transform.0.map(f64::to_bits),
+                    serde_json::to_string(&object.payload)?);
+                !seen_closed.insert(key)
+            }else{false};
+            for (index,curve) in curves.into_iter().enumerate(){
+                if duplicate_closed&&curve.closed(){continue;}
                 let Some(feature)=geometry.curve_names().get(index)else{continue;};
                 if let Some(sample)=crate::sample_arrangement_curve(object.id,feature,curve.as_ref(),object.transform,bounds,error)?{
                     let views=self.contributions.mathematical_views(object,index,curve.as_ref());
@@ -1155,7 +1198,7 @@ impl ToolRead<'_> {
         if let Some(relation)=relation{
             next.bind_region_source(id,relation.clone())?;
             reconcile_geometry_bindings(self.contributions,self.document,&mut next)?;
-            preview_geometry_delta(self.contributions,self.document,&next,&mut preview,false,self.screen_extent)?;
+            preview_geometry_delta(self.contributions,self.document,&next,&mut preview,false,self.screen_extent,self.fallback_paper)?;
         }else{
             let ids=BTreeSet::from([id]);
             preview.hidden_objects=next.removal_closure(&ids)?;
@@ -1225,6 +1268,38 @@ impl ToolRead<'_> {
         }
         Ok(best)
     }
+    /// Pick the curve itself, not an unrelated anchor or nearby crossing.
+    /// Coincident hits with different axes require choosing a side.
+    pub(crate) fn capture_curve_direction(&self,query:Point,tolerance:f64,straight_only:bool)->Result<Option<(GeometryAnchor,Point,kurbo::Vec2)>>{
+        let bounds=[query.x-tolerance,query.y-tolerance,query.x+tolerance,query.y+tolerance];
+        let excluded=BTreeSet::new();
+        let tie=1e-6*tolerance.max(1.);
+        let mut best:Option<(GeometryAnchor,Projection,Option<kurbo::Vec2>)>=None;
+        let mut ambiguous=false;
+        for o in self.semantic_candidates(bounds){
+            if !self.unique_snap_candidate(o,&excluded){continue;}
+            let Some(g)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{continue;};
+            for (i,c) in g.curves(o.schema,&o.payload)?.into_iter().enumerate(){
+                let Some(hit)=c.project(query,o.transform).filter(|p|p.distance<=tolerance&&c.domain().contains(p.parameter))else{continue;};
+                if best.as_ref().is_some_and(|(_,p,_)|hit.distance>p.distance+tie){continue;}
+                if straight_only&&self.contributions.mathematical_views(o,i,c.as_ref()).get::<AffineParametric>().is_none(){continue;}
+                let Some(feature)=g.capture_curve(o.schema,&o.payload,i,hit.parameter)?else{continue;};
+                if feature.coordinate.is_null(){continue;}
+                let dir=local_curve_direction(c.as_ref(),hit.parameter,o.transform);
+                if let Some((_,p,prior))=&best{
+                    if (p.distance-hit.distance).abs()<=tie&&(p.point-hit.point).hypot()<=tie{
+                        ambiguous|=prior.zip(dir).is_none_or(|(a,b)|a.dot(b).abs()<1.-1e-8);
+                        continue;
+                    }
+                    if hit.distance>=p.distance{continue;}
+                }
+                best=Some((GeometryAnchor{weak:true,object_id:o.id,feature},hit,dir));
+                ambiguous=false;
+            }
+        }
+        Ok(best.and_then(|(a,p,d)|(!ambiguous).then_some((a,p.point,d?))))
+    }
+
     /// Query tangent directions near a world-space point using the existing
     /// semantic broad phase. The caller decides which objects are eligible.
     pub fn nearby_tangents(&self,query:Point,tolerance:f64,eligible:impl Fn(u64)->bool)->Result<Vec<(f64,kurbo::Vec2)>>{
@@ -1332,7 +1407,7 @@ impl ToolRead<'_> {
             let Some(o)=self.document.object(id)else{return Ok(None);};
             let Some(g)=self.contributions.objects.get(o.type_id.as_str()).and_then(|p|p.0.geometry())else{return Ok(None);};
             let feature=match t{Some(t)=>g.capture_curve(o.schema,&o.payload,index,t)?,None=>g.capture_anchor(o.schema,&o.payload,index)?};
-            Ok(feature.map(|feature|GeometryAnchor{object_id:id,feature}))
+            Ok(feature.map(|feature|GeometryAnchor{weak:t.is_some(),object_id:id,feature}))
         };
         if let Some((hit,source))=best{
             let target=match source{Some((id,index))=>make_target(id,index,None)?,None=>None};
@@ -1365,7 +1440,7 @@ pub(crate) fn project_binding_coordinate(c:&Contributions,d:&Document,binding:&G
     let curve=curves.get(index).ok_or("missing bound curve")?;
     let projection=curve.project(world,o.transform).ok_or("point projection failed")?;
     let feature=g.capture_curve(o.schema,&o.payload,index,curve.constrain_parameter(projection.parameter))?.ok_or("curve does not support a movable coordinate")?;
-    Ok(Some(GeometryAnchor{object_id:o.id,feature}))
+    Ok(Some(GeometryAnchor{weak:binding.weak,object_id:o.id,feature}))
 }
 /// Resolve a named curve against a proposed document snapshot.
 fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<CurveGuide<'a>>{
@@ -1377,6 +1452,97 @@ fn named_curve<'a>(c:&'a Contributions,d:&Document,id:u64,feature:&str)->Result<
     let curve=g.curves(o.schema,&o.payload)?.into_iter().nth(index).ok_or("curve unavailable")?;
     let representations=Some(c.mathematical_views(o,index,curve.as_ref()));
     Ok(CurveGuide{curve,representations,transform:o.transform,object_id:o.id,_lease:provider})
+}
+/// At a named composite joint continue through a smooth join, but never
+/// average across a corner. An ordinary trimmed endpoint is one-sided.
+fn local_curve_direction(curve:&dyn Curve,t:f64,transform:Transform)->Option<kurbo::Vec2>{
+    let d=curve.tangent(t,transform)?;
+    let domain=curve.domain();
+    if let Some(span)=domain.finite_span(){
+        let h=span*1e-7;
+        let at_joint=curve.breakpoints().iter().any(|b|(t-b).abs()<=span*1e-10);
+        let at_seam=curve.closed()&&(t-domain.min).abs().min((t-domain.max).abs())<=span*1e-10;
+        if at_joint||at_seam{
+            let a=curve.tangent(curve.constrain_parameter(t-h),transform)?;
+            let b=curve.tangent(curve.constrain_parameter(t+h),transform)?;
+            if a.dot(b)<1.-1e-6{return None;}
+        }
+    }
+    Some(d)
+}
+pub(crate) fn resolve_curve_direction(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<Option<(Point,kurbo::Vec2)>>{
+    if target.feature.coordinate.is_null(){return Ok(None);}
+    let Some(o)=d.object(target.object_id).filter(|o|!o.geometry_unavailable)else{return Ok(None);};
+    let Some(g)=c.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+    let Some(i)=g.curve_names().iter().position(|name|*name==target.feature.feature)else{return Ok(None);};
+    let Some(curve)=g.curves(o.schema,&o.payload)?.into_iter().nth(i)else{return Ok(None);};
+    let Some(t)=curve.resolve_crossing_coordinate(&target.feature.coordinate).filter(|t|curve.domain().contains(*t))else{return Ok(None);};
+    let p=o.transform.apply(curve.point_at(t));
+    if !p.x.is_finite()||!p.y.is_finite(){return Ok(None);}
+    Ok(local_curve_direction(curve.as_ref(),t,o.transform).map(|d|(p,d)))
+}
+
+pub(crate) fn straight_reference_length(ctx:&ToolRead<'_>,source:&GeometryAnchor)->Result<Option<f64>>{
+    let guide=named_curve(ctx.contributions,ctx.document,source.object_id,&source.feature.feature)?;
+    let Some(affine)=guide.representations.as_deref().and_then(|set|set.get::<AffineParametric>())else{return Ok(None);};
+    Ok(guide.curve.domain().finite_span().map(|span|affine.direction.hypot()*span)
+        .filter(|length|length.is_finite()&&*length>0.))
+}
+
+/// Borrow two positions on a single affine feature. The second sample
+/// establishes an oriented baseline, without naming or depending on any
+/// particular line, ray, or shape plugin.
+pub(crate) fn affine_baseline(
+    ctx:&ToolRead<'_>, source:&GeometryAnchor, vertex:Point, side:Option<Point>,
+)->Result<Option<(GeometryAnchor,Point)>> {
+    if source.feature.coordinate.is_null(){return Ok(None);}
+    let guide=named_curve(ctx.contributions,ctx.document,source.object_id,&source.feature.feature)?;
+    if guide.representations.as_ref().and_then(|set|set.get::<crate::AffineParametric>()).is_none(){
+        return Ok(None);
+    }
+    let Some(pivot)=guide.curve.project(vertex,guide.transform)else{return Ok(None);};
+    if pivot.distance*ctx.view.scale>1e-4{return Ok(None);}
+    let Some(slope)=guide.curve.derivative(pivot.parameter,guide.transform)else{return Ok(None);};
+    let speed=slope.hypot();
+    if speed<=1e-12||!speed.is_finite(){return Ok(None);}
+    let domain=guide.curve.domain();
+    let forward=domain.max-pivot.parameter;
+    let backward=pivot.parameter-domain.min;
+    let direction=if let Some(side)=side {
+        let v=side-vertex;
+        if v.dot(slope)<0. {-1.}else{1.}
+    }else if backward>forward {-1.}else{1.};
+    let extent=76./ctx.view.scale/speed;
+    let parameter=domain.clamp(pivot.parameter+direction*extent);
+    if ((parameter-pivot.parameter)*speed*ctx.view.scale).abs()<2.{return Ok(None);}
+    let point=guide.transform.apply(guide.curve.point_at(parameter));
+    let Some(target)=project_binding_coordinate(ctx.contributions,ctx.document,source,point)?else{return Ok(None);};
+    Ok(Some((target,point)))
+}
+/// Borrow a finite segment at its actual document size. No arbitrary
+/// viewport length and no implicit extension of rays or infinite guides.
+pub(crate) fn affine_segment(ctx:&ToolRead<'_>, source:&GeometryAnchor, centered:bool)
+    ->Result<Option<[(GeometryAnchor,Point);2]>>{
+    if source.feature.coordinate.is_null(){return Ok(None);}
+    let guide=named_curve(ctx.contributions,ctx.document,source.object_id,&source.feature.feature)?;
+    if guide.representations.as_ref().and_then(|set|set.get::<crate::AffineParametric>()).is_none(){
+        return Ok(None);
+    }
+    let domain=guide.curve.domain();
+    if domain.finite_span().is_none(){return Ok(None);}
+    let start=if centered{domain.min/2.+domain.max/2.}else{domain.min};
+    let a=guide.transform.apply(guide.curve.point_at(start));
+    let b=guide.transform.apply(guide.curve.point_at(domain.max));
+    let size=(a-b).hypot()*ctx.view.scale;
+    if !size.is_finite()||size<2.{return Ok(None);}
+    let Some(first)=project_binding_coordinate(ctx.contributions,ctx.document,source,a)?else{return Ok(None);};
+    let Some(second)=project_binding_coordinate(ctx.contributions,ctx.document,source,b)?else{return Ok(None);};
+    Ok(Some([(first,a),(second,b)]))
+}
+/// Resolve a slide direction on the same feature used for the drag.
+pub(crate) fn binding_tangent(ctx:&ToolRead<'_>,binding:&GeometryAnchor,at:Point)->Result<Option<kurbo::Vec2>> {
+    let guide=named_curve(ctx.contributions,ctx.document,binding.object_id,&binding.feature.feature)?;
+    Ok(guide.curve.project(at,guide.transform).and_then(|p|guide.curve.tangent(p.parameter,guide.transform)))
 }
 /// Render the actual named motion locus, not the source object's AABB
 /// or all of its unrelated features. Unbounded guides are view-clipped.
@@ -1404,8 +1570,23 @@ impl std::error::Error for UnavailableGeometry{}
 fn resolve_intersection(c:&Contributions,d:&Document,relation:&CurveIntersection)->Result<(Point,CurveIntersection,[f64;2])>{
     let (a,u)=relation_curve(c,d,&relation.curves[0])?;
     let (b,v)=relation_curve(c,d,&relation.curves[1])?;
-    let (point,u,v,orientation)=refine_crossing(c,&a,&b,u,v,1e-7)
-        .ok_or(UnavailableGeometry("required intersection no longer exists"))?;
+    let complete=a.representations.as_deref().zip(b.representations.as_deref())
+        .map(|(ra,rb)|mathematical_views::circle_pair_crossings(ra,rb));
+    let crossing=if let Some(crate::SolverOutcome::Solved(points))=complete{
+        // A full circle has just one root of each orientation. Resolve the
+        // saved orientation, not whichever root is nearest the old seeds.
+        // This is safe only when the supporting solver proves completeness.
+        points.into_iter().find_map(|p|{
+            let x=a.curve.project(p,a.transform)?;
+            let y=b.curve.project(p,b.transform)?;
+            if x.distance>1e-7||y.distance>1e-7{return None;}
+            let hit=refine_curve_crossing(a.curve.as_ref(),a.transform,b.curve.as_ref(),b.transform,x.parameter,y.parameter,1e-7)?;
+            (hit.3==relation.orientation).then_some(hit)
+        })
+    }else{
+        refine_crossing(c,&a,&b,u,v,1e-7)
+    };
+    let (point,u,v,orientation)=crossing.ok_or(UnavailableGeometry("required intersection no longer exists"))?;
     if orientation!=relation.orientation{return Err(UnavailableGeometry("required intersection branch changed").into());}
     let mut next=relation.clone();
     next.curves[0]=relation.curves[0].refresh(a.curve.as_ref(),u)
@@ -1512,15 +1693,6 @@ fn resolve_region(c:&Contributions,d:&Document,relation:&RegionRelation,transfor
     }
     Ok((next,paths))
 }
-impl Object{
-    pub fn has_geometry_dependencies(&self)->bool{!self.geometry_bindings.is_empty()||self.intersection.is_some()||self.region_source.is_some()||self.path_source.is_some()}
-    pub fn geometry_sources(&self)->impl Iterator<Item=u64>+'_{
-        self.geometry_bindings.values().map(|a|a.object_id)
-            .chain(self.intersection.iter().flat_map(|r|r.curves.iter().map(|a|a.object_id)))
-            .chain(self.path_source)
-            .chain(self.region_source.iter().flat_map(RegionRelation::sources))
-    }
-}
 /// Allocate a real independent point using the contributed codec.
 pub(crate) fn insert_independent_point(c:&Contributions,d:&mut Document,layer:u64,type_id:&str,world:Point)->Result<GeometryAnchor>{
     let point=c.objects.get(type_id).ok_or("missing defining point provider")?;
@@ -1532,10 +1704,195 @@ pub(crate) fn insert_independent_point(c:&Contributions,d:&mut Document,layer:u6
     let actual=geometry.evaluate_feature(schema,&payload,&feature)?.ok_or("new defining point has no position")?;
     if !actual.x.is_finite()||!actual.y.is_finite()||(actual.x-world.x).hypot(actual.y-world.y)>1e-8{return Err("defining point does not match requested position".into());}
     let object_id=d.insert(layer,type_id,schema,payload)?;
-    Ok(GeometryAnchor{object_id,feature})
+    Ok(GeometryAnchor{weak:false,object_id,feature})
 }
+impl ToolRead<'_>{
+    /// Identify a composite before checking whether it can be decomposed.
+    /// A blocked composite must not fall through to whole-object erasing.
+    pub fn composite_boundary_guide(&self,id:u64)->Result<Option<u64>>{
+        let guide=if self.is_reference_only(id){id}
+            else if let Some(guide)=self.paired_outline_guide(id){guide}
+            else{return Ok(None);};
+        let Some(o)=self.document.object(guide)else{return Ok(None);};
+        let Some(g)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+        Ok(g.boundary_parts(o.schema,&o.payload)?.map(|_|guide))
+    }
+    pub fn boundary_part_hits(&self,id:u64,points:&[Point],radius:f64)->Result<BTreeSet<usize>>{
+        let Some((parts,guide,paint))=self.boundary_parts(id)?else{return Ok(BTreeSet::new());};
+        let use_paint=id!=guide;
+        let mut hits=BTreeSet::new();
+        for index in 0..parts.edges.len(){
+            let (o,paths)=self.boundary_part_paths(&parts,guide,paint.filter(|_|use_paint),index)?;
+            let transform=if use_paint{o.transform}else{Transform::default()};
+            if paths.iter().any(|p|crate::interaction::primitive_hit(p,transform,points,radius)){
+                hits.insert(index);
+            }
+        }
+        Ok(hits)
+    }
+    fn boundary_part_paths(&self,parts:&BoundaryParts,guide:u64,paint:Option<u64>,index:usize)->Result<(Object,Vec<Primitive>)>{
+        let source=self.document.object(guide).ok_or("missing boundary guide")?;
+        let (a,b)=*parts.edges.get(index).ok_or("invalid boundary edge")?;
+        let local=|v:usize|parts.vertices.get(v).map(|p|p.1).ok_or("invalid boundary vertex");
+        let p=self.contributions.objects.get(parts.segment_type).ok_or("missing segment provider")?;
+        let geom=p.0.geometry().ok_or("segment provider has no geometry")?;
+        let (schema,payload,_)=geom.create_segment(local(a)?,local(b)?)?.ok_or("missing segment factory")?;
+        if let Some(paint)=paint{
+            let mut o=self.document.object(paint).ok_or("missing boundary artwork")?.clone();
+            let p=self.contributions.objects.get(parts.painted_segment_type).ok_or("missing painted segment provider")?;
+            o.payload=Arc::new(p.0.apply_source_geometry(schema,&payload,parts.segment_type,schema,&payload)?
+                .ok_or("painted segment cannot follow edge")?);
+            o.schema=schema;
+            o.type_id=parts.painted_segment_type.into();
+            let mut paths=vec![];
+            render_object(p.0.as_ref(),&o,&mut paths)?;
+            Ok((o,paths))
+        }else{
+            let mut o=source.clone();
+            o.payload=Arc::new(payload);
+            o.schema=schema;
+            o.type_id=parts.segment_type.into();
+            let paths=reference_object_paths(p.0.as_ref(),&o,o.transform,self.view,self.screen_extent,0.42,
+                crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper))?.unwrap_or_default();
+            Ok((o,paths))
+        }
+    }
+    pub fn preview_boundary_erase(&self,id:u64,removed:&BTreeSet<usize>,show_guides:bool,preview:&mut GesturePreview)->Result<()>{
+        let (parts,guide,paint)=self.boundary_parts(id)?.ok_or("cannot erase parts of this boundary")?;
+        let mut paint_paths=vec![];
+        for index in (0..parts.edges.len()).filter(|i|!removed.contains(i)){
+            if show_guides{preview.paths.extend(self.boundary_part_paths(&parts,guide,None,index)?.1);}
+            if paint.is_some(){paint_paths.extend(self.boundary_part_paths(&parts,guide,paint,index)?.1);}
+        }
+        preview.reference_overrides.insert(guide);
+        if let Some(paint)=paint{
+            preview.hidden_objects.insert(paint);
+            if !paint_paths.is_empty(){
+                let transform=self.document.object(paint).ok_or("missing boundary artwork")?.transform;
+                preview.replacement_sources.insert(preview.groups.len(),paint);
+                preview.groups.push((transform,paint_paths));
+            }
+        }
+        Ok(())
+    }
+    pub fn breakable_boundary(&self,id:u64)->Result<bool>{Ok(self.boundary_parts(id)?.is_some())}
+    fn boundary_parts(&self,id:u64)->Result<Option<(BoundaryParts,u64,Option<u64>)>>{
+        let Some(selected)=self.document.editable_object(id).filter(|o|o.attachment.is_none())else{return Ok(None);};
+        let guide=if self.is_reference_only(id){id}
+            else if let Some(guide)=self.paired_outline_guide(id){guide}
+            else{return Ok(None);};
+        let Some(o)=self.document.editable_object(guide).filter(|o|o.attachment.is_none())else{return Ok(None);};
+        let Some(g)=self.contributions.objects.get(&o.type_id).and_then(|p|p.0.geometry())else{return Ok(None);};
+        let Some(parts)=g.boundary_parts(o.schema,&o.payload)?else{return Ok(None);};
+        let mut paints=self.paired_outline_paints(guide);
+        let paint=paints.next();
+        if paints.next().is_some()||paint.is_some_and(|id|self.document.editable_object(id).is_none_or(|o|o.attachment.is_some()))||
+            (selected.id!=guide&&paint!=Some(selected.id)){return Ok(None);}
+        if self.boundary_corner_users(&parts,guide,paint).is_none(){return Ok(None);}
+        Ok(Some((parts,guide,paint)))
+    }
+    fn boundary_corner_users(&self,parts:&BoundaryParts,guide:u64,paint:Option<u64>)
+        ->Option<Vec<(u64,String,usize)>>{
+        let targets=|id|id==guide||Some(id)==paint;
+        let mut users=vec![];
+        for o in self.document.objects().iter().filter(|o|Some(o.id)!=paint){
+            if o.relation_sources(|role|!matches!(role,RelationRole::Handle|RelationRole::RequiredHandle)).any(|(_,source)|targets(source)){
+                return None;
+            }
+            for (handle,anchor) in o.geometry_bindings.iter().filter(|(_,a)|targets(a.object_id)){
+                if !anchor.feature.coordinate.is_null()||self.document.editable_object(o.id).is_none(){return None;}
+                let index=parts.vertices.iter().position(|(key,_)|*key==anchor.feature.feature)?;
+                users.push((o.id,handle.clone(),index));
+            }
+        }
+        Some(users)
+    }
+
+}
+/// Materialize a boundary's editable parts and release the whole-shape
+/// constraint in one transaction. Each surviving edge shares its two points.
+pub fn break_geometry_boundary(ctx:&mut ToolContext<'_>,id:u64)->Result<()>{
+    let selected=materialize_boundary(ctx,id,&BTreeSet::new())?;
+    *ctx.selection=selected;
+    Ok(())
+}
+/// Erase selected boundary edges without first materializing the removed
+/// ones. A vertex shared by surviving edges retains its identity.
+pub fn erase_boundary_edges(ctx:&mut ToolContext<'_>,id:u64,removed:&BTreeSet<usize>)->Result<()>{
+    if removed.is_empty(){return Ok(());}
+    let was_selected=ctx.selection.contains(&id)||
+        ctx.read().composite_boundary_guide(id)?.is_some_and(|guide|ctx.selection.contains(&guide));
+    let selected=materialize_boundary(ctx,id,removed)?;
+    if was_selected{ctx.selection.extend(selected);}
+    Ok(())
+}
+fn materialize_boundary(ctx:&mut ToolContext<'_>,id:u64,removed:&BTreeSet<usize>)->Result<BTreeSet<u64>>{
+    let (parts,guide,paint)=ctx.read().boundary_parts(id)?.ok_or("boundary or its artwork has another dependent object or is not editable")?;
+    if removed.iter().any(|&i|i>=parts.edges.len()){return Err("invalid erased edge".into());}
+    let original=ctx.document.object(guide).ok_or("missing boundary")?.clone();
+    let appearance=paint.and_then(|id|ctx.document.object(id)).cloned();
+    let edge_provider=ctx.contributions.objects.get(parts.segment_type).ok_or("missing segment provider")?;
+    let edge_geometry=edge_provider.0.geometry().ok_or("segment provider has no geometry")?;
+    let corner_users=ctx.read().boundary_corner_users(&parts,guide,paint).ok_or("boundary dependencies changed")?;
+    let surviving_vertices:BTreeSet<_>=parts.edges.iter().enumerate().filter(|(i,_)|!removed.contains(i))
+        .flat_map(|(_, (a,b))|[*a,*b]).chain(corner_users.iter().map(|(_,_,index)|*index)).collect();
+    let mut points=vec![];
+    for (index,(key,local)) in parts.vertices.into_iter().enumerate(){
+        if !surviving_vertices.contains(&index){points.push(None);continue;}
+        let position=original.transform.apply(local);
+        let binding=original.geometry_bindings.get(key);
+        let target=match binding{
+            Some(anchor) if independent_binding_target(ctx.contributions,ctx.document,anchor).is_some()=>anchor.clone(),
+            weak=>{
+                let point=insert_independent_point(ctx.contributions,ctx.document,original.layer,parts.point_type,position)?;
+                ctx.document.set_object_lifetime(point.object_id,crate::ObjectLifetime::OwnedByGeometryUsers)?;
+                if let Some(anchor)=weak{
+                    // Preserve a positional constraint as a weak follow.
+                    // Editing a remaining edge cannot drag this source.
+                    let mut link=anchor.clone();link.weak=true;
+                    ctx.document.bind_geometry(point.object_id,&point.feature.feature,link)?;
+                }
+                point
+            }
+        };
+        points.push(Some((local,target)));
+    }
+    let mut selected=BTreeSet::new();
+    for (index,(a,b)) in parts.edges.into_iter().enumerate(){
+        if removed.contains(&index){continue;}
+        let a=points.get(a).and_then(Option::as_ref).ok_or("invalid boundary edge")?;
+        let b=points.get(b).and_then(Option::as_ref).ok_or("invalid boundary edge")?;
+        let (schema,payload,[start,end])=edge_geometry.create_segment(a.0,b.0)?.ok_or("missing segment factory")?;
+        edge_provider.0.validate(schema,&payload)?;
+        let edge=ctx.document.insert(original.layer,parts.segment_type,schema,payload.clone())?;
+        ctx.document.set_transform(edge,original.transform)?;
+        if let Some(style)=original.outline.clone(){ctx.document.set_outline(edge,style)?;}
+        ctx.document.bind_geometry(edge,start,a.1.clone())?;
+        ctx.document.bind_geometry(edge,end,b.1.clone())?;
+        if let Some(appearance)=&appearance{
+            let p=ctx.contributions.objects.get(parts.painted_segment_type).ok_or("missing painted segment provider")?;
+            if p.0.equivalent_geometry_source_type()!=Some(parts.segment_type){return Err("painted segment is not equivalent to edge".into());}
+            let payload=p.0.apply_source_geometry(schema,&payload,parts.segment_type,schema,&payload)?
+                .ok_or("painted segment cannot follow edge")?;
+            let painted=ctx.document.insert(appearance.layer,parts.painted_segment_type,schema,payload)?;
+            ctx.document.set_transform(painted,original.transform)?;
+            if let Some(style)=appearance.outline.clone(){ctx.document.set_outline(painted,style)?;}
+            ctx.document.bind_path_source(painted,edge)?;
+            selected.insert(if id==guide{edge}else{painted});
+        }else{selected.insert(edge);}
+    }
+    for (receiver,handle,index) in corner_users{
+        let mut anchor=points.get(index).and_then(Option::as_ref).ok_or("missing shared vertex")?.1.clone();
+        anchor.weak=true;
+        ctx.document.bind_geometry(receiver,&handle,anchor)?;
+    }
+    ctx.document.remove(guide)?;
+    Ok(selected)
+}
+
 /// Only editable, unbound point identities can be moved through a receiver.
 pub(crate) fn independent_binding_target(c:&Contributions,d:&Document,binding:&GeometryAnchor)->Option<u64>{
+    if binding.weak{return None;}
     let point=d.editable_object(binding.object_id)?;
     if point.has_geometry_dependencies()||point.attachment.is_some()||!binding.feature.coordinate.is_null(){return None;}
     let key=c.objects.get(&point.type_id)?.0.geometry()?.independent_point_handle()?;
@@ -1548,7 +1905,7 @@ pub(crate) fn independent_binding_target(c:&Contributions,d:&Document,binding:&G
 /// continuation; only persistent positional bindings are canonicalized.
 /// Never collapse an interior curve coordinate or an unrelated anchor.
 pub(crate) fn canonical_point_target(c:&Contributions,d:&Document,target:&GeometryAnchor)->Result<GeometryAnchor>{
-    if !target.feature.coordinate.is_null(){return Ok(target.clone());}
+    if target.weak||!target.feature.coordinate.is_null(){return Ok(target.clone());}
     let Some(source)=d.object(target.object_id)else{return Ok(target.clone());};
     let Some(provider)=c.objects.get(&source.type_id)else{return Ok(target.clone());};
     if provider.0.reference_paths(source.schema,&source.payload)?.is_none(){return Ok(target.clone());}
@@ -1572,13 +1929,13 @@ impl Document {
         let i=self.editable_position(receiver)?;
         relation.validate()?;
         let old=self.objects.clone();
-        Arc::make_mut(&mut self.objects)[i].region_source=Some(relation);
+        self.objects.make_mut()[i].region_source=Some(relation);
         if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
         Ok(())
     }
     pub fn unbind_region_source(&mut self,receiver:u64)->Result<bool>{
         let i=self.editable_position(receiver)?;
-        Ok(Arc::make_mut(&mut self.objects)[i].region_source.take().is_some())
+        Ok(self.objects.make_mut()[i].region_source.take().is_some())
     }
     /// Link a path consumer to a finite geometry source. The enclosing
     /// editor transaction resolves the representation and validates codecs.
@@ -1586,14 +1943,14 @@ impl Document {
         let i=self.editable_position(receiver)?;
         if self.object(source).is_none(){return Err("missing path source".into());}
         let old=self.objects.clone();
-        Arc::make_mut(&mut self.objects)[i].path_source=Some(source);
+        self.objects.make_mut()[i].path_source=Some(source);
         if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
         Ok(())
     }
     /// Keep the last materialized paths as independently editable artwork.
     pub fn unbind_path_source(&mut self,receiver:u64)->Result<bool>{
         let i=self.editable_position(receiver)?;
-        Ok(Arc::make_mut(&mut self.objects)[i].path_source.take().is_some())
+        Ok(self.objects.make_mut()[i].path_source.take().is_some())
     }
     /// Establish or replace a directional binding. Semantic capability and
     /// payload validity are checked during editor transaction reconciliation.
@@ -1602,7 +1959,7 @@ impl Document {
         if handle.is_empty()||target.feature.feature.is_empty(){return Err("invalid geometry binding".into());}
         if self.object(target.object_id).is_none(){return Err("missing geometry target".into());}
         let old=self.objects.clone();
-        Arc::make_mut(&mut self.objects)[i].geometry_bindings.insert(handle.into(),target);
+        self.objects.make_mut()[i].geometry_bindings.insert(handle.into(),target);
         if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
         Ok(())
     }
@@ -1610,24 +1967,24 @@ impl Document {
     pub fn bind_intersection(&mut self,receiver:u64,relation:CurveIntersection)->Result<()>{
         let i=self.editable_position(receiver)?;
         let old=self.objects.clone();
-        Arc::make_mut(&mut self.objects)[i].intersection=Some(relation);
+        self.objects.make_mut()[i].intersection=Some(relation);
         if let Err(e)=validate_geometry_bindings(self){self.objects=old;return Err(e);}
         Ok(())
     }
     /// Explicitly detach both curve inputs, retaining the current point.
     pub fn unbind_intersection(&mut self,receiver:u64)->Result<bool>{
         let i=self.editable_position(receiver)?;
-        Ok(Arc::make_mut(&mut self.objects)[i].intersection.take().is_some())
+        Ok(self.objects.make_mut()[i].intersection.take().is_some())
     }
     /// Detach while preserving the last materialized geometry.
     pub fn unbind_geometry(&mut self,receiver:u64,handle:&str)->Result<bool>{
         let i=self.editable_position(receiver)?;
-        Ok(Arc::make_mut(&mut self.objects)[i].geometry_bindings.remove(handle).is_some())
+        Ok(self.objects.make_mut()[i].geometry_bindings.remove(handle).is_some())
     }
     pub(crate) fn prune_geometry_bindings(&mut self){
         if !self.objects.iter().any(|o|!o.geometry_bindings.is_empty()){return;}
         let ids:BTreeSet<_>=self.objects.iter().map(|o|o.id).collect();
-        for o in Arc::make_mut(&mut self.objects).iter_mut(){
+        for o in self.objects.make_mut().iter_mut(){
             o.geometry_bindings.retain(|_,a|ids.contains(&a.object_id));
         }
     }
@@ -1773,7 +2130,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
     // Explicit detachment/deletion of the last dependency promotes the
     // last materialized payload back to ordinary independent geometry.
     if next.objects().iter().any(|o|o.geometry_unavailable&&!o.has_geometry_dependencies()){
-        for o in Arc::make_mut(&mut next.objects).iter_mut(){
+        for o in next.objects.make_mut().iter_mut(){
             if !o.has_geometry_dependencies(){o.geometry_unavailable=false;}
         }
     }
@@ -1810,7 +2167,7 @@ pub(crate) fn reconcile_geometry_bindings(c:&Contributions,old:&Document,next:&m
 fn set_geometry_unavailable(d:&mut Document,id:u64,unavailable:bool)->Result<()>{
     let i=d.object_position(id).ok_or("missing geometry receiver")?;
     if d.objects[i].geometry_unavailable!=unavailable{
-        Arc::make_mut(&mut d.objects)[i].geometry_unavailable=unavailable;
+        d.objects.make_mut()[i].geometry_unavailable=unavailable;
     }
     Ok(())
 }
@@ -1822,7 +2179,7 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
             let payload=provider.0.apply_source_paths(o.schema,&o.payload,&paths)?.ok_or("provider cannot consume region paths")?;
             provider.0.validate(o.schema,&payload)?;
             let i=next.object_position(id).ok_or("missing region receiver")?;
-            let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+            let receiver=&mut next.objects.make_mut()[i];
             if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
             receiver.region_source=Some(resolved);
             return Ok(());
@@ -1841,7 +2198,7 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
                 if payload!=*o.payload||transform!=o.transform||method!=&o.construction{
                     let method=method.clone();
                     let i=next.object_position(id).ok_or("missing shape receiver")?;
-                    let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+                    let receiver=&mut next.objects.make_mut()[i];
                     if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
                     receiver.transform=transform;
                     receiver.construction=method;
@@ -1858,7 +2215,7 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
             provider.0.validate(o.schema,&payload)?;
             if payload!=*o.payload{
                 let i=next.object_position(id).ok_or("missing path receiver")?;
-                Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
+                next.objects.make_mut()[i].payload=Arc::new(payload);
             }
             return Ok(());
         }
@@ -1871,7 +2228,7 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
             let payload=provider.0.editing().ok_or("intersection receiver is not editable")?.apply_geometry_points(o.schema,&o.payload,&points)?.ok_or("intersection receiver has no point binding")?;
             provider.0.validate(o.schema,&payload)?;
             let i=next.object_position(id).ok_or("missing intersection receiver")?;
-            let receiver=&mut Arc::make_mut(&mut next.objects)[i];
+            let receiver=&mut next.objects.make_mut()[i];
             if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
             receiver.intersection=Some(relation);
             return Ok(());
@@ -1879,7 +2236,9 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
         if o.geometry_bindings.is_empty(){return Ok(());}
         let mut points=BTreeMap::new();
         let inverse=o.transform.inverse().ok_or("invalid geometry receiver transform")?;
+        let direction=crate::construction::DirectionBinding::of(o)?;
         for (handle,target) in &o.geometry_bindings{
+            if direction.as_ref().is_some_and(|binding|binding.source_key()==handle){continue;}
             let world=resolve_anchor(c,next,target)?.ok_or("unresolved geometry binding")?;
             let local=inverse.apply(world);
             if !local.x.is_finite()||!local.y.is_finite(){return Err("invalid local attachment position".into());}
@@ -1887,11 +2246,43 @@ fn reconcile_geometry_receiver(c:&Contributions,next:&mut Document,id:u64)->Resu
         }
         let provider=c.objects.get(&o.type_id).ok_or("missing geometry receiver provider")?;
         let editing=provider.0.editing().ok_or("geometry receiver does not support editing")?;
-        let payload=editing.apply_geometry_points(o.schema,&o.payload,&points)?.ok_or("geometry receiver does not support associative handles")?;
+        if let Some(binding)=direction{
+            let (contact,tangent)=resolve_curve_direction(c,next,&o.geometry_bindings[binding.source_key()])?
+                .ok_or(UnavailableGeometry("curve direction unavailable"))?;
+            let at=if binding.through_point{
+                if let Some(origin)=points.get(&binding.from){o.transform.apply(*origin)}else{
+                    let origin=editing.handles(o.schema,&o.payload)?.into_iter().find(|h|h.key==binding.from).ok_or("missing through point")?;
+                    o.transform.apply(origin.position)
+                }
+            }else{contact};
+            let end=at+binding.axis(tangent)*binding.length;
+            let (a,b)=(inverse.apply(at),inverse.apply(end));
+            if a==b||![a.x,a.y,b.x,b.y].iter().all(|n|n.is_finite()){
+                return Err(UnavailableGeometry("curve direction extent unavailable").into());
+            }
+            points.insert(binding.from,a);
+            points.insert(binding.to,b);
+        }
+        let (payload,transform)=if crate::construction::has_attached_axis(o){
+            let origin=o.construction.as_ref().and_then(|method|method.get("attached_axis"))
+                .ok_or("missing attached axis origin")?;
+            let origin:crate::AxisCaptureOrigin=serde_json::from_value(origin.clone())?;
+            let a=points[crate::construction::BASE_ORIGIN];
+            let b=points[crate::construction::BASE_DIRECTION];
+            let axis=crate::CapturedAxis::new(a,b,origin)?;
+            let payload=editing.apply_attached_axis(o.schema,&o.payload,axis)?
+                .ok_or("geometry receiver does not support attached axes")?;
+            (payload,axis.frame.then(o.transform))
+        }else{
+            (editing.apply_geometry_points(o.schema,&o.payload,&points)?
+                .ok_or("geometry receiver does not support associative handles")?,o.transform)
+        };
         provider.0.validate(o.schema,&payload)?;
-        if payload!=*o.payload{
+        if payload!=*o.payload||transform!=o.transform{
             let i=next.object_position(id).ok_or("missing geometry receiver")?;
-            Arc::make_mut(&mut next.objects)[i].payload=Arc::new(payload);
+            let receiver=&mut next.objects.make_mut()[i];
+            if payload!=*receiver.payload{receiver.payload=Arc::new(payload);}
+            receiver.transform=transform;
         }
     Ok(())
 }
@@ -1904,7 +2295,7 @@ pub(crate) fn geometry_edit_relevant(d:&Document,ids:&BTreeSet<u64>)->bool{
 }
 /// Preview uses exactly the materialized payloads from the normal resolver.
 /// Keep unaffected retained groups and avoid filling committed geometry caches.
-pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Document,preview:&mut GesturePreview,replace_all:bool,extent:[f64;2])->Result<()>{
+pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Document,preview:&mut GesturePreview,replace_all:bool,extent:[f64;2],fallback_paper:Color)->Result<()>{
     for o in next.objects(){
         let Some(before)=old.object(o.id)else{continue;};
         if o.same_render(before)||!next.layers().iter().any(|l|l.id==o.layer&&l.visible){continue;}
@@ -1920,7 +2311,7 @@ pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Docume
             preview.object_transforms.remove(&o.id);
             preview.hidden_objects.insert(o.id);
             preview.groups.push((o.transform,paths));
-            if let Some(paths)=reference_world_paths(provider.0.as_ref(),o.schema,&o.payload,o.transform,preview.view,extent,0.65)?{
+            if let Some(paths)=reference_object_paths(provider.0.as_ref(),o,o.transform,preview.view,extent,0.42,crate::construction_ink::ConstructionInk::from_document(next,fallback_paper))?{
                 preview.reference_overrides.insert(o.id);preview.paths.extend(paths);
             }
         }else{preview.object_transforms.insert(o.id,o.transform);}
@@ -1928,17 +2319,17 @@ pub(crate) fn preview_geometry_delta(c:&Contributions,old:&Document,next:&Docume
     Ok(())
 }
 /// A tool proposing transforms need not know about dependent shapes.
-pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview:&mut GesturePreview,extent:[f64;2])->Result<()>{
+pub(crate) fn preview_geometry_transforms(c:&Contributions,old:&Document,preview:&mut GesturePreview,extent:[f64;2],fallback_paper:Color)->Result<()>{
     if preview.object_transforms.is_empty(){return Ok(());}
     let ids=preview.object_transforms.keys().copied().collect();
     if !geometry_edit_relevant(old,&ids){return Ok(());}
     let mut next=old.clone();
     for (&id,&transform) in &preview.object_transforms{
         let i=next.object_position(id).ok_or("unknown preview object")?;
-        Arc::make_mut(&mut next.objects)[i].transform=transform;
+        next.objects.make_mut()[i].transform=transform;
     }
     reconcile_geometry_bindings(c,old,&mut next)?;
-    preview_geometry_delta(c,old,&next,preview,false,extent)
+    preview_geometry_delta(c,old,&next,preview,false,extent,fallback_paper)
 }
 
 #[cfg(test)]
@@ -1971,12 +2362,60 @@ mod curve_domain_tests{
     }
 }
 
+/// Resolve an independent point by its provider-owned feature.
+pub(crate) fn point_reference(provider:&dyn ObjectType,o:&Object,transform:Transform)->Result<Option<Point>> {
+    if o.geometry_unavailable { return Ok(None); }
+    let Some(geometry)=provider.geometry()else{return Ok(None);};
+    let Some(key)=geometry.independent_point_handle()else{return Ok(None);};
+    let feature=FeatureCoordinate{feature:key.into(),coordinate:Value::Null};
+    Ok(geometry.evaluate_feature(o.schema,&o.payload,&feature)?.map(|p|transform.apply(p)))
+}
+
+/// Preview and committed references use the same style, including after a
+/// dependency moves or is restored. Only the appearance is overridden here.
+pub(crate) fn reference_object_paths(
+    provider:&dyn ObjectType, object:&Object, transform:Transform, view:Viewport,
+    extent:[f64;2], opacity:f64, ink:crate::construction_ink::ConstructionInk,
+)->Result<Option<Vec<Primitive>>> {
+    if let Some(p)=point_reference(provider,object,transform)?.filter(|_|provider.reference_only()) {
+        let mut out=Vec::new();
+        ink.point(p,view,object.intersection.is_some(),&mut out);
+        return Ok(Some(out));
+    }
+    let mut paths=reference_paths_impl(provider,object.schema,&object.payload,transform,view,extent,opacity,true)?;
+    if let Some(paths)=&mut paths {
+        for path in paths {
+            if let Primitive::Path{commands,stroke:Some(stroke),..}=path{
+                stroke.color=ink.blue;
+                if let Some(style)=&object.outline{style.clip_reference(commands,transform);}
+            }
+        }
+    }
+    Ok(paths)
+}
+
 /// Reference paint is derived from the current view, never persisted as
 /// an oversized segment. Finite control geometry is still used for editing.
 pub(crate) fn reference_world_paths(provider:&dyn ObjectType,schema:u32,payload:&Value,transform:Transform,view:Viewport,extent:[f64;2],opacity:f64)->Result<Option<Vec<Primitive>>>{
+    reference_paths_impl(provider,schema,payload,transform,view,extent,opacity,false)
+}
+fn reference_paths_impl(provider:&dyn ObjectType,schema:u32,payload:&Value,transform:Transform,view:Viewport,extent:[f64;2],opacity:f64,indicate_extension:bool)->Result<Option<Vec<Primitive>>>{
     let Some(base)=provider.reference_paths(schema,payload)?else{return Ok(None);};
     let stroke=Stroke{color:Color(70,140,230),width:1./view.scale,opacity};
     if let Some(geometry)=provider.geometry(){
+        // A construction point is a location, not a document-sized glyph.
+        // Keep it visible at note-taking zoom without giving it snap area.
+        if let Some(key)=geometry.independent_point_handle(){
+            let feature=FeatureCoordinate{feature:key.into(),coordinate:Value::Null};
+            if let Some(local)=geometry.evaluate_feature(schema,payload,&feature)?{
+                let p=transform.apply(local);let r=4./view.scale;
+                let commands=vec![
+                    PathCommand::Move(Point::new(p.x-r,p.y)),PathCommand::Line(Point::new(p.x+r,p.y)),
+                    PathCommand::Move(Point::new(p.x,p.y-r)),PathCommand::Line(Point::new(p.x,p.y+r)),
+                ];
+                return Ok(Some(vec![Primitive::Path{commands,fill:None,stroke:Some(Stroke{width:1.75/view.scale,..stroke})}]));
+            }
+        }
         let curves=geometry.curves(schema,payload)?;
         if curves.iter().any(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
             let bounds=view.document_bounds(extent);
@@ -1984,7 +2423,19 @@ pub(crate) fn reference_world_paths(provider:&dyn ObjectType,schema:u32,payload:
             for c in curves.iter().filter(|c|!c.domain().min.is_finite()||!c.domain().max.is_finite()){
                 if let Some((a,b))=c.clipped_segment(transform,bounds){
                     out.push(Primitive::Path{commands:vec![PathCommand::Move(a),PathCommand::Line(b)],fill:None,stroke:Some(stroke.clone())});
+                    if indicate_extension{
+                        let mut commands=Vec::new();
+                        if !c.domain().max.is_finite(){commands.extend(crate::construction_ink::extension_arrow(a,b,view));}
+                        if !c.domain().min.is_finite(){commands.extend(crate::construction_ink::extension_arrow(b,a,view));}
+                        if !commands.is_empty(){
+                            out.push(Primitive::Path{commands,fill:None,stroke:Some(stroke.clone())});
+                        }
+                    }
                 }
+            }
+            for commands in geometry.unbounded_reference_decorations(schema,payload)?{
+                out.push(Primitive::Path{commands:commands.iter().map(|c|c.transformed(transform)).collect(),
+                    fill:None,stroke:Some(stroke.clone())});
             }
             return Ok(Some(out));
         }

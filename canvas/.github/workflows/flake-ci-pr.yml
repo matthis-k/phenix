@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   flake-checks:
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@32493b9a57c7923dc43fa721259b1b19e87a055a
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@496e64ead6b18b4f20384bc6a214e1c6fa0f08ea
     with:
       config: "ci/flake-check-config.nix"
-      library_ref: "32493b9a57c7923dc43fa721259b1b19e87a055a"
+      library_ref: "496e64ead6b18b4f20384bc6a214e1c6fa0f08ea"

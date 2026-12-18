@@ -5,26 +5,49 @@ import QtQuick.Layouts
 import QtQuick.Dialogs
 import QtQuick.Shapes
 import Phenix.Canvas 1.0
-import Phenix.Ui 1.0 as Ui
+import "ThemePalette.js" as Colors
+import "SettingsSpacing.js" as SettingGap
+import "ToolLabels.js" as ToolLabels
+
+import "SidebarLayout.js" as SidebarLayout
 
 ApplicationWindow {
     id: root
+    NotebookCloseGuard { id: closeGuard; editor: canvas; host: root }
+    onClosing: event => closeGuard.allow(event)
     width: 1100
     height: 760
     visible: true
-    title: "Phenix Canvas"
-    // Shared Material-inspired roles for custom drawing chrome. Paper
-    // and document/brush colors are deliberately independent of UI colors.
-    readonly property color uiPrimary: "#27486c"
-    readonly property color uiOnSurface: "#293747"
-    readonly property color uiOnSurfaceVariant: "#526173"
-    readonly property color uiSurface: "#ffffff"
-    readonly property color uiContainer: "#f2f4f7"
-    readonly property color uiSelected: "#dbe8f4"
-    readonly property color uiOutline: "#d5dbe2"
-    readonly property color uiFocus: "#456b92"
-    readonly property color uiIndicator: "#61788f"
-    readonly property color uiIndicatorTrack: "#f0f3f6"
+    title: canvas.notebookName ? canvas.notebookName + " · Phenix Canvas" : "Phenix Canvas"
+    required property QtObject systemAppearance
+    required property var frontendPresenters
+    readonly property bool systemDark: systemAppearance.dark
+    // UI tokens are independent of paper, linked document colors, and brush state.
+    property string themePaletteName:""
+    readonly property var themePalettes:namedPalettes.filter(Colors.hasTheme)
+    readonly property var currentThemePalette:themePalettes.find(p=>p.name===themePaletteName)||null
+    readonly property var themeRoles:currentThemePalette
+        ? (systemDark?currentThemePalette.appearance.dark:currentThemePalette.appearance.light)
+        : (systemDark?Colors.dark:Colors.light)
+    readonly property string currentThemeVariant:currentThemePalette?currentThemePalette.name:
+        systemSwatchPalette.label
+    readonly property bool darkChrome:Colors.luminance(themeRoles.surface)<0.18
+    readonly property color uiPrimary:themeRoles.accent
+    readonly property color uiOnSurface:themeRoles.text
+    readonly property color uiOnSurfaceVariant:themeRoles.muted
+    readonly property color uiSurface:themeRoles.surface
+    readonly property color uiPasteboard:currentThemePalette
+        ? Colors.blend(themeRoles.container,themeRoles.outline,0.2) : themeRoles.pasteboard
+    readonly property color uiContainer:themeRoles.container
+    readonly property color uiSelected:Colors.selectedSurface(themeRoles)
+    readonly property color uiOutline:themeRoles.outline
+    readonly property color uiFocus:themeRoles.accent
+    readonly property color uiIndicator:themeRoles.muted
+    readonly property color uiIndicatorTrack:Colors.blend(themeRoles.surface,themeRoles.muted,0.16)
+    function selectThemePalette(name) {
+        themePaletteName=themePalettes.some(p=>p.name===name)?name:""
+        canvas.setUiPreference("themePaletteName",themePaletteName)
+    }
     readonly property int touchTarget:48
     readonly property int compactRailWidth:touchTarget+4
     // Compact app-icon-style variant tiles: square icon area and a
@@ -35,236 +58,272 @@ ApplicationWindow {
     // Android gesture exclusion belongs to the platform adapter, not layout.
     readonly property int panelRadius:16
     property string toolGroup: "All"
-    // The root is permanent; branch visibility never deactivates a tool.
-    property string openDockBranch: ""
-    property var dockBranches: ({})
-    property bool dockActivating: false
-    property bool directDockAccess: false
-    function dockMembers(t) { return related(t).filter(x=>x.gesture) }
-    function dockKey(t) {
-        return t && t.id ? (t.gesture && t.group && dockMembers(t).length>1 ? "group:"+t.group.id : "tool:"+t.id) : ""
+    property string geometryMode: "construct"
+    function geometryModeFor(tool) {
+        return ToolLabels.geometry(tool) || geometryMode
     }
-    function branchState(key) { return dockBranches[key] || ({family:false,settings:false,tool:""}) }
-    readonly property var visibleBranch: directDockAccess ? ({family:false,settings:true,tool:branchState(openDockBranch).tool}) : branchState(openDockBranch)
-    // A continuous swipe previews a family without activating a tool or
-    // overwriting its saved subtree. Only release can commit a selection.
-    property string dockPreviewBranch:""
-    property string dockPreviewTarget:""
-    property bool dockPreviewExplored:false
-    property bool dockPointerActive:false
-    readonly property bool familyVisible: dockPreviewBranch!=="" || (openDockBranch!=="" && visibleBranch.family)
-    readonly property bool settingsVisible: dockPreviewBranch==="" && openDockBranch!=="" && visibleBranch.settings && visibleBranch.tool===canvas.tool && !!activeToolDescriptor.menu
-    readonly property var familyMembers: {
-        let representative=dockTools().find(t=>dockKey(t)===(dockPreviewBranch||openDockBranch))
+    function geometryModeLabel(mode) {
+        return mode==="draw" ? qsTr("Draw") : qsTr("Construct")
+    }
+    function selectGeometryMode(mode) {
+        geometryMode=mode
+    }
+    // The root is permanent; branch visibility never deactivates a tool.
+    SidebarNavigation {
+        id: sidebarNavigation
+        capacity: root.sidebarCapacity
+        layouts: root.sidebarLayouts
+        onBranchRemembered: branches => {
+            if (root.preferencesReady) canvas.setUiPreference("dockBranches", JSON.stringify(branches))
+        }
+    }
+    property alias openDockBranch: sidebarNavigation.branch
+    property alias dockBranches: sidebarNavigation.remembered
+    property bool dockActivating: false
+    property alias sidebarSpan: sidebarNavigation.span
+    property alias sidebarResizing: sidebarNavigation.resizing
+    property alias sidebarSnapWidth: sidebarNavigation.snapWidth
+    property var sidebarUtility: null
+    property real toolSidebarSpan:0
+    function supportsSidebar(t) {
+        return sidebarHost.supports(t)
+    }
+    // Browse one item per family, but keep the actual tools reachable by name.
+    function groupedTools(tools) {
+        const seen=new Set()
+        return tools.filter(t=>{
+            const family=t.variant?.family
+            if(!family)return true
+            if(seen.has(family))return false
+            seen.add(family)
+            return true
+        })
+    }
+    function familyLabel(tool) {
+        return ToolLabels.family(tool)
+    }
+    readonly property string polygonSidesKey:"__polygon_sides"
+    readonly property string nativePolygonSidesKey:"polygon_sides"
+    function variantTools(id) {
+        const family=canvas.tools.find(t=>t.id===id)?.variant?.family
+        return family ? canvas.tools.filter(t=>t.variant?.family===family) : []
+    }
+    function polygonSides(menu) {
+        return Number(menu.panel?.values?.[nativePolygonSidesKey] ?? 4)
+    }
+    function allowsPolygonSides(tool,n) {
+        const bounds=tool.variant?.polygon?.sides
+        return !!bounds&&n>=bounds[0]&&n<=bounds[1]
+    }
+    function eligibleVariants(tools,n) {
+        return tools.filter(t=>!t.variant.polygon||
+            (!t.variant.polygon.alias_for&&allowsPolygonSides(t,n)))
+    }
+    function menuWithVariants(id) {
+        const menu=canvas.menu(id)
+        const family=variantTools(id)
+        if(family.length<2)return menu
+        const current=family.find(t=>t.id===id)
+        const polygon=current?.variant.polygon
+        const n=polygonSides(menu)
+        const tools=eligibleVariants(family,n)
+        const panel=menu.panel || ({title:menu.title,parameters:[],values:{}})
+        const radial=menu.radial || ({sectors:[],palettes:[]})
+        const axes=current.variant.axes || []
+        const choices=(key,label,options)=>({
+            key,label,quick:true,defining:true,kind:{type:"choice",choices:options,
+                icons:options.map(option=>({path:family.find(t=>t.id===option[1])?.icon||""}))}
+        })
+        const extra=axes.length ? axes.map(axis=>{
+            const available=axis.choices.map((option,i)=>({option,icon:axis.icons?.[i]}))
+                .filter(row=>family.some(t=>t.id===row.option[1]))
+            const parameter=choices(axis.key,axis.label,available.map(row=>row.option))
+            parameter.kind.icons=available.map((row,i)=>row.icon?{path:row.icon}:parameter.kind.icons[i])
+            return parameter
+        }).filter(p=>p.kind.choices.length>1)
+            : [choices("__tool_variant",current.variant.selector||qsTr("Variant"),
+                tools.map(t=>[t.variant.label,t.id]))]
+        const values=Object.assign({},panel.values)
+        for(const parameter of extra)
+            values[parameter.key]=parameter.key==="__tool_variant" ? polygon?.alias_for||id : id
+        // One family-wide control even when the current preset has fixed sides.
+        // On commit it either updates the active N or selects an eligible preset.
+        if(polygon){
+            extra.unshift({key:polygonSidesKey,label:qsTr("Sides"),quick:true,defining:true,integer:true,commit_on_release:true,
+                        kind:{type:"number",min:polygon.limits[0],max:polygon.limits[1]}})
+            values[polygonSidesKey]=n
+        }
+        return Object.assign({},menu,{panel:Object.assign({},panel,{
+            parameters:extra.concat((panel.parameters||[]).filter(p=>!polygon||p.key!==nativePolygonSidesKey)),
+            values
+        }),radial:Object.assign({},radial,{
+            sectors:extra.map(parameter=>({parameter})).concat((radial.sectors||[]).filter(e=>!polygon||e.parameter.key!==nativePolygonSidesKey))
+        })})
+    }
+    function dockMembers(t) { if(t?.directShortcut)return [t];return groupedTools(related(t).filter(x=>x.gesture&&supportsSidebar(x))) }
+    function dockKey(t) {
+        return t && t.id ? (t.directShortcut ? "shortcut:"+t.id : t.gesture && t.group && dockMembers(t).length>1 ? "group:"+t.group.id : "tool:"+t.id) : ""
+    }
+    function branchState(key) { return sidebarNavigation.branchState(key) }
+    readonly property string currentBranch:openDockBranch||dockKey(activeToolDescriptor)
+    readonly property var allFamilyMembers: {
+        const representative=canvas.tools.find(t=>currentBranch==="tool:"+t.id||
+            (t.group&&currentBranch==="group:"+t.group.id))
         return representative?dockMembers(representative):[]
     }
-    function beginDockPreview(t) {
-        if(dockMembers(t).length<=1)return false
-        dockPreviewBranch=dockKey(t)
-        dockPreviewTarget=""
-        dockPreviewExplored=false
-        return true
-    }
-    function updateDockPreview(scenePoint,parallel) {
-        if(!dockPreviewBranch)return false
-        if(Math.abs(parallel)>=14)dockPreviewExplored=true
-        let local=familyRail.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
-        let beyond=dockX>0.5?local.x<0:local.x>=familyRail.width
-        // Resolve the row from the current parallel coordinate, even when
-        // sparse pointer events jump directly across the child rail. The
-        // near-side gutter is also navigable after an intentional turn.
-        let row=null
-        if(local.y>=0&&local.y<familyRail.height){
-            for(let child of familyTools.children){
-                if(!child.visible||!child.modelData)continue
-                let p=child.mapFromItem(root.contentItem,scenePoint.x,scenePoint.y)
-                if(p.y>=0&&p.y<child.height){row=child.modelData;break}
-            }
+    readonly property var familyGeometryModes:ToolLabels.geometryModes(allFamilyMembers)
+    readonly property var familyMembers:familyGeometryModes.length>1
+        ? allFamilyMembers.filter(t=>ToolLabels.geometry(t)===geometryMode) : allFamilyMembers
+    readonly property bool familyAvailable:allFamilyMembers.length>1&&sidebarHost.hasToolLayouts
+    readonly property real familyInset:familyAvailable?familyRailWidth:0
+    readonly property bool inspectorAvailable:sidebarHost.hasToolLayouts&&supportsSidebar(activeToolDescriptor)&&!!activeToolDescriptor.menu&&
+        (dockKey(activeToolDescriptor)===currentBranch||currentBranch==="shortcut:"+activeToolDescriptor.id)
+    readonly property real sidebarCapacity:Math.max(0,width-compactRailWidth-Math.min(180,Math.max(96,width*0.32)))
+    readonly property var sidebarLayouts:SidebarLayout.compose(
+        sidebarUtility ? [sidebarUtility.layouts] : [
+            familyAvailable ? sidebarHost.familyLayouts : [],
+            inspectorAvailable ? sidebarHost.settingsLayouts : []
+        ])
+    readonly property var sidebarPresentation:sidebarNavigation.presentation
+    readonly property real sidebarExtent:sidebarPresentation.minimum
+    readonly property var displayedSidebar:sidebarResizing&&!sidebarUtility
+        ? sidebarNavigation.dragPresentation : sidebarPresentation
+    readonly property real displayedSidebarExtent:displayedSidebar.minimum
+    readonly property bool familyVisible:!sidebarUtility&&familyAvailable&&displayedSidebarExtent>=familyInset
+    readonly property bool settingsVisible:!sidebarUtility&&(displayedSidebar.mode==="quick"||displayedSidebar.mode==="full")
+    readonly property bool fullSettings:settingsVisible&&displayedSidebar.mode==="full"
+    // A selected-object panel is an opt-in sidebar capability, not a
+    // special case for wireframes. It reuses the normal settings mount.
+    readonly property bool contextualInspector: (activeToolDescriptor?.surfaces||[])
+        .includes("canvas.surface.selection-inspector")
+    readonly property bool inspectorShown: fullSettings || (settingsVisible && contextualInspector)
+    property string inspectorSelection: ""
+    onInspectorShownChanged:syncToolSettings()
+    // Leaving Full during the drag hides the mounted controls without
+    // transferring focus off the grip or rebuilding the inspector.
+    onSidebarResizingChanged:if(!sidebarResizing&&!inspectorShown)syncToolSettings()
+    function followInspectorSelection() {
+        if (!contextualInspector) {inspectorSelection="";return}
+        const row=quickMenu.rows_panel?.rows?.find(item=>item.selected)
+        const key=row ? JSON.stringify([canvas.tool,row.primary]) : ""
+        if(key===inspectorSelection)return
+        inspectorSelection=key
+        if(key && !settingsVisible && !sidebarUtility){
+            openDockBranch=dockKey(activeToolDescriptor)
+            requestSidebar("quick")
         }
-        if(beyond){
-            // A plain root swipe opens only the family. An explored
-            // crossing uses the current row, not a stale highlighted row.
-            let target=row&&(dockPreviewExplored||dockPreviewTarget===row.id)?row:null
-            if(target&&target.menu){
-                let key=dockPreviewBranch
-                dockPreviewTarget=""
-                dockPreviewBranch=""
-                dockPreviewExplored=false
-                activateDockMember(target)
-                setBranch(key,{family:true,settings:true,tool:target.id})
-                return true
-            }
-            return false
-        }
-        let inside=local.x>=0&&local.x<familyRail.width
-        let near=dockX>0.5?local.x<familyRail.width+root.touchTarget*0.5:local.x>=-root.touchTarget*0.5
-        dockPreviewTarget=row&&(inside||(dockPreviewExplored&&near))?row.id:""
-        return false
+        if(key && settings.dockMode)settings.resetScroll()
     }
-    function endDockPreview(commit) {
-        let key=dockPreviewBranch
-        let target=commit&&dockPreviewExplored?familyMembers.find(t=>t.id===dockPreviewTarget):null
-        dockPreviewTarget=""
-        dockPreviewBranch=""
-        dockPreviewExplored=false
-        if(!target)return false
-        activateDockMember(target)
-        setBranch(key,{family:true,settings:false,tool:target.id})
+    function resizeSidebar(width) { sidebarNavigation.resizeTo(width) }
+    function finishSidebarResize(width, dragged) {
+        if(sidebarNavigation.settle(width,dragged)===0 && sidebarUtility){sidebarUtility.close();sidebarSpan=0}
         canvas.forceActiveFocus()
-        return true
     }
-    function rememberBranch(key, state) {
-        let next=Object.assign({},dockBranches)
-        next[key]=state
-        dockBranches=next
-        if(preferencesReady)canvas.setUiPreference("dockBranches",JSON.stringify(next))
+    function requestSidebar(mode) { sidebarNavigation.request(mode) }
+    function rememberVariant(t) {
+        if(t?.variant && branchState("variant:"+t.variant.family).tool!==t.id)
+            sidebarNavigation.remember("variant:"+t.variant.family,{tool:t.id})
     }
-    function setBranch(key,state) {
-        if(key)rememberBranch(key,state)
-        directDockAccess=false
-        openDockBranch=key
-        syncToolSettings()
+    function preferredVariant(t){
+        if(!t?.variant||t.directShortcut)return t
+        const remembered=branchState("variant:"+t.variant.family).tool
+        return variantTools(t.id).find(x=>x.id===remembered)||t
     }
     function activateDockMember(t) {
         if(!t || !t.gesture)return
+        rememberVariant(t)
         dockActivating=true
         if(canvas.tool!==t.id)canvas.activate(t.id)
         dockActivating=false
+        if(canvas.tool===t.id){
+            geometryMode=geometryModeFor(t)
+            rememberDockTool(activeToolDescriptor)
+        }
+    }
+    function rememberDockTool(t) {
+        const key=dockKey(t)
+        if(key&&branchState(key).tool!==t.id)sidebarNavigation.remember(key,{tool:t.id})
+    }
+    function recalledDockMember(t,state) {
+        const key=dockKey(t)
+        if(!state.tool||!key.startsWith("group:"))return null
+        const member=canvas.tools.find(x=>x.id===state.tool)
+        // Hidden presets can still be selected deliberately via search or a
+        // shortcut. Restore those just like any other remembered family member.
+        return member?.gesture&&!(member.file_input?.length)&&supportsSidebar(member)&&
+            dockKey(member)===key ? member : null
     }
     function rememberedMember(t,state) {
-        let members=dockMembers(t)
-        return members.find(x=>x.id===state.tool) || members.find(x=>x.id===canvas.tool) || t
+        if(t.directShortcut)return t
+        const active=activeToolDescriptor
+        return active.id&&dockKey(active)===dockKey(t) ? active
+            : recalledDockMember(t,state)||t
     }
+    function closeSidebarUtility() { if(sidebarUtility)sidebarUtility.close() }
     function selectDockRoot(t) {
+        closeSidebarUtility()
         if(!t.gesture || (t.file_input && t.file_input.length)){openTool(t);return}
-        let key=dockKey(t), saved=branchState(key)
-        let member=rememberedMember(t,saved)
-        activateDockMember(member)
-        rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
-        // Activating the current item does not implicitly toggle navigation.
-        if(openDockBranch!==key)setBranch("",null)
-        else syncToolSettings()
+        const key=dockKey(t)
+        if(dockMembers(t).length>1){
+            const member=dockKey(activeToolDescriptor)!==key ? recalledDockMember(t,branchState(key)) : null
+            const close=!member&&openDockBranch===key&&familyVisible
+            if(member)activateDockMember(member)
+            sidebarNavigation.selectFamily(key,close,familyRailWidth)
+        }else{
+            activateDockMember(t)
+            sidebarNavigation.selectRoot(key,!!t.menu)
+        }
+        syncToolSettings()
         canvas.forceActiveFocus()
     }
     function selectDockLeaf(t) {
         if(t.file_input && t.file_input.length){openTool(t);return}
-        let key=dockKey(t), saved=branchState(key)
+        const keepFull=fullSettings
+        const key=dockKey(t)
         activateDockMember(t)
-        rememberBranch(key,{family:saved.family,settings:saved.settings&&!!t.menu,tool:t.id})
+        sidebarNavigation.selectMember(key,!!t.menu,keepFull)
         syncToolSettings()
-        canvas.forceActiveFocus()
-    }
-    function expandDockRoot(t) {
-        if(!t.gesture || (t.file_input && t.file_input.length) || dockMembers(t).length<=1)return
-        let key=dockKey(t), saved=branchState(key)
-        let member=rememberedMember(t,saved)
-        // Navigation does not activate tools or reveal their inspector.
-        setBranch(key,{family:true,settings:false,tool:member.id})
         canvas.forceActiveFocus()
     }
     function toggleDockSettings(t, fromRoot, toggle) {
         if(!t.gesture || (t.file_input && t.file_input.length))return
-        let key=dockKey(t), saved=branchState(key)
-        let member=fromRoot?rememberedMember(t,saved):t
+        const key=dockKey(t)
+        const member=fromRoot?rememberedMember(t,branchState(key)):t
         if(!member.menu)return
-        let already=openDockBranch===key && settingsVisible && canvas.tool===member.id
+        const fold=toggle&&settingsVisible&&canvas.tool===member.id
+        closeSidebarUtility()
         activateDockMember(member)
-        if((!fromRoot || (openDockBranch===key && familyVisible))&&dockMembers(member).length>1){
-            setBranch(key,{family:true,settings:!(toggle&&already),tool:member.id})
-        }else{
-            rememberBranch(key,{family:saved.family,settings:saved.settings,tool:member.id})
-            directDockAccess=!(toggle&&already)
-            openDockBranch=directDockAccess?key:""
-            syncToolSettings()
-        }
+        sidebarNavigation.toggleSettings(key,fold,familyInset)
+        syncToolSettings()
         canvas.forceActiveFocus()
     }
-    function dockSwipe(t, fromRoot, distance) {
-        if(distance>0){
-            if(fromRoot&&dockMembers(t).length>1)expandDockRoot(t)
-            else toggleDockSettings(t,fromRoot,false)
-        }else if(openDockBranch===dockKey(t)){
-            setBranch("",null)
-            canvas.forceActiveFocus()
-        }
-    }
-    function dismissDockSettings() {
-        let key=openDockBranch
-        if(!key)return
-        let saved=branchState(key)
-        if(visibleBranch.family)setBranch(key,{family:true,settings:false,tool:saved.tool})
-        else setBranch("",null)
-        canvas.forceActiveFocus()
-    }
-    function dockInward(dx,dy) {
-        return dockX>0.5?-dx:dx
-    }
+    function dockInward(dx) { return dockX>0.5?-dx:dx }
     function followExternalTool() {
         if(dockActivating)return
-        // A toolChanged signal can arrive before dependent QML bindings have
-        // reevaluated. Resolve the descriptor from the authoritative tool ID.
-        let t=canvas.tools.find(x=>x.id===canvas.tool)
+        const t=canvas.tools.find(x=>x.id===canvas.tool)
         if(!t)return
-        let key=dockKey(t)
-        let previous=visibleBranch
-        let saved=branchState(key)
-        if(directDockAccess){
-            rememberBranch(key,{family:Object.prototype.hasOwnProperty.call(dockBranches,key)?saved.family:dockMembers(t).length>1,settings:saved.settings,tool:t.id})
-            directDockAccess=!!t.menu
-            openDockBranch=t.menu?key:""
-        }else if(openDockBranch && (previous.settings || openDockBranch===key)){
-            // A visible inspector follows keyboard/library activation; a
-            // closed branch never opens as a side effect of a shortcut.
-            setBranch(key,{family:previous.family&&dockMembers(t).length>1,settings:previous.settings&&!!t.menu,tool:t.id})
-        }else{
-            rememberBranch(key,{family:saved.family || (!Object.prototype.hasOwnProperty.call(dockBranches,key)&&dockMembers(t).length>1),settings:saved.settings,tool:t.id})
-        }
-    }
-    // Presentation preferences belong to stable tool IDs, not instances
-    // of repeater delegates or to a global settings visibility switch.
-    property var expandedToolSettings: ({})
-    readonly property bool fullSettings: settings.opened && settings.dockMode
-    function setToolExpanded(id, expanded) {
-        let next=Object.assign({},expandedToolSettings)
-        if(expanded) next[id]=true
-        else delete next[id]
-        expandedToolSettings=next
-        canvas.setUiPreference("expandedToolSettings",JSON.stringify(next))
+        rememberVariant(t)
+        geometryMode=geometryModeFor(t)
+        const layer=sidebarUtility?"":sidebarPresentation.mode
+        const key=dockKey(t)
+        rememberDockTool(t)
+        sidebarNavigation.followTool(key,layer,!!t.menu,familyInset)
+        syncToolSettings()
     }
     function syncToolSettings() {
-        if (!preferencesReady) return
-        let active=canvas.tools.find(t=>t.id===canvas.tool)
-        let branch=branchState(openDockBranch)
-        let wanted=active && active.menu && openDockBranch!=="" && (directDockAccess||branch.settings) && branch.tool===active.id && expandedToolSettings[active.id]===true
-        // A temporary contextual settings dialog has priority; restore
-        // the remembered dock state when it closes.
-        if(settings.opened && !settings.dockMode) return
+        if(!preferencesReady||!settings)return
+        const wanted=inspectorShown&&canvas.tool
         if(!wanted){
-            if(settings.dockMode && settings.opened)settings.close()
+            if(settings.dockMode && settings.opened && !sidebarResizing)settings.close()
             return
         }
         settings.dockMode=true
-        settings.toolId=active.id
-        settings.menuData=canvas.menu(active.id)
+        settings.toolId=canvas.tool
+        settings.menuData=menuWithVariants(canvas.tool)
         if(!settings.opened)settings.open()
     }
-    // Disclosure gestures start only on the compact affordance or full
-    // header, never on a numeric slider, palette, or scrolling body.
-    function settingsDisclosureSwipe(dx,dy,expand){
-        if(Math.abs(dx)>=24&&Math.abs(dx)>Math.abs(dy)*1.3){
-            const inward=dockInward(dx,dy)
-            if((expand&&inward>0)||(!expand&&inward<0)){
-                if(expandedToolSettings[canvas.tool]!==expand)toggleFullSettings()
-            }
-        }else if(dy>=24&&dy>Math.abs(dx)*1.3)dismissDockSettings()
-    }
-    function toggleFullSettings() {
-        if(!canvas.tool)return
-        setToolExpanded(canvas.tool,!expandedToolSettings[canvas.tool])
-        syncToolSettings()
-    }
     function refreshFullSettings() {
-        if(fullSettings && settings.toolId===canvas.tool)
+        if(inspectorShown && settings.toolId===canvas.tool)
             settings.menuData=quickMenu
     }
     // The dock is anchored, never draggable. Left/right is a preference.
@@ -285,21 +344,49 @@ ApplicationWindow {
     // Palette collections are shared; selected colors live only in tool settings.
     property int colorRevision:0
     property var namedPalettes:[]
-    // Empty name selects the tool's contributed preset palette.
-    property string activePaletteName:""
-    function paletteEntries(parameter) {
-        if(!parameter)return []
-        let palette=namedPalettes.find(p=>p.name===activePaletteName)
-        return palette ? palette.colors.map(c=>[root.hex(c),c]) : (parameter.kind.choices||[])
+    readonly property var systemSwatchPalette:Colors.systemSwatches(systemDark)
+    // An empty selection means contributed tool presets. Only the reserved
+    // system selection follows the OS; old saved names remain explicit.
+    property string activePaletteName:Colors.defaultSwatches
+    readonly property var paletteChoices:[
+        {label:qsTr("Tool presets"),key:""},
+        {label:qsTr("System · %1").arg(systemSwatchPalette.label),
+            shortLabel:qsTr("System · %1").arg(systemDark?qsTr("Mocha"):qsTr("Latte")),key:Colors.defaultSwatches}
+    ].concat(namedPalettes.map(p=>({label:p.name,key:p.name})),builtInPaletteChoices)
+    // Keep an old custom name valid even if it used our newly reserved prefix.
+    readonly property var builtInPaletteChoices:Colors.builtInSwatches.map(p=>{
+        let key=p.key
+        while(namedPalettes.some(custom=>custom.name===key))key="@"+key
+        return {key:key,label:p.label,shortLabel:p.label.slice("Catppuccin ".length),colors:p.colors}
+    })
+    function paletteEntries(parameter,name=undefined) {
+        if(name===undefined){
+            if(!parameter)return []
+            name=activePaletteName
+        }
+        const builtIn=name===Colors.defaultSwatches?systemSwatchPalette:
+            builtInPaletteChoices.find(p=>p.key===name)
+        if(builtIn)return builtIn.colors.map(c=>[c,parsePaintHex(c)])
+        const palette=namedPalettes.find(p=>p.name===name)
+        return palette ? palette.colors.map(c=>[root.hex(c),c]) : (parameter?.kind.choices||[])
+    }
+    function selectSwatchPalette(name) {
+        if(activePaletteName===name)return
+        activePaletteName=name
+        canvas.setUiPreference("activePaletteName",name)
     }
     function savePalettes(palettes,name) {
         namedPalettes=palettes
         activePaletteName=name
         canvas.setUiPreference("namedPalettes",JSON.stringify(palettes))
         canvas.setUiPreference("activePaletteName",name)
+        if(themePaletteName && !themePalettes.some(p=>p.name===themePaletteName))selectThemePalette("")
     }
     function paletteNameAvailable(name) {
-        return name.trim().length>0 && !namedPalettes.some(p=>p.name===name.trim())
+        const key=name.trim()
+        return key.length>0 && key!==Colors.defaultSwatches &&
+            !Colors.builtInSwatches.some(p=>p.key===key) && !builtInPaletteChoices.some(p=>p.key===key) &&
+            !namedPalettes.some(p=>p.name===key)
     }
     function createPalette(name,colors) {
         name=name.trim()
@@ -308,7 +395,38 @@ ApplicationWindow {
         return true
     }
     function replacePalette(name,colors) {
-        savePalettes(namedPalettes.map(p=>p.name===name?{name:name,colors:colors}:p),activePaletteName)
+        savePalettes(namedPalettes.map(p=>p.name===name?Object.assign({},p,{colors:colors}):p),activePaletteName)
+    }
+    function renamePalette(oldName,newName) {
+        if(!paletteNameAvailable(newName))return
+        const wasTheme=themePaletteName===oldName
+        savePalettes(namedPalettes.map(p=>p.name===oldName?Object.assign({},p,{name:newName}):p),newName)
+        if(wasTheme)selectThemePalette(newName)
+    }
+    function setPaletteTheme(name,appearance) {
+        if(appearance && !Colors.hasTheme({appearance:appearance}))return
+        savePalettes(namedPalettes.map(p=>{
+            if(p.name!==name)return p
+            let updated=Object.assign({},p)
+            if(appearance)updated.appearance=appearance
+            else delete updated.appearance
+            return updated
+        }),activePaletteName)
+    }
+    readonly property var documentSlots:canvas.documentPaint.slots||({})
+    readonly property var documentSlotKeys:Object.keys(documentSlots)
+    function documentSlot(key) {
+        return Object.prototype.hasOwnProperty.call(documentSlots,key)?documentSlots[key]:null
+    }
+    function resolvedBrushColor(values,key) {
+        const slot=values&&key==="color"?documentSlot(values.color_slot||""):null
+        return slot?slot.rgb:values?values[key]:null
+    }
+    function paintDraft() {
+        return JSON.parse(JSON.stringify(canvas.documentPaint.catalog||{presets:{},active:null,paper:null}))
+    }
+    function parsePaintHex(value) {
+        return [parseInt(value.slice(1,3),16),parseInt(value.slice(3,5),16),parseInt(value.slice(5,7),16)]
     }
     function primaryColorParameter(menu) {
         let parameters=menu && menu.panel ? menu.panel.parameters : []
@@ -318,35 +436,64 @@ ApplicationWindow {
     function toolColor(id, revision) {
         let menu=canvas.menu(id)
         let p=primaryColorParameter(menu)
-        return p ? menu.panel.values[p.key] : null
+        return p ? root.resolvedBrushColor(menu.panel.values,p.key) : null
     }
     readonly property var activeToolDescriptor:canvas.tools.find(t=>t.id===canvas.tool)||({})
     readonly property var activeColorParameter:primaryColorParameter(quickMenu)
-    readonly property var activeColor:activeColorParameter ? quickMenu.panel.values[activeColorParameter.key] : null
+    readonly property var activeColor:activeColorParameter ? root.resolvedBrushColor(quickMenu.panel.values,activeColorParameter.key) : null
     readonly property string activeColorHex:root.hex(activeColor)
     property var variants: ({})
     property bool preferencesReady: false
+    property bool firstDrawing: false
     readonly property int safeMargin: Qt.platform.os === "android" ? 40 : 8
-    // Qt 6.8 Android can expose content behind the tablet taskbar.
-    // Reserve a conservative bottom inset for interactive chrome; the
-    // drawing surface remains full size. Replace with native safe-area
-    // metrics when the minimum supported Qt exposes them.
-    readonly property int safeBottomMargin: Qt.platform.os === "android" ? 80 : 8
+    // Android supplies only the part of its current system inset that
+    // actually overlaps the Qt content. Keep ordinary chrome padding.
+    readonly property real safeBottomMargin: 8 + canvas.systemBottomInset
     readonly property real safeHeight:Math.max(0,height-safeMargin-safeBottomMargin)
+    readonly property var paperStyle: canvas.pagePaperStyle
+    readonly property color previewPaper:canvas.effectivePaperColor
+    function applyPaperStyle(style, save) {
+        if(!canvas.setPaperStyle(style))return false
+        if(save)canvas.setUiPreference("paperStyle",JSON.stringify({customColor:style.customColor,color:style.color}))
+        return true
+    }
+    Component.onCompleted: loadPalettePreferences()
+    function loadPalettePreferences() {
+        const savedPalettes=String(canvas.uiPreference("namedPalettes",""))
+        try {
+            const parsed=JSON.parse(savedPalettes||"[]")
+            namedPalettes=Array.isArray(parsed)?parsed.filter(p=>p && typeof p.name==="string" &&
+                p.name!==Colors.defaultSwatches && Array.isArray(p.colors)):[]
+        } catch(e) { namedPalettes=[] }
+        const savedName=String(canvas.uiPreference("activePaletteName",Colors.defaultSwatches))
+        activePaletteName=paletteChoices.some(p=>p.key===savedName)?savedName:Colors.defaultSwatches
+        const savedTheme=String(canvas.uiPreference("themePaletteName",""))
+        themePaletteName=themePalettes.some(p=>p.name===savedTheme)?savedTheme:""
+    }
     function loadPreferences() {
         if (preferencesReady || canvas.tools.length === 0) return
-        pins=JSON.parse(String(canvas.uiPreference("pins",JSON.stringify(canvas.defaultPins()))))
+        // The notebook is added to recents after the first successful open.
+        firstDrawing=canvas.uiPreference("recentNotebooks",[]).length===0
+        pins=canvas.sidebarPins()
         recentColors=JSON.parse(String(canvas.uiPreference("recentColors","[]")))
-        namedPalettes=JSON.parse(String(canvas.uiPreference("namedPalettes","[]")))
-        activePaletteName=String(canvas.uiPreference("activePaletteName",""))
-        if(!namedPalettes.some(p=>p.name===activePaletteName))activePaletteName=""
         variants=JSON.parse(String(canvas.uiPreference("variants","{}")))
-        try { dockBranches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({}) }
+        try {
+            const branches=JSON.parse(String(canvas.uiPreference("dockBranches","{}"))) || ({})
+            const geometry="group:phenix.geometry.tools"
+            if(!branches[geometry]){
+                const legacy=branches["group:canvas.construction.references"] || branches["group:phenix.geometry.shapes"]
+                if(legacy)branches[geometry]=legacy
+            }
+            dockBranches=branches
+        }
         catch(e) { dockBranches=({}) }
         openDockBranch=""
-        directDockAccess=false
-        expandedToolSettings=JSON.parse(String(canvas.uiPreference("expandedToolSettings","{}")))
+        sidebarSpan=0
         dockX=Number(canvas.uiPreference("dockX",0))>0.5?1:0
+        try {
+            const saved=JSON.parse(String(canvas.uiPreference("paperStyle","{}")))
+            applyPaperStyle(Object.assign({},paperStyle,{customColor:!!saved.customColor,color:saved.color||paperStyle.color}),false)
+        } catch(e) { /* An unreadable preference leaves the default paper intact. */ }
         preferencesReady=true
         syncDockGestureEdge()
         refreshDockModel()
@@ -357,7 +504,7 @@ ApplicationWindow {
         if(next.includes(id)) next=next.filter(x=>x!==id); else next.push(id)
         pins=next
         refreshDockModel()
-        canvas.setUiPreference("pins",JSON.stringify(pins))
+        canvas.saveSidebarPins(pins)
     }
     // Replacing a Repeater's array destroys its delegates, including a
     // pending double-click recognizer. Keep the root model stable on
@@ -370,19 +517,14 @@ ApplicationWindow {
     }
     function computeDockTools() {
         let ids=pins.slice()
-        // The construction family is permanent. Its representative is
-        // stable across activation; dockBranches remembers the last tool.
-        const guides=canvas.tools.filter(t=>t.gesture&&t.group&&t.group.id==="canvas.construction.references")
-        if(guides.length){
-            const guide=guides.find(t=>t.id==="phenix.geometry.construct.line")||guides[0]
-            ids=ids.filter(id=>!guides.some(t=>t.id===id))
-            const eraser=ids.indexOf("phenix.ink.eraser")
-            ids.splice(eraser<0?ids.length:eraser+1,0,guide.id)
-        }
         if(canvas.tool && !ids.includes(canvas.tool)) ids.push(canvas.tool)
         let seen=new Set()
-        return ids.map(id=>canvas.tools.find(t=>t.id===id)).filter(t=>{
-            if(!t)return false
+        return ids.map(id=>{
+            const t=canvas.tools.find(t=>t.id===id)
+            return t?.variant && pins.includes(id) && !t.variant.group_pin
+                ? Object.assign({},t,{directShortcut:true}) : t
+        }).filter(t=>{
+            if(!supportsSidebar(t))return false
             let key=dockKey(t)
             if(seen.has(key))return false
             seen.add(key)
@@ -422,9 +564,7 @@ ApplicationWindow {
     function openParameter(id,p,anchor,fromSettings) {
         quickPopup.toolId=id
         quickPopup.parameter=p
-        quickPopup.menuData=canvas.menu(id)
-        quickPopup.anchorBox=fromSettings?anchorRect(settings):anchorRect(dock)
-        quickPopup.originX=fromSettings?quickPopup.anchorBox.x:anchorRect(anchor).x
+        quickPopup.menuData=menuWithVariants(id)
         quickPopup.fromSettings=!!fromSettings
         quickPopup.open()
     }
@@ -432,26 +572,86 @@ ApplicationWindow {
     // newest value for a property is applied at the next display tick.
     property var pendingParameterValues:({})
     function parameterQueueKey(id,key){return JSON.stringify([id,key])}
+    function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
     function queueParameter(id,key,value){
         pendingParameterValues[parameterQueueKey(id,key)]={id:id,key:key,value:value}
-        if(!parameterFrameTimer.running)parameterFrameTimer.start()
+        // Preview text in the native editor but keep one document edit per drag.
+        if(textSizeParameter(id,key)){inlineText.previewSize=value; return}
+        // Changing sides can switch tools. Wait until pointer release.
+        if(key!==polygonSidesKey&&!parameterFrameTimer.running)parameterFrameTimer.start()
     }
     function flushParameter(id,key){
         const k=parameterQueueKey(id,key),entry=pendingParameterValues[k]
         if(entry){delete pendingParameterValues[k];applyParameter(entry.id,entry.key,entry.value)}
     }
+    function discardParameter(id,key){
+        delete pendingParameterValues[parameterQueueKey(id,key)]
+    }
     function flushParameters(){
         const queued=pendingParameterValues
-        pendingParameterValues=({})
-        for(const k in queued){const entry=queued[k];applyParameter(entry.id,entry.key,entry.value)}
+        pendingParameterValues={}
+        for(const k in queued){
+            const entry=queued[k]
+            if(entry.key===polygonSidesKey||textSizeParameter(entry.id,entry.key))pendingParameterValues[k]=entry
+            else applyParameter(entry.id,entry.key,entry.value)
+        }
     }
     Timer{id:parameterFrameTimer;interval:16;repeat:false;onTriggered:root.flushParameters()}
+    function activateVariant(id,next,n) {
+        const sides=next.variant.polygon?.sides
+        if(sides&&sides[0]!==sides[1]&&!canvas.setParameter(next.id,nativePolygonSidesKey,n))return false
+        if(canvas.tool!==next.id){
+            if (next.id!==id && next.variant.shared_parameters?.length) {
+                const from=canvas.menu(id).panel?.values || {}
+                const to=canvas.menu(next.id).panel?.values || {}
+                for(const key of next.variant.shared_parameters) {
+                    if(from[key]!==undefined && to[key]!==undefined && JSON.stringify(from[key])!==JSON.stringify(to[key]) &&
+                       !canvas.setParameter(next.id,key,from[key]))return false
+                }
+            }
+            canvas.activate(next.id)
+            if(settings.opened && settings.toolId===id){
+                settings.toolId=next.id
+                settings.menuData=menuWithVariants(next.id)
+            }
+            if(quickPopup.opened&&quickPopup.toolId===id)quickPopup.close()
+        }else if(sides){
+            const menu=menuWithVariants(next.id)
+            if(settings.opened&&settings.toolId===next.id&&!settings.dockMode)settings.menuData=menu
+            if(quickPopup.opened&&quickPopup.toolId===next.id)quickPopup.menuData=menu
+        }
+        return canvas.tool===next.id
+    }
     function applyParameter(id,key,value) {
         delete pendingParameterValues[parameterQueueKey(id,key)]
-        if (!canvas.setParameter(id,key,value)) return false
+        if(key==="__tool_variant"||key===polygonSidesKey||key.startsWith("__preset_")){
+            const tools=variantTools(id)
+            const current=tools.find(t=>t.id===id)
+            if(!current)return false
+            if(key.startsWith("__preset_")){
+                const axis=current.variant.axes?.find(a=>a.key===key)
+                const next=tools.find(t=>t.id===value)
+                return !!next && !!axis?.choices.some(option=>option[1]===value) && activateVariant(id,next)
+            }
+            if(key==="__tool_variant"){
+                if(current.variant.axes?.length)return false
+                const n=polygonSides(canvas.menu(id))
+                const next=eligibleVariants(tools,n).find(t=>t.id===value)
+                return !!next&&activateVariant(id,next,n)
+            }
+            const n=Number(value),policy=current.variant.polygon
+            if(!policy||!Number.isInteger(n)||n<policy.limits[0]||n>policy.limits[1])return false
+            if(allowsPolygonSides(current,n))return activateVariant(id,current,n)
+            const target=policy.side_fallbacks.find(entry=>entry[0]===n)?.[1]||policy.default_fallback
+            const next=eligibleVariants(tools,n).find(t=>t.id===target)
+            return !!next&&activateVariant(id,next,n)
+        }
+        const applied=canvas.setParameter(id,key,value)
+        if (textSizeParameter(id,key)){inlineText.previewSize=NaN}
+        if (!applied) return false
         // toolSettingsChanged has already synchronously refreshed the
         // active menu. Reuse it instead of rebuilding the radial catalog.
-        let menu=id===canvas.tool?quickMenu:canvas.menu(id)
+        let menu=id===canvas.tool?quickMenu:menuWithVariants(id)
         let parameter=menu.panel && menu.panel.parameters.find(p=>p.key===key)
         if(parameter && parameter.kind.type==="color"){
             recentColors=[Array.from(value)].concat(recentColors.filter(c=>hex(c)!==hex(value))).slice(0,8)
@@ -463,7 +663,7 @@ ApplicationWindow {
     }
     function openSettings(t) {
         settings.dockMode=false
-        settings.toolId=t.id; settings.menuData=canvas.menu(t.id); settings.open()
+        settings.toolId=t.id; settings.menuData=menuWithVariants(t.id); settings.open()
     }
     FontMetrics { id: settingsMetrics; font: root.font }
     // Measure descriptor text rather than the rendered layout, which
@@ -504,26 +704,38 @@ ApplicationWindow {
         advancedColor.saturation=hi===0?0:delta/hi
         advancedColor.brightness=hi
     }
-    component ToolGlyph: Shape {
-        id: glyphShape
-        property string svg: ""
-        property color ink: root.uiOnSurface
-        implicitWidth: 24; implicitHeight: 24
-        width:24; height:24
-        // CurveRenderer provides analytic antialiasing on the GPU, with
-        // the native QPainter fallback on the software scenegraph.
-        // No low-DPI texture or full-window multisampling is needed.
-        preferredRendererType:Shape.CurveRenderer
-        antialiasing:true
-        ShapePath {
-            strokeColor:glyphShape.ink
-            strokeWidth:2
-            fillColor:"transparent"
-            capStyle:ShapePath.RoundCap
-            joinStyle:ShapePath.RoundJoin
-            PathSvg{path:glyphShape.svg}
-        }
+    // Shared application chrome; tool and mode glyphs stay plugin-owned.
+    QtObject {
+        id:glyphs
+        readonly property string notebook:"M 7 19 V 5 Q 7 3 9 3 H 18 Q 20 3 20 5 V 19 Q 20 21 18 21 H 9 Q 7 21 7 19 Z M 4 7 H 9 M 4 12 H 9 M 4 17 H 9 M 11 8 H 16 M 11 12 H 16 M 11 16 H 14"
+        readonly property string folder:"M 4 5 H 9 L 11 7 H 20 Q 21 7 21 8 V 18 Q 21 19 20 19 H 4 Q 3 19 3 18 V 6 Q 3 5 4 5 Z"
+        readonly property string allTools:"M 5 4 H 9 Q 10 4 10 5 V 9 Q 10 10 9 10 H 5 Q 4 10 4 9 V 5 Q 4 4 5 4 Z M 15 4 H 19 Q 20 4 20 5 V 9 Q 20 10 19 10 H 15 Q 14 10 14 9 V 5 Q 14 4 15 4 Z M 5 14 H 9 Q 10 14 10 15 V 19 Q 10 20 9 20 H 5 Q 4 20 4 19 V 15 Q 4 14 5 14 Z M 15 14 H 19 Q 20 14 20 15 V 19 Q 20 20 19 20 H 15 Q 14 20 14 19 V 15 Q 14 14 15 14 Z"
+        readonly property string palette:"M 12 3 C 7 3 3 7 3 12 S 7 21 12 21 H 13 C 15 21 16 19 14.5 17.8 C 13.4 16.8 14.1 15 15.5 15 H 18 C 20 15 21 13.5 21 12 C 21 7 17 3 12 3 Z M 7.4 12 H 7.6 M 9.4 7.6 H 9.6 M 14.4 7.6 H 14.6 M 17.4 11 H 17.6"
+        readonly property string panHand:"M 8 13.5 V 6 A 1.5 1.5 0 0 1 11 6 V 10 M 11 10 V 4.5 A 1.5 1.5 0 0 1 14 4.5 V 10.5 V 6 A 1.5 1.5 0 0 1 17 6 V 11 V 8.5 A 1.5 1.5 0 0 1 20 8.5 V 14.5 C 20 18.5 17 21 13.5 21 C 10.5 21 8.5 19.5 6.5 17 L 4 14 A 1.5 1.5 0 0 1 6.1 11.9 L 8 13.5"
+        readonly property string undo:"M 9 5 L 4 10 L 9 15 M 4 10 H 14 Q 20 10 20 16 V 18"
+        readonly property string redo:"M 15 5 L 20 10 L 15 15 M 20 10 H 10 Q 4 10 4 16 V 18"
+        readonly property string smallDown:"M 7.5 10 L 12 14.5 L 16.5 10"
+        readonly property string check:"M 5.5 12 L 10 16.5 L 19 7.5"
+        readonly property string chevronLeft:"M 14.5 6.5 L 9 12 L 14.5 17.5"
+        readonly property string chevronRight:"M 9.5 6.5 L 15 12 L 9.5 17.5"
+        readonly property string chevronUp:"M 6.5 14.5 L 12 9 L 17.5 14.5"
+        readonly property string close:"M 6.5 6.5 L 17.5 17.5 M 17.5 6.5 L 6.5 17.5"
+        readonly property string bookmark:"M 7 4 H 17 Q 18 4 18 5 V 20 L 12 16 L 6 20 V 5 Q 6 4 7 4 Z"
+        readonly property string pushPin:"M 8 4 H 16 M 9 4 V 10 L 6.5 13 V 14.5 H 17.5 V 13 L 15 10 V 4 M 12 14.5 V 20.5"
+        readonly property string addSmall:"M 12 5.5 V 18.5 M 5.5 12 H 18.5"
+        readonly property string adjustments:"M 4 6 H 9 M 13 6 H 20 M 11 4 V 8 M 4 12 H 14 M 18 12 H 20 M 16 10 V 14 M 4 18 H 7 M 11 18 H 20 M 9 16 V 20"
+        readonly property string arrowRight:"M 4.5 12 H 19.5 M 14 6.5 L 19.5 12 L 14 17.5"
+        readonly property string add:"M 12 4.5 V 19.5 M 4.5 12 H 19.5"
+        readonly property string chevronDown:"M 6.5 9.5 L 12 15 L 17.5 9.5"
+        readonly property string arrowUp:"M 12 19.5 V 4.5 M 6.5 10 L 12 4.5 L 17.5 10"
+        readonly property string arrowDown:"M 12 4.5 V 19.5 M 6.5 14 L 12 19.5 L 17.5 14"
+        readonly property string save:"M 5 4 H 17 L 20 7 V 20 H 4 V 4 Z M 8 4 V 10 H 16 V 4 M 8 20 V 14 H 16 V 20"
+        readonly property string share:"M 6 12 V 20 H 18 V 12 M 12 15 V 4 M 8 8 L 12 4 L 16 8"
+        readonly property string more:"M 6 12 H 6.5 M 11.75 12 H 12.25 M 17.5 12 H 18"
     }
+    component ToolGlyph: CanvasToolIcon { theme:root }
+
+    // Plugin-provided semantic help, usable by hover or a touch tap.
     // A single live reference stroke and optional help sweeps use the
     // document renderer. Slider tracks are purely semantic illustrations.
     // At most one detached native render batch; while it runs, retain
@@ -579,8 +791,8 @@ ApplicationWindow {
                 // frame, never a result for a different tool or geometry.
                 // A newer pending signature will replace it next.
                 let preview=results[i]||({})
-                if(preview.source || track.signature===entry.signature){
-                    track.rendered=preview.source||""
+                if(preview.frame!==undefined || track.signature===entry.signature){
+                    track.setPreviewFrame(preview.frame)
                     track.renderedSignature=entry.signature
                     track.previewScale=preview.scale||1
                 }
@@ -608,6 +820,60 @@ ApplicationWindow {
         }
     }
     // Plugin-provided semantic help, usable by hover or a touch tap.
+    component SettingField: CanvasSettingField {
+        surface:root.uiContainer
+        outline:root.uiOutline
+        focusOutline:root.uiFocus
+        muted:root.uiOnSurfaceVariant
+        foreground:root.uiOnSurface
+        targetHeight:root.touchTarget
+    }
+    // Use the same card for plugin-provided method and variant choices.
+    // Labels determine row height; a narrow panel never trades a name for “…”.
+    component SettingOptionCard: ToolButton {
+        id:optionCard
+        required property var presentation
+        property string glyphObjectName:""
+        Layout.fillWidth:true
+        Layout.fillHeight:true
+        Layout.minimumWidth:root.touchTarget
+        Layout.preferredWidth:1
+        Layout.minimumHeight:72
+        Layout.preferredHeight:Math.max(72, contentItem.implicitHeight+topPadding+bottomPadding)
+        padding:6
+        topInset:0
+        bottomInset:0
+        Accessible.name:text
+        Accessible.checkable:true
+        Accessible.checked:checked
+        ToolTip.visible:hovered
+        ToolTip.text:text
+        background:Rectangle {
+            radius:8
+            color:optionCard.checked?root.uiSelected:optionCard.down||optionCard.hovered?root.uiContainer:"transparent"
+            border.color:optionCard.checked||optionCard.visualFocus?root.uiPrimary:root.uiOutline
+            border.width:optionCard.checked||optionCard.visualFocus?2:1
+        }
+        contentItem:ColumnLayout {
+            spacing:SettingGap.related
+            ChoiceGlyph {
+                objectName:optionCard.glyphObjectName
+                Layout.alignment:Qt.AlignHCenter
+                Layout.preferredWidth:32
+                Layout.preferredHeight:32
+                presentation:optionCard.presentation
+            }
+            Label {
+                Layout.fillWidth:true
+                Layout.minimumWidth:0
+                text:optionCard.text
+                horizontalAlignment:Text.AlignHCenter
+                wrapMode:Text.Wrap
+                font.pixelSize:12
+                color:root.uiOnSurface
+            }
+        }
+    }
     component ParameterHelp: ToolButton {
         id:help
         property string description:""
@@ -646,304 +912,31 @@ ApplicationWindow {
             background:Rectangle{radius:8;color:root.uiSurface;border.color:root.uiOutline}
         }
     }
-    component PreviewTrack: Item {
-        id:previewTrack
-        property string toolId:""
-        property var descriptor:({})
-        property var values:({})
-        property bool vertical:false
-        property bool sample:false
-        property bool helpIllustration:false
-        property int sampleHeight:64
-        property bool previewEnabled:true
-        property real fraction:0
-        readonly property var contextValues:values||({})
-        readonly property string previewTarget:root.previewContext+"|"+toolId+"|"+(descriptor.key||"")+"|"+Math.round(strokeImage.width)+"x"+Math.round(strokeImage.height)
-        readonly property string signature:{
-            let v=Object.assign({},contextValues)
-            if(!sample)delete v[descriptor.key]
-            return previewTarget+"|"+JSON.stringify(v)
-        }
-        property string rendered:""
-        property string renderedSignature:""
-        property real previewScale:1
-        readonly property bool fitted:rendered.length>0 && previewScale<1-0.0001
-        readonly property bool renderedPreview:rendered.length>0 && strokeImage.status===Image.Ready
-        Accessible.description:fitted?"Stroke fitted to track; reference scale "+Number(previewScale.toPrecision(3)):"Stroke at fixed reference scale; reference input"
-        function schedule(){
-            if((visible || sample) && previewEnabled && (sample || (descriptor.kind && descriptor.kind.type==="number")) && toolId)
-                root.requestPreview(previewTrack)
-        }
-        function previewRequest(){
-            return {tool:toolId,key:sample?"":descriptor.key,values:contextValues,width:Math.round(strokeImage.width),height:Math.round(strokeImage.height)}
-        }
-        onSignatureChanged:schedule()
-        onToolIdChanged:{rendered="";renderedSignature="";schedule()}
-        onVisibleChanged:schedule()
-        onPreviewEnabledChanged:schedule()
-        Component.onCompleted:schedule()
-        Rectangle {
-            anchors.fill:parent
-            radius:5;color:"#faf9f4";border.color:root.uiOutline
-            visible:previewTrack.rendered.length>0
-        }
-        Image {
-            id:strokeImage
-            anchors.centerIn:parent
-            width:previewTrack.vertical?previewTrack.height:previewTrack.width
-            height:previewTrack.vertical?previewTrack.width:previewTrack.sample?previewTrack.sampleHeight:previewTrack.height
-            rotation:previewTrack.vertical?-90:0
-            source:previewTrack.rendered
-            asynchronous:true;retainWhileLoading:true
-            cache:false
-            fillMode:Image.PreserveAspectFit
-            visible:previewTrack.rendered.length>0
-        }
-        Text {
-            anchors.right:parent.right;anchors.top:parent.top
-            visible:previewTrack.fitted && previewTrack.renderedPreview
-            text:"↕";font.pixelSize:10;color:root.uiOnSurfaceVariant
-        }
-        Rectangle {
-            anchors.centerIn:parent
-            width:previewTrack.vertical?4:parent.width
-            height:previewTrack.vertical?parent.height:4
-            radius:2;color:root.uiIndicatorTrack
-            visible:!previewTrack.sample && !previewTrack.renderedPreview
-            Rectangle {
-                anchors.left:parent.left;anchors.bottom:parent.bottom
-                width:previewTrack.vertical?parent.width:parent.width*previewTrack.fraction
-                height:previewTrack.vertical?parent.height*previewTrack.fraction:parent.height
-                radius:2;color:root.uiPrimary
-            }
-        }
-    }
-    component SemanticTrack: Item {
-        id:semantic
-        property var descriptor:({})
-        property bool vertical:false
-        property real fraction:0
-        readonly property string style:descriptor.slider_style||""
-        Item {
-            anchors.centerIn:parent
-            width:semantic.vertical?semantic.height:semantic.width
-            height:semantic.vertical?semantic.width:semantic.height
-            rotation:semantic.vertical?-90:0
-            Rectangle {
-                anchors.centerIn:parent;width:parent.width;height:4;radius:2
-                color:root.uiIndicatorTrack;visible:semantic.style===""
-                Rectangle {width:parent.width*semantic.fraction;height:parent.height;radius:2;color:root.uiPrimary}
-            }
-            Shape {
-                anchors.fill:parent;visible:semantic.style==="width"
-                ShapePath {
-                    fillColor:root.uiOnSurface;strokeColor:"transparent"
-                    PathSvg {path:"M 0 "+(semantic.vertical?semantic.width:semantic.height)/2+" L "+(semantic.vertical?semantic.height:semantic.width)+" 4 L "+(semantic.vertical?semantic.height:semantic.width)+" "+((semantic.vertical?semantic.width:semantic.height)-4)+" Z"}
-                }
-            }
-            Rectangle {
-                anchors.centerIn:parent;width:parent.width;height:Math.max(0,Math.min(20,parent.height-4))
-                visible:semantic.style==="opacity";color:"#ffffff";clip:true
-                Repeater {
-                    model:Math.max(0,Math.ceil(parent.width/6))*4
-                    Rectangle {required property int index;width:6;height:6;x:(index%Math.ceil(parent.width/6))*6;y:Math.floor(index/Math.ceil(parent.width/6))*6;color:(Math.floor(index/Math.ceil(parent.width/6))+index%Math.ceil(parent.width/6))%2?"#aab0b6":"#eeeeee"}
-                }
-                Rectangle {
-                    anchors.fill:parent
-                    gradient:Gradient {
-                        orientation:Gradient.Horizontal
-                        GradientStop{position:0;color:"transparent"}
-                        GradientStop{position:1;color:root.uiOnSurface}
-                    }
-                }
-            }
-        }
-    }
+    component PreviewTrack: CanvasStrokePreview { services:root }
+
+    component SemanticTrack: CanvasSemanticTrack { services:root }
+
     // All contributed choice/gesture icons share the same cached asset source.
-    component ChoiceGlyph: Image {
-        id:choiceGlyph
-        property var presentation:null
-        width:24;height:24
-        source: presentation && presentation.path ? "image://construction-icons/"+Qt.btoa(JSON.stringify([presentation.path,presentation.accent||""])).split("+").join("-").split("/").join("_").split("=").join("") : ""
-        sourceSize.width:144;sourceSize.height:144
-        cache:true
-        fillMode:Image.PreserveAspectFit
-    }
-    // One pointer owner per navigation item. A rail's Flickable may steal
-    // parallel movement; only an initially perpendicular gesture can commit.
-    component DockGestureButton: IconButton {
-        id:gestureButton
-        signal settingsRequested()
-        signal navigationSwiped(real distance)
-        property var previewFamily:null
-        MouseArea {
-            id:railInput
-            anchors.fill:parent
-            acceptedButtons:Qt.LeftButton|Qt.RightButton
-            preventStealing:false
-            property point origin:Qt.point(0,0)
-            property bool previewing:false
-            property bool descended:false
-            property int direction:0
-            property bool moved:false
-            property bool held:false
-            // A shared explicit timer gives mouse and synthesized touch
-            // presses the same hold threshold; motion cancels it.
-            Timer {
-                id:holdTimer
-                interval:500;repeat:false
-                onTriggered:{
-                    if(railInput.pressed&&!railInput.moved&&!railInput.held){
-                        railInput.held=true
-                        gestureButton.settingsRequested()
-                    }
-                }
-            }
-            function measure(x,y) {
-                let p=mapToItem(root.contentItem,x,y)
-                let dx=p.x-origin.x,dy=p.y-origin.y
-                let inward=root.dockInward(dx,dy)
-                let parallel=root.sideDock?dy:dx
-                if(!moved && Math.max(Math.abs(inward),Math.abs(parallel))>=12){
-                    moved=true
-                    holdTimer.stop()
-                    if(Math.abs(inward)>Math.abs(parallel)*1.2){
-                        direction=inward>0?1:-1
-                        preventStealing=true
-                    }
-                }
-                if(direction===1 && !held && !descended && inward>=root.touchTarget*0.5){
-                    if(!previewing && gestureButton.previewFamily && root.dockMembers(gestureButton.previewFamily).length>1)
-                        previewing=root.beginDockPreview(gestureButton.previewFamily)
-                    else if(!previewing){
-                        descended=true
-                        gestureButton.navigationSwiped(inward)
-                    }
-                }
-                if(previewing && root.updateDockPreview(p,parallel)){
-                    previewing=false
-                    descended=true
-                }
-                return inward
-            }
-            onPressed:mouse=>{
-                origin=mapToItem(root.contentItem,mouse.x,mouse.y)
-                direction=0;moved=false;held=false;previewing=false;descended=false
-                preventStealing=false
-                root.dockPointerActive=true
-                if(mouse.button===Qt.LeftButton)holdTimer.restart()
-            }
-            onPositionChanged:mouse=>{
-                if(pressed && !held)measure(mouse.x,mouse.y)
-            }
-            onReleased:mouse=>{
-                holdTimer.stop()
-                root.dockPointerActive=false
-                if(held)return
-                let inward=measure(mouse.x,mouse.y)
-                let commit=!held && mouse.button===Qt.LeftButton && direction*inward>=root.touchTarget*0.5
-                let selected=previewing&&root.endDockPreview(commit)
-                previewing=false
-                if(commit&&!selected&&!descended)gestureButton.navigationSwiped(inward)
-                preventStealing=false
-            }
-            onCanceled:{
-                holdTimer.stop()
-                root.dockPointerActive=false
-                if(previewing)root.endDockPreview(false)
-                previewing=false;moved=true;held=true;direction=0;descended=false
-                preventStealing=false
-            }
-            onClicked:mouse=>{
-                if(moved||held)return
-                if(mouse.button===Qt.RightButton)gestureButton.settingsRequested()
-                else gestureButton.clicked()
-            }
-        }
-    }
-    component IconButton: ToolButton {
-        id: iconButton
-        property string glyph: ""
-        property string label: ""
-        property bool hasVariants:false
-        property bool previewed:false
-        property bool showVariantLabel:false
-        property bool stackedVariantLabel:false
-        property bool compactRootLabel:false
-        property var toolColor:null
-        readonly property string toolColorHex:root.hex(toolColor)
-        implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-        hoverEnabled:true
-        Accessible.name:label
-        Accessible.checkable:checkable || checked
-        Accessible.checked:checked
-        contentItem:Item {
-            opacity:iconButton.enabled?1:0.38
-            Item {
-            anchors.horizontalCenter:parent.horizontalCenter
-            anchors.top:parent.top
-            width:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):iconButton.showVariantLabel?Math.min(root.touchTarget,parent.width):parent.width
-            height:iconButton.compactRootLabel?32:iconButton.stackedVariantLabel?width:iconButton.showVariantLabel?36:parent.height
-            ToolGlyph {anchors.centerIn:parent;svg:iconButton.glyph;visible:svg.length>0;ink:iconButton.checked?root.uiPrimary:root.uiOnSurface}
-            Label {anchors.centerIn:parent;text:iconButton.label.slice(0,2);visible:!iconButton.glyph;color:root.uiOnSurface}
-            // Independent corner overlays, with no hit targets or layout width.
-            Rectangle {
-                objectName:"toolColorIndicator"
-                visible:iconButton.toolColor!==null && iconButton.toolColor!==undefined
-                anchors.left:parent.left;anchors.bottom:parent.bottom
-                anchors.leftMargin:2;anchors.bottomMargin:2
-                width:12;height:8;radius:1
-                color:root.rgb(iconButton.toolColor)
-                border.width:1;border.color:root.uiOnSurfaceVariant
-            }
-            // Variant affordance is part of the icon, not another button.
-            Shape {
-                visible:iconButton.hasVariants
-                anchors.right:parent.right;anchors.bottom:parent.bottom
-                anchors.rightMargin:2;anchors.bottomMargin:2
-                width:7;height:7
-                preferredRendererType:Shape.CurveRenderer
-                antialiasing:true
-                ShapePath {
-                    strokeWidth:0;strokeColor:"transparent";fillColor:root.uiIndicator
-                    startX:7;startY:0
-                    PathLine{x:7;y:7} PathLine{x:0;y:7} PathLine{x:7;y:0}
-                }
-            }
-            }
-            Label {
-                objectName:"variantLabel-"+iconButton.objectName
-                visible:iconButton.showVariantLabel||iconButton.stackedVariantLabel
-                x:0
-                width:parent.width
-                y:iconButton.compactRootLabel?34:iconButton.stackedVariantLabel?Math.min(root.touchTarget,parent.width):37
-                text:iconButton.label;font.pixelSize:iconButton.compactRootLabel?9:iconButton.stackedVariantLabel?10:11
-                wrapMode:iconButton.compactRootLabel?Text.NoWrap:Text.WordWrap;maximumLineCount:iconButton.compactRootLabel?1:2;elide:Text.ElideRight
-                horizontalAlignment:Text.AlignHCenter;color:root.uiOnSurface
-            }
-        }
-        background:Item {
-            Rectangle {
-                anchors.fill:parent;anchors.margins:4
-                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?10:20
-                color:iconButton.checked?root.uiSelected:"transparent"
-            }
-            Rectangle {
-                anchors.fill:parent;anchors.margins:4
-                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?10:20
-                color:root.uiOnSurface
-                opacity:!iconButton.enabled?0:iconButton.down?0.12:iconButton.activeFocus?0.10:iconButton.hovered?0.08:0
-            }
-            Rectangle {
-                anchors.fill:parent;anchors.margins:2
-                radius:(iconButton.showVariantLabel||iconButton.stackedVariantLabel)?12:22;color:"transparent";border.width:iconButton.activeFocus||iconButton.previewed?2:0;border.color:root.uiFocus
-            }
-        }
-        ToolTip.text:label
-        ToolTip.visible:Qt.platform.os!=="android" && hovered && !down && !root.dockPointerActive
-        ToolTip.delay:600
-    }
+    component ChoiceGlyph: CanvasChoiceIcon {}
+
+    // Qt ScrollView flicks with touch and still handles wheel/trackpad
+    // input. Tablet events are separate: only a pen drag adds scrolling.
+    component PenScroll: CanvasPenScroll {}
+
+    // Route a tablet's horizontal drag to a horizontal slider instead of
+    // using the synthesized mouse stream or the panel's vertical scroll.
+    component StylusSlider: CanvasStylusSlider {}
+
+    component SidebarScrollView: CanvasScrollView {}
+
+    component SidebarFlickable: CanvasFlickable {}
+
+    component SidebarListView: CanvasListView {}
+
+    component IconButton: CanvasRailButton { services:root }
+
     property var quickMenu: ({})
+    readonly property var quickValues: quickMenu.panel?.values ?? ({})
     property var quickParameters: []
     property var pendingActions: {
         let result=[]
@@ -954,10 +947,64 @@ ApplicationWindow {
                         if (action.enabled !== false && action.text) result.push(action)
         return result
     }
+    function parameterVisible(p,values) {
+        if(!p.visible_when)return true
+        const current=values[p.visible_when[0]],expected=p.visible_when[1]
+        return current===expected||(expected&&typeof expected==="object"&&
+            typeof expected.length==="number"&&Array.from(expected).includes(current))
+    }
     function refreshQuick() {
-        quickMenu=canvas.tool ? canvas.menu(canvas.tool) : ({})
-        let descriptors=quickMenu.panel?quickMenu.panel.parameters.filter(p=>p.quick && (!activeColorParameter || p.key!==activeColorParameter.key)):[]
+        quickMenu=canvas.tool ? menuWithVariants(canvas.tool) : ({})
+        // The dock popover remains scalar/choice-only; ranges are available
+        // in full settings and in the radial wheel.
+        const panel=quickMenu.panel
+        let descriptors=panel?panel.parameters.filter(p=>p.quick && p.kind.type!=="range"
+            && parameterVisible(p,panel.values)
+            && (!activeColorParameter || p.key!==activeColorParameter.key)):[]
         if(JSON.stringify(descriptors)!==JSON.stringify(quickParameters))quickParameters=descriptors
+        followInspectorSelection()
+    }
+    // Numeric controls share one mapping. Presets are drag stops, not
+    // validators: exact text entry and existing document values stay valid.
+    function sliderFraction(p, value) {
+        const kind=p.kind||{},lo=Number(kind.min ?? 0),hi=Number(kind.max ?? 1)
+        if(hi<=lo)return 0
+        const n=Number(value)
+        const v=Number.isFinite(n)?Math.max(lo,Math.min(hi,n)):lo
+        return p.logarithmic&&lo>0?Math.log(v/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)
+    }
+    function sliderStops(p) {
+        const kind=p.kind||{}
+        if(kind.type!=="number")return []
+        const lo=Number(kind.min),hi=Number(kind.max)
+        const stops=(kind.choices||[]).map(Number).filter(x=>Number.isFinite(x)&&x>=lo&&x<=hi&&(!p.integer||Number.isInteger(x)))
+        if(stops.length)return [...new Set(stops)].sort((a,b)=>a-b)
+        if(p.snap_marks)return (p.marks||[]).map(mark=>Number(mark[0]))
+        if(p.integer&&Math.floor(hi)-Math.ceil(lo)<12)
+            return Array.from({length:Math.max(0,Math.floor(hi)-Math.ceil(lo)+1)},(_,i)=>Math.ceil(lo)+i)
+        return []
+    }
+    function sliderValue(p, fraction) {
+        const kind=p.kind||{},lo=Number(kind.min ?? 0),hi=Number(kind.max ?? 1)
+        const t=Math.max(0,Math.min(1,fraction))
+        const v=t===0?lo:t===1?hi:p.logarithmic&&lo>0?lo*Math.pow(hi/lo,t):lo+(hi-lo)*t
+        if(p.integer)return Math.max(Math.ceil(lo),Math.min(Math.floor(hi),Math.round(v)))
+        if(p.snap_marks){
+            // A small magnet around each tick, without discretizing the slider.
+            const stops=(p.marks||[]).map(mark=>({value:Number(mark[0]),at:sliderFraction(p,mark[0])}))
+            for(const stop of stops){
+                const neighbor=stops.reduce((gap,other)=>other===stop?gap:Math.min(gap,Math.abs(other.at-stop.at)),Infinity)
+                if(Math.abs(stop.at-t)<=Math.min(.027,neighbor/3))return stop.value
+            }
+        }
+        let closest=v,distance=Infinity
+        for(const candidate of kind.choices||[]){
+            const stop=Number(candidate)
+            if(!Number.isFinite(stop)||stop<lo||stop>hi)continue
+            const d=Math.abs(sliderFraction(p,stop)-t)
+            if(d<distance||(d===distance&&stop<closest)){closest=stop;distance=d}
+        }
+        return closest
     }
     function parameterLabel(p,v) {
         if (p.kind.type==="choice") {
@@ -978,7 +1025,7 @@ ApplicationWindow {
     }
     function cycleChoice(p,delta) {
         if(!p.kind.choices.length)return
-        let i=root.choiceIndex(p,quickMenu.panel.values[p.key])
+        let i=root.choiceIndex(p,quickValues[p.key])
         let n=p.kind.choices.length
         root.applyParameter(canvas.tool,p.key,p.kind.choices[(i+delta+n)%n][1])
     }
@@ -988,14 +1035,17 @@ ApplicationWindow {
             && choices.some(c=>c[0]==="Off" && c[1]===false)
     }
     function quickLabel(p, draft) {
-        return parameterLabel(p,draft === undefined ? quickMenu.panel.values[p.key] : draft)
+        return parameterLabel(p,draft === undefined ? quickValues[p.key] : draft)
     }
     Connections {
         target: canvas
+        function onHistoryAvailabilityChanged() { if (canvas.canUndo) root.firstDrawing=false }
+        function onFingerDrawChanged() { root.firstDrawing=false }
         function onToolsChanged() { root.previewContext++;root.loadPreferences();root.refreshDockModel();root.colorRevision++ }
         function onParameterPreviewsReady(results,valid){root.finishPreviewBatch(results,valid)}
         function onToolChanged() {
-            if(radialWheel.visible)radialWheel.close()
+            inlineText.previewSize=NaN
+            toolPopupHost.dismiss()
             root.followExternalTool()
             root.refreshDockModel()
             root.refreshQuick()
@@ -1003,7 +1053,29 @@ ApplicationWindow {
             Qt.callLater(root.syncToolSettings)
         }
         function onToolSettingsChanged() { root.colorRevision++;root.refreshQuick();root.refreshFullSettings() }
-        function onInteractionChanged() { root.refreshQuick() }
+        function onDocumentPaintChanged(){root.previewContext++;root.colorRevision++;root.refreshQuick();root.refreshFullSettings()}
+        function onInteractionChanged() {
+            root.refreshQuick()
+            const tool=canvas.tool, prompt=canvas.interaction.prompt
+            if (prompt?.input && inlineText.editing && inlineText.tool===tool)
+                inlineText.prompt=prompt
+            if (prompt?.input && !inlineText.editing)
+                Qt.callLater(()=>{if(canvas.tool===tool && canvas.interaction.prompt?.input && !inlineText.editing)
+                    inlineText.begin(tool,canvas.interaction.prompt,canvas.interaction.cancel)})
+        }
+        function onInlineEditCommitRequested() { if (inlineText.editing) inlineText.finish(false) }
+        // Inspector actions may target the current selection even when the
+        // main interaction hint and parameter values did not change.
+        function onToolMenuContextChanged() {
+            if(root.contextualInspector||(root.fullSettings&&settings.menuData.rows_panel)){
+                root.refreshQuick()
+                root.refreshFullSettings()
+            }
+            // Utility row panels can stay open alongside a different active
+            // canvas tool. Their data follows the current editing context too.
+            if(settings.opened&&settings.toolId!==canvas.tool&&settings.menuData.rows_panel)
+                settings.menuData=root.menuWithVariants(settings.toolId)
+        }
     }
     function groups() {
         let names = ["All"]
@@ -1015,10 +1087,15 @@ ApplicationWindow {
     }
     function shownTools(query) {
         let term=(query||"").trim().toLowerCase()
-        return canvas.tools.filter(t=>{
-            let category=t.group?t.group.label:"Other"
-            return term ? (t.label+" "+category).toLowerCase().includes(term) : root.toolGroup==="All" || category===root.toolGroup
+        const modes=ToolLabels.geometryModes(canvas.tools)
+        const mode=modes.length===1 ? modes[0] : geometryMode
+        const matches=canvas.tools.filter(t=>{
+            const category=t.group?t.group.label:"Other"
+            if(term)return ToolLabels.matches(t,term)
+            if(toolGroup==="All")return true
+            return category===toolGroup&&(!ToolLabels.geometry(t)||ToolLabels.geometry(t)===mode)
         })
+        return term ? matches : groupedTools(matches)
     }
     function openLibrary() {
         let active=canvas.tools.find(t=>t.id===canvas.tool)
@@ -1028,7 +1105,7 @@ ApplicationWindow {
     }
     function openTool(t,anchor) {
         if (t.file_input && t.file_input.length) {
-            mediaDialog.toolId = t.id
+            mediaDialog.importTool = t
             mediaDialog.open()
         } else if (t.menu && t.gesture && canvas.tool === t.id && anchor) {
             root.openToolOptions(t,anchor)
@@ -1036,641 +1113,1236 @@ ApplicationWindow {
             root.openSettings(t)
         } else { canvas.activate(t.id); canvas.forceActiveFocus() }
     }
-    Material.theme: Material.Light
+    Material.theme: root.darkChrome?Material.Dark:Material.Light
     Material.accent:root.uiPrimary
     Material.primary:root.uiPrimary
     Material.foreground:root.uiOnSurface
     Material.background:root.uiSurface
+    function applyPasteChoice(choice,at) {
+        const result=choice.clipboardSlot
+            ? framePresenters.invokeClipboard(choice.clipboardSlot,choice.input,at)
+            : canvas.actionResult(choice.clipboardTool,choice.input)
+        if(result?.error) {root.exportNotice=result.error;exportNoticeTimer.restart()}
+    }
+    function pasteOnCanvas(tool) {
+        const area=visibleViewArea()
+        const mouse=canvasHover.point.position
+        const at=canvasHover.hovered&&mouse.x>=area.x&&mouse.x<=area.x+area.width&&
+            mouse.y>=area.y&&mouse.y<=area.y+area.height
+            ? mouse : Qt.point(area.x+area.width/2,area.y+area.height/2)
+        const external=framePresenters.clipboardSections().reduce((rows,s)=>rows.concat(s.menu.choices),[])
+        const local=canvas.clipboardObjectChoices(tool,at).map(row=>
+            Object.assign({},row,{label:external.length ? qsTr("Paste Canvas objects") : row.label}))
+        const choices=external.concat(local)
+        if(choices.length===1)applyPasteChoice(choices[0],at)
+        else if(choices.length>1)contextBubble.openAt([{menu:{title:qsTr("Paste"),choices}}],at)
+        else {root.exportNotice=qsTr("Clipboard has no supported Canvas content.");exportNoticeTimer.restart()}
+        if(choices.length<2)framePresenters.releaseClipboardSnapshot()
+    }
     CanvasSurface {
         id: canvas
         objectName: "canvasSurface"
+        HoverHandler {
+            id:canvasHover
+            acceptedDevices:PointerDevice.Mouse|PointerDevice.TouchPad
+        }
+        extensionPasteHandler:function(tool){root.pasteOnCanvas(tool)}
+        onNotebookPageSwiped:{
+            if(pagePicker.opened)pagePicker.revealActivePage()
+            pageTurnNoticeTimer.restart()
+        }
+        onNotebookAddPageRequested:pageSize.begin(true)
+        paletteDrawingDefaults: ({
+            paper:root.themeRoles.paper||root.themeRoles.surface,
+            pencil:root.themeRoles.pencil||root.themeRoles.text,
+            pasteboard:root.uiPasteboard
+        })
         inputExclusion: dock
-        secondaryInputExclusion: root.fullSettings ? settings : null
+        secondaryInputExclusion: root.inspectorShown ? settings : null
         auxiliaryInputExclusion:interactionStrip
+        extensionInputHitTest:function(x,y){
+            // The outer grip straddles the dock. Its canvas-side half
+            // must claim pen contact before CanvasItem treats it as ink.
+            return dock.edgeGripContainsScene(x,y)||framePresenters.interceptsSceneInput(Qt.point(x,y))
+        }
+        extensionContextProvider:framePresenters.hasContextActions
+            ? function(x,y,selected,allowCreation){return framePresenters.clipboardSections().concat(framePresenters.contextSections(Qt.point(x,y),selected,allowCreation))} : undefined
+        extensionDestinationHandler:function(provider,schema,target,area,checkOnly){
+            return framePresenters.resolveDestination(provider,schema,target,area,checkOnly)
+        }
+        inlineInputExclusion:inlineText.editing ? inlineText : null
+        inlineHiddenObject:inlineText.visible ? inlineText.displayed?.object || "" : ""
         Accessible.role: Accessible.Pane
         Accessible.name: "Drawing surface"
-        enabled: (!settings.opened || root.fullSettings) && !openDialog.visible && !inputSettings.opened && !contextDialog.opened && !mediaDialog.visible && !quickPopup.opened && !rowAction.opened && !toolLibrary.opened && !fileMenu.opened && !advancedColor.opened && !radialWheel.visible
+        Accessible.description:pagePicker.pages.length>1 ? qsTr("Page Up and Page Down move between notebook pages.") : ""
+        enabled: !openDialog.visible && !notebookCopyFile.visible && !diagnosticSave.visible && !diagnosticConsent.opened && !diagnosticDiscard.opened && !contextBubble.opened && !mediaDialog.visible && !framePresenters.dialogVisible && !rowAction.opened && !advancedColor.opened && !toolPopupHost.opened && !exportFile.visible && !root.framingExport && !newNotebook.opened && !renamePage.opened && !paperSnapMenu.opened && !paperSettings.opened
         focus: true
-        onRadialRequested:(tool,position)=>radialWheel.openFor(tool,position)
-        onContextRequested: (sections, position) => { contextDialog.sections = sections; contextDialog.open() }
+        // Use the focused drawing surface, not a window shortcut: text
+        // fields and tool bindings keep their own keyboard behavior.
+        Keys.priority:Keys.AfterItem
+        Keys.onPressed:event=>{
+            if(event.modifiers!==Qt.NoModifier ||
+               (event.key!==Qt.Key_PageUp && event.key!==Qt.Key_PageDown))return
+            if(!event.isAutoRepeat && pagePicker.step(event.key===Qt.Key_PageUp ? -1 : 1)){
+                pageTurnNoticeTimer.restart()
+                event.accepted=true
+            }
+        }
+        toolPopupCapability:toolPopupHost.capability
+        onToolPopupRequested:(tool,position)=>toolPopupHost.present(tool,position)
+        onContextRequested: (sections, position) => {
+            const direct=sections.find(section=>!!section.open_settings)
+            if(direct){
+                if(canvas.action(direct.tool,direct.open_settings)){
+                    if(direct.tool===canvas.tool){
+                        root.requestSidebar("full")
+                        root.syncToolSettings()
+                    }
+                    if(!root.fullSettings||direct.tool!==canvas.tool)root.openSettings({id:direct.tool})
+                }
+            }else{
+                const frame=sections.reduce((all,s)=>all.concat(s.menu?.choices||[]),[]).find(c=>c.frame)?.frame
+                // A frame has dedicated Duplicate/Delete actions. Keep the
+                // ordinary selection actions for groups and other objects.
+                const filtered=frame ? sections.map(s=>{
+                    const list=s.menu?.choices||[]
+                    return Object.assign({},s,{menu:Object.assign({},s.menu,{choices:list.filter(c=>{
+                        const cmd=c.input
+                        if(cmd?.ids?.length!==1||!Number.isSafeInteger(cmd.ids[0])||String(cmd.ids[0])!==frame.id)
+                            return true
+                        return cmd.context!=="duplicate"&&cmd.context!=="delete"&&
+                            (frame.portable!==false||(cmd.context!=="cut"&&cmd.context!=="copy"))
+                    })})})
+                }).filter(s=>s.menu.choices.length) : sections
+                contextBubble.openAt(filtered,position)
+            }
+        }
         anchors.fill: parent
+    }
+    CanvasInlineText {
+        id:inlineText
+        anchors.fill:canvas
+        z:5
+        surface:canvas
+        selectionPrompt:canvas.interaction.prompt?.input ? null : canvas.interaction.prompt || null
+        accent:root.uiPrimary
+        panel:root.uiSurface
+        onEnded:canvas.forceActiveFocus()
+    }
+    // Frontend services, not a reference to the editor or the shell's
+    // private item tree. Both built-in and alternate presenters see these.
+    QtObject {
+        id:toolPopupServices
+        readonly property string geometryMode:root.geometryMode
+        function selectGeometryMode(mode){root.selectGeometryMode(mode)}
+        readonly property Item contentItem:root.contentItem
+        readonly property real width:root.width
+        readonly property real height:root.height
+        readonly property real safeHeight:root.safeHeight
+        readonly property real safeMargin:root.safeMargin
+        readonly property real safeBottomMargin:root.safeBottomMargin
+        readonly property var themeRoles:root.themeRoles
+        readonly property color uiSurface:root.uiSurface
+        readonly property color uiContainer:root.uiContainer
+        readonly property color uiOutline:root.uiOutline
+        readonly property color uiSelected:root.uiSelected
+        readonly property color uiFocus:root.uiFocus
+        readonly property color uiOnSurface:root.uiOnSurface
+        readonly property color uiOnSurfaceVariant:root.uiOnSurfaceVariant
+        readonly property color uiPrimary:root.uiPrimary
+        readonly property color uiIndicatorTrack:root.uiIndicatorTrack
+        readonly property color previewPaper:root.previewPaper
+        readonly property int previewContext:root.previewContext
+        readonly property int colorRevision:root.colorRevision
+        readonly property string activeTool:canvas.tool
+        readonly property var tools:canvas.tools.filter(t=>toolPopupHost.supports(t))
+        readonly property var documentSlotKeys:root.documentSlotKeys
+        function owns(id){return tools.some(t=>t.id===id)}
+        function menu(id){return owns(id)?root.menuWithVariants(id):({})}
+        function activate(id){if(owns(id))canvas.activate(id)}
+        function preferredVariant(tool){return root.preferredVariant(tool)}
+        function returnFocus(){if(canvas.enabled)canvas.forceActiveFocus()}
+        function applyParameter(id,key,value){return owns(id)&&root.applyParameter(id,key,value)}
+        function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
+    function queueParameter(id,key,value){if(owns(id))root.queueParameter(id,key,value)}
+        function flushParameter(id,key){root.flushParameter(id,key)}
+        function discardParameter(id,key){root.discardParameter(id,key)}
+        function openParameter(id,p,anchor){if(owns(id))root.openParameter(id,p,anchor,false)}
+        function resolvedBrushColor(values,key){return root.resolvedBrushColor(values,key)}
+        function paletteEntries(p){return root.paletteEntries(p)}
+        function parameterLabel(p,v){return root.parameterLabel(p,v)}
+        function choiceIndex(p,v){return root.choiceIndex(p,v)}
+        function hex(v){return root.hex(v)}
+        function toolColor(id,revision){return owns(id)?root.toolColor(id,revision):null}
+        function sliderValue(p,f){return root.sliderValue(p,f)}
+        function sliderFraction(p,v){return root.sliderFraction(p,v)}
+        function requestPreview(track){if(owns(track.toolId))root.requestPreview(track)}
+    }
+    ToolPopupPresenterHost {
+        id:toolPopupHost
+        objectName:"toolPopupPresenterHost"
+        registration:root.frontendPresenters["tool-popup"]||null
+        services:toolPopupServices
     }
     FileDialog {
         id: openDialog
         nameFilters: ["Canvas documents (*.canvas)"]
-        onAccepted: { canvas.open(selectedFile); canvas.forceActiveFocus() }
+        onAccepted: { canvas.openNotebookFile(selectedFile); canvas.forceActiveFocus() }
         onRejected: canvas.forceActiveFocus()
+    }
+    property bool framingExport:false
+    property string exportNotice:""
+    Timer {id:exportNoticeTimer;interval:4400;onTriggered:root.exportNotice=""}
+    Connections {
+        target:canvas
+        function onPageExportFinished(ok,url){
+            root.exportNotice=ok?qsTr("%1 saved").arg(exportFile.formatLabel):""
+            if(ok)exportNoticeTimer.restart()
+        }
+        function onNotebookCopyFinished(ok,url){
+            root.exportNotice=ok?qsTr("Editable notebook copy saved"):""
+            if(ok)exportNoticeTimer.restart()
+        }
+    }
+    FileDialog {
+        id:notebookCopyFile
+        objectName:"notebookCopyFileDialog"
+        fileMode:FileDialog.SaveFile
+        title:qsTr("Save editable notebook copy")
+        defaultSuffix:"canvas"
+        nameFilters:[qsTr("Canvas notebook (*.canvas)")]
+        onAccepted:{
+            if(canvas.saveNotebookCopy(selectedFile)){
+                exportNoticeTimer.stop()
+                root.exportNotice=qsTr("Saving notebook copy…")
+            }
+            canvas.forceActiveFocus()
+        }
+        onRejected:canvas.forceActiveFocus()
+    }
+    FileDialog {
+        id:exportFile
+        objectName:"pageExportFileDialog"
+        fileMode:FileDialog.SaveFile
+        property string formatKey:"png"
+        property string formatLabel:"PNG"
+        property var pageIds:[]
+        property rect region:Qt.rect(0,0,0,0)
+        property bool includePaper:true
+        title:qsTr("Save %1").arg(formatLabel)
+        defaultSuffix:formatKey==="jpeg"?"jpg":formatKey
+        nameFilters:formatKey==="pdf"?[qsTr("PDF document (*.pdf)")]:
+            formatKey==="jpeg"?[qsTr("JPEG image (*.jpg *.jpeg)")]:[qsTr("PNG image (*.png)")]
+        onAccepted:{
+            if(canvas.exportPages(selectedFile,formatKey,pageIds,region,includePaper)){
+                exportNoticeTimer.stop()
+                root.exportNotice=qsTr("Exporting…")
+            }
+            canvas.forceActiveFocus()
+        }
+        onRejected:{sharePanel.open();canvas.forceActiveFocus()}
+    }
+    Rectangle {
+        id:exportFrameOverlay
+        anchors.fill:parent
+        visible:root.framingExport
+        color:"transparent"
+        z:50
+        focus:visible
+        Keys.onEscapePressed:{root.framingExport=false;sharePanel.open()}
+        MouseArea {
+            id:exportArea
+            objectName:"exportFrameArea"
+            anchors.fill:parent
+            cursorShape:Qt.CrossCursor
+            property point start:Qt.point(0,0)
+            onPressed:m=>{start=Qt.point(m.x,m.y)}
+            onReleased:m=>{
+                if(Math.abs(m.x-start.x)<12||Math.abs(m.y-start.y)<12)return
+                const a=mapToItem(canvas,start.x,start.y),b=mapToItem(canvas,m.x,m.y)
+                sharePanel.frame=canvas.exportPlane(a.x,a.y,b.x,b.y)
+                root.framingExport=false
+                sharePanel.open()
+            }
+        }
+        Rectangle{
+            visible:exportArea.pressed
+            x:Math.min(exportArea.start.x,exportArea.mouseX);y:Math.min(exportArea.start.y,exportArea.mouseY)
+            width:Math.abs(exportArea.mouseX-exportArea.start.x);height:Math.abs(exportArea.mouseY-exportArea.start.y)
+            color:Qt.rgba(root.uiPrimary.r,root.uiPrimary.g,root.uiPrimary.b,.15)
+            border.width:2;border.color:root.uiPrimary
+        }
+        Pane {
+            anchors.top:parent.top;anchors.topMargin:Math.max(10,root.safeMargin);anchors.horizontalCenter:parent.horizontalCenter
+            contentItem:RowLayout{
+                Label{text:qsTr("Drag a rectangle to export")}
+                Button{text:qsTr("Cancel");implicitHeight:root.touchTarget;onClicked:{root.framingExport=false;sharePanel.open()}}
+            }
+        }
+    }
+    Pane {
+        z:40;visible:root.exportNotice!==""||canvas.pageExportBusy
+        anchors.bottom:parent.bottom;anchors.bottomMargin:12;anchors.horizontalCenter:parent.horizontalCenter
+        contentItem:Label{text:canvas.pageExportBusy?qsTr("Preparing export…"):root.exportNotice}
+    }
+    FileDialog {
+        id: diagnosticSave
+        objectName:"diagnosticSaveFileDialog"
+        title:"Save diagnostic recording"
+        fileMode:FileDialog.SaveFile
+        defaultSuffix:"json"
+        nameFilters:["Diagnostic recording (*.json)"]
+        onAccepted:{canvas.saveDiagnostic(selectedFile);canvas.forceActiveFocus()}
+        onRejected:canvas.forceActiveFocus()
+    }
+    Dialog {
+        id:diagnosticConsent
+        objectName:"diagnosticConsentDialog"
+        title:"Record a diagnostic?"
+        modal:true;anchors.centerIn:parent
+        width:Math.min(420,root.width-32)
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        Label {
+            width:parent.width
+            wrapMode:Text.WordWrap
+            text:"Records your document, tool settings and drawing commands for debugging. The recording stays on this device until you choose to share it. Avoid confidential drawings. Includes pointer input, keyboard commands and diagnostic timing. Some operations cannot yet be replayed."
+        }
+        onAccepted:{canvas.startDiagnostic();canvas.forceActiveFocus()}
+    }
+    Dialog {
+        id:diagnosticDiscard
+        objectName:"diagnosticDiscardDialog"
+        title:"Discard unsaved recording?"
+        modal:true;anchors.centerIn:parent
+        footer:DialogButtonBox {
+            Button {
+                text:"Cancel"
+                DialogButtonBox.buttonRole:DialogButtonBox.RejectRole
+            }
+            Button {
+                objectName:"confirmDiscardDiagnosticButton"
+                text:"Discard recording"
+                DialogButtonBox.buttonRole:DialogButtonBox.DestructiveRole
+                onClicked:{canvas.discardDiagnostic();diagnosticDiscard.close()}
+            }
+        }
+        onClosed:canvas.forceActiveFocus()
     }
     FileDialog {
         id: mediaDialog
-        property string toolId
-        title: toolId === "phenix.media.import-pdf" ? "Import PDF" : "Import image"
-        nameFilters: toolId === "phenix.media.import-pdf" ? ["PDF files (*.pdf)"] : ["Images (*.png *.jpg *.jpeg *.webp *.bmp *.gif)", "All files (*)"]
-        onAccepted: { canvas.importFile(toolId,selectedFile); canvas.forceActiveFocus() }
+        property var importTool
+        readonly property bool pdf: !!importTool?.file_input?.includes("application/pdf")
+        objectName:"canvasMediaDialog"
+        title: importTool?.label ?? qsTr("Import file")
+        nameFilters: pdf ? [qsTr("PDF files (*.pdf)")] : canvas.imageImportFilters()
+        onAccepted: {
+            if(!importTool)return
+            if(pdf)pdfImportPanel.begin(selectedFile,importTool.id)
+            else {canvas.importFile(importTool.id,selectedFile);canvas.forceActiveFocus()}
+        }
         onRejected: canvas.forceActiveFocus()
     }
+    DockUtilityPanel {
+        id:pdfImportPanel
+        objectName:"pdfImportOptions"
+        title:qsTr("Import PDF")
+        property url source
+        property string toolId
+        function begin(url,id) {
+            source=url
+            toolId=id
+            pdfDestination.currentIndex=0
+            pdfLayout.currentIndex=0
+            pdfPageScope.currentIndex=0
+            pdfPageRange.text=""
+            pdfGridColumns.value=3
+            open()
+        }
+        contentItem:ColumnLayout {
+            spacing:9
+            RowLayout {
+                Layout.fillWidth:true
+                Label{text:pdfImportPanel.title;font.pixelSize:22;Layout.fillWidth:true}
+                IconButton{glyph:glyphs.close;label:qsTr("Cancel import");onClicked:pdfImportPanel.close()}
+            }
+            Label{text:qsTr("Destination");Layout.fillWidth:true}
+            ComboBox {
+                id:pdfDestination;objectName:"pdfImportDestination"
+                Layout.fillWidth:true
+                Accessible.name:qsTr("PDF import destination")
+                model:[qsTr("New notebook"),qsTr("After current page")]
+            }
+            Label{text:qsTr("Layout");Layout.fillWidth:true}
+            ComboBox {
+                id:pdfLayout;objectName:"pdfImportLayout"
+                Layout.fillWidth:true
+                Accessible.name:qsTr("PDF layout")
+                model:[qsTr("One notebook page per PDF page"),qsTr("Grid on an infinite canvas")]
+            }
+            Label{
+                Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
+                text:pdfLayout.currentIndex===0
+                    ?qsTr("Keeps each PDF page at its original size.")
+                    :qsTr("Places the chosen pages together as locked backgrounds on one infinite page.")
+            }
+            RowLayout {
+                visible:pdfLayout.currentIndex===1;Layout.fillWidth:true
+                Label{text:qsTr("Columns");Layout.fillWidth:true}
+                SpinBox{id:pdfGridColumns;from:1;to:6;value:3;Accessible.name:qsTr("Grid columns")}
+            }
+            Label{text:qsTr("Pages");Layout.fillWidth:true}
+            ComboBox{
+                id:pdfPageScope;objectName:"pdfImportPageScope";Layout.fillWidth:true;Accessible.name:qsTr("Pages to import")
+                model:[qsTr("All pages"),qsTr("Page or range")]
+            }
+            TextField {
+                id:pdfPageRange;objectName:"pdfImportPageRange"
+                Layout.fillWidth:true
+                visible:pdfPageScope.currentIndex===1
+                placeholderText:qsTr("For example, 4 or 2–8")
+                Accessible.name:qsTr("Page number or range")
+                validator:RegularExpressionValidator{regularExpression:/[1-9][0-9]*(\s*[-–]\s*[1-9][0-9]*)?/}
+            }
+            Item{Layout.fillHeight:true}
+            Button {
+                objectName:"confirmPdfImportButton"
+                Layout.alignment:Qt.AlignRight;implicitHeight:root.touchTarget
+                text:qsTr("Import PDF");highlighted:true
+                enabled:!canvas.fileImportBusy&&(pdfPageScope.currentIndex===0||pdfPageRange.acceptableInput)
+                onClicked:if(canvas.startPdfImport(pdfImportPanel.source,pdfLayout.currentIndex===1,
+                             pdfPageScope.currentIndex===1?pdfPageRange.text:"",pdfGridColumns.value,
+                             pdfDestination.currentIndex===1,pdfImportPanel.toolId))
+                    pdfImportPanel.close()
+            }
+        }
+    }
+    property string importNotice:""
+    Timer {id:importNoticeTimer;interval:4400;onTriggered:root.importNotice=""}
+    Connections {
+        target:canvas
+        function onFileImportFinished(ok,name){
+            if(ok){
+                root.importNotice=qsTr("Imported %1").arg(name)
+                importNoticeTimer.restart()
+            }
+        }
+    }
+    Pane {
+        z:40;visible:canvas.fileImportBusy||root.importNotice.length>0
+        anchors.bottom:parent.bottom;anchors.bottomMargin:12;anchors.horizontalCenter:parent.horizontalCenter
+        contentItem:Label{text:canvas.fileImportBusy?qsTr("Importing file…"):root.importNotice}
+    }
     // Full canvas remains stable; edge-anchored chrome excludes its own input.
-    Rectangle {
-        id: dock
-        objectName: "anchoredDock"
-        z: 5
-        x: root.dockX>0.5?parent.width-width:0
-        y:0
-        readonly property bool fullHeight:true
-        width: root.compactRailWidth+(familyRail.visible?root.familyRailWidth:0)+(settingsSlot.visible?settingsSlot.panelWidth:0)
-        height:parent.height
-        color:root.uiSurface
-        Rectangle {
-            visible:familyRail.visible
-            x:dockContent.x+familyRail.x
-            width:root.familyRailWidth
-            height:dock.height
-            color:root.uiContainer
+    readonly property Item dock:sidebarHost.presenter
+    readonly property Item settingsSlot:sidebarHost.inspectorMount||unmountedSidebarContent
+    readonly property Item sidebarUtilitySlot:sidebarHost.utilityMount||unmountedSidebarContent
+    Item {id:unmountedSidebarContent;visible:false}
+    QtObject {
+        id:sidebarApi
+        readonly property real width:sidebarServices.width
+        readonly property real height:sidebarServices.height
+        readonly property real dockX:sidebarServices.dockX
+        readonly property color uiSurface:sidebarServices.uiSurface
+        readonly property color uiOnSurface:sidebarServices.uiOnSurface
+        readonly property int touchTarget:sidebarServices.touchTarget
+        readonly property string activeTool:sidebarServices.activeTool
+        readonly property var tools:sidebarServices.tools
+        function dockTools(){return sidebarServices.dockTools()}
+        function activateTool(id){sidebarServices.activateTool(id)}
+        function toolMenu(id){return sidebarServices.toolMenu(id)}
+        function invokeToolAction(id,action){return sidebarServices.invokeToolAction(id,action)}
+        function returnFocus(){sidebarServices.returnFocus()}
+        // Rich rails can reuse this layout controller without making every
+        // alternate presenter depend on the built-in rail's layout state.
+        readonly property QtObject adaptive:sidebarServices
+    }
+    QtObject {
+        id:sidebarServices
+        readonly property real width:root.width
+        readonly property real height:root.height
+        readonly property color uiPrimary:root.uiPrimary
+        readonly property color uiFocus:root.uiFocus
+        readonly property color uiOnSurfaceVariant:root.uiOnSurfaceVariant
+        readonly property color uiOutline:root.uiOutline
+        readonly property color uiSurface:root.uiSurface
+        readonly property color uiSelected:root.uiSelected
+        readonly property color uiOnSurface:root.uiOnSurface
+        readonly property color uiContainer:root.uiContainer
+        readonly property color uiIndicator:root.uiIndicator
+        readonly property color uiIndicatorTrack:root.uiIndicatorTrack
+        readonly property color previewPaper:root.previewPaper
+        readonly property int previewContext:root.previewContext
+        readonly property bool sideDock:root.sideDock
+        readonly property real dockX:root.dockX
+        readonly property real sidebarExtent:root.sidebarExtent
+        readonly property real displayedSidebarExtent:root.displayedSidebarExtent
+        readonly property bool sidebarResizing:root.sidebarResizing
+        readonly property real sidebarSnapWidth:root.sidebarSnapWidth
+        readonly property real sidebarCapacity:root.sidebarCapacity
+        readonly property var sidebarLayouts:root.sidebarLayouts
+        readonly property var sidebarUtility:root.sidebarUtility
+        readonly property int touchTarget:root.touchTarget
+        readonly property int compactRailWidth:root.compactRailWidth
+        readonly property real familyInset:root.familyInset
+        readonly property int familyTileHeight:root.familyTileHeight
+        readonly property int familyTileWidth:root.familyTileWidth
+        readonly property int familyRailWidth:root.familyRailWidth
+        readonly property bool familyVisible:root.familyVisible
+        readonly property var familyMembers:root.familyMembers
+        readonly property var familyGeometryModes:root.familyGeometryModes
+        readonly property string geometryMode:root.geometryMode
+        function geometryModeLabel(mode){return root.geometryModeLabel(mode)}
+        function selectGeometryMode(mode){root.selectGeometryMode(mode)}
+        readonly property bool settingsVisible:root.settingsVisible
+        readonly property bool fullSettings:root.fullSettings
+        readonly property bool contextualInspector:root.contextualInspector
+        readonly property bool inspectorShown:root.inspectorShown
+        readonly property real safeMargin:root.safeMargin
+        readonly property real safeBottomMargin:root.safeBottomMargin
+        readonly property var activeToolDescriptor:root.activeToolDescriptor
+        readonly property var activeColor:root.activeColor
+        readonly property var activeColorParameter:root.activeColorParameter
+        readonly property int colorRevision:root.colorRevision
+        readonly property var pendingActions:root.pendingActions
+        readonly property var quickMenu:root.quickMenu
+        readonly property var quickValues:root.quickValues
+        readonly property var quickParameters:root.quickParameters
+        readonly property Item contentItem:root.contentItem
+        readonly property var glyphs:root.presenterGlyphs
+        readonly property string activeTool:canvas.tool
+        readonly property var tools:canvas.tools.filter(t=>sidebarHost.supports(t))
+        readonly property bool fingerDrawing:canvas.fingerDraw
+        readonly property bool notebookOpen:fileMenu.opened&&fileMenu.notebookSection||notebookExplorerPanel.opened
+        readonly property bool toolLibraryOpen:toolLibrary.opened
+        readonly property bool colorsOpen:colorsPanel.opened||paletteManager.opened||documentPalette.opened
+        readonly property bool appSettingsOpen:fileMenu.opened&&!fileMenu.notebookSection
+        function activateTool(id){
+            const tool=tools.find(t=>t.id===id)
+            if(tool)root.activateDockMember(tool)
         }
-        Rectangle {
-            visible:settingsSlot.visible
-            x:dockContent.x+settingsSlot.x
-            width:settingsSlot.panelWidth
-            height:dock.height
-            color:root.uiSurface
+        function returnFocus(){if(canvas.enabled)canvas.forceActiveFocus()}
+        function setFingerDrawing(enabled){canvas.fingerDraw=enabled}
+        readonly property bool canUndo:canvas.canUndo
+        readonly property bool canRedo:canvas.canRedo
+        function undo(){canvas.undo()}
+        function redo(){canvas.redo()}
+        function toggleNotebook(){fileMenu.openSection("notebook")}
+        function toggleNotebookExplorer(){notebookExplorerPanel.showExplorer()}
+        function toggleAppSettings(){fileMenu.openSection("settings")}
+        function toggleColors(){if(colorsPanel.opened)colorsPanel.close();else colorsPanel.open()}
+        function toggleToolLibrary(){
+            if(toolLibrary.opened)toolLibrary.close()
+            else {if(settings.opened)settings.close();fileMenu.close();root.openLibrary()}
         }
-        GridLayout {
-            id: dockContent
-            anchors.fill:parent
-            // System insets protect controls; chrome itself reaches the edge.
-            anchors.topMargin:root.safeMargin
-            anchors.bottomMargin:root.safeBottomMargin
-            columns:3
-            layoutDirection:root.dockX>0.5?Qt.RightToLeft:Qt.LeftToRight
-            columnSpacing:0;rowSpacing:3
-            GridLayout {
-                objectName:"mainToolRail"
-                Layout.row:root.sideDock?0:2
-                Layout.column:0
-                columns:root.sideDock?1:9
-                columnSpacing:2;rowSpacing:2
-                Layout.alignment:Qt.AlignTop
-                Layout.fillHeight:dock.fullHeight
-                Layout.minimumWidth:root.compactRailWidth
-                Layout.preferredWidth:root.compactRailWidth
-                Layout.maximumWidth:root.compactRailWidth
-                IconButton {
-                    visible: true
-                    label: "Notebooks and actions"
-                    glyph: "M 2 6 L 9 6 L 12 9 L 22 9 L 22 20 L 2 20 Z"
-                    onClicked: fileMenu.open()
-                }
-                IconButton {
-                    visible: true
-                    objectName: "allToolsButton"
-                    label: "All tools"
-                    glyph: "M 3 3 L 10 3 L 10 10 L 3 10 Z M 14 3 L 21 3 L 21 10 L 14 10 Z M 3 14 L 10 14 L 10 21 L 3 21 Z M 14 14 L 21 14 L 21 21 L 14 21 Z"
-                    onClicked: root.openLibrary()
-                }
-                ScrollView {
-                    id:rootRailScroll
-                    visible: true
-                    Layout.preferredWidth:root.sideDock?root.touchTarget+4:Math.min(Math.max(root.touchTarget,root.width-350),toolRow.implicitWidth)
-                    Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,toolRow.implicitHeight):root.touchTarget
-                    Layout.minimumHeight:root.touchTarget
-                    Layout.fillHeight:dock.fullHeight
-                    clip: true
-                    Binding {target:rootRailScroll.contentItem;property:"flickableDirection";value:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick}
-                    ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                    ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
-                    Grid {
-                        id: toolRow
-                        columns:root.sideDock?1:Math.max(1,root.dockTools().length)
-                        spacing: 2
-                        Repeater {
-                            model: root.dockTools()
-                            delegate: Row {
-                                id: toolSlot
-                                required property var modelData
-                                spacing: 0
-                                DockGestureButton {
-                                    id: dockToolButton
-                                    previewFamily:toolSlot.modelData.gesture?toolSlot.modelData:null
-                                    objectName: "dockTool-"+toolSlot.modelData.id
-                                    // The root uses the remembered tool's sharp vector
-                                    // glyph just like the child rail; the corner cue
-                                    // and group caption distinguish expandable families.
-                                    glyph: root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).icon || ""
-                                    label: root.dockMembers(toolSlot.modelData).length>1
-                                        ? (toolSlot.modelData.group.id==="canvas.construction.references"?"Guides":toolSlot.modelData.group.label)
-                                        : toolSlot.modelData.label
-                                    padding:2
-                                    stackedVariantLabel:true
-                                    compactRootLabel:true
-                                    implicitHeight:56
-                                    checked: root.dockKey(root.activeToolDescriptor)===root.dockKey(toolSlot.modelData)
-                                    hasVariants:root.dockMembers(toolSlot.modelData).length>1
-                                    toolColor:root.toolColor(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).id,root.colorRevision)
-                                    Accessible.description:"Tap to activate"+(hasVariants?"; swipe inward for variants":"")+(root.rememberedMember(toolSlot.modelData,root.branchState(root.dockKey(toolSlot.modelData))).menu?"; hold for settings":"")+(toolColor?"; color "+root.hex(toolColor):"")
-                                    onClicked: root.selectDockRoot(toolSlot.modelData)
-                                    onPressAndHold: root.toggleDockSettings(toolSlot.modelData,true,true)
-                                    onSettingsRequested:root.toggleDockSettings(toolSlot.modelData,true,true)
-                                    onNavigationSwiped:distance=>root.dockSwipe(toolSlot.modelData,true,distance)
-                                }
-                            }
-                        }
-                    }
-                }
-                IconButton {
-                    visible:true;objectName:"fingerDrawButton";checkable:true;checked:canvas.fingerDraw
-                    glyph:"M 7 12 L 7 5 C 7 3 10 3 10 5 L 10 10 L 10 3 C 10 1 13 1 13 3 L 13 10 L 13 4 C 13 2 16 2 16 4 L 16 11 L 16 7 C 16 5 19 5 19 7 L 19 15 C 19 21 15 22 12 22 C 8 22 6 19 4 16 L 2 13 C 1 11 3 9 5 10 Z"
-                    label:"Finger drawing";Accessible.role:Accessible.CheckBox
-                    onClicked:{canvas.fingerDraw=checked;canvas.forceActiveFocus()}
-                }
-                IconButton {visible:root.width>=400;label:"Undo";glyph:"M 9 5 L 3 11 L 9 17 M 3 11 L 14 11 C 19 11 21 14 21 19";onClicked:{canvas.undo();canvas.forceActiveFocus()}}
-                IconButton {visible:root.width>=400;label:"Redo";glyph:"M 15 5 L 21 11 L 15 17 M 21 11 L 10 11 C 5 11 3 14 3 19";onClicked:{canvas.redo();canvas.forceActiveFocus()}}
-
-            }
-            ScrollView {
-                id:familyRail
-                objectName:"toolFamilyRail"
-                Layout.row:root.sideDock?0:1
-                Layout.column:root.sideDock?1:0
-                visible:root.familyVisible && root.familyMembers.length>1
-                Layout.alignment:Qt.AlignTop
-                Layout.fillHeight:dock.fullHeight
-                Layout.minimumWidth:root.familyRailWidth
-                Layout.preferredWidth:root.familyRailWidth
-                Layout.maximumWidth:root.familyRailWidth
-                Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,familyTools.implicitHeight):root.touchTarget
-                Layout.minimumHeight:root.touchTarget
-                clip:true
-                contentWidth:familyTools.implicitWidth
-                contentHeight:Math.max(familyTools.implicitHeight,availableHeight)
-                Binding {target:familyRail.contentItem;property:"flickableDirection";value:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick}
-                ScrollBar.vertical.policy:root.sideDock?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                ScrollBar.horizontal.policy:root.sideDock?ScrollBar.AlwaysOff:ScrollBar.AsNeeded
-                Item {
-                    width:familyRail.contentWidth
-                    height:familyRail.contentHeight
-                    MouseArea {
-                        objectName:"familyRailBackground"
-                        anchors.fill:parent
-                        property point origin:Qt.point(0,0)
-                        onPressed:mouse=>origin=mapToItem(root.contentItem,mouse.x,mouse.y)
-                        onReleased:mouse=>{
-                            let p=mapToItem(root.contentItem,mouse.x,mouse.y)
-                            let inward=root.dockInward(p.x-origin.x,p.y-origin.y)
-                            if(inward<=-root.touchTarget*0.5 && Math.abs(inward)>Math.abs(p.y-origin.y)){
-                                root.setBranch("",null)
-                                canvas.forceActiveFocus()
-                            }
-                        }
-                    }
-                Grid {
-                    id:familyTools
-                    columns:root.sideDock?1:Math.max(1,root.familyMembers.length)
-                    spacing:2
-                    Repeater {
-                        model:root.familyMembers
-                        delegate:DockGestureButton {
-                            required property var modelData
-                            objectName:"familyTool-"+modelData.id
-                            width:root.familyTileWidth
-                            height:root.familyTileHeight
-                            // Reserve predictable caption height inside the
-                            // full rectangular selection/touch target.
-                            padding:2
-                            stackedVariantLabel:true
-                            previewed:root.dockPreviewTarget===modelData.id
-                            glyph:modelData.icon||""
-                            label:modelData.label
-                            checked:canvas.tool===modelData.id
-                            toolColor:root.toolColor(modelData.id,root.colorRevision)
-                            Accessible.description:"Tap to select; swipe outward to close family; swipe inward or hold for settings"
-                            onClicked:root.selectDockLeaf(modelData)
-                            onPressAndHold:root.toggleDockSettings(modelData,false,true)
-                            onSettingsRequested:root.toggleDockSettings(modelData,false,true)
-                            onNavigationSwiped:distance=>root.dockSwipe(modelData,false,distance)
-                        }
-                    }
-                }
-                }
-            }
-            Item {
-                id:settingsSlot
-                objectName:"dockSettingsContainer"
-                Layout.row:0;Layout.column:2;Layout.fillHeight:true
-                readonly property bool compactWanted:root.settingsVisible && !settings.opened
-                readonly property real panelWidth:root.fullSettings?settings.panelWidth:compactPanel.railWidth
-                visible:compactWanted||root.fullSettings
-                Layout.minimumWidth:panelWidth;Layout.preferredWidth:panelWidth;Layout.maximumWidth:panelWidth
-                GridLayout {
-                id:compactPanel
-                objectName:"compactSettingsPanel"
-                anchors.fill:parent
-                visible:settingsSlot.compactWanted
-                columns:1
-                columnSpacing:2;rowSpacing:2
-                readonly property real railWidth:Math.max(root.compactRailWidth,Math.min(root.compactRailWidth*3,quickRow.implicitWidth+4))
-                ScrollView {
-                id:quickScroll
-                objectName:"quickSettingsScroll"
-                Layout.row:root.sideDock?1:0
-                Layout.column:0
-                Layout.preferredWidth:root.sideDock?compactPanel.railWidth:Math.min(Math.max(0,root.width-76),quickRow.implicitWidth)
-                Layout.preferredHeight:root.sideDock?quickRow.height:root.touchTarget
-                Layout.minimumHeight:root.touchTarget
-                Layout.fillHeight:dock.fullHeight
-                contentWidth:quickRow.implicitWidth
-                contentHeight:root.sideDock?quickRow.height:quickRow.implicitHeight
-                clip: true
-                ScrollBar.vertical.policy:ScrollBar.AlwaysOff
-                ScrollBar.horizontal.policy:ScrollBar.AsNeeded
-                Flow {
-                    id: quickRow
-                    objectName:"quickSettingsFlow"
-                    flow:root.sideDock?Flow.TopToBottom:Flow.LeftToRight
-                    height:root.sideDock?Math.max(root.touchTarget,root.safeHeight-12-root.touchTarget-2-8):implicitHeight
-                    spacing:4
-                    // Use the same packing rule as Flow without depending on
-                    // the palette's own size or post-layout child positions.
-                    function paletteSpace(){
-                        let used=0
-                        for(let child of children){
-                            if(child===quickPalette)break
-                            if(!child.visible||child.height<=0)continue
-                            if(used>0&&used+spacing+child.height>height)used=0
-                            used+=(used>0?spacing:0)+child.height
-                        }
-                        let remaining=height-used-(used>0?spacing:0)
-                        return remaining>=2*root.touchTarget+5?remaining:height
-                    }
-                    PreviewTrack {
-                        objectName:"compact-live-stroke"
-                        sample:true;sampleHeight:root.touchTarget;toolId:canvas.tool;vertical:root.sideDock
-                        width:root.sideDock?root.touchTarget:112
-                        height:root.sideDock?76:root.touchTarget
-                        visible:rendered.length>0
-                        // A hidden unsupported sample must still be probed
-                        // when the tool changes, without occupying rail space.
-                        previewEnabled:compactPanel.visible
-                        values:root.quickMenu.panel?root.quickMenu.panel.values:({})
-                    }
-                    Repeater {
-                        model: root.quickParameters
-                        delegate: Column {
-                            id:quickEntry
-                            required property var modelData
-                            property var descriptor:modelData
-                            property bool segmented:descriptor.kind.type==="choice" && !root.isToggle(descriptor) && descriptor.kind.choices.length>=2 && descriptor.kind.choices.length<=3
-                            property bool direct:root.sideDock && descriptor.kind.type==="number" && !descriptor.integer && (descriptor.key==="width" || descriptor.key==="opacity")
-                            width:segmented?(root.sideDock?root.touchTarget:root.touchTarget*descriptor.kind.choices.length):root.sideDock?root.touchTarget:quickDockButton.implicitWidth
-                            spacing:1
-                            Rectangle {
-                                objectName:"quick-segments-"+quickEntry.descriptor.key
-                                visible:quickEntry.segmented
-                                width:quickEntry.width
-                                height:segmentLayout.implicitHeight+4
-                                radius:8;color:root.uiContainer;border.color:root.uiOutline
-                                Grid {
-                                    id:segmentLayout
-                                    x:2;y:2
-                                    columns:root.sideDock?1:quickEntry.descriptor.kind.choices.length
-                                    spacing:0
-                                    Repeater {
-                                        model:quickEntry.segmented?quickEntry.descriptor.kind.choices:[]
-                                        delegate:ToolButton {
-                                            id:segment
-                                            required property var modelData
-                                            required property int index
-                                            objectName:"quick-segment-"+quickEntry.descriptor.key+"-"+index
-                                            width:root.sideDock?quickEntry.width-4:(quickEntry.width-4)/segmentLayout.columns
-                                            height:root.touchTarget
-                                            // Selection is owned by the parameter value. Do not
-                                            // allow a second click on the chosen segment to toggle it off.
-                                            checkable:false
-                                            checked:JSON.stringify(root.quickMenu.panel.values[quickEntry.descriptor.key])===JSON.stringify(modelData[1])
-                                            Accessible.checkable:true
-                                            Accessible.checked:checked
-                                            Accessible.name:quickEntry.descriptor.label+": "+modelData[0]
-                                            focusPolicy:Qt.NoFocus
-                                            background:Rectangle{
-                                                radius:6;color:segment.checked?root.uiSelected:"transparent"
-                                                border.width:segment.checked?1:0;border.color:root.uiFocus
-                                            }
-                                            contentItem:Column{
-                                                spacing:1
-                                                ChoiceGlyph{
-                                                    anchors.horizontalCenter:parent.horizontalCenter
-                                                    visible:!!quickEntry.descriptor.kind.icons
-                                                    presentation:root.choiceIcon(quickEntry.descriptor,segment.modelData[1])
-                                                    width:22;height:22
-                                                }
-                                                Label{
-                                                    width:parent.width
-                                                    text:segment.modelData[0]
-                                                    color:root.uiOnSurface;font.pixelSize:9
-                                                    wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
-                                                    horizontalAlignment:Text.AlignHCenter
-                                                }
-                                            }
-                                            onClicked:root.applyParameter(canvas.tool,quickEntry.descriptor.key,modelData[1])
-                                        }
-                                    }
-                                }
-                            }
-                            ToolButton {
-                            property var modelData:quickEntry.descriptor
-                            id: quickDockButton
-                            visible:!quickEntry.segmented
-                            width:quickEntry.width
-                            implicitHeight:quickEntry.direct?32:root.touchTarget
-                            focusPolicy:Qt.NoFocus
-                            objectName: "quick-"+modelData.key
-                            text: modelData.kind.type==="color" ? "" : root.quickLabel(modelData)
-                            Accessible.name: modelData.label+": "+root.quickLabel(modelData)
-                            icon.color: "transparent"
-                            property bool iconChoice:!!modelData.kind.icons
-                            implicitWidth:root.sideDock||iconChoice?root.touchTarget:modelData.kind.type==="color"?64:Math.max(60,Math.ceil(settingsMetrics.advanceWidth(text))+36)
-                            contentItem: Item {
-                                Row {
-                                    visible:!quickDockButton.iconChoice
-                                    anchors.centerIn: parent; spacing: 4
-                                    ToolGlyph {svg: quickDockButton.modelData.icon || ""; visible: quickDockButton.modelData.kind.type!=="color" && !quickEntry.direct && !root.sideDock}
-                                    Rectangle {visible: quickDockButton.modelData.kind.type==="color";width:26;height:26;radius:13;border.color:"#bcc5cf";color:root.rgb(root.quickMenu.panel.values[quickDockButton.modelData.key])}
-                                    Label {anchors.verticalCenter:parent.verticalCenter;visible:quickDockButton.modelData.kind.type!=="color";width:root.sideDock?root.touchTarget-8:Math.max(24,quickDockButton.implicitWidth-36);horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;text:(!quickEntry.direct&&quickDockButton.modelData.kind.type==="number"?quickDockButton.modelData.label+"\n":"")+root.quickLabel(quickDockButton.modelData,quickEntry.direct&&directSlider.pressed?directSlider.actual(directSlider.value):undefined);font.pixelSize:quickEntry.direct?12:10;color:root.uiOnSurface}
-                                    ToolGlyph {visible:quickDockButton.modelData.kind.type==="color" && !root.sideDock;svg:"M 7 10 L 12 15 L 17 10"}
-                                }
-                                ChoiceGlyph {
-                                    anchors.centerIn:parent
-                                    visible:quickDockButton.iconChoice
-                                    presentation:quickDockButton.iconChoice?root.choiceIcon(quickDockButton.modelData,root.quickMenu.panel.values[quickDockButton.modelData.key]):null
-                                }
-                            }
-                            ToolTip.text:Accessible.name
-                            ToolTip.visible:hovered && !pressed && Qt.platform.os!=="android"
-                            onClicked:if(iconChoice)root.cycleChoice(modelData,1);else root.openParameter(canvas.tool,modelData,quickDockButton,false)
-                            onPressAndHold:if(iconChoice)root.openParameter(canvas.tool,modelData,quickDockButton,false)
-                            DragHandler {
-                                enabled:quickDockButton.iconChoice
-                                target:null
-                                xAxis.enabled:root.sideDock
-                                yAxis.enabled:!root.sideDock
-                                property real distance:0
-                                onActiveTranslationChanged:if(active)distance=root.sideDock?activeTranslation.x:activeTranslation.y
-                                onActiveChanged:{
-                                    if(active)distance=0
-                                    else if(Math.abs(distance)>12)root.cycleChoice(quickDockButton.modelData,distance>0?1:-1)
-                                }
-                            }
-                            }
-                            Slider {
-                                id:directSlider
-                                objectName:"direct-"+quickEntry.descriptor.key
-                                visible:quickEntry.direct
-                                anchors.horizontalCenter:parent.horizontalCenter
-                                width:root.touchTarget;height:104
-                                padding:0
-                                focusPolicy:Qt.NoFocus
-                                orientation:Qt.Vertical
-                                background:SemanticTrack {
-                                    objectName:"direct-preview-"+quickEntry.descriptor.key
-                                    x:(directSlider.width-width)/2;y:10
-                                    width:30;height:directSlider.height-20
-                                    descriptor:quickEntry.descriptor
-                                    vertical:true;fraction:directSlider.position
-                                }
-                                handle:Rectangle {
-                                    x:(directSlider.width-width)/2
-                                    y:6+directSlider.visualPosition*(directSlider.height-12-height)
-                                    width:38;height:8;radius:3
-                                    color:"transparent";border.color:root.uiPrimary;border.width:2
-                                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
-                                }
-                                from:0;to:1
-                                Accessible.name:quickEntry.descriptor.label
-                                property real lo:Number(quickEntry.descriptor.kind.min ?? 0)
-                                property real hi:Number(quickEntry.descriptor.kind.max ?? 1)
-                                property bool logarithmic:!!quickEntry.descriptor.logarithmic && lo>0
-                                property real current:Number(root.quickMenu.panel.values[quickEntry.descriptor.key])||0
-                                function actual(t) {
-                                    let v=logarithmic?lo*Math.pow(hi/lo,t):lo+(hi-lo)*t
-                                    return quickEntry.descriptor.integer?Math.round(v):v
-                                }
-                                function normalized(v) {
-                                    return hi===lo?0:logarithmic?Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)
-                                }
-                                value:normalized(current)
-                                function commitValue(){root.applyParameter(canvas.tool,quickEntry.descriptor.key,actual(value))}
-                                onMoved:root.queueParameter(canvas.tool,quickEntry.descriptor.key,actual(value))
-                                onPressedChanged:if(!pressed){
-                                    root.flushParameter(canvas.tool,quickEntry.descriptor.key)
-                                    if(Math.abs(actual(value)-current)>0.00001)commitValue()
-                                }
-                            }
-                        }
-                    }
-                                    Repeater {
-                        model: root.pendingActions
-                        delegate: Button {
-                            required property var modelData
-                            text:modelData.label
-                            width:root.sideDock?root.touchTarget:implicitWidth
-                            height:root.touchTarget
-                            contentItem:Label{text:modelData.label;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter;font.pixelSize:11}
-                            onClicked:{settings.toolId=canvas.tool;settings.menuData=root.quickMenu;rowAction.openAction(modelData)}
-                        }
-                    }
-                GridLayout {
-                    id:quickPalette
-                    objectName:"quickPaletteSection"
-                    visible:root.activeColorParameter!==null
-                    width:root.sideDock?root.touchTarget:implicitWidth
-                    height:root.sideDock?quickRow.paletteSpace():implicitHeight
-                    columns:root.sideDock?1:2
-                    rowSpacing:2;columnSpacing:2
-                    Rectangle {
-                        visible:root.sideDock
-                        Layout.columnSpan:root.sideDock?1:2
-                        Layout.preferredWidth:root.touchTarget
-                        Layout.preferredHeight:1
-                        color:root.uiOutline
-                    }
-                    ToolButton {
-                        id:quickColor
-                        objectName:"quick-color"
-                        Layout.preferredWidth:root.touchTarget;Layout.preferredHeight:root.touchTarget
-                        padding:4;focusPolicy:Qt.NoFocus
-                        Accessible.name:root.activeColorParameter?root.activeColorParameter.label+": "+root.hex(root.activeColor):"Color"
-                        contentItem:Item {
-                            Rectangle {
-                                anchors.horizontalCenter:parent.horizontalCenter;anchors.top:parent.top
-                                anchors.topMargin:1;width:28;height:28;radius:14
-                                color:root.rgb(root.activeColor);border.color:root.uiOnSurfaceVariant
-                            }
-                            Shape {
-                                anchors.horizontalCenter:parent.horizontalCenter;anchors.bottom:parent.bottom
-                                width:10;height:6
-                                preferredRendererType:Shape.CurveRenderer
-                                ShapePath {
-                                    strokeColor:root.uiOnSurface;strokeWidth:1.5;fillColor:"transparent"
-                                    startX:0;startY:0
-                                    PathLine{x:5;y:5} PathLine{x:10;y:0}
-                                }
-                            }
-                        }
-                        onClicked:if(root.activeColorParameter)root.openParameter(canvas.tool,root.activeColorParameter,quickColor,false)
-                    }
-                    Flickable {
-                        id:quickSwatchScroll
-                        objectName:"quickSwatchScroll"
-                        Layout.preferredWidth:root.sideDock?root.touchTarget:Math.min(root.width-88,root.touchTarget*4)
-                        Layout.preferredHeight:root.sideDock?Math.max(root.touchTarget,quickPalette.height-root.touchTarget-5):root.touchTarget
-                        Layout.fillHeight:root.sideDock
-                        clip:true
-                        contentWidth:swatchGrid.implicitWidth
-                        contentHeight:swatchGrid.implicitHeight
-                        onContentHeightChanged:contentY=Math.min(contentY,Math.max(0,contentHeight-height))
-                        onContentWidthChanged:contentX=Math.min(contentX,Math.max(0,contentWidth-width))
-                        flickableDirection:root.sideDock?Flickable.VerticalFlick:Flickable.HorizontalFlick
-                        boundsBehavior:Flickable.StopAtBounds
-                        ScrollBar.vertical:ScrollBar {
-                            policy:root.sideDock && quickSwatchScroll.contentHeight>quickSwatchScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
-                            width:4;padding:0
-                        }
-                        ScrollBar.horizontal:ScrollBar {
-                            policy:!root.sideDock && quickSwatchScroll.contentWidth>quickSwatchScroll.width?ScrollBar.AsNeeded:ScrollBar.AlwaysOff
-                            height:4;padding:0
-                        }
-                        Grid {
-                            id:swatchGrid
-                            columns:root.sideDock?1:Math.max(1,root.paletteEntries(root.activeColorParameter).length)
-                            Repeater {
-                                model:root.paletteEntries(root.activeColorParameter)
-                                delegate:ToolButton {
-                                    id:railSwatch
-                                    required property var modelData
-                                    required property int index
-                                    objectName:"direct-color-"+index
-                                    width:root.touchTarget;height:root.touchTarget;padding:4
-                                    focusPolicy:Qt.NoFocus
-                                    Accessible.name:modelData[0]
-                                    property bool selected:root.hex(modelData[1])===root.hex(root.activeColor)
-                                    Accessible.checkable:true;Accessible.checked:selected
-                                    background:Rectangle {
-                                        anchors.centerIn:parent;width:24;height:24;radius:12
-                                        color:root.rgb(railSwatch.modelData[1])
-                                        border.color:railSwatch.selected?root.uiPrimary:root.uiOnSurfaceVariant
-                                        border.width:railSwatch.selected?2:1
-                                    }
-                                    contentItem:Item {
-                                        ToolGlyph {
-                                            anchors.centerIn:parent;visible:railSwatch.selected
-                                            svg:"M 6 12 L 10 16 L 18 8"
-                                            ink:Number(railSwatch.modelData[1][0])+Number(railSwatch.modelData[1][1])+Number(railSwatch.modelData[1][2])>480?"#182433":"white"
-                                        }
-                                    }
-                                    onClicked:if(root.activeColorParameter)root.applyParameter(canvas.tool,root.activeColorParameter.key,modelData[1])
-                                }
-                            }
-                        }
-                    }
-                }
-
-                }
-                }
-                IconButton {
-                    objectName:"fullSettingsToggle"
-                    visible:canvas.tools.some(t=>t.id===canvas.tool && t.menu)
-                    label:"Expand tool settings"
-                    Accessible.description:"Tap or swipe toward canvas to expand; swipe down to dismiss"
-                    Layout.row:0
-                    Layout.column:root.sideDock?0:1
-                    Layout.alignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignVCenter
-                    implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-                    focusPolicy:Qt.NoFocus
-                    padding:0
-                    onClicked:root.toggleFullSettings()
-                    contentItem:Ui.EdgeDragHandle {
-                        direction:root.sideDock?(root.dockX>0.5?Qt.LeftArrow:Qt.RightArrow):Qt.UpArrow
-                        edgeAlignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignBottom
-                        surfaceColor:root.uiContainer
-                        indicatorColor:root.uiPrimary
-                        activeColor:root.uiFocus
-                        highlighted:parent.hovered
-                        dragging:fullSettingsDrag.dragging
-                    }
-                    Ui.EdgeDragHandler {
-                        id:fullSettingsDrag
-                        verticalDrag:true
-                        onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,true)}
-                    }
-                }
-                }
-            }
+        function toolMenu(id){return tools.some(t=>t.id===id)?root.menuWithVariants(id):({})}
+        function invokeToolAction(id,action){
+            if(!tools.some(t=>t.id===id)||!action||!action.enabled)return false
+            return rowAction.openAction(id,action)
         }
+        function measureLabel(text){return settingsMetrics.advanceWidth(text)}
+        function beginResize(floor){sidebarNavigation.begin(floor)}
+        function previewResize(width){sidebarNavigation.preview(width)}
+        function cancelResize(){root.sidebarResizing=false}
+        function dockTools(){return root.dockTools()}
+        function dockMembers(tool){return root.dockMembers(tool)}
+        function familyLabel(tool){return root.familyLabel(tool)}
+        function preferredVariant(tool){return root.preferredVariant(tool)}
+        function activeFamilyMember(tool) {
+            return tool.id===canvas.tool||!!tool.variant &&
+                tool.variant.family===root.activeToolDescriptor.variant?.family
+        }
+        function activateFamily(tool){root.selectDockLeaf(root.preferredVariant(tool))}
+        function branchState(key){return root.branchState(key)}
+        function dockKey(tool){return root.dockKey(tool)}
+        function rememberedMember(tool,branch){return root.rememberedMember(tool,branch)}
+        function recalledDockMember(tool,branch){return root.recalledDockMember(tool,branch)}
+        function applyParameter(id,key,value){return root.applyParameter(id,key,value)}
+        function textSizeParameter(id,key){return id==="phenix.text.edit" && key==="size"}
+    function queueParameter(id,key,value){return root.queueParameter(id,key,value)}
+        function flushParameter(id,key){return root.flushParameter(id,key)}
+        function openParameter(id,p,anchor,fromSettings){return root.openParameter(id,p,anchor,fromSettings)}
+        function paletteEntries(p){return root.paletteEntries(p)}
+        function choiceIcon(p,value){return root.choiceIcon(p,value)}
+        function quickLabel(p,value){return root.quickLabel(p,value)}
+        function cycleChoice(p,delta){return root.cycleChoice(p,delta)}
+        function hex(value){return root.hex(value)}
+        function rgb(value){return root.rgb(value)}
+        function isToggle(p){return root.isToggle(p)}
+        function sliderFraction(p,value){return root.sliderFraction(p,value)}
+        function sliderValue(p,fraction){return root.sliderValue(p,fraction)}
+        function sliderStops(p){return root.sliderStops(p)}
+        function toolColor(id,revision){return root.toolColor(id,revision)}
+        function preferredSettingsWidth(menu){return root.preferredSettingsWidth(menu)}
+        function selectDockRoot(tool){return root.selectDockRoot(tool)}
+        function selectDockLeaf(tool){return root.selectDockLeaf(tool)}
+        function toggleDockSettings(tool,fromRoot,toggle){return root.toggleDockSettings(tool,fromRoot,toggle)}
+        function resizeSidebar(width){return root.resizeSidebar(width)}
+        function finishSidebarResize(width,dragged){return root.finishSidebarResize(width,dragged)}
+        function dockInward(dx){return root.dockInward(dx)}
+        function requestPreview(track){return root.requestPreview(track)}
+        function closeSidebarUtility(){return root.closeSidebarUtility()}
+    }
+    readonly property QtObject presenterGlyphs:glyphs
+    SidebarPresenterHost {
+        id:sidebarHost
+        objectName:"sidebarPresenterHost"
+        registration:root.frontendPresenters["sidebar"]||null
+        services:sidebarApi
+        onCapabilityChanged:root.refreshDockModel()
+        z:5
     }
     // Center guidance within the unobstructed canvas, not beside the
     // dock. ApplicationWindow headers already reserve content-item space.
     // An in-content horizontal top dock additionally reserves its bottom edge.
-    readonly property real guidanceLeft: dock.visible&&sideDock&&dockX<=0.5?dock.x+dock.width:0
-    readonly property real guidanceRight: dock.visible&&sideDock&&dockX>0.5?dock.x:contentItem.width
-    readonly property real guidanceTop: dock.visible&&!sideDock&&dock.y<=safeMargin?dock.y+dock.height:0
+    readonly property bool sidebarAtLeft:!!dock&&dock.x+dock.width/2<=contentItem.width/2
+    readonly property real guidanceLeft: dock&&dock.visible&&sideDock&&sidebarAtLeft?dock.x+dock.width:0
+    readonly property real guidanceRight: dock&&dock.visible&&sideDock&&!sidebarAtLeft?dock.x:contentItem.width
+    readonly property real guidanceTop: dock&&dock.visible&&!sideDock&&dock.y<=safeMargin?dock.y+dock.height:0
     // On platforms with an overlaid system bar, extend the tab background
     // to the top edge but keep its controls inside the safe area.
     readonly property real guidanceContentInset: Math.max(0,safeMargin-guidanceTop)
-    // Guidance is not a dock layout child. Idle guidance is available in
-    // the inspector; pending construction actions keep a bounded surface.
+    property var paperSnapPanel: ({})
+    function refreshPaperSnapPanel() {
+        root.paperSnapPanel=canvas.tool ? canvas.menu(canvas.tool).panel||{} : {}
+    }
+    Connections {
+        target:canvas
+        function onToolChanged(){root.refreshPaperSnapPanel()}
+        function onToolsChanged(){root.refreshPaperSnapPanel()}
+        function onToolSettingsChanged(){root.refreshPaperSnapPanel()}
+    }
+    readonly property var paperSnapModes: {
+        const controls=root.paperSnapPanel.parameters||[]
+        const spec=controls.find(parameter=>parameter.key==="snap_to_paper")
+        return spec&&spec.kind.choices ? spec.kind.choices : []
+    }
+    function visibleViewArea() {
+        return Qt.rect(root.guidanceLeft,root.safeMargin,
+            Math.max(1,root.guidanceRight-root.guidanceLeft),
+            Math.max(1,canvas.height-root.safeMargin-root.safeBottomMargin))
+    }
+    FramePresenterHost {
+        id:framePresenters
+        anchors.fill:canvas
+        z:1
+        registrations:root.frontendPresenters
+        services:canvas
+        chrome:QtObject {
+            readonly property color surface:root.uiSurface
+            readonly property color text:root.uiOnSurface
+            readonly property color secondaryText:root.uiOnSurfaceVariant
+            readonly property color accent:root.uiPrimary
+            readonly property color accentInk:"#191b22"
+            readonly property color accentFill:{
+                const hue=root.themeRoles.accent
+                // Give a reverse glyph a readable fill even on darker accent palettes.
+                for(let step=0;step<10;step++){
+                    const fill=Colors.blend(hue,"#ffffff",step/10)
+                    if(Colors.contrast(fill,"#191b22")>=5.2)return fill
+                }
+                return "#ffffff"
+            }
+            readonly property color container:root.uiContainer
+            readonly property color sectionSurface:Colors.blend(root.themeRoles.surface,root.themeRoles.container,0.65)
+            readonly property color sectionRow:Colors.blend(root.themeRoles.surface,root.themeRoles.outline,0.22)
+            readonly property color selected:root.uiSelected
+            readonly property color outline:root.uiOutline
+            readonly property int touchTarget:root.touchTarget
+            readonly property rect viewArea:root.visibleViewArea()
+            readonly property bool allowInteractiveOverlay:!root.sidebarUtility&&!root.sidebarResizing&&
+                !toolPopupHost.opened&&!quickPopup.opened&&!contextBubble.opened&&!root.framingExport&&
+                !openDialog.visible&&!mediaDialog.visible&&!exportFile.visible&&!newNotebook.opened&&
+                !renamePage.opened&&!pageSize.opened&&!advancedColor.opened&&
+                !diagnosticConsent.opened&&!diagnosticDiscard.opened
+            function requestInsertMenu(at,slot){
+                if(!allowInteractiveOverlay||!canvas.enabled) return
+                const entries=framePresenters.insertionSections(slot)
+                if(entries.length)contextBubble.openAt(entries,at)
+            }
+            function dismissNotebook(){fileMenu.close()}
+            function resourceChoices(){return framePresenters.resourceChoices()}
+            function resourceTextType(source){return framePresenters.resourceTextType(source)}
+            function resourceFormat(mime){return framePresenters.resourceFormat(mime)?.format ?? null}
+            function placeResourceText(mime,source,at){return framePresenters.invokeResourceText(mime,source,at)}
+            function releaseClipboard(){framePresenters.releaseClipboardSnapshot()}
+            function showPanel(component){framePresenters.panel=component;frameExtensionPanel.open()}
+            function hidePanel(){frameExtensionPanel.close()}
+            function requestAction(label,initial,confirm,apply){
+                return rowAction.openCallback(label,initial,confirm,apply)
+            }
+            function notice(message){root.exportNotice=message;exportNoticeTimer.restart()}
+            function openTool(id){
+                const tool=canvas.tools.find(t=>t.id===id)
+                if(!tool)return false
+                root.openTool(tool,null)
+                return true
+            }
+        }
+    }
+    DockUtilityPanel {
+        id:frameExtensionPanel
+        desiredWidth:360
+        onClosed:framePresenters.panel=null
+        contentItem:Loader {sourceComponent:framePresenters.panel}
+    }
+
+    DockUtilityPanel {
+        id:framesIndexPanel
+        objectName:"framesIndexPanel"
+        desiredWidth:360
+        property rect originalArea
+        function begin(){
+            originalArea=root.visibleViewArea()
+            open()
+        }
+        contentItem:FramesIndex{
+            services:canvas
+            host:framePresenters
+            chrome:framePresenters.chrome
+            captureArea:framesIndexPanel.originalArea
+            closePanel:()=>framesIndexPanel.close()
+        }
+    }
+
+    Timer{id:pageTurnNoticeTimer;interval:1200}
+    Label {
+        objectName:"pageTurnNotice"
+        visible:pageTurnNoticeTimer.running
+        text:pagePicker.positionLabel
+        x:(root.guidanceLeft+root.guidanceRight-width)/2
+        y:parent.height-root.safeBottomMargin-height-12
+        z:6
+        padding:8
+        leftPadding:14;rightPadding:14
+        color:root.uiOnSurface
+        background:Rectangle{
+            color:root.uiSurface;radius:12;border.color:root.uiOutline
+        }
+    }
+    // Alignment feedback is independent of the finger-anchored radial guide.
+    Repeater {
+        model:canvas.viewPanGuides
+        delegate:Rectangle {
+            required property var modelData
+            z:5;enabled:false;color:root.uiPrimary;opacity:.8
+            x:modelData.vertical?Math.max(0,Math.min(canvas.width-2,modelData.position-1)):0
+            y:modelData.vertical?0:Math.max(0,Math.min(canvas.height-2,modelData.position-1))
+            width:modelData.vertical?2:canvas.width
+            height:modelData.vertical?canvas.height:2
+        }
+    }
+    readonly property bool hasViewportRotation:Math.abs(canvas.viewRotation)>0.000001
+    readonly property bool hasViewportZoom:Math.abs(canvas.viewScale-1)>0.000001
+    function zoomPercent(scale) {
+        return qsTr("%1%").arg(Number((scale*100).toFixed(scale<0.1?2:1)))
+    }
+    // Only the landmark geometry spans the page. The blue contact HUD
+    // stays a compact texture and its scale comes from the actual fingers.
+    Item {
+        id:zoomLandmarksCanvas
+        objectName:"viewportZoomLandmarksCanvas"
+        readonly property rect area:root.visibleViewArea()
+        x:area.x;y:area.y;width:area.width;height:area.height
+        z:5.5;clip:true;enabled:false;visible:viewportFeedback.zooming
+        readonly property point center:Qt.point(viewportFeedback.pivot.x-x,viewportFeedback.pivot.y-y)
+        readonly property real farRadius:Math.hypot(Math.max(Math.abs(center.x),Math.abs(width-center.x)),
+                                                   Math.max(Math.abs(center.y),Math.abs(height-center.y)))
+        readonly property real nearRadius:Math.hypot(Math.max(0,-center.x,center.x-width),
+                                                    Math.max(0,-center.y,center.y-height))
+        readonly property real currentZoom:viewportFeedback.currentZoom
+        readonly property var stops:canvas.viewZoomGuides
+        readonly property real below:{
+            for(let i=stops.length-1;i>=0;--i)if(stops[i]<currentZoom*(1-1e-8))return stops[i]
+            return 0
+        }
+        readonly property real above:{
+            for(let i=0;i<stops.length;++i)if(stops[i]>currentZoom*(1+1e-8))return stops[i]
+            return 0
+        }
+        function smoothFade(from, to, value) {
+            const t=Math.max(0,Math.min(1,(value-from)/(to-from)))
+            return t*t*(3-2*t)
+        }
+        function majorStop(stop) { return [.25,.5,1,2,4,8].includes(stop) }
+        function detailOpacity(stop, radius) {
+            // Fade by separation on the screen, not by zoom ratio alone.
+            // Keep a quiet major scaffold and preserve the adjacent stops.
+            const gap=Math.abs(radius-viewportFeedback.activeRadius)
+            if(stop===below||stop===above)
+                return .76-.44*smoothFade(30,156,gap)
+            if(majorStop(stop))
+                return .18+.42*(1-smoothFade(34,160,gap))
+            const scaleGap=Math.abs(Math.log2(stop/currentZoom))
+            return .52*smoothFade(8,21,gap)*(1-smoothFade(38,90,gap))*
+                (1-smoothFade(.45,1.05,scaleGap))
+        }
+        function labelOpacity(stop, radius) {
+            const gap=Math.abs(radius-viewportFeedback.activeRadius)
+            if(stop===below||stop===above)
+                return smoothFade(0.9,6,gap)*(1-smoothFade(68,120,gap))
+            if(majorStop(stop))
+                return .84*smoothFade(16,28,gap)*(1-smoothFade(60,106,gap))
+            return .55*smoothFade(14,24,gap)*(1-smoothFade(32,56,gap))
+        }
+        function ringOpacity(r) {
+            // Clip to the actual viewport, not a circle near the fingers.
+            // Suppress sub-pixel strokes and the landmark under the blue ring.
+            return Math.max(0,Math.min(1,(r-1)/5,(farRadius+4-r)/8,(r-nearRadius+4)/8,
+                (Math.abs(r-viewportFeedback.activeRadius)-0.75)/6))
+        }
+        Repeater {
+            model:canvas.viewZoomGuides
+            delegate:Item {
+                id:zoomGuide
+                required property int index
+                required property real modelData
+                readonly property real ringRadius:viewportFeedback.zooming?viewportFeedback.ringRadius(modelData):0
+                opacity:zoomLandmarksCanvas.ringOpacity(ringRadius)*zoomLandmarksCanvas.detailOpacity(modelData,ringRadius)
+                visible:opacity>0
+                anchors.fill:parent
+                Rectangle {
+                    objectName:"viewportZoomGuide-"+zoomGuide.modelData
+                    x:zoomLandmarksCanvas.center.x-zoomGuide.ringRadius
+                    y:zoomLandmarksCanvas.center.y-zoomGuide.ringRadius
+                    width:zoomGuide.visible?2*zoomGuide.ringRadius:0
+                    height:width;radius:width/2
+                    color:"transparent";border.color:root.uiOnSurfaceVariant
+                    border.width:1;opacity:0.64
+                }
+                Label {
+                    id:guideLabel
+                    objectName:"viewportZoomGuideLabel-"+zoomGuide.modelData
+                    text:root.zoomPercent(zoomGuide.modelData)
+                    padding:1;leftPadding:4;rightPadding:4
+                    color:root.uiOnSurfaceVariant;font.pixelSize:11
+                    background:Rectangle {radius:5;color:root.uiSurface;opacity:.72}
+                    // Alternate between four slots, stable for each landmark.
+                    // Solve for the farthest corner of the entire pill to
+                    // sit just inside its own ring, even for long labels.
+                    readonly property real angle:{
+                        const slot=[-2.20,0.94,-0.94,2.20][zoomGuide.index%4]
+                        const vertical=slot<0?-Math.PI/2:Math.PI/2
+                        const t=Math.max(0,Math.min(1,(zoomGuide.ringRadius-32)/26))
+                        return vertical+t*(slot-vertical)
+                    }
+                    readonly property real dx:Math.cos(angle)
+                    readonly property real dy:Math.sin(angle)
+                    readonly property real projection:Math.abs(dx)*width/2+Math.abs(dy)*height/2
+                    readonly property real labelRadius:Math.max(0,Math.sqrt(Math.max(0,
+                        Math.pow(zoomGuide.ringRadius-2,2)-width*width/4-height*height/4+
+                        projection*projection))-projection)
+                    x:zoomLandmarksCanvas.center.x+dx*labelRadius-width/2
+                    y:zoomLandmarksCanvas.center.y+dy*labelRadius-height/2
+                    // A clipped or crowded label cannot hide its ring.
+                    opacity:zoomLandmarksCanvas.labelOpacity(zoomGuide.modelData,zoomGuide.ringRadius)*
+                        Math.max(0,Math.min(1,(Math.abs(dy*labelRadius)
+                        -(height+zoomValue.height)/2+2)/5,
+                        (x-2)/6,(y-2)/6,(parent.width-x-width-2)/6,
+                        (parent.height-y-height-2)/6))
+                    visible:opacity>0
+                }
+            }
+        }
+    }
+    Item {
+        id:viewportFeedback
+        objectName:"viewportFeedback"
+        z:6
+        enabled:false // Navigation retains ownership of its contacts.
+        readonly property bool zooming:canvas.viewZoomGestureActive
+        readonly property bool rotating:canvas.viewRotationGestureActive
+        visible:zooming||rotating
+        width:2*Math.max(100,activeRadius+24)
+        height:width
+        readonly property point pivot:canvas.mapToItem(root.contentItem,
+            zooming?canvas.viewZoomGestureCenter:canvas.viewRotationGestureCenter)
+        readonly property real currentZoom:canvas.viewScale
+        readonly property real activeRadius:zooming?canvas.viewGuideRadius:44
+        // Blend finger-following and camera-relative motion in log space.
+        // Equal zoom still meets the blue ring; higher stops remain outside.
+        function ringRadius(ratio) { return activeRadius*Math.sqrt(ratio/currentZoom) }
+        x:pivot.x-width/2
+        y:pivot.y-height/2
+        Item {
+            id:zoomRings
+            objectName:"viewportZoomRings"
+            visible:viewportFeedback.visible
+            anchors.centerIn:parent
+            width:parent.width;height:parent.height
+            Canvas {
+                objectName:"viewportContactAxis"
+                anchors.fill:parent
+                z:1
+                readonly property real extension:12
+                readonly property bool withContacts:viewportFeedback.zooming
+                readonly property real angle:withContacts?canvas.viewGuideAngle:canvas.viewRotation
+                readonly property real radius:viewportFeedback.activeRadius
+                readonly property real orientation:canvas.viewRotation
+                readonly property color ink:root.uiOnSurfaceVariant
+                readonly property color accent:root.uiPrimary
+                readonly property color keyline:root.uiSurface
+                readonly property bool rotationSnap:canvas.viewRotationSnapLatched
+                onWithContactsChanged:requestPaint()
+                onAngleChanged:requestPaint()
+                onRadiusChanged:requestPaint()
+                onOrientationChanged:requestPaint()
+                onInkChanged:requestPaint()
+                onAccentChanged:requestPaint()
+                onKeylineChanged:requestPaint()
+                onRotationSnapChanged:requestPaint()
+                onWidthChanged:requestPaint()
+                onHeightChanged:requestPaint()
+                onVisibleChanged:if(visible)requestPaint()
+                onPaint:{
+                    const c=getContext("2d"), x=width/2, y=height/2, r=radius
+                    c.clearRect(0,0,width,height)
+                    if(r<=0)return
+                    c.save();c.translate(x,y)
+                    c.strokeStyle=ink.toString()
+                    // Use a screen-fixed protractor: 0° points right and
+                    // clockwise-positive angles match the camera.
+                    const step=r<55?45:15
+                    for(let degrees=0;degrees<360;degrees+=step){
+                        const cardinal=degrees%90===0
+                        const diagonal=!cardinal&&degrees%45===0
+                        const a=degrees*Math.PI/180
+                        const inner=Math.max(0,r-(cardinal?7:diagonal?5:3))
+                        c.beginPath();c.moveTo(Math.cos(a)*inner,Math.sin(a)*inner)
+                        c.lineTo(Math.cos(a)*r,Math.sin(a)*r)
+                        c.globalAlpha=cardinal?.88:diagonal?.65:.40
+                        c.lineWidth=cardinal?1.5:1;c.stroke()
+                        if(cardinal&&r>=65){
+                            const at=r+13
+                            c.fillStyle=ink.toString();c.font="10px sans-serif"
+                            c.textAlign="center";c.textBaseline="middle"
+                            c.fillText(degrees+"°",Math.cos(a)*at,Math.sin(a)*at)
+                        }
+                    }
+                    // Draw a dotted line on the raw contact axis. A fine
+                    // keyline keeps it legible where it crosses dense artwork.
+                    c.save();c.rotate(angle);c.lineCap="round"
+                    c.setLineDash([1,5]);c.beginPath()
+                    c.moveTo(-r-extension,0);c.lineTo(r+extension,0)
+                    c.globalAlpha=.78;c.strokeStyle=keyline.toString();c.lineWidth=3.5;c.stroke()
+                    c.globalAlpha=.92;c.strokeStyle=ink.toString();c.lineWidth=1.5;c.stroke()
+                    c.setLineDash([])
+                    if(withContacts&&r>=8) {
+                        for(const end of [-r,r]) {
+                            c.beginPath();c.arc(end,0,3.8,0,2*Math.PI)
+                            c.globalAlpha=.98;c.fillStyle=keyline.toString();c.fill()
+                            c.strokeStyle=accent.toString();c.lineWidth=1.5;c.stroke()
+                        }
+                    }
+                    c.restore()
+                    // Applied camera orientation is distinct from the raw
+                    // input. Highlight only the locked angular stop.
+                    c.save();c.rotate(orientation)
+                    if(rotationSnap) {
+                        c.globalAlpha=.95;c.strokeStyle=accent.toString();c.lineWidth=3
+                        c.beginPath();c.arc(0,0,r,-.09,.09);c.stroke()
+                    }
+                    c.globalAlpha=1;c.strokeStyle=accent.toString();c.lineWidth=rotationSnap?3:2
+                    c.beginPath();c.moveTo(Math.max(0,r-10),0);c.lineTo(r+4,0);c.stroke()
+                    c.restore()
+                    c.restore()
+                }
+            }
+            Rectangle {
+                anchors.centerIn:parent
+                width:2*viewportFeedback.activeRadius+2;height:width;radius:width/2
+                color:"transparent";border.color:root.uiSurface;border.width:4;opacity:.70
+            }
+            Rectangle {
+                objectName:"viewportZoomActiveRing"
+                anchors.centerIn:parent
+                width:2*viewportFeedback.activeRadius;height:width;radius:width/2
+                color:"transparent";border.color:root.uiPrimary
+                border.width:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?3:2
+            }
+            Rectangle {
+                id:zoomSnapCue
+                objectName:"viewportZoomSnapCue"
+                anchors.centerIn:parent
+                property real expansion:0
+                width:2*(viewportFeedback.activeRadius+expansion)
+                height:width;radius:width/2;opacity:0
+                color:"transparent";border.color:root.uiPrimary;border.width:1
+                ParallelAnimation {
+                    id:zoomSnapPulse
+                    NumberAnimation { target:zoomSnapCue;property:"expansion";from:0;to:6;duration:180;easing.type:Easing.OutCubic }
+                    NumberAnimation { target:zoomSnapCue;property:"opacity";from:0.72;to:0;duration:180;easing.type:Easing.OutQuad }
+                }
+                Connections {
+                    target:canvas
+                    function onViewZoomGestureChanged() {
+                        const latched=viewportFeedback.zooming&&canvas.viewZoomSnapLatched
+                        if(latched&&(!zoomSnapCue.wasLatched||zoomSnapCue.lastStop!==canvas.viewScale))
+                            zoomSnapPulse.restart()
+                        else if(!latched) {
+                            zoomSnapPulse.stop()
+                            zoomSnapCue.opacity=0
+                        }
+                        zoomSnapCue.wasLatched=latched
+                        zoomSnapCue.lastStop=canvas.viewScale
+                    }
+                }
+                property bool wasLatched:false
+                property real lastStop:0
+            }
+            Label {
+                anchors.centerIn:parent
+                id:zoomValue
+                z:2
+                objectName:"viewportZoomCenterValue"
+                text:viewportFeedback.zooming?root.zoomPercent(canvas.viewScale):rotationReadout.degrees+"°"
+                color:canvas.viewZoomSnapLatched||canvas.viewRotationSnapLatched?root.uiPrimary:root.uiOnSurface
+                font.pixelSize:18;font.bold:true
+                padding:3
+                style:Text.Outline
+                styleColor:Qt.rgba(root.uiSurface.r,root.uiSurface.g,root.uiSurface.b,.72)
+            }
+        }
+    }
+    readonly property bool canFinishAdjustment:!!canvas.interaction.accept_adjustment
+    readonly property string paperSnapMode: (root.paperSnapPanel.values||{}).snap_to_paper||"off"
+    // A provider can publish a non-interactive first-step hint before it
+    // has a pending edit. Keep the tool's readiness information alongside it.
+    readonly property string interactionHint:canvas.interaction.hint||""
+    readonly property bool activeToolWip:!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"
+    readonly property bool hasToolGuidance:!!root.interactionHint||root.canFinishAdjustment||
+        !!canvas.interaction.pending||!!canvas.interaction.secondary||root.activeToolWip
     Rectangle {
         id:interactionStrip
         objectName:"interactionStatusStrip"
         z:6
-        visible:(!!canvas.interaction.pending || (!!root.activeToolDescriptor.id && root.activeToolDescriptor.readiness!=="approved"))
+        readonly property bool inUse:root.paperSnapModes.length>1||canvas.diagnosticRecording||root.hasToolGuidance||
+            root.hasViewportRotation||root.hasViewportZoom||inlineText.editing
+        readonly property bool showTip:root.firstDrawing && !inUse && sidebarHost.hasToolLayouts &&
+            !!root.activeToolDescriptor.requires_finger_ink && canvas.enabled && !root.sidebarResizing &&
+            !root.sidebarUtility && root.sidebarExtent===0 && root.guidanceRight-root.guidanceLeft>=272 && root.safeHeight>=300
+        visible:inUse||showTip||canvas.enabled
         width:Math.max(1,Math.min(statusBody.implicitWidth+12,root.guidanceRight-root.guidanceLeft-16))
-        height:statusBody.implicitHeight+6+root.guidanceContentInset
+        height:statusBody.implicitHeight+6
         x:(root.guidanceLeft+root.guidanceRight-width)/2
-        y:root.guidanceTop
-        radius:10;topLeftRadius:0;topRightRadius:0
+        y:root.guidanceTop+root.guidanceContentInset
+        radius:10;topLeftRadius:root.guidanceContentInset>0?10:0;topRightRadius:topLeftRadius
         color:root.uiSurface;border.color:root.uiOutline
-        // Hide the top border so the U-shaped tab joins the edge/bar.
-        Rectangle {anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:parent.color}
+        // The U-shaped tab joins the edge only where there's no safe-area inset.
+        Rectangle {visible:root.guidanceContentInset===0;anchors.top:parent.top;anchors.left:parent.left;anchors.right:parent.right;height:1;color:parent.color}
         RowLayout {
             id:statusBody
+            CanvasDrawingTips {
+                objectName:"firstDrawingTip"
+                visible:interactionStrip.showTip
+                compact:true
+                theme:sidebarServices
+                fingerDrawing:canvas.fingerDraw
+                onToggleDrawing:{canvas.fingerDraw=!canvas.fingerDraw;canvas.forceActiveFocus()}
+                Layout.topMargin:6
+                Layout.bottomMargin:6
+                Layout.preferredWidth:380
+                Layout.minimumWidth:0
+                Layout.fillWidth:true
+            }
+            IconButton {
+                objectName:"dismissDrawingTip"
+                visible:interactionStrip.showTip
+                label:qsTr("Dismiss drawing tip")
+                glyph:glyphs.close
+                Layout.minimumWidth:root.touchTarget
+                onClicked:{root.firstDrawing=false;canvas.forceActiveFocus()}
+            }
+            ToolButton {
+                objectName:"canvasInlineDone"
+                visible:inlineText.editing
+                text:qsTr("Done")
+                font.pixelSize:13;padding:8;implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget, implicitContentWidth+leftPadding+rightPadding)
+                onClicked:inlineText.finish(false)
+            }
             objectName:"interactionStatusRow"
             anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
-            anchors.leftMargin:6;anchors.rightMargin:6;anchors.topMargin:3+root.guidanceContentInset
+            anchors.leftMargin:6;anchors.rightMargin:6;anchors.topMargin:3
             spacing:4
             Label {
+                visible:canvas.diagnosticRecording
+                text:"● REC";color:"#a32020";font.pixelSize:11;font.bold:true
+                Accessible.name:"Diagnostic recording active"
+                Layout.alignment:Qt.AlignVCenter
+            }
+            ToolButton {
+                objectName:"stopDiagnosticRecording"
+                visible:canvas.diagnosticRecording;text:qsTr("Stop");font.pixelSize:13;padding:8;implicitHeight:root.touchTarget;implicitWidth:root.touchTarget
+                onClicked:if(canvas.stopDiagnostic())diagnosticSave.open()
+            }
+            ToolButton {
+                objectName:"paperSnapToggle"
+                visible:root.paperSnapModes.length>1
+                checked:root.paperSnapMode!=="off"
+                readonly property var choice: root.paperSnapModes.find(entry=>entry[1]===root.paperSnapMode)
+                text:"Paper snap: "+(choice?choice[0]:"Off")
+                Accessible.name:text
+                Accessible.description:qsTr("Choose what the active tool snaps to. Freehand is unaffected.")
+                font.pixelSize:13
+                implicitHeight:root.touchTarget
+                onClicked:paperSnapMenu.open()
+                Menu {
+                    id:paperSnapMenu
+                    objectName:"paperSnapMenu"
+                    x:0;y:parent.height
+                    width:180
+                    background:Rectangle{
+                        radius:12;color:root.uiSurface
+                        border.color:root.uiOutline
+                    }
+                    Instantiator {
+                        model:root.paperSnapModes
+                        onObjectAdded:(index,item)=>paperSnapMenu.insertItem(index,item)
+                        onObjectRemoved:(index,item)=>paperSnapMenu.removeItem(item)
+                        delegate:MenuItem {
+                            required property var modelData
+                            objectName:"paperSnapChoice-"+modelData[1]
+                            text:modelData[0];checkable:true;checked:root.paperSnapMode===modelData[1]
+                            implicitHeight:root.touchTarget
+                            onTriggered:canvas.setParameter(canvas.tool,"snap_to_paper",modelData[1])
+                        }
+                    }
+                }
+            }
+            Label {
                 id:statusText
+                visible:root.hasToolGuidance
                 objectName:"interactionStatusText"
                 Layout.fillWidth:true;Layout.minimumWidth:0
                 Layout.alignment:Qt.AlignVCenter
                 elide:Text.ElideRight;maximumLineCount:1;font.pixelSize:11
-                text:canvas.interaction.pending&&canvas.interaction.hint
-                    ?canvas.interaction.hint
-                    :(root.activeToolDescriptor.label||"Tool")+" · WIP"
-                      +(canvas.tool==="phenix.ink.pencil"?" · "+canvas.graphitePath:"")
+                text:{
+                    const readiness=root.activeToolWip
+                        ?(ToolLabels.name(root.activeToolDescriptor)||qsTr("Tool"))+" · WIP"
+                         +(canvas.tool==="phenix.ink.pencil"?" · "+canvas.graphitePath:"")
+                        :""
+                    return root.interactionHint&&readiness
+                        ?root.interactionHint+"  ·  "+readiness
+                        :root.interactionHint||readiness
+                }
                 color:root.uiOnSurfaceVariant
                 ToolTip.visible:statusHover.hovered&&truncated
                 ToolTip.text:text
                 HoverHandler{id:statusHover}
             }
             ToolButton {
+                id:zoomReadout
+                objectName:"viewportZoomReadout"
+                visible:root.hasViewportZoom
+                text:root.zoomPercent(canvas.viewScale)
+                Accessible.name:qsTr("Canvas zoom %1. Reset zoom").arg(text)
+                ToolTip.visible:hovered
+                ToolTip.text:qsTr("Reset canvas zoom to 100%")
+                font.pixelSize:13
+                padding:8
+                implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget,implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
+                Layout.alignment:Qt.AlignVCenter
+                function reset(){if(canvas.resetViewZoom())canvas.forceActiveFocus()}
+                onClicked:reset()
+                TapHandler {
+                    acceptedDevices:PointerDevice.TouchScreen
+                    onTapped:zoomReadout.reset()
+                }
+            }
+            ToolButton {
+                id:rotationReadout
+                objectName:"viewportRotationReadout"
+                visible:root.hasViewportRotation
+                readonly property real degrees:Number(((canvas.viewRotation*180/Math.PI+360)%360).toFixed(2))%360
+                text:"↶ "+degrees+"°"
+                Accessible.name:qsTr("Canvas rotation %1 degrees. Reset rotation").arg(degrees)
+                ToolTip.visible:hovered
+                ToolTip.text:qsTr("Reset canvas rotation")
+                font.pixelSize:13
+                padding:8
+                implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget,implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
+                Layout.alignment:Qt.AlignVCenter
+                function reset(){if(canvas.resetViewRotation())canvas.forceActiveFocus()}
+                onClicked:reset()
+                TapHandler {
+                    acceptedDevices:PointerDevice.TouchScreen
+                    onTapped:rotationReadout.reset()
+                }
+            }
+            IconButton {
+                objectName:"viewportRotationLock"
+                visible:canvas.enabled
+                checkable:true
+                checked:!canvas.rotationEnabled
+                label:canvas.rotationEnabled?qsTr("Lock canvas rotation"):qsTr("Unlock canvas rotation")
+                Accessible.description:qsTr("Keep the current angle. Pan and zoom still work.")
+                glyph:canvas.rotationEnabled
+                    ?"M 7 11 V 8 A 5 5 0 0 1 16 5 M 5 11 H 19 V 21 H 5 Z M 12 15 V 17"
+                    :"M 7 11 V 8 A 5 5 0 0 1 17 8 V 11 M 5 11 H 19 V 21 H 5 Z M 12 15 V 17"
+                Layout.minimumWidth:root.touchTarget
+                Layout.alignment:Qt.AlignVCenter
+                onClicked:{canvas.rotationEnabled=!checked;canvas.forceActiveFocus()}
+            }
+            ToolButton {
                 objectName:"interactionStatusBack"
                 text:"Back";visible:!!canvas.interaction.pending&&!!canvas.interaction.back
-                font.pixelSize:11;padding:3;implicitHeight:28
+                font.pixelSize:13;padding:8;implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget, implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
                 Layout.alignment:Qt.AlignVCenter
                 onClicked:canvas.action(canvas.tool,canvas.interaction.back)
             }
             ToolButton {
-                objectName:"interactionStatusConfirm"
-                text:"Confirm";visible:!!canvas.interaction.pending&&!!canvas.interaction.confirm
-                font.pixelSize:11;padding:3;implicitHeight:28
+                id:statusSecondary
+                objectName:"interactionStatusSecondary"
+                readonly property var choice:canvas.interaction.secondary
+                text:choice?choice.label:""
+                visible:!!choice
+                font.pixelSize:13;padding:8;implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget, implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
                 Layout.alignment:Qt.AlignVCenter
-                onClicked:canvas.action(canvas.tool,canvas.interaction.confirm)
+                function invoke(){
+                    if(choice){canvas.action(canvas.tool,choice.input);canvas.forceActiveFocus()}
+                }
+                onClicked:invoke()
+                TapHandler {
+                    acceptedDevices:PointerDevice.TouchScreen
+                    onTapped:statusSecondary.invoke()
+                }
+            }
+            ToolButton {
+                id:statusConfirm
+                objectName:"interactionStatusConfirm"
+                text:root.canFinishAdjustment?qsTr("Done"):qsTr("Confirm")
+                visible:root.canFinishAdjustment||(!!canvas.interaction.pending&&!!canvas.interaction.confirm)
+                checked:root.canFinishAdjustment
+                font.pixelSize:13;padding:8;implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget, implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
+                Layout.alignment:Qt.AlignVCenter
+                function complete(){
+                    const command=canvas.interaction.accept_adjustment||canvas.interaction.confirm
+                    if(command){canvas.action(canvas.tool,command);canvas.forceActiveFocus()}
+                }
+                onClicked:complete()
+                TapHandler {
+                    acceptedDevices:PointerDevice.TouchScreen
+                    onTapped:statusConfirm.complete()
+                }
             }
             ToolButton {
                 objectName:"interactionStatusCancel"
                 text:"Cancel";visible:!!canvas.interaction.pending&&!!canvas.interaction.cancel
-                font.pixelSize:11;padding:3;implicitHeight:28
+                font.pixelSize:13;padding:8;implicitHeight:root.touchTarget
+                implicitWidth:Math.max(root.touchTarget, implicitContentWidth+leftPadding+rightPadding)
+                Layout.minimumWidth:implicitWidth
                 Layout.alignment:Qt.AlignVCenter
-                onClicked:canvas.action(canvas.tool,canvas.interaction.cancel)
+                onClicked:if(inlineText.editing)inlineText.finish(true);else canvas.action(canvas.tool,canvas.interaction.cancel)
             }
         }
     }
@@ -1678,71 +2350,1227 @@ ApplicationWindow {
         objectName:"canvasErrorStatus"
         width:Math.max(1,Math.min(implicitWidth,root.guidanceRight-root.guidanceLeft-16))
         x:(root.guidanceLeft+root.guidanceRight-width)/2
-        y:root.guidanceTop+(interactionStrip.visible?interactionStrip.height+8:0)
+        y:interactionStrip.visible?interactionStrip.y+interactionStrip.height+8:root.guidanceTop+root.guidanceContentInset
         visible:canvas.error.length>0; text:canvas.error; color:"#a32020";z:6
         wrapMode:Text.WordWrap;horizontalAlignment:Text.AlignHCenter
-        padding:8;topPadding:8+(interactionStrip.visible?0:root.guidanceContentInset)
-        background:Rectangle{radius:8;topLeftRadius:interactionStrip.visible?8:0;topRightRadius:interactionStrip.visible?8:0;color:"#fff1f0"}
+        padding:8
+        background:Rectangle{radius:8;color:"#fff1f0"}
     }
-    Popup {
-        id:fileMenu
-        x:root.popupX(root.anchorRect(dock),width,height,root.sideDock)
-        y:root.popupY(root.anchorRect(dock),width,height,root.sideDock)
-        width:240;modal:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        ColumnLayout {
-            Button{text:"Open notebook";Layout.fillWidth:true;onClicked:{fileMenu.close();openDialog.open()}}
-            Button{text:"Save notebook";Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.save()}}
-            Repeater {
-                model:canvas.tools.filter(t=>t.file_input && t.file_input.length)
-                delegate:Button {
-                    required property var modelData
-                    text:modelData.label
-                    Layout.fillWidth:true
-                    onClicked:{fileMenu.close();root.openTool(modelData,null)}
-                }
-            }
-            Button{text:"Undo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.undo()}}
-            Button{text:"Redo";visible:root.width<400;Layout.fillWidth:true;onClicked:{fileMenu.close();canvas.redo()}}
-            Button{text:root.dockX>0.5?"Dock on left":"Dock on right";Layout.fillWidth:true;onClicked:{fileMenu.close();root.changeDockSide()}}
-            Button{text:"Input bindings";Layout.fillWidth:true;onClicked:{fileMenu.close();inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings));inputSettings.open()}}
-            CheckBox {
-                text:"Finger drawing";checked:canvas.fingerDraw
-                Accessible.name:"Finger drawing";Accessible.role:Accessible.CheckBox;Accessible.checked:checked
-                onToggled:canvas.fingerDraw=checked
-            }
-            CheckBox {
-                text:"Allow canvas rotation";checked:canvas.rotationEnabled
-                onToggled:canvas.rotationEnabled=checked
-            }
-            Button {
-                text:"Reset canvas rotation";Layout.fillWidth:true
-                enabled:Math.abs(canvas.viewRotation)>0.000001
-                onClicked:{fileMenu.close();canvas.resetViewRotation();canvas.forceActiveFocus()}
-            }
+    component SwatchPaletteSelector: ComboBox {
+        id:selector
+        signal palettePicked()
+        Layout.fillWidth:true
+        Layout.minimumWidth:0
+        Layout.preferredHeight:root.touchTarget
+        model:root.paletteChoices
+        textRole:"label";valueRole:"key"
+        currentIndex:Math.max(0,root.paletteChoices.findIndex(p=>p.key===root.activePaletteName))
+        displayText:root.paletteChoices[currentIndex]?.shortLabel || currentText
+        Accessible.name:qsTr("Color palette")
+        contentItem:Label {
+            text:selector.displayText
+            color:root.uiOnSurface
+            leftPadding:8
+            verticalAlignment:Text.AlignVCenter
+            elide:Text.ElideRight
+            font.pixelSize:13
+        }
+        // Keep full names readable over the swatch grid, including
+        // on the software backend where elevation effects can disappear.
+        popup.width:Math.max(selector.width,Math.min(264,root.width-24))
+        popup.y:selector.height+4
+        popup.background:Rectangle {
+            radius:8
+            color:root.uiSurface
+            border.color:root.uiOutline
+        }
+        onActivated:index=>{
+            root.selectSwatchPalette(valueAt(index))
+            palettePicked()
+        }
+    }
+    // A real layout child, not a popup positioned beside the dock.
+    // It reserves canvas space exactly like the tool columns.
+    component DockUtilityPanel: Pane {
+        id:utilityPanel
+        property int desiredWidth:384
+        property int minimumPanelWidth:240
+        readonly property var layouts:[
+            {mode:"utility",minimum:Math.min(minimumPanelWidth,root.sidebarCapacity)},
+            {mode:"utility",minimum:Math.min(desiredWidth,root.sidebarCapacity)}
+        ]
+        property string title:""
+        readonly property bool opened:root.sidebarUtility===utilityPanel
+        signal panelOpened()
+        signal closed()
+        function open() {
+            if(opened||!sidebarHost.utilityMount)return
+            const widthBefore=root.sidebarUtility?root.toolSidebarSpan:root.sidebarSpan
+            root.closeSidebarUtility()
+            root.toolSidebarSpan=widthBefore
+            root.sidebarUtility=utilityPanel
+            root.resizeSidebar(Math.min(desiredWidth,root.sidebarCapacity))
+            forceActiveFocus()
+            panelOpened()
+        }
+        function close(){
+            if(!opened)return
+            root.sidebarUtility=null
+            root.resizeSidebar(root.toolSidebarSpan)
+            closed()
+            if(canvas.enabled)canvas.forceActiveFocus()
+        }
+        parent:sidebarUtilitySlot
+        anchors.fill:parent
+        visible:opened&&root.sidebarPresentation.mode==="utility"
+        padding:14
+        Keys.onEscapePressed:close()
+        background:Rectangle{color:root.uiSurface}
+    }
+    component UtilityRow: ItemDelegate {
+        id:utility
+        property bool disclosure:false
+        implicitHeight:root.touchTarget
+        font.pixelSize:15
+        Layout.fillWidth:true
+        background:Rectangle{
+            radius:10
+            color:utility.highlighted?root.uiSelected:utility.down||utility.hovered?root.uiContainer:"transparent"
+            border.width:utility.activeFocus?2:0
+            border.color:root.uiFocus
+        }
+        contentItem:RowLayout{
             Label {
                 Layout.fillWidth:true
-                text:canvas.rendererVersion+"\n"+(canvas.gpuTexturesActive?"Accelerated backend":"Software backend")
-                font.pixelSize:12;wrapMode:Text.WordWrap
-                color:root.uiOnSurfaceVariant
+                text:utility.text
+                font:utility.font
+                color:utility.enabled?root.uiOnSurface:root.uiOnSurfaceVariant
+                elide:Text.ElideRight
+            }
+            ToolGlyph{
+                visible:utility.disclosure
+                svg:glyphs.chevronRight
+                ink:root.uiOnSurfaceVariant
+                width:18;height:18
             }
         }
     }
-    Popup {
+    DockUtilityPanel {
+        id:sharePanel
+        objectName:"shareNotebookPanel"
+        property rect frame:Qt.rect(0,0,0,0)
+        readonly property bool framed:frame.width>0&&frame.height>0
+        property bool includePaper:true
+        readonly property var formats:["png","jpeg","pdf"]
+        readonly property var formatLabels:["PNG","JPEG","PDF"]
+        readonly property string formatKey:formats[exportFormat.currentIndex]||"png"
+        readonly property bool currentOnly:formatKey!=="pdf"||exportScope.currentIndex===0
+        property var selectedIds:[]
+        property bool pickingPages:false
+        onClosed:pickingPages=false
+        function begin(){
+            frame=Qt.rect(0,0,0,0)
+            includePaper=true
+            exportFormat.currentIndex=0
+            exportScope.currentIndex=0
+            selectedIds=[]
+            open()
+        }
+        function openDestination(){
+            exportFile.formatKey=formatKey
+            exportFile.formatLabel=formatLabels[exportFormat.currentIndex]||"PNG"
+            exportFile.pageIds=currentOnly?[]:exportScope.currentIndex===1?selectedIds.slice():
+                (canvas.notebookPages.pages||[]).map(page=>page.id)
+            exportFile.region=currentOnly?frame:Qt.rect(0,0,0,0)
+            exportFile.includePaper=includePaper
+            close()
+            exportFile.open()
+        }
+        contentItem:StackLayout {
+            currentIndex:sharePanel.pickingPages?1:0
+            ColumnLayout {
+                RowLayout {
+                    Layout.fillWidth:true
+                    Label{text:qsTr("Share / Export");font.pixelSize:23;font.weight:Font.Medium;Layout.fillWidth:true}
+                    IconButton{glyph:glyphs.close;label:qsTr("Close export");onClicked:sharePanel.close()}
+                }
+                UtilityRow{
+                    objectName:"saveNotebookCopyButton"
+                    enabled:!canvas.diagnosticRecording&&!canvas.pageExportBusy&&!canvas.fileImportBusy
+                    text:qsTr("Save editable copy…")
+                    Accessible.description:qsTr("Save all pages as an editable Canvas notebook.")
+                    onClicked:{
+                        sharePanel.close()
+                        if(Qt.platform.os==="android") canvas.chooseNotebookCopy(false)
+                        else notebookCopyFile.open()
+                    }
+                }
+                UtilitySection{text:qsTr("FORMAT")}
+                ComboBox {
+                    id:exportFormat
+                    objectName:"exportFormat"
+                    Accessible.name:qsTr("Export format")
+                    Layout.fillWidth:true
+                    implicitHeight:root.touchTarget
+                    model:[qsTr("PNG image"),qsTr("JPEG image"),qsTr("PDF document")]
+                }
+                UtilitySection{text:qsTr("INCLUDE")}
+                ComboBox {
+                    id:exportScope
+                    objectName:"exportPageScope"
+                    Accessible.name:qsTr("Pages included in PDF")
+                    visible:sharePanel.formatKey==="pdf"
+                    Layout.fillWidth:true
+                    implicitHeight:root.touchTarget
+                    model:[qsTr("Current page"),qsTr("Selected pages"),qsTr("Whole notebook")]
+                }
+                UtilityRow {
+                    objectName:"chooseExportPages"
+                    visible:sharePanel.formatKey==="pdf"&&exportScope.currentIndex===1
+                    text:sharePanel.selectedIds.length
+                        ?qsTr("Choose pages (%1 selected)…").arg(sharePanel.selectedIds.length)
+                        :qsTr("Choose pages…")
+                    disclosure:true
+                    onClicked:exportPagePicker.begin()
+                }
+                UtilityRow {
+                    visible:sharePanel.currentOnly
+                    text:qsTr("Whole page")
+                    highlighted:!sharePanel.framed
+                    Accessible.checkable:true;Accessible.checked:highlighted
+                    onClicked:sharePanel.frame=Qt.rect(0,0,0,0)
+                }
+                UtilityRow {
+                    objectName:"chooseExportRegion"
+                    visible:sharePanel.currentOnly
+                    text:sharePanel.framed?qsTr("Redraw selected region…"):qsTr("Choose a region…")
+                    highlighted:sharePanel.framed;disclosure:true
+                    Accessible.checkable:true;Accessible.checked:highlighted
+                    enabled:Math.abs(canvas.viewRotation)<.00001
+                    onClicked:{sharePanel.close();root.framingExport=true;exportFrameOverlay.forceActiveFocus()}
+                }
+                Label{
+                    Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
+                    text:{
+                        if(sharePanel.currentOnly&&Math.abs(canvas.viewRotation)>=.00001)
+                            return qsTr("Reset canvas rotation to draw a region. Whole-page output is already upright.")
+                        if(sharePanel.formatKey==="pdf"){
+                            if(sharePanel.currentOnly&&sharePanel.framed)
+                                return qsTr("Only the framed region will be included, fitted to A4.")
+                            return qsTr("Sized pages keep their dimensions. All artwork on each infinite page fits on A4.")
+                        }
+                        if(sharePanel.framed)return qsTr("Only the framed region will be included.")
+                        return qsTr("Sized paper keeps its page bounds. Infinite pages use the bounds of your artwork.")
+                    }
+                }
+                CheckBox {
+                    text:qsTr("Include paper and pattern")
+                    checked:sharePanel.includePaper;implicitHeight:root.touchTarget
+                    onToggled:sharePanel.includePaper=checked
+                }
+                Label{
+                    visible:!sharePanel.includePaper&&sharePanel.formatKey!=="png"
+                    Layout.fillWidth:true;wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
+                    text:qsTr("Areas without ink will be white.")
+                }
+                Item{Layout.fillHeight:true}
+                Button {
+                    objectName:"savePageExportButton"
+                    Layout.alignment:Qt.AlignRight
+                    implicitHeight:root.touchTarget
+                    text:qsTr("Save %1…").arg(sharePanel.formatLabels[exportFormat.currentIndex]||"PNG")
+                    highlighted:true
+                    enabled:!canvas.pageExportBusy&&!canvas.diagnosticRecording&&
+                        (sharePanel.currentOnly||exportScope.currentIndex===2||sharePanel.selectedIds.length>0)
+                    onClicked:sharePanel.openDestination()
+                }
+            }
+            ColumnLayout {
+                id:exportPagePicker
+                objectName:"exportPagePicker"
+                property var draft:[]
+                function begin(){
+                    draft=sharePanel.selectedIds.slice()
+                    sharePanel.pickingPages=true
+                }
+                function accept(){
+                    sharePanel.selectedIds=draft
+                    sharePanel.pickingPages=false
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    IconButton{
+                        glyph:glyphs.arrowRight;rotation:180;label:qsTr("Back to export")
+                        onClicked:sharePanel.pickingPages=false
+                    }
+                    Label{
+                        Layout.fillWidth:true
+                        text:qsTr("Choose pages for PDF")
+                        font.pixelSize:20;font.weight:Font.Medium
+                    }
+                }
+                CanvasListView {
+                    Layout.fillWidth:true
+                    Layout.fillHeight:true
+                    clip:true
+                    model:canvas.notebookPages.pages||[]
+                    delegate:CheckDelegate {
+                        required property var modelData
+                        required property int index
+                        objectName:"exportPageChoice-"+modelData.id
+                        width:ListView.view.width
+                        implicitHeight:root.touchTarget
+                        text:modelData.title
+                            ?qsTr("Page %1 · %2").arg(index+1).arg(modelData.title)
+                            :qsTr("Page %1").arg(index+1)
+                        checked:exportPagePicker.draft.includes(modelData.id)
+                        onToggled:exportPagePicker.draft=checked?exportPagePicker.draft.concat([modelData.id]):
+                            exportPagePicker.draft.filter(id=>id!==modelData.id)
+                    }
+                }
+                Button {
+                    text:qsTr("Use selected pages")
+                    Layout.alignment:Qt.AlignRight
+                    implicitHeight:root.touchTarget
+                    highlighted:true
+                    enabled:exportPagePicker.draft.length>0
+                    onClicked:exportPagePicker.accept()
+                }
+            }
+        }
+    }
+    Dialog {
+        id:newNotebook
+        objectName:"newNotebookDialog"
+        parent:Overlay.overlay;anchors.centerIn:parent
+        modal:true;title:qsTr("New notebook")
+        standardButtons:Dialog.NoButton
+        property string problem:""
+        onOpened:{problem="";notebookNameInput.clear();notebookNameInput.forceActiveFocus()}
+        ColumnLayout {
+            TextField {
+                id:notebookNameInput;objectName:"notebookNameInput"
+                placeholderText:qsTr("Notebook name");Accessible.name:placeholderText
+                maximumLength:80;implicitWidth:Math.min(root.width-72,300);implicitHeight:root.touchTarget
+                Layout.fillWidth:true
+                onTextEdited:newNotebook.problem=""
+                onAccepted:if(createNotebookButton.enabled)createNotebookButton.clicked()
+            }
+            Label{visible:!!newNotebook.problem;text:newNotebook.problem;Layout.fillWidth:true;wrapMode:Text.WordWrap}
+        }
+        footer:DialogButtonBox {
+            Button{text:qsTr("Cancel");implicitHeight:root.touchTarget;onClicked:newNotebook.close()}
+            Button{
+                id:createNotebookButton;objectName:"createNotebookButton"
+                text:qsTr("Create");highlighted:true;implicitHeight:root.touchTarget
+                enabled:!!notebookNameInput.text.trim()
+                onClicked:{
+                    if(canvas.createNotebook(notebookNameInput.text)){newNotebook.close();notebookExplorerPanel.close();fileMenu.close()}
+                    else newNotebook.problem=canvas.error
+                }
+            }
+        }
+    }
+    component UtilitySection: Label {
+        Layout.fillWidth: true
+        Layout.topMargin: SettingGap.section
+        Layout.leftMargin: 12
+        font.pixelSize: 12
+        font.weight: Font.DemiBold
+        color: root.uiOnSurfaceVariant
+    }
+    component NotebookPageList: SidebarListView {
+        id:pageList
+        property bool presenting:false
+        signal pagePicked()
+        model:pagePicker.visiblePages
+        // Preview insertion by translating stable delegates. The model and
+        // pointer grab survive until the single persisted move on release.
+        property int dragSource:-1
+        property int dragTarget:-1
+        property real dragPointerY:0
+        property real dragOffset:0
+        property real dragOriginY:0
+        property real dragPitch:1
+        property string dragId:""
+        property var dragOwner:null
+        readonly property bool reordering:dragSource>=0
+        function beginReorder(row,pointerY,owner){
+            if(reordering||!presenting||!pagePicker.canManage||pagePicker.onlyBookmarks)return false
+            dragOwner=owner
+            dragSource=row.index;dragTarget=row.index;dragId=row.modelData.id
+            dragPointerY=pointerY;dragOriginY=row.y
+            dragOffset=pointerY+contentY-row.y
+            dragPitch=row.height+spacing
+            return true
+        }
+        function updateReorder(pointerY){
+            if(!reordering)return
+            dragPointerY=pointerY
+            const relative=(pointerY+contentY-dragOffset-dragOriginY)/dragPitch
+            const next=Math.max(0,Math.min(count-1,dragSource+Math.round(relative)))
+            // A small spatial hysteresis prevents repeated swaps at a boundary.
+            if(next!==dragTarget&&Math.abs(relative-(dragTarget-dragSource))>.58)
+                dragTarget=next
+        }
+        function endReorder(commit){
+            const source=dragId, target=dragTarget, changed=target!==dragSource
+            dragSource=-1;dragTarget=-1;dragId="";dragOwner=null
+            if(commit&&changed)pagePicker.reorder(source,target)
+        }
+        interactive:!reordering
+        // Keep the grabbed delegate alive during edge scrolling, even if its original slot leaves the viewport.
+        cacheBuffer:reordering?Math.max(height,Math.abs(contentY-dragOriginY)+height):height
+        onPresentingChanged:if(!presenting&&reordering)endReorder(false)
+        // Model replacements (bookmark filter, notebook change) cannot
+        // carry a pointer preview across to an unrelated page at that index.
+        onModelChanged:if(reordering)endReorder(false)
+        Timer {
+            interval:16;repeat:true;running:pageList.reordering
+            onTriggered:{
+                const y=pageList.dragPointerY,h=pageList.height
+                const delta=y<48?-Math.min(14,(48-y)*.25):y>h-48?Math.min(14,(y-h+48)*.25):0
+                if(delta){
+                    const start=pageList.originY
+                    pageList.contentY=Math.max(start,Math.min(start+Math.max(0,pageList.contentHeight-h),pageList.contentY+delta))
+                    pageList.updateReorder(y)
+                }
+            }
+        }
+        currentIndex:pagePicker.visiblePages.findIndex(page=>page.id===canvas.notebookPages.active)
+        clip:true
+
+        delegate:ItemDelegate {
+            id:pageRow
+            required property var modelData
+            required property int index
+            readonly property int pageNumber:(pagePicker.onlyBookmarks ?
+                pagePicker.pages.findIndex(p=>p.id===modelData.id) : index)+1
+            objectName:"notebookPage-"+modelData.id
+            width:ListView.view.width
+            height:Math.max(root.touchTarget,implicitHeight)
+            highlighted:modelData.id===canvas.notebookPages.active
+            Accessible.name:qsTr("Page %1").arg(pageNumber)+(modelData.title?", "+modelData.title:"")+", "+pagePicker.sheetLabel(modelData)
+            Accessible.description:modelData.bookmarked?qsTr("Bookmarked"):""
+            Accessible.checkable:true
+            Accessible.checked:highlighted
+            implicitHeight:88
+            readonly property bool lifted:pageList.reordering&&pageList.dragSource===index
+            readonly property real previewShift:!pageList.reordering?0:lifted?
+                pageList.dragPointerY+pageList.contentY-pageList.dragOffset-y:
+                (pageList.dragSource<index&&index<=pageList.dragTarget?-pageList.dragPitch:
+                 pageList.dragTarget<=index&&index<pageList.dragSource?pageList.dragPitch:0)
+            z:lifted?10:0
+            transform:Translate {
+                y:pageRow.previewShift
+                Behavior on y {enabled:pageList.reordering&&!pageRow.lifted;NumberAnimation{duration:100;easing.type:Easing.OutCubic}}
+            }
+            Rectangle {
+                anchors.fill:parent;anchors.margins:3
+                z:1;radius:8;color:"transparent";border.width:2;border.color:root.uiFocus
+                visible:pageRow.lifted
+            }
+            contentItem:RowLayout {
+                spacing:12
+                Item {
+                    Layout.preferredWidth:62
+                    Layout.preferredHeight:65
+                    Image{
+                        id:inkThumbnail
+                        objectName:"notebookThumbnail-"+modelData.id
+                        anchors.fill:parent
+                        fillMode:Image.PreserveAspectFit
+                        cache:false
+                        source:pageList.presenting?canvas.pagePreview(modelData.id):""
+                        Accessible.ignored:true
+                        Connections {
+                            target:canvas
+                            function onDevicePaperChanged(){
+                                if(pageList.presenting)inkThumbnail.source=canvas.pagePreview(modelData.id)
+                            }
+                            function onPagePreviewReady(id,image){
+                                if(id===modelData.id&&pageList.presenting)inkThumbnail.source=image
+                            }
+                            function onNotebookPageSaved(id){
+                                if(id===modelData.id&&pageList.presenting)canvas.pagePreview(id)
+                            }
+                        }
+                        Connections {
+                            target:pageList
+                            function onPresentingChanged(){
+                                inkThumbnail.source=pageList.presenting?canvas.pagePreview(modelData.id):""
+                            }
+                        }
+                    }
+                    Canvas {
+                        visible:inkThumbnail.status!==Image.Ready
+                        id:paperIcon
+                        anchors.centerIn:parent
+                        readonly property bool finite:modelData.width_mm>0
+                        readonly property real ar:finite?modelData.width_mm/modelData.height_mm:1.28
+                        width:Math.min(56,48*ar);height:Math.min(48,56/ar)
+                        property int pattern:modelData.pattern||0
+                        onPatternChanged:requestPaint()
+                        onPaint:{
+                            const c=getContext("2d")
+                            c.clearRect(0,0,width,height)
+                            c.fillStyle=root.uiSurface
+                            c.fillRect(1,1,width-2,height-2)
+                            c.strokeStyle=root.uiOutline
+                            c.fillStyle=root.uiIndicator
+                            c.save()
+                            c.beginPath();c.rect(4,4,width-8,height-8);c.clip()
+                            if(pattern===4){
+                                for(let y=7;y<height;y+=7)for(let x=7;x<width;x+=7)c.fillRect(x,y,1,1)
+                            }else if(pattern===3){
+                                c.beginPath()
+                                for(let y=6;y<height+6;y+=6)for(let x=3;x<width+6;x+=12){
+                                    const dx=(Math.floor(y/6)%2)*6
+                                    c.moveTo(x+dx,y);c.lineTo(x+dx+3,y-3);c.lineTo(x+dx+8,y-3);c.lineTo(x+dx+11,y)
+                                }
+                                c.stroke()
+                            }else if(pattern>0){
+                                c.beginPath()
+                                for(let y=7;y<height;y+=7){c.moveTo(4,y);c.lineTo(width-4,y)}
+                                if(pattern===2)for(let x=7;x<width;x+=7){c.moveTo(x,4);c.lineTo(x,height-4)}
+                                c.stroke()
+                            }
+                            c.restore()
+                            c.strokeStyle=root.uiIndicator
+                            if(!finite)c.setLineDash([3,3])
+                            c.strokeRect(1,1,width-2,height-2)
+                        }
+                    }
+                }
+                ColumnLayout {
+                    Layout.fillWidth:true
+                    spacing:3
+                    Label {
+                        Layout.fillWidth:true
+                        text:modelData.title||qsTr("Page %1").arg(pageRow.pageNumber)
+                        elide:Text.ElideRight
+                        font.weight:Font.DemiBold
+                        color:root.uiOnSurface
+                    }
+                    Label {
+                        Layout.fillWidth:true;elide:Text.ElideRight
+                        text:pagePicker.sheetLabel(modelData)+" · "+
+                            ["Plain","Ruled","Grid","Hex","Dots"][modelData.pattern||0]
+                        font.pixelSize:12;color:root.uiOnSurfaceVariant
+                    }
+                }
+                ToolGlyph{
+                    visible:!!pageRow.modelData.bookmarked
+                    svg:glyphs.bookmark;ink:root.uiIndicator
+                    width:16;height:16
+                    Layout.preferredWidth:16;Layout.preferredHeight:16
+                    Accessible.ignored:true
+                }
+                IconButton {
+                    id:pageGrip
+                    objectName:"notebookPageGrip-"+pageRow.modelData.id
+                    glyph:"M 7 8 H 17 M 7 12 H 17 M 7 16 H 17"
+                    visible:!pagePicker.onlyBookmarks&&pagePicker.pages.length>1&&pagePicker.canManage
+                    label:qsTr("Reorder page %1").arg(pageRow.index+1)
+                    Accessible.description:qsTr("Drag to reorder, or press Up and Down.")
+                    focusPolicy:Qt.StrongFocus
+                    Keys.onUpPressed:if(!pageList.reordering)pagePicker.reorder(pageRow.modelData.id,pageRow.index-1)
+                    Keys.onDownPressed:if(!pageList.reordering)pagePicker.reorder(pageRow.modelData.id,pageRow.index+1)
+                    HoverHandler{cursorShape:pageDrag.active?Qt.ClosedHandCursor:Qt.OpenHandCursor}
+                    DragHandler {
+                        id:pageDrag
+                        target:null
+                        xAxis.enabled:false
+                        grabPermissions:PointerHandler.CanTakeOverFromItems|PointerHandler.CanTakeOverFromHandlersOfDifferentType
+                        onCentroidChanged:if(active&&pageList.dragOwner===pageDrag){
+                            const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
+                            pageList.updateReorder(p.y)
+                        }
+                        onGrabChanged:transition=>{
+                            if(transition===PointerDevice.GrabExclusive){
+                                const p=pageList.mapFromItem(null,centroid.scenePosition.x,centroid.scenePosition.y)
+                                const press=pageList.mapFromItem(null,centroid.scenePressPosition.x,centroid.scenePressPosition.y)
+                                if(pageList.beginReorder(pageRow,press.y,pageDrag))
+                                    pageList.updateReorder(p.y)
+                            }else if(pageList.dragOwner===pageDrag){
+                                if(transition===PointerDevice.CancelGrabExclusive)pageList.endReorder(false)
+                                else if(transition===PointerDevice.UngrabExclusive)pageList.endReorder(true)
+                            }
+                        }
+                    }
+                }
+            }
+            enabled:!canvas.diagnosticRecording || highlighted
+            onClicked:if(canvas.selectNotebookPage(modelData.id))pageList.pagePicked()
+        }
+    }
+
+    DockUtilityPanel {
+        id:notebookExplorerPanel
+        objectName:"notebookExplorer"
+        onClosed:explorerContent.reset()
+        function showExplorer() {
+            if(opened){close();return}
+            toolLibrary.close()
+            open()
+        }
+        contentItem:ColumnLayout {
+            RowLayout {
+                Layout.fillWidth:true
+                IconButton {
+                    glyph:glyphs.arrowRight
+                    rotation:180
+                    label:qsTr("Back to pages")
+                    onClicked:fileMenu.openSection("notebook")
+                }
+                Label {
+                    text:qsTr("Notebooks")
+                    Layout.fillWidth:true
+                    font.pixelSize:23
+                    font.weight:Font.Medium
+                }
+                IconButton{glyph:glyphs.close;label:qsTr("Close panel");onClicked:notebookExplorerPanel.close()}
+            }
+            NotebookExplorer {
+                id:explorerContent
+                Layout.fillWidth:true
+                Layout.fillHeight:true
+                currentName:canvas.notebookName
+                notebooks:visible&&notebookExplorerPanel.opened ? canvas.availableNotebooks : []
+                touchTarget:root.touchTarget
+                canOpen:!canvas.diagnosticRecording&&!canvas.pageExportBusy&&!canvas.fileImportBusy
+                onOpenBook:book=>{
+                    if(canvas.openRecentNotebook(book.path))notebookExplorerPanel.close()
+                    else problem=canvas.error
+                }
+                onReturnToPages:fileMenu.openSection("notebook")
+                onCreateBook:newNotebook.open()
+                onBrowseFiles:{notebookExplorerPanel.close();openDialog.open()}
+                onShowFolder:book=>{
+                    if(!Qt.openUrlExternally(book.folder))problem=qsTr("Could not open this folder.")
+                }
+                onForgetBook:book=>canvas.forgetRecentNotebook(book.path)
+            }
+        }
+    }
+
+    DockUtilityPanel {
+        id:fileMenu
+        objectName:"notebookSidebar"
+        property string section:"notebook"
+        readonly property bool notebookHome:section==="notebook"&&notebookTabs.currentIndex===0
+        readonly property bool notebookTransfer:section==="notebook"&&notebookTabs.currentIndex===1
+        readonly property bool notebookResources:section==="notebook"&&notebookTabs.currentIndex===2
+        readonly property bool notebookMore:section==="notebookMore"
+        readonly property bool appSettings:section==="settings"
+        readonly property bool drawingTips:section==="tips"
+        readonly property bool diagnostics:section==="diagnostics"
+        readonly property bool notebookSection:section==="notebook"||notebookMore
+        function openSection(target) {
+            if(opened&&section===target){close();return}
+            if(settings.opened)settings.close()
+            toolLibrary.close()
+            paletteManager.close()
+            section=target
+            if(target==="notebook")notebookTabs.currentIndex=0
+            open()
+        }
+        function showNotebookTab(){
+            if(notebookMore)section="notebook"
+            if(utilityScroll.contentItem)utilityScroll.contentItem.contentY=0
+        }
+        onSectionChanged:{
+            if(utilityScroll.contentItem)utilityScroll.contentItem.contentY=0
+        }
+        contentItem:ColumnLayout {
+            spacing:8
+            RowLayout {
+                Layout.fillWidth:true
+                IconButton {
+                    visible:fileMenu.diagnostics||fileMenu.drawingTips||fileMenu.notebookMore
+                    glyph:glyphs.arrowRight
+                    rotation:180
+                    label:fileMenu.diagnostics||fileMenu.drawingTips?"Back to app settings":"Back to notebook"
+                    onClicked:fileMenu.section=fileMenu.diagnostics||fileMenu.drawingTips?"settings":"notebook"
+                }
+                Label {
+                    text:fileMenu.notebookSection ? qsTr("Notebook") : ({
+                        settings:qsTr("App settings"),tips:qsTr("Drawing tips"),diagnostics:qsTr("Diagnostics")
+                    })[fileMenu.section]
+                    font.pixelSize:23;font.weight:Font.Medium;Layout.fillWidth:true
+                    Layout.minimumWidth:0;elide:Text.ElideRight
+                }
+                ToolButton {
+                    objectName:"openDrawingTips"
+                    visible:fileMenu.appSettings && sidebarHost.hasToolLayouts
+                    text:qsTr("Tips")
+                    Accessible.name:qsTr("Drawing tips")
+                    implicitHeight:root.touchTarget
+                    Layout.minimumWidth:root.touchTarget
+                    onClicked:fileMenu.section="tips"
+                }
+                Button {
+                    objectName:"openNotebookSidebarButton"
+                    visible:fileMenu.notebookSection
+                    text:qsTr("Notebooks")
+                    implicitHeight:root.touchTarget
+                    onClicked:notebookExplorerPanel.showExplorer()
+                }
+                IconButton{glyph:glyphs.close;label:"Close panel";onClicked:fileMenu.close()}
+            }
+            TabBar {
+                id:notebookTabs
+                objectName:"notebookTabs"
+                visible:fileMenu.notebookSection
+                Layout.fillWidth:true
+                onCurrentIndexChanged:fileMenu.showNotebookTab()
+                TabButton{objectName:"notebookPagesTab";text:qsTr("Pages");onClicked:fileMenu.showNotebookTab()}
+                TabButton{objectName:"notebookTransferTab";text:qsTr("Import/Export");onClicked:fileMenu.showNotebookTab()}
+                TabButton{objectName:"notebookResourcesTab";text:qsTr("Resources");onClicked:fileMenu.showNotebookTab()}
+            }
+            RowLayout {
+                visible:fileMenu.notebookHome
+                Layout.fillWidth:true
+                spacing:0
+                IconButton{
+                    objectName:"saveNotebookSidebarButton";glyph:glyphs.save;label:qsTr("Save notebook")
+                    onClicked:canvas.saveWithInlineEdit()
+                }
+                IconButton{
+                    objectName:"shareNotebookButton";glyph:glyphs.share;label:qsTr("Share / Export")
+                    enabled:!canvas.diagnosticRecording
+                    onClicked:{fileMenu.close();sharePanel.begin()}
+                }
+                IconButton {
+                    objectName:"openSavedViews"
+                    glyph:glyphs.bookmark
+                    label:qsTr("Saved views")
+                    onClicked:savedViewsPanel.open()
+                }
+                IconButton{
+                    objectName:"openFramesIndex"
+                    glyph:"M 4 4 H 20 V 20 H 4 Z M 8 8 H 16 V 16 H 8 Z"
+                    label:qsTr("Frames")
+                    onClicked:framesIndexPanel.begin()
+                }
+                Item{Layout.fillWidth:true}
+                IconButton{
+                    objectName:"moreNotebookActionsButton";glyph:glyphs.more;label:qsTr("More notebook actions")
+                    onClicked:fileMenu.section="notebookMore"
+                }
+            }
+            ColumnLayout {
+                visible:fileMenu.notebookHome
+                Layout.fillWidth:true
+                spacing:2
+                Label {
+                    objectName:"currentNotebookName";text:canvas.notebookName
+                    Layout.fillWidth:true;elide:Text.ElideRight;font.pixelSize:18;font.weight:Font.DemiBold
+                }
+                Label {
+                    text:canvas.notebookStatus;color:root.uiOnSurfaceVariant;font.pixelSize:12
+                    Layout.fillWidth:true;elide:Text.ElideRight
+                }
+            }
+            ColumnLayout {
+                id:pagePicker
+                objectName:"notebookPagePicker"
+                readonly property bool opened:fileMenu.opened&&fileMenu.notebookHome
+                readonly property bool staysOpen:keepOpen&&root.width>=1000
+                visible:fileMenu.notebookHome
+                Layout.fillWidth:true
+                Layout.fillHeight:true
+                spacing:SettingGap.related
+                property bool keepOpen:false
+                property bool onlyBookmarks:false
+                property bool enteringPage:false
+                property string returnPageId:""
+                readonly property int returnPageIndex:pages.findIndex(p=>p.id===returnPageId)
+                readonly property bool canManage:index>=0&&!canvas.diagnosticRecording&&
+                    !canvas.fileImportBusy&&!canvas.pageExportBusy
+                readonly property bool canJump:canManage&&pages.length>1
+                readonly property var visiblePages:onlyBookmarks ? pages.filter(p=>p.bookmarked) : pages
+                readonly property int bookmarkCount:pages.filter(p=>p.bookmarked).length
+                readonly property var pages:canvas.notebookPages.pages||[]
+                readonly property int index:pages.findIndex(p=>p.id===canvas.notebookPages.active)
+                readonly property bool boundedPage:index>=0&&pages[index].width_mm>0&&pages[index].height_mm>0
+                readonly property string positionLabel:index<0?"":qsTr("Page %1 of %2").arg(index+1).arg(pages.length)
+                onOpenedChanged:{
+                    if(opened){
+                        keepOpen=!!canvas.uiPreference("keepPagesOpen",false)
+                        Qt.callLater(()=>{if(opened)revealActivePage()})
+                    }else{
+                        onlyBookmarks=false;enteringPage=false
+                    }
+                }
+                function close(){if(opened)fileMenu.close()}
+                Connections{
+                    target:canvas
+                    function onNotebookChanged(){
+                        pagePicker.returnPageId=""
+                        pagePicker.enteringPage=false
+                    }
+                }
+                function beginJump(){
+                    if(!canJump)return
+                    pageNumberInput.clear()
+                    enteringPage=true
+                    pageNumberInput.forceActiveFocus()
+                }
+                function endJump(){
+                    enteringPage=false
+                    openPageJump.forceActiveFocus()
+                }
+                function jumpTo(index){
+                    if(!canJump||index<0||index>=pages.length)return
+                    const current=canvas.notebookPages.active
+                    const target=pages[index].id
+                    if(target===current){endJump();return}
+                    if(canvas.selectNotebookPage(target)){
+                        returnPageId=current
+                        revealActivePage()
+                        endJump()
+                    }
+                }
+                function returnFromJump(){
+                    if(!canJump||returnPageIndex<0||returnPageIndex===index)return
+                    if(canvas.selectNotebookPage(returnPageId)){
+                        returnPageId=""
+                        revealActivePage()
+                        endJump()
+                    }
+                }
+                function revealActivePage(){
+                    const row=visiblePages.findIndex(p=>p.id===canvas.notebookPages.active)
+                    if(row>=0)notebookPageList.positionViewAtIndex(row,ListView.Contain)
+                }
+                function step(delta){
+                    if(!canvas.stepNotebookPage(delta))return false
+                    if(opened)revealActivePage()
+                    return true
+                }
+                function fit(widthOnly){
+                    // Page tools live in the attached sidebar. Use its rendered
+                    // extent (including either side or a horizontal dock), not its
+                    // requested layout width.
+                    const top=Math.max(root.safeMargin,root.guidanceTop+
+                        (interactionStrip.visible?interactionStrip.height+root.guidanceContentInset:0))
+                    let bottom=canvas.height-root.safeBottomMargin
+                    if(dock&&dock.visible&&!sideDock&&dock.y>root.safeMargin)
+                        bottom=Math.min(bottom,dock.y)
+                    const width=root.guidanceRight-root.guidanceLeft
+                    if(width>32&&bottom-top>32)
+                        canvas.fitNotebookPage(Qt.rect(root.guidanceLeft,top,width,bottom-top),widthOnly)
+                }
+                function reorder(source,destination){
+                    const target=pages[destination]?.id
+                    if(target&&target!==source)Qt.callLater(()=>{
+                        if(opened&&!onlyBookmarks&&canvas.moveNotebookPage(source,target)){
+                            const next=pages.findIndex(p=>p.id===source)
+                            if(next>=0)notebookPageList.positionViewAtIndex(next,ListView.Contain)
+                        }
+                    })
+                }
+                function sheetLabel(page){
+                    if(!(page.width_mm>0))return "Infinite canvas"
+                    const sizes=[[841,1189],[594,841],[420,594],[297,420],[210,297],
+                        [148,210],[105,148],[74,105],[52,74],[37,52],[26,37]]
+                    const w=Math.min(page.width_mm,page.height_mm)
+                    const h=Math.max(page.width_mm,page.height_mm)
+                    const iso=sizes.findIndex(pair=>pair[0]===w&&pair[1]===h)
+                    return iso<0?page.width_mm+" × "+page.height_mm+" mm":
+                        "A"+iso+(page.width_mm>page.height_mm?" landscape":" portrait")
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Label {
+                        text:qsTr("Pages")
+                        Layout.fillWidth:true
+                        font.pixelSize:15
+                        font.weight:Font.DemiBold
+                    }
+                    Button {
+                        objectName:"quickNotebookPage"
+                        text:qsTr("Add matching")
+                        Accessible.name:qsTr("Add matching page")
+                        implicitHeight:root.touchTarget
+                        enabled:pagePicker.canManage
+                        onClicked:if(canvas.continueNotebook()){
+                            if(pagePicker.staysOpen)pagePicker.revealActivePage()
+                            else fileMenu.close()
+                        }
+                    }
+                    IconButton {
+                        objectName:"addNotebookPageButton"
+                        glyph:glyphs.add
+                        label:qsTr("Add page")
+                        enabled:pagePicker.canManage
+                        onClicked:pageSize.begin(true)
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    CheckBox {
+                        objectName:"showBookmarkedPages"
+                        text:qsTr("Bookmarks (%1)").arg(pagePicker.bookmarkCount)
+                        checked:pagePicker.onlyBookmarks
+                        implicitHeight:root.touchTarget
+                        Accessible.description:qsTr("Show only bookmarked pages.")
+                        onToggled:{
+                            pagePicker.onlyBookmarks=checked
+                            pagePicker.revealActivePage()
+                        }
+                    }
+                    Item{Layout.fillWidth:true}
+                    CheckBox {
+                        objectName:"keepPagesOpen"
+                        text:qsTr("Keep open")
+                        Accessible.name:qsTr("Keep pages open")
+                        Accessible.description:qsTr("Keep the Notebook sidebar open while switching pages.")
+                        visible:root.width>=1000
+                        checked:pagePicker.keepOpen
+                        implicitHeight:root.touchTarget
+                        onToggled:{pagePicker.keepOpen=checked;canvas.setUiPreference("keepPagesOpen",checked)}
+                    }
+                    IconButton {
+                        objectName:"bookmarkCurrentPage"
+                        glyph:glyphs.bookmark
+                        readonly property bool marked:pagePicker.pages[pagePicker.index]?.bookmarked ?? false
+                        checkable:true;checked:marked
+                        label:marked?qsTr("Remove bookmark from current page"):qsTr("Bookmark current page")
+                        enabled:pagePicker.canManage
+                        onClicked:canvas.setNotebookPageBookmarked(canvas.notebookPages.active,checked)
+                    }
+                }
+                Label{
+                    objectName:"emptyPageBookmarks"
+                    text:qsTr("No bookmarked pages. Bookmark the current page or uncheck Bookmarks to show all pages.")
+                    visible:pagePicker.onlyBookmarks&&!pagePicker.visiblePages.length
+                    Layout.fillWidth:true
+                    wrapMode:Text.WordWrap
+                    color:root.uiOnSurfaceVariant
+                }
+                NotebookPageList {
+                    id:notebookPageList
+                    objectName:"notebookPageList"
+                    Layout.fillWidth:true
+                    Layout.fillHeight:true
+                    presenting:pagePicker.opened
+                    onPagePicked:if(!pagePicker.staysOpen)fileMenu.close()
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    IconButton{
+                        objectName:"previousNotebookPage";glyph:glyphs.chevronLeft;label:qsTr("Previous page")
+                        enabled:pagePicker.canJump&&pagePicker.index>0;onClicked:pagePicker.step(-1)
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth:true
+                        spacing:1
+                        Button{
+                            id:openPageJump
+                            objectName:"openPageJump"
+                            text:pagePicker.positionLabel
+                            Accessible.name:qsTr("%1. Go to page").arg(text)
+                            Layout.fillWidth:true
+                            implicitHeight:root.touchTarget
+                            enabled:pagePicker.canJump
+                            checked:pagePicker.enteringPage
+                            onClicked:if(pagePicker.enteringPage)pagePicker.endJump();else pagePicker.beginJump()
+                        }
+                        Label{
+                            visible:canvas.threeFingerPageSwipe
+                            text:qsTr("3 fingers: ← next · → previous");font.pixelSize:11
+                            Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter;elide:Text.ElideRight;color:root.uiOnSurfaceVariant
+                        }
+                    }
+                    IconButton{
+                        objectName:"nextNotebookPage";glyph:glyphs.chevronRight;label:qsTr("Next page")
+                        enabled:pagePicker.canJump&&pagePicker.index+1<pagePicker.pages.length;onClicked:pagePicker.step(1)
+                    }
+                }
+                RowLayout {
+                    visible:pagePicker.enteringPage
+                    Layout.fillWidth:true
+                    TextField{
+                        id:pageNumberInput
+                        objectName:"pageNumberInput"
+                        Layout.fillWidth:true
+                        implicitHeight:root.touchTarget
+                        placeholderText:qsTr("Page number (1–%1)").arg(pagePicker.pages.length)
+                        Accessible.name:placeholderText
+                        inputMethodHints:Qt.ImhDigitsOnly
+                        validator:IntValidator{bottom:1;top:Math.max(1,pagePicker.pages.length)}
+                        Keys.onEscapePressed:pagePicker.endJump()
+                        onAccepted:if(confirmPageJump.enabled)pagePicker.jumpTo(Number(text)-1)
+                    }
+                    Button{
+                        id:confirmPageJump
+                        objectName:"confirmPageJump"
+                        text:qsTr("Go")
+                        highlighted:true
+                        implicitHeight:root.touchTarget
+                        enabled:pagePicker.canJump&&pageNumberInput.acceptableInput&&
+                            Number(pageNumberInput.text)>=1&&Number(pageNumberInput.text)<=pagePicker.pages.length
+                        onClicked:pagePicker.jumpTo(Number(pageNumberInput.text)-1)
+                    }
+                    IconButton{
+                        glyph:glyphs.close
+                        label:qsTr("Cancel page jump")
+                        onClicked:pagePicker.endJump()
+                    }
+                }
+                Button{
+                    objectName:"returnFromPageJump"
+                    visible:!pagePicker.enteringPage&&pagePicker.returnPageIndex>=0&&pagePicker.returnPageIndex!==pagePicker.index
+                    text:qsTr("Back to page %1").arg(pagePicker.returnPageIndex+1)
+                    Layout.fillWidth:true
+                    implicitHeight:root.touchTarget
+                    enabled:pagePicker.canJump
+                    onClicked:pagePicker.returnFromJump()
+                }
+                RowLayout {
+                    visible:pagePicker.boundedPage&&!pagePicker.enteringPage
+                    enabled:!canvas.diagnosticRecording&&!canvas.fileImportBusy&&!canvas.pageExportBusy
+                    Layout.fillWidth:true
+                    Button {
+                        objectName:"fitNotebookPage"
+                        text:qsTr("Fit page")
+                        Accessible.description:qsTr("Show the whole page upright.")
+                        Layout.fillWidth:true
+                        implicitHeight:root.touchTarget
+                        onClicked:pagePicker.fit(false)
+                    }
+                    Button {
+                        objectName:"fitNotebookWidth"
+                        text:qsTr("Fit width")
+                        Accessible.description:qsTr("Show the page upright at reading width.")
+                        Layout.fillWidth:true
+                        implicitHeight:root.touchTarget
+                        onClicked:pagePicker.fit(true)
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Button{objectName:"renamePageButton";text:qsTr("Rename");Layout.fillWidth:true;implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:renamePage.open()}
+                    Button{objectName:"editNotebookPageButton";text:qsTr("Size");Layout.fillWidth:true;Accessible.name:qsTr("Page size");implicitHeight:root.touchTarget;enabled:pagePicker.canManage;onClicked:pageSize.begin(false)}
+                    Button {
+                        objectName:"duplicateNotebookPage";text:qsTr("Duplicate");Layout.fillWidth:true;implicitHeight:root.touchTarget
+                        enabled:pagePicker.canManage
+                        Accessible.description:qsTr("Duplicate the current page.")
+                        onClicked:if(canvas.duplicateNotebookPage(canvas.notebookPages.active)){
+                            pagePicker.onlyBookmarks=false
+                            pagePicker.revealActivePage()
+                        }
+                    }
+                }
+            }
+            Loader {
+                objectName:"notebookResourceLibrary"
+                visible:fileMenu.notebookResources
+                Layout.fillWidth:true
+                Layout.fillHeight:true
+                active:fileMenu.opened&&visible
+                sourceComponent:framePresenters.notebookResources
+            }
+            SidebarScrollView {
+                id:utilityScroll
+                visible:!fileMenu.notebookHome&&!fileMenu.notebookResources
+                Layout.fillWidth:true;Layout.fillHeight:true
+                clip:true
+                contentWidth:availableWidth
+
+                ColumnLayout {
+                    width:parent ? fileMenu.availableWidth : 0
+                    spacing:2
+                    CanvasDrawingTips {
+                        objectName:"drawingTips"
+                        visible:fileMenu.drawingTips
+                        Layout.fillWidth:true
+                        Layout.topMargin:8
+                        theme:sidebarServices
+                        fingerDrawing:canvas.fingerDraw
+                        onToggleDrawing:canvas.fingerDraw=!canvas.fingerDraw
+                        pageSwipe:canvas.threeFingerPageSwipe
+                        toolPopup:!!toolPopupHost.capability
+                    }
+                    UtilitySection{text:qsTr("IMPORT");visible:fileMenu.notebookTransfer}
+                    Repeater {
+                        model:canvas.tools.filter(t=>t.file_input && t.file_input.length)
+                        delegate:UtilityRow {
+                            required property var modelData
+                            objectName:modelData.file_input.includes("application/pdf")?"importPdfNotebookButton":""
+                            visible:fileMenu.notebookTransfer
+                            enabled:!canvas.fileImportBusy&&!canvas.pageExportBusy
+                            text:modelData.label + "…"
+                            onClicked:{fileMenu.close();root.openTool(modelData,null)}
+                        }
+                    }
+                    UtilitySection{text:qsTr("EXPORT");visible:fileMenu.notebookTransfer}
+                    UtilityRow {
+                        objectName:"exportFromNotebookTab"
+                        visible:fileMenu.notebookTransfer
+                        text:qsTr("Share / Export…")
+                        enabled:!canvas.diagnosticRecording
+                        onClicked:{fileMenu.close();sharePanel.begin()}
+                    }
+                    Repeater {
+                        model:framePresenters.actions
+                        delegate:UtilityRow {
+                            required property var modelData
+                            objectName:modelData.id
+                            visible:modelData.notebookTab!=="media"&&fileMenu.notebookMore
+                            text:modelData.label
+                            enabled:!canvas.diagnosticRecording
+                            onClicked:{fileMenu.close();framePresenters.invokeAction(modelData.slot,modelData.id)}
+                        }
+                    }
+                    UtilitySection{text:"APPEARANCE";visible:fileMenu.notebookMore}
+                    UtilityRow{objectName:"paperSettingsButton";visible:fileMenu.notebookMore;text:"Canvas paper";disclosure:true;onClicked:{fileMenu.close();paperSettings.begin()}}
+                    UtilityRow {
+                        objectName:"notebookPalettesButton"
+                        visible:fileMenu.notebookMore
+                        text:"Palettes · Manage swatches";disclosure:true
+                        onClicked:{fileMenu.close();paletteManager.begin(false)}
+                    }
+                    UtilityRow{objectName:"documentPalettesButton";visible:fileMenu.notebookMore;text:"Document colors · Linked swatches";disclosure:true;Accessible.name:"Document colors";onClicked:{fileMenu.close();documentPalette.begin()}}
+                    UtilityRow{text:"Undo";visible:fileMenu.notebookMore&&root.width<400;enabled:canvas.canUndo;onClicked:{fileMenu.close();canvas.undo()}}
+                    UtilityRow{text:"Redo";visible:fileMenu.notebookMore&&root.width<400;enabled:canvas.canRedo;onClicked:{fileMenu.close();canvas.redo()}}
+                    Label {
+                        visible:fileMenu.diagnostics
+                        Layout.fillWidth:true;Layout.leftMargin:12;Layout.rightMargin:12
+                        text:"Record a reproducible drawing or pen interaction for troubleshooting. The recording stays on this device until you share it."
+                        wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
+                    }
+                    UtilityRow {
+                        objectName:"diagnosticRecordButton"
+                        visible:fileMenu.diagnostics
+                        text:canvas.diagnosticRecording?"Stop diagnostic recording":"Record diagnostic"
+                        enabled:!canvas.diagnosticAvailable
+                        onClicked:{
+                            fileMenu.close()
+                            if(canvas.diagnosticRecording){if(canvas.stopDiagnostic())diagnosticSave.open()}
+                            else diagnosticConsent.open()
+                        }
+                    }
+                    UtilityRow {
+                        text:canvas.diagnosticPartial===true?"Save partial diagnostic":"Save pending diagnostic";visible:fileMenu.diagnostics&&canvas.diagnosticAvailable
+                        onClicked:{fileMenu.close();diagnosticSave.open()}
+                    }
+                    UtilityRow {
+                        objectName:"discardDiagnosticSidebarButton"
+                        text:"Discard pending diagnostic";visible:fileMenu.diagnostics&&canvas.diagnosticAvailable
+                        onClicked:{fileMenu.close();diagnosticDiscard.open()}
+                    }
+                    UtilitySection{text:"INTERACTION";visible:fileMenu.appSettings}
+                    UtilityRow{text:root.dockX>0.5?"Move sidebar to left":"Move sidebar to right";visible:fileMenu.appSettings;onClicked:root.changeDockSide()}
+                    UtilityRow{objectName:"appInputBindings";text:"Input bindings";visible:fileMenu.appSettings;onClicked:{fileMenu.close();inputSettings.draft=JSON.parse(JSON.stringify(canvas.bindings));inputSettings.open()}}
+                    ColumnLayout {
+                        visible:fileMenu.appSettings
+                        Layout.fillWidth:true
+                        Layout.bottomMargin:SettingGap.setting
+                        spacing:SettingGap.related
+                        Switch {
+                            objectName:"quickDrawSetting"
+                            text:qsTr("Quick draw");checked:canvas.quickDraw;visible:fileMenu.appSettings
+                            enabled:!canvas.diagnosticRecording
+                            Accessible.description:quickDrawDescription.text
+                            onToggled:canvas.quickDraw=checked
+                        }
+                        Label {
+                            id:quickDrawDescription
+                            visible:fileMenu.appSettings
+                            Layout.fillWidth:true;Layout.leftMargin:12;Layout.rightMargin:12
+                            wrapMode:Text.WordWrap;font.pixelSize:11;color:root.uiOnSurfaceVariant
+                            text:qsTr("Skip selection after placing shapes or construction geometry. Required steps and confirmation still apply.")
+                        }
+                    }
+                    Switch {
+                        text:"Finger drawing";checked:canvas.fingerDraw;visible:fileMenu.appSettings
+                        onToggled:canvas.fingerDraw=checked
+                    }
+                    Switch {
+                        objectName:"threeFingerPageSwipe"
+                        text:qsTr("Three-finger page swipe");checked:canvas.threeFingerPageSwipe;visible:fileMenu.appSettings
+                        Accessible.description:qsTr("Swipe left or right across the canvas. Turn off if the system reserves this gesture.")
+                        onToggled:canvas.threeFingerPageSwipe=checked
+                    }
+                    Switch {
+                        text:"Allow canvas rotation";checked:canvas.rotationEnabled;visible:fileMenu.appSettings
+                        onToggled:canvas.rotationEnabled=checked
+                    }
+                    Switch {
+                        objectName:"snapViewportRotation"
+                        text:qsTr("Snap near quarter turns");checked:canvas.snapViewRotation;visible:fileMenu.appSettings
+                        enabled:canvas.rotationEnabled
+                        Accessible.description:qsTr("Magnetically align near 0°, 90°, 180°, or 270° while leaving other angles free.")
+                        onToggled:canvas.snapViewRotation=checked
+                    }
+                    UtilityRow {
+                        text:"Reset canvas rotation";visible:fileMenu.appSettings
+                        enabled:Math.abs(canvas.viewRotation)>0.000001
+                        onClicked:{fileMenu.close();canvas.resetViewRotation()}
+                    }
+                    Switch {
+                        objectName:"snapViewportZoom"
+                        text:qsTr("Snap to common zoom levels");checked:canvas.snapViewZoom;visible:fileMenu.appSettings
+                        Accessible.description:qsTr("Gently snap near familiar zoom ratios without limiting free zoom.")
+                        onToggled:canvas.snapViewZoom=checked
+                    }
+                    Switch {
+                        objectName:"snapViewportPan"
+                        text:qsTr("Snap to page alignment");checked:canvas.snapViewPan;visible:fileMenu.appSettings
+                        Accessible.description:qsTr("Slowly align a finite page to viewport centre or edges. Infinite pages move freely.")
+                        onToggled:canvas.snapViewPan=checked
+                    }
+                    UtilitySection{text:qsTr("APPEARANCE");visible:fileMenu.appSettings}
+                    ComboBox {
+                        id:appAppearanceChoice
+                        objectName:"appAppearancePalette"
+                        visible:fileMenu.appSettings
+                        Layout.fillWidth:true
+                        Accessible.name:qsTr("App theme palette")
+                        textRole:"label";valueRole:"key"
+                        model:[{label:qsTr("System · Catppuccin"),key:""}].concat(
+                            root.themePalettes.map(p=>({label:p.name,key:p.name})))
+                        currentIndex:Math.max(0,root.themePalettes.findIndex(p=>p.name===root.themePaletteName)+1)
+                        onActivated:root.selectThemePalette(currentValue)
+                    }
+                    Label {
+                        visible:fileMenu.appSettings
+                        Layout.fillWidth:true;wrapMode:Text.WordWrap
+                        color:root.uiOnSurfaceVariant
+                        text:qsTr("%1 · %2 system mode").arg(root.currentThemeVariant)
+                            .arg(root.systemDark?qsTr("dark"):qsTr("light"))
+                    }
+                    UtilitySection{text:"TROUBLESHOOTING";visible:fileMenu.appSettings}
+                    UtilityRow {
+                        objectName:"openDiagnosticsSidebarButton"
+                        visible:fileMenu.appSettings
+                        text:canvas.diagnosticRecording?"Diagnostics · Recording":canvas.diagnosticAvailable?"Diagnostics · Unsaved recording":"Diagnostics"
+                        disclosure:true
+                        onClicked:fileMenu.section="diagnostics"
+                    }
+                    Label {
+                        Layout.fillWidth:true;visible:fileMenu.diagnostics
+                        text:canvas.rendererVersion+" · "+(canvas.gpuTexturesActive?"Accelerated":"Software")
+                        font.pixelSize:11;wrapMode:Text.WordWrap;color:root.uiOnSurfaceVariant
+                    }
+                }
+            }
+        }
+    }
+    DockUtilityPanel {
         id:toolLibrary
         objectName: "toolLibraryPopup"
         property string query:""
         readonly property var results:root.shownTools(query)
-        width:Math.min(root.width-24,420);height:Math.min(root.safeHeight,520)
-        padding:12
-        x:root.popupX(root.anchorRect(dock),width,height,root.sideDock)
-        y:root.popupY(root.anchorRect(dock),width,height,root.sideDock)
-        modal:false;closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
+        desiredWidth:420
         contentItem:ColumnLayout {
             RowLayout {
                 Layout.fillWidth:true
                 Label{text:"Tools";font.pixelSize:20;font.weight:Font.Medium;Layout.fillWidth:true}
-                IconButton{glyph:"M 6 6 L 18 18 M 18 6 L 6 18";label:"Close tools";onClicked:toolLibrary.close()}
+                IconButton{glyph:glyphs.close;label:"Close tools";onClicked:toolLibrary.close()}
             }
             RowLayout {
                 Layout.fillWidth:true
@@ -1757,12 +3585,12 @@ ApplicationWindow {
                 IconButton {
                     objectName:"clearToolSearch"
                     visible:toolLibrary.query.length>0
-                    glyph:"M 6 6 L 18 18 M 18 6 L 6 18"
+                    glyph:glyphs.close
                     label:"Clear search"
                     onClicked:{toolLibrary.query="";toolSearch.text=""}
                 }
             }
-            ScrollView {
+            SidebarScrollView {
                 id:categoryScroll
                 objectName:"toolCategoryScroll"
                 visible:!toolLibrary.query.trim()
@@ -1770,8 +3598,8 @@ ApplicationWindow {
                 Layout.preferredHeight:Math.min(144,categoryFlow.implicitHeight)
                 clip:true
                 contentWidth:availableWidth
-                ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-                ScrollBar.vertical.policy:contentHeight>availableHeight+1?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
+
+
                 Flow {
                     id:categoryFlow
                     width:categoryScroll.availableWidth-8
@@ -1782,7 +3610,7 @@ ApplicationWindow {
                             id:categoryButton
                             required property var modelData
                             objectName:"tool-category-"+modelData
-                            text:modelData
+                            text:ToolLabels.group(canvas.tools.find(t=>t.group?.label===modelData)||{})||modelData
                             highlighted:root.toolGroup===modelData
                             implicitHeight:root.touchTarget
                             implicitWidth:Math.min(categoryFlow.width,Math.max(52,categoryLabel.implicitWidth+22))
@@ -1812,6 +3640,28 @@ ApplicationWindow {
                     }
                 }
             }
+            RowLayout {
+                id:libraryModeBar
+                objectName:"libraryGeometryModes"
+                readonly property var modes:ToolLabels.geometryModes(canvas.tools)
+                visible:root.toolGroup==="Geometry"&&!toolLibrary.query.trim()&&modes.length>1
+                Layout.fillWidth:true
+                spacing:4
+                ButtonGroup{id:libraryGeometryGroup}
+                Repeater {
+                    model:libraryModeBar.modes
+                    delegate:Button {
+                        required property string modelData
+                        objectName:"libraryGeometryMode-"+modelData
+                        Layout.fillWidth:true
+                        text:root.geometryModeLabel(modelData)
+                        checkable:true
+                        checked:root.geometryMode===modelData
+                        ButtonGroup.group:libraryGeometryGroup
+                        onClicked:root.selectGeometryMode(modelData)
+                    }
+                }
+            }
             Label {
                 visible:toolLibrary.query.trim().length>0
                 text:toolLibrary.results.length+" matching tools"
@@ -1829,24 +3679,17 @@ ApplicationWindow {
                 color:root.uiOnSurfaceVariant
                 text:"No matching tools. Try another name."
             }
-            Flickable {
+            SidebarFlickable {
                 id:libraryScroll
                 objectName:"toolLibraryFlickable"
                 visible:toolLibrary.results.length>0
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true
-                readonly property real availableWidth:Math.max(1,width-14)
+                readonly property real availableWidth:Math.max(1,width)
                 contentWidth:availableWidth
                 contentHeight:libraryGrid.implicitHeight
                 flickableDirection:Flickable.VerticalFlick
                 boundsBehavior:Flickable.StopAtBounds
-                ScrollBar.vertical:ScrollBar {
-                    parent:libraryScroll
-                    x:libraryScroll.width-width
-                    y:0
-                    height:libraryScroll.height
-                    width:10
-                    policy:libraryScroll.contentHeight>libraryScroll.height?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
-                }
+
                 GridLayout {
                     id:libraryGrid
                     width:libraryScroll.availableWidth
@@ -1859,7 +3702,14 @@ ApplicationWindow {
                             required property var modelData
                             Layout.fillWidth:true;Layout.preferredWidth:100;Layout.preferredHeight:128
                             radius:12
-                            property bool selected:canvas.tool===modelData.id
+                            readonly property bool searching:!!toolLibrary.query.trim()
+                            readonly property var target:searching?modelData:root.preferredVariant(modelData)
+                            property bool selected:canvas.tool===target.id
+                            readonly property string caption:searching?ToolLabels.name(modelData):ToolLabels.family(modelData)
+                            readonly property string groupCaption:ToolLabels.geometry(modelData)
+                                ? root.geometryModeLabel(ToolLabels.geometry(modelData)) : ToolLabels.group(modelData)
+                            readonly property bool showGroup:(searching||root.toolGroup==="All")&&
+                                !!groupCaption&&groupCaption.toLowerCase()!==caption.toLowerCase()
                             color:selected?root.uiSelected:root.uiContainer
                             border.color:selected?root.uiFocus:root.uiOutline
                             ToolButton {
@@ -1868,7 +3718,7 @@ ApplicationWindow {
                                 anchors.left:parent.left;anchors.right:parent.right
                                 anchors.bottom:parent.bottom;anchors.top:tilePin.bottom
                                 padding:4
-                                Accessible.name:toolTile.modelData.label
+                                Accessible.name:toolTile.showGroup?ToolLabels.qualified(toolTile.modelData,toolTile.caption):toolTile.caption
                                 Accessible.checkable:true
                                 Accessible.checked:toolTile.selected
                                 contentItem:Item {
@@ -1878,17 +3728,35 @@ ApplicationWindow {
                                         spacing:4
                                         ToolGlyph {
                                             anchors.horizontalCenter:parent.horizontalCenter
-                                            svg:toolTile.modelData.icon||""
-                                            ink:toolTile.selected?root.uiPrimary:root.uiOnSurface
+                                            svg:toolTile.modelData.icon||(toolTile.modelData.icon_color_sample?"":glyphs.allTools)
+                                            colorSample:toolTile.modelData.icon_color_sample||""
+                                            sampleColorHex:colorSample?root.hex(root.toolColor(toolTile.modelData.id,root.colorRevision)):""
+                                            ink:colorSample?root.uiOnSurface:(toolTile.selected?root.uiPrimary:root.uiOnSurface)
                                         }
-                                        Label {width:parent.width;horizontalAlignment:Text.AlignHCenter;wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight;text:toolTile.modelData.label;font.pixelSize:13;font.weight:toolTile.selected?Font.Medium:Font.Normal;color:root.uiOnSurface}
+                                        Label {
+                                            objectName:"library-caption-"+toolTile.modelData.id
+                                            width:parent.width
+                                            horizontalAlignment:Text.AlignHCenter
+                                            wrapMode:Text.Wrap;maximumLineCount:2;elide:Text.ElideRight
+                                            text:toolTile.caption;font.pixelSize:13
+                                            font.weight:toolTile.selected?Font.Medium:Font.Normal;color:root.uiOnSurface
+                                        }
+                                        Label {
+                                            objectName:"library-group-"+toolTile.modelData.id
+                                            visible:toolTile.showGroup
+                                            width:parent.width
+                                            horizontalAlignment:Text.AlignHCenter
+                                            elide:Text.ElideRight;text:toolTile.groupCaption
+                                            font.pixelSize:10;color:root.uiOnSurfaceVariant
+                                            Accessible.ignored:true
+                                        }
                                     }
                                 }
                                 background:Rectangle {
                                     radius:10;color:root.uiOnSurface
                                     opacity:tileAction.down?0.12:tileAction.activeFocus?0.10:tileAction.hovered?0.08:0
                                 }
-                                onClicked:{toolLibrary.close();root.openTool(toolTile.modelData)}
+                                onClicked:{toolLibrary.close();root.openTool(toolTile.target)}
                             }
                             Label {
                                 objectName:"library-readiness-"+toolTile.modelData.id
@@ -1903,9 +3771,10 @@ ApplicationWindow {
                                 id:tilePin
                                 objectName:"library-pin-"+toolTile.modelData.id
                                 property bool pinned:root.pins.includes(toolTile.modelData.id)
-                                label:(pinned?"Unpin ":"Pin ")+toolTile.modelData.label
+                                label:pinned?qsTr("Unpin %1").arg(ToolLabels.qualified(toolTile.modelData,toolTile.caption))
+                                            :qsTr("Pin %1").arg(ToolLabels.qualified(toolTile.modelData,toolTile.caption))
                                 checked:pinned
-                                glyph:pinned?"M 8 4 L 16 4 L 15 10 L 19 14 L 5 14 L 9 10 Z M 12 14 L 12 21":"M 12 5 L 12 19 M 5 12 L 19 12"
+                                glyph:pinned?glyphs.pushPin:glyphs.addSmall
                                 onClicked:root.togglePin(toolTile.modelData.id)
                             }
                         }
@@ -1917,391 +3786,44 @@ ApplicationWindow {
     // A single wheel layout consumes the same plugin parameter descriptors
     // and shared palette as the rest of the UI. Angular sectors are stable
     // throughout an invocation; radial movement changes only the latched key.
-    Popup {
-        id:radialWheel
-        objectName:"radialQuickSettings"
-        parent:root.contentItem
-        width:Math.max(1,Math.min(360,root.width-16,root.safeHeight-16))
-        height:width
-        padding:0
-        modal:true;dim:false;focus:true;z:45
-        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        background:Item{}
-        property string toolId:""
-        property var panel:({})
-        property var sectors:[]
-        property var swatches:[]
-        property var colorParameter:null
-        property var groups:[]
-        property var selectedGroup:null
-        property int page:0 // 0 quick settings, 1 tool groups, 2 group members
-        readonly property var pageItems:page===1?groups:page===2&&selectedGroup?selectedGroup.members:[]
-        readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
-        property int pendingNavigation:-3 // -3 none, -2 back, -1 open groups
-        property int activeSector:-1
-        // Center-origin outward flicks are available on navigation pages.
-        property bool flickArmed:false
-        property int flickTarget:-3
-        property real paletteStart:0
-        property real outerRadius:162
-        property real innerRadius:48
-        property real center:180
-        // One layout for the navigation glyph and its painted label.
-        // Coordinates are in the canonical 360-unit wheel.
-        function sectorTextBox(a,b,halfHeight){
-            const t=((a+b)/2-90)*Math.PI/180,ux=Math.cos(t),uy=Math.sin(t)
-            const cosHalf=Math.cos(Math.min(89,(b-a)/2-2)*Math.PI/180)
-            function fits(x,y,w){
-                // The nearest point of the rectangle must clear
-                // the hub; its four corners must clear the rim
-                // and both straight sector boundaries.
-                if(Math.hypot(Math.max(0,Math.abs(x)-w),Math.max(0,Math.abs(y)-halfHeight))<innerRadius+3)return false
-                for(const dx of [-w,w])for(const dy of [-halfHeight,halfHeight]){
-                    const px=x+dx,py=y+dy,r=Math.hypot(px,py)
-                    if(r>outerRadius-3||px*ux+py*uy<r*cosHalf)return false
-                }
-                return true
-            }
-            let bestWidth=0,bestRadius=0
-            for(let r=innerRadius+halfHeight;r<=outerRadius-halfHeight;r+=3){
-                let lo=0,hi=70
-                if(!fits(ux*r,uy*r,0))continue
-                for(let j=0;j<8;j++){
-                    const m=(lo+hi)/2
-                    if(fits(ux*r,uy*r,m))lo=m
-                    else hi=m
-                }
-                if(lo>bestWidth){bestWidth=lo;bestRadius=r}
-            }
-            return {x:center+ux*bestRadius,y:center+uy*bestRadius,halfWidth:bestWidth}
-        }
-        function navigationTextBox(index){
-            const step=360/pageItems.length
-            return sectorTextBox(index*step,(index+1)*step,29)
-        }
-        function openFor(tool,position){
-            const menu=canvas.menu(tool)
-            if(tool!==canvas.tool||!menu.radial)return false
-            toolId=tool;panel=menu.panel||({values:{}})
-            groups=menu.radial.groups||[]
-            selectedGroup=null;page=0;pendingNavigation=-3
-            sectors=menu.radial.sectors||[]
-            paletteStart=menu.radial.palette_start
-            colorParameter=menu.radial.palette||null
-            swatches=colorParameter?root.paletteEntries(colorParameter).slice(0,10):[]
-            if(!sectors.length&&!colorParameter&&!groups.length)return false
-            activeSector=-1
-            const at=root.contentItem.mapFromItem(null,position.x,position.y)
-            x=Math.max(8,Math.min(root.width-width-8,at.x-width/2))
-            y=Math.max(root.safeMargin,Math.min(root.height-root.safeBottomMargin-height,at.y-height/2))
-            open()
-            wheelPaint.requestPaint()
-            return true
-        }
-        function fraction(parameter){
-            if(parameter.kind.type==="choice"){
-                const index=root.choiceIndex(parameter,panel.values[parameter.key])
-                return (Math.max(0,index)+1)/parameter.kind.choices.length
-            }
-            const lo=parameter.kind.min,hi=parameter.kind.max
-            const v=Number(panel.values[parameter.key])
-            const n=parameter.logarithmic&&lo>0?Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)
-            return Math.max(0,Math.min(1,n))
-        }
-        function chooseNumber(index,radius){
-            if(index<0||index>=sectors.length)return
-            const p=sectors[index].parameter,lo=p.kind.min,hi=p.kind.max
-            const f=Math.max(0,Math.min(1,(radius-innerRadius)/(outerRadius-innerRadius)))
-            let value
-            if(p.kind.type==="choice"){
-                const choices=p.kind.choices
-                value=choices[Math.min(choices.length-1,Math.floor(f*choices.length))][1]
-            }else{
-                value=p.logarithmic&&lo>0?lo*Math.pow(hi/lo,f):lo+(hi-lo)*f
-                if(p.integer)value=Math.round(value)
-            }
-            if(JSON.stringify(value)===JSON.stringify(panel.values[p.key]))return
-            const values=Object.assign({},panel.values)
-            values[p.key]=value
-            panel=Object.assign({},panel,{values:values})
-            root.queueParameter(toolId,p.key,value)
-            wheelPaint.requestPaint()
-        }
-        function positionAt(px,py){
-            const x=px*360/width-center,y=py*360/height-center
-            return {r:Math.hypot(x,y),angle:(Math.atan2(y,x)*180/Math.PI+450)%360}
-        }
-        function navigationAt(pos){
-            if(pos.r>outerRadius+7)return -3
-            if(page!==0){
-                if(pos.r<innerRadius)return -2
-                if(!pageItems.length)return -3
-                return Math.min(pageItems.length-1,Math.floor(pos.angle/360*pageItems.length))
-            }
-            if(groups.length&&pos.r<innerRadius)return -1
-            return -3
-        }
-        function startAt(px,py){
-            const pos=positionAt(px,py)
-            pendingNavigation=navigationAt(pos)
-            flickArmed=false;flickTarget=-3
-            // Commit only on release. Center-out flicks choose one sector
-            // on the current navigation page; ring-origin taps stay latched.
-            if(pendingNavigation!==-3){wheelPaint.requestPaint();return}
-            if(pos.r<innerRadius||pos.r>outerRadius+7){close();return}
-            if(page!==0)return
-            const indexOfSector=sectors.findIndex(s=>pos.angle>=s.start&&pos.angle<s.end)
-            if(indexOfSector>=0){
-                activeSector=indexOfSector
-                chooseNumber(activeSector,pos.r)
-            }else if(colorParameter&&pos.angle>=paletteStart){
-                const index=Math.min(swatches.length,Math.floor((pos.angle-paletteStart)/(360-paletteStart)*(swatches.length+1)))
-                if(index<swatches.length){
-                    root.applyParameter(toolId,colorParameter.key,swatches[index][1])
-                    close()
-                }else{
-                    const current=panel.values[colorParameter.key]
-                    advancedColor.targetTool=toolId
-                    advancedColor.targetKey=colorParameter.key
-                    advancedColor.anchorBox=root.popupRect(radialWheel)
-                    if(current&&current.length===3)root.loadColor(current)
-                    close()
-                    Qt.callLater(()=>advancedColor.open())
-                }
-            }
-        }
-        function updateFlick(pos){
-            if(page===0||pendingNavigation!==-2)return
-            if(pos.r>=innerRadius+12)flickArmed=true
-            if(flickArmed){
-                const target=navigationAt(pos)
-                flickTarget=pos.r>=innerRadius+12&&target>=0?target:-3
-            }
-        }
-        function dragAt(px,py){
-            const pos=positionAt(px,py)
-            if(activeSector>=0)chooseNumber(activeSector,pos.r)
-            else if(page!==0&&pendingNavigation===-2){
-                updateFlick(pos);wheelPaint.requestPaint()
-            }
-        }
-        function finishAt(px,py){
-            const pos=positionAt(px,py)
-            if(activeSector>=0){chooseNumber(activeSector,pos.r);root.flushParameter(toolId,sectors[activeSector].parameter.key)}
-            updateFlick(pos)
-            const pending=flickArmed?flickTarget:pendingNavigation
-            pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3
-            if(pending!==-3&&navigationAt(pos)===pending){
-                if(pending===-2){
-                    page=Math.max(0,page-1)
-                    if(page!==2)selectedGroup=null
-                }else if(pending===-1){
-                    page=1
-                }else if(page===1&&groups[pending]){
-                    selectedGroup=groups[pending]
-                    page=2
-                }else if(page===2&&pageItems[pending]){
-                    const id=pageItems[pending].id
-                    close()
-                    Qt.callLater(()=>canvas.activate(id))
-                }
-            }
-            wheelPaint.requestPaint()
-        }
-        function cancelAt(){if(activeSector>=0)root.flushParameter(toolId,sectors[activeSector].parameter.key);pendingNavigation=-3;activeSector=-1;flickArmed=false;flickTarget=-3;wheelPaint.requestPaint()}
-        onClosed:{if(activeSector>=0)root.flushParameter(toolId,sectors[activeSector].parameter.key);pendingNavigation=-3;page=0;selectedGroup=null;activeSector=-1;flickArmed=false;flickTarget=-3;canvas.forceActiveFocus()}
-        contentItem:Item{
-            Canvas {
-                id:wheelPaint
-                anchors.fill:parent
-                renderTarget:Canvas.Image
-                antialiasing:true
-                onWidthChanged:requestPaint()
-                onHeightChanged:requestPaint()
-                onPaint:{
-                    const ctx=getContext("2d");ctx.reset()
-                    ctx.scale(width/360,height/360)
-                    const c=180,inner=radialWheel.innerRadius,outer=radialWheel.outerRadius
-                    const radians=a=>(a-90)*Math.PI/180
-                    function wedge(a,b,r1,r2,fill,stroke){
-                        if(r2<=r1||b<=a)return
-                        ctx.beginPath()
-                        ctx.arc(c,c,r2,radians(a),radians(b),false)
-                        ctx.arc(c,c,r1,radians(b),radians(a),true)
-                        ctx.closePath();ctx.fillStyle=fill;ctx.fill()
-                        if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=1.5;ctx.stroke()}
-                    }
-                    function label(a,r,text,size,color){
-                        const t=radians(a)
-                        ctx.font=size+"px sans-serif";ctx.textAlign="center";ctx.textBaseline="middle"
-                        ctx.fillStyle=color;ctx.fillText(String(text),c+Math.cos(t)*r,c+Math.sin(t)*r)
-                    }
-                    // Keep text upright, but fit its entire rectangular block
-                    // inside the annular sector. Radial offsets alone make
-                    // labels and values collide in horizontal wedges.
-                    function sectorLabel(a,b,title,value,withIcon){
-                        const hasValue=value!==undefined
-                        const box=radialWheel.sectorTextBox(a,b,withIcon?29:hasValue?18:12)
-                        if(box.halfWidth<3)return
-                        const x=box.x,y=box.y,maxWidth=2*box.halfWidth-2
-                        ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillStyle="white"
-                        function elide(s){
-                            if(ctx.measureText(s).width<=maxWidth)return s
-                            while(s.length&&ctx.measureText(s+"…").width>maxWidth)s=s.slice(0,-1)
-                            return ctx.measureText(s+"…").width<=maxWidth?s+"…":""
-                        }
-                        ctx.font="10px sans-serif"
-                        title=String(title)
-                        let lines=[title]
-                        if(ctx.measureText(title).width>maxWidth){
-                            const words=title.split(" ")
-                            let score=Infinity
-                            for(let j=1;j<words.length;j++){
-                                const first=words.slice(0,j).join(" "),second=words.slice(j).join(" ")
-                                const width=Math.max(ctx.measureText(first).width,ctx.measureText(second).width)
-                                if(width<score){score=width;lines=[first,second]}
-                            }
-                        }
-                        const startY=withIcon?y+7:y-(lines.length-1)*6-(hasValue?6:0)
-                        for(let j=0;j<lines.length;j++)ctx.fillText(elide(lines[j]),x,startY+j*12)
-                        if(hasValue){
-                            ctx.font="11px sans-serif"
-                            ctx.fillText(elide(String(value)),x,y+(lines.length===2?12:7))
-                        }
-                    }
-                    ctx.beginPath();ctx.arc(c,c,169,0,2*Math.PI);ctx.fillStyle="#222831";ctx.fill()
-                    ctx.strokeStyle="#525c68";ctx.stroke()
-                    const sectors=radialWheel.sectors
-                    const swatches=radialWheel.swatches
-                    const accent=root.uiFocus
-                    const items=radialWheel.pageItems
-                    if(radialWheel.page!==0&&items.length){
-                        const step=360/items.length
-                        for(let i=0;i<items.length;i++){
-                            const member=items[i]
-                            const selected=radialWheel.page===1?member.members.some(t=>t.id===radialWheel.toolId):member.id===radialWheel.toolId
-                            wedge(i*step+1,(i+1)*step-1,inner,outer,selected||radialWheel.pendingNavigation===i||radialWheel.flickTarget===i?accent:"#37414d",selected?"white":null)
-                            sectorLabel(i*step,(i+1)*step,member.label,undefined,true)
-                        }
-                        ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
-                        label(0,0,"Back",13,"#303842")
-                        return
-                    }
-                    for(let i=0;i<sectors.length;i++){
-                        const sector=sectors[i],p=sector.parameter,a=sector.start,b=sector.end
-                        wedge(a+1,b-1,inner,outer,"#37414d")
-                        wedge(a+1,b-1,inner,inner+(outer-inner)*radialWheel.fraction(p),accent)
-                        if(radialWheel.activeSector===i){
-                            ctx.beginPath();ctx.arc(c,c,outer-1,radians(a+1),radians(b-1));ctx.strokeStyle="white";ctx.lineWidth=2;ctx.stroke()
-                        }
-                        if(p.kind.type==="choice"){
-                            for(let j=1;j<p.kind.choices.length;j++){
-                                const r=inner+(outer-inner)*j/p.kind.choices.length
-                                ctx.beginPath();ctx.arc(c,c,r,radians(a+1),radians(b-1));ctx.strokeStyle="#222831";ctx.lineWidth=1;ctx.stroke()
-                            }
-                        }
-                        sectorLabel(a,b,p.label,root.parameterLabel(p,radialWheel.panel.values[p.key]))
-                    }
-                    if(radialWheel.colorParameter){
-                        const start=radialWheel.paletteStart
-                        const step=(360-start)/(swatches.length+1)
-                        const current=root.hex(radialWheel.panel.values[radialWheel.colorParameter.key])
-                        for(let i=0;i<swatches.length;i++){
-                            const color=root.hex(swatches[i][1])
-                            wedge(start+i*step+1,start+(i+1)*step-1,inner,outer,color,current===color?"white":"#222831")
-                        }
-                        const a=start+swatches.length*step
-                        for(let i=0;i<24;i++)wedge(a+1+(step-2)*i/24,a+1+(step-2)*(i+1)/24,inner,outer,Qt.hsva(i/24,.75,.9,1).toString())
-                        sectorLabel(a,a+step,"Custom")
-                    }
-                    ctx.beginPath();ctx.arc(c,c,inner-4,0,2*Math.PI);ctx.fillStyle="#faf9f4";ctx.fill()
-                    ctx.strokeStyle=radialWheel.pendingNavigation===-1?accent:"#718094";ctx.lineWidth=2;ctx.stroke()
-                    if(radialWheel.groups.length)label(90,35,"⌄",14,"#303842")
-                }
-            }
-            PreviewTrack {
-                id:radialPreview
-                anchors.centerIn:parent
-                width:parent.width*76/360;height:parent.height*40/360
-                sample:true;sampleHeight:Math.round(height)
-                toolId:radialWheel.toolId;values:radialWheel.panel.values||({})
-                visible:radialWheel.page===0
-                previewEnabled:radialWheel.visible&&visible
-            }
-            ToolGlyph{
-                anchors.centerIn:parent
-                visible:radialWheel.page===0&&!radialPreview.renderedPreview
-                svg:radialWheel.toolDescriptor.icon||""
-                ink:"#303842"
-                width:28;height:28
-            }
-            Repeater {
-                model:radialWheel.pageItems
-                delegate:ToolGlyph{
-                    required property var modelData
-                    required property int index
-                    readonly property var labelBox:radialWheel.navigationTextBox(index)
-                    visible:labelBox.halfWidth>=12
-                    width:parent.width*24/360;height:width
-                    x:labelBox.x*parent.width/360-width/2
-                    y:(labelBox.y-13)*parent.height/360-height/2
-                    svg:modelData.icon||""
-                    ink:"white"
-                }
-            }
-            MouseArea {
-                objectName:"radialSectorInput"
-                anchors.fill:parent
-                preventStealing:true
-                onPressed:mouse=>radialWheel.startAt(mouse.x,mouse.y)
-                onPositionChanged:mouse=>{if(pressed)radialWheel.dragAt(mouse.x,mouse.y)}
-                onReleased:mouse=>radialWheel.finishAt(mouse.x,mouse.y)
-                onCanceled:radialWheel.cancelAt()
-            }
-        }
-    }
-    Dialog {
+    DockUtilityPanel {
         id: quickPopup
         objectName: "quickSettingsPopup"
-        parent:root.contentItem
         property var parameter: ({})
         property string toolId:""
         property var menuData:({})
-        property rect anchorBox:Qt.rect(0,0,0,0)
         property bool fromSettings:false
-        property real originX:0
-        property var current: menuData.panel && parameter.key ? menuData.panel.values[parameter.key] : null
+        property var current: menuData.panel && parameter.key ? root.resolvedBrushColor(menuData.panel.values,parameter.key) : null
         property var kind: parameter.kind || ({})
+        readonly property bool angleDial: kind.type==="number" && parameter.slider_style==="angle"
         function choose(v) { if(root.applyParameter(toolId,parameter.key,v))close() }
         function formatNumber(v) {
             return Number.isFinite(Number(v)) ? String(Number((Number(v)*(parameter.percentage?100:1)).toPrecision(5))) : ""
         }
-        modal:false;focus:true;z:35
-        closePolicy:advancedColor.visible||paletteManager.visible?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
-        x:(fromSettings||root.sideDock)?root.popupX(anchorBox,width,height,true):Math.max(8,Math.min(root.width-width-8,originX))
-        y:root.popupY(anchorBox,width,height,fromSettings||root.sideDock)
-        width: Math.min(root.width-24,360)
+        desiredWidth:360
         title: parameter.label || "Quick setting"
-        standardButtons: Dialog.Close
         // Unsubmitted numeric text is a draft; slider changes apply live.
-        onOpened: if(kind.type==="number"){
-            quickValue.text=formatNumber(current)
-            quickSlider.value=quickSlider.fromValue(Number(current)||0)
-        }
+        onPanelOpened: if(kind.type==="number")quickValue.text=formatNumber(current)
         // Numeric sliders apply immediately; typed text still requires validation.
-        onClosed: {advancedColor.close();paletteManager.close();if(fromSettings && settings.opened && !settings.dockMode)settings.contentItem.forceActiveFocus();else canvas.forceActiveFocus();fromSettings=false}
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        contentItem:ScrollView {
+        onClosed: {advancedColor.close();fromSettings=false}
+        contentItem:SidebarScrollView {
             implicitHeight:Math.min(quickPopupBody.implicitHeight,Math.max(100,root.safeHeight-110))
             contentWidth:availableWidth
-            ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+
             clip:true
             ColumnLayout {
             id:quickPopupBody
             width:quickPopup.availableWidth
+            spacing:SettingGap.related
+            RowLayout {
+                Layout.fillWidth:true
+                Label{text:quickPopup.title;font.pixelSize:22;Layout.fillWidth:true;elide:Text.ElideRight}
+                IconButton{glyph:glyphs.close;label:"Close setting";onClicked:quickPopup.close()}
+            }
             PreviewTrack {
                 objectName:"popup-live-stroke"
-                Layout.fillWidth:true;Layout.preferredHeight:rendered.length>0?64:0
+                Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
+                Layout.bottomMargin:renderedPreview?SettingGap.setting:0
                 sample:true;toolId:quickPopup.toolId
                 values:quickPopup.menuData.panel?quickPopup.menuData.panel.values:({})
                 previewEnabled:quickPopup.opened
@@ -2309,38 +3831,34 @@ ApplicationWindow {
             RowLayout {
                 visible:quickPopup.kind.type==="color"
                 Layout.fillWidth:true
-                ComboBox {
-                    id:paletteSelector
-                    objectName:"paletteSelector"
-                    Layout.fillWidth:true
-                    model:["Tool presets"].concat(root.namedPalettes.map(p=>p.name))
-                    currentIndex:Math.max(0,root.namedPalettes.findIndex(p=>p.name===root.activePaletteName)+1)
-                    Accessible.name:"Active palette"
-                    onActivated:root.savePalettes(root.namedPalettes,currentIndex===0?"":root.namedPalettes[currentIndex-1].name)
+                Rectangle {
+                    Layout.preferredWidth:28;Layout.preferredHeight:28
+                    radius:5
+                    color:root.rgb(quickPopup.current)
+                    border.color:root.uiOutline
+                    Accessible.role:Accessible.Graphic
+                    Accessible.name:qsTr("Current color: %1").arg(root.hex(quickPopup.current))
                 }
-                IconButton {
-                    objectName:"managePalettesButton"
-                    label:"Manage palettes"
-                    glyph:"M 3 6 L 21 6 M 3 12 L 21 12 M 3 18 L 21 18 M 8 3 L 8 9 M 16 9 L 16 15 M 10 15 L 10 21"
-                    onClicked:{paletteManager.anchorBox=root.popupRect(quickPopup);paletteManager.open()}
-                }
+                SwatchPaletteSelector {objectName:"paletteSelector"}
             }
             Flow {
                 id:presetFlow
+                visible:quickPopup.kind.type==="color"||quickPopup.kind.type==="choice"
                 Layout.fillWidth: true
                 spacing: 4
                 readonly property int choiceColumns:Math.max(1,Math.min(3,(quickPopup.kind.choices||[]).length,Math.floor((width+spacing)/100)))
                 Repeater {
-                    model: quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):(quickPopup.kind.choices || [])
+                    model:quickPopup.kind.type==="color"?root.paletteEntries(quickPopup.parameter):
+                        quickPopup.kind.type==="choice"?(quickPopup.kind.choices||[]):[]
                     delegate: Button {
                         id:presetButton
                         required property var modelData
                         required property int index
                         objectName:"preset-"+quickPopup.parameter.key+"-"+index
-                        property var optionValue: quickPopup.kind.type==="number" ? modelData : modelData[1]
-                        text: quickPopup.kind.type==="color" ? "" : quickPopup.kind.type==="number" ? (quickPopup.parameter.percentage ? Math.round(modelData*100)+"%" : String(modelData)) : modelData[0]
+                        property var optionValue:modelData[1]
+                        text:quickPopup.kind.type==="color"?"":modelData[0]
                         Accessible.name:quickPopup.kind.type==="color"?modelData[0]:text
-                        width:quickPopup.kind.type==="color"?root.touchTarget:quickPopup.kind.type==="number"?58:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
+                        width:quickPopup.kind.type==="color"?root.touchTarget:Math.max(48,Math.floor((presetFlow.width-(presetFlow.choiceColumns-1)*presetFlow.spacing)/presetFlow.choiceColumns))
                         height:quickPopup.kind.type==="choice"?Math.max(48,presetLabel.implicitHeight+(quickPopup.kind.icons?40:16)):48
                         implicitWidth:width;implicitHeight:height
                         topInset:0;bottomInset:0;leftInset:0;rightInset:0
@@ -2375,17 +3893,71 @@ ApplicationWindow {
                             ToolGlyph {
                                 visible:quickPopup.kind.type==="color" && presetButton.highlighted
                                 anchors.centerIn:parent
-                                svg:"M 6 12 L 10 16 L 18 8"
+                                svg:glyphs.check
                                 ink:visible&&(Number(presetButton.optionValue[0])+Number(presetButton.optionValue[1])+Number(presetButton.optionValue[2])>480)?"#182433":"white"
                             }
                         }
-                        background: Rectangle {radius:quickPopup.kind.type==="color"?22:8;color:quickPopup.kind.type==="color"?root.rgb(presetButton.optionValue):(presetButton.highlighted?root.uiSelected:"#eeeeee");border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:"#c9ced4"}
-                        highlighted: JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
+                        background: Rectangle {radius:quickPopup.kind.type==="color"?6:8;color:quickPopup.kind.type==="color"?root.rgb(presetButton.optionValue):(presetButton.highlighted?root.uiSelected:root.uiContainer);border.width:presetButton.highlighted?3:1;border.color:presetButton.highlighted?root.uiPrimary:root.uiOutline}
+                        highlighted: !(quickPopup.kind.type==="color"&&quickPopup.menuData.panel?.values.color_slot) && JSON.stringify(optionValue)===JSON.stringify(quickPopup.current)
                         onClicked: quickPopup.choose(optionValue)
                     }
                 }
             }
-            Label {visible:quickPopup.kind.type==="color" && root.recentColors.length>0;text:"Recent colors";font.pixelSize:12;color:root.uiOnSurfaceVariant}
+            UtilityRow {
+                objectName:"managePalettesButton"
+                visible:quickPopup.kind.type==="color"
+                text:"Manage swatches…"
+                onClicked:paletteManager.begin(true)
+            }
+            UtilityRow {
+                objectName:"manageLinkedPalettesButton"
+                visible:quickPopup.kind.type==="color"
+                text:"Document palettes…"
+                onClicked:{quickPopup.close();documentPalette.begin()}
+            }
+            Label{
+                readonly property string slot:quickPopup.menuData.panel?.values.color_slot||""
+                visible:quickPopup.kind.type==="color"&&quickPopup.parameter.key==="color"&&!!slot&&!root.documentSlot(slot)
+                Layout.fillWidth:true;wrapMode:Text.WordWrap
+                text:"Linked key “"+slot+"” is missing. Using fallback "+root.hex(quickPopup.current)+"."
+            }
+            Label{
+                visible:linkedBrushSwatches.visible
+                Layout.topMargin:SettingGap.section
+                text:"Linked document swatches";font.pixelSize:12;color:root.uiOnSurfaceVariant
+            }
+            Flow{
+                id:linkedBrushSwatches
+                visible:quickPopup.kind.type==="color"&&quickPopup.parameter.key==="color"&&quickPopup.menuData.panel?.values.color_slot!==undefined&&root.documentSlotKeys.length>0
+                Layout.fillWidth:true;spacing:4
+                Repeater{
+                    model:root.documentSlotKeys
+                    delegate:Button{
+                        required property string modelData
+                        id:linkedSwatch
+                        readonly property var swatch:root.documentSlot(modelData)
+                        objectName:"namedBrushSwatch-"+modelData
+                        text:swatch?swatch.label:""
+                        highlighted:modelData===quickPopup.menuData.panel?.values.color_slot
+                        Accessible.name:"Linked swatch "+text+" ("+modelData+")"
+                        leftPadding:24
+                        implicitHeight:root.touchTarget
+                        background:Rectangle{
+                            radius:10;color:linkedSwatch.highlighted?root.uiSelected:root.uiContainer
+                            border.color:linkedSwatch.highlighted?root.uiPrimary:root.uiOutline
+                        }
+                        contentItem:Label{text:linkedSwatch.text;color:root.uiOnSurface;verticalAlignment:Text.AlignVCenter}
+                        Rectangle{
+                            x:8;anchors.verticalCenter:parent.verticalCenter
+                            width:10;height:10;radius:5
+                            color:linkedSwatch.swatch?root.rgb(linkedSwatch.swatch.rgb):root.uiOutline
+                            border.color:root.uiOutline
+                        }
+                        onClicked:if(canvas.selectNamedBrushColor(quickPopup.toolId,modelData))quickPopup.close()
+                    }
+                }
+            }
+            Label {visible:quickPopup.kind.type==="color" && root.recentColors.length>0;Layout.topMargin:SettingGap.section;text:"Recent colors";font.pixelSize:12;color:root.uiOnSurfaceVariant}
             Flow {
                 visible:quickPopup.kind.type==="color" && root.recentColors.length>0
                 Layout.fillWidth:true;spacing:4
@@ -2396,7 +3968,7 @@ ApplicationWindow {
                         required property var modelData
                         implicitWidth:root.touchTarget;implicitHeight:root.touchTarget;padding:0
                         Accessible.name:root.hex(modelData)
-                        background:Rectangle{radius:22;color:root.rgb(recentSwatch.modelData);border.color:"#aeb8c4"}
+                        background:Rectangle{radius:22;color:root.rgb(recentSwatch.modelData);border.color:root.uiOutline}
                         onClicked:quickPopup.choose(modelData)
                     }
                 }
@@ -2408,7 +3980,7 @@ ApplicationWindow {
                 Layout.fillWidth:true
                 text:"Custom color…"
                 onClicked:{
-                    advancedColor.anchorBox=root.popupRect(quickPopup)
+                    advancedColor.anchorBox=root.anchorRect(quickPopup)
                     advancedColor.targetTool=quickPopup.toolId
                     advancedColor.targetKey=quickPopup.parameter.key
                     if(quickPopup.current && quickPopup.current.length===3){
@@ -2417,60 +3989,92 @@ ApplicationWindow {
                     }
                 }
             }
-            Slider {
-                id: quickSlider
-                visible: quickPopup.kind.type==="number"
-                Layout.fillWidth:true;Layout.preferredHeight:48
-                leftPadding:8;rightPadding:8
-                background:SemanticTrack {
-                    objectName:"popup-preview-"+quickPopup.parameter.key
-                    x:quickSlider.leftPadding+5;y:(quickSlider.height-height)/2
-                    width:quickSlider.availableWidth-10;height:36
-                    descriptor:quickPopup.parameter
-                    fraction:quickSlider.position
-                }
-                handle:Rectangle {
-                    x:quickSlider.leftPadding+quickSlider.visualPosition*(quickSlider.availableWidth-width)
-                    y:(quickSlider.height-height)/2
-                    width:10;height:40;radius:3;color:"transparent"
-                    border.color:root.uiPrimary;border.width:2
-                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
-                }
-                from: 0
-                to: 1
-                Accessible.name:quickPopup.parameter.label || "Value"
-                function toValue(t) {
-                    let lo=quickPopup.kind.min ?? 0, hi=quickPopup.kind.max ?? 1
-                    let v=quickPopup.parameter.logarithmic && lo>0 ? lo*Math.pow(hi/lo,t) : lo+(hi-lo)*t
-                    return quickPopup.parameter.integer ? Math.round(v) : v
-                }
-                function fromValue(v) {
-                    let lo=quickPopup.kind.min ?? 0, hi=quickPopup.kind.max ?? 1
-                    return hi===lo ? 0 : quickPopup.parameter.logarithmic && lo>0 ? Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo) : (v-lo)/(hi-lo)
-                }
-                value: fromValue(Number(quickPopup.current)||0)
-                onMoved: {
-                    let next=toValue(value)
+            GuideAngleDial {
+                objectName:"quickGuideAngleDial"
+                visible:quickPopup.angleDial
+                Layout.alignment:Qt.AlignHCenter
+                Layout.preferredWidth:Math.min(290,quickPopup.availableWidth)
+                Layout.preferredHeight:Math.max(145,Math.min(width,root.safeHeight-215))
+                services:root
+                descriptor:quickPopup.parameter
+                value:Number(quickPopup.current)||0
+                onEdited:next=>{
                     quickValue.text=quickPopup.formatNumber(next)
                     root.queueParameter(quickPopup.toolId,quickPopup.parameter.key,next)
                 }
-                onPressedChanged:if(!pressed)root.flushParameter(quickPopup.toolId,quickPopup.parameter.key)
+                onFinished:root.flushParameter(quickPopup.toolId,quickPopup.parameter.key)
             }
-            RowLayout {
-                visible: quickPopup.kind.type==="number"
-                TextField {
+            GridLayout {
+                id:quickValueGrid
+                visible:quickPopup.kind.type==="number"
+                Layout.fillWidth:true
+                readonly property bool alongside:!quickPopup.angleDial&&quickPopup.availableWidth>=270
+                columns:alongside?3:2
+                columnSpacing:SettingGap.inline
+                rowSpacing:SettingGap.related
+                StylusSlider {
+                    id:quickSlider
+                    onPenMoved:t=>{
+                        const next=toValue(t)
+                        quickValue.text=quickPopup.formatNumber(next)
+                        root.queueParameter(quickPopup.toolId,quickPopup.parameter.key,next)
+                    }
+                    onPenFinished:root.flushParameter(quickPopup.toolId,quickPopup.parameter.key)
+                    objectName:"quickParameterSlider"
+                    visible: quickPopup.kind.type==="number"&&!quickPopup.angleDial
+                    Layout.row:0
+                    Layout.column:0
+                    Layout.columnSpan:quickValueGrid.alongside?1:2
+                    Layout.fillWidth:true
+                    Layout.minimumWidth:90
+                    Layout.preferredHeight:root.touchTarget
+                    leftPadding:8;rightPadding:8
+                    background:SemanticTrack {
+                        objectName:"popup-preview-"+quickPopup.parameter.key
+                        x:quickSlider.leftPadding+5;y:(quickSlider.height-height)/2
+                        width:quickSlider.availableWidth-10;height:36
+                        descriptor:quickPopup.parameter
+                        fraction:quickSlider.displayPosition;mirrored:quickSlider.mirrored;tickGroup:"popup";focused:quickSlider.visualFocus
+                    }
+                    handle:Rectangle {
+                        x:quickSlider.leftPadding+(quickSlider.mirrored?1-quickSlider.displayPosition:quickSlider.displayPosition)*(quickSlider.availableWidth-width)
+                        y:(quickSlider.height-height)/2
+                        width:10;height:40;radius:3;color:"transparent"
+                    }
+                    from: 0
+                    to: 1
+                    Accessible.name:quickPopup.parameter.label || "Value"
+                    readonly property real displayPosition:pressed?fromValue(toValue(value)):position
+                    function toValue(t){return root.sliderValue(quickPopup.parameter,t)}
+                    function fromValue(v){return root.sliderFraction(quickPopup.parameter,v)}
+                    value: fromValue(Number(quickPopup.current)||0)
+                    onMoved: {
+                        let next=toValue(value)
+                        quickValue.text=quickPopup.formatNumber(next)
+                        root.queueParameter(quickPopup.toolId,quickPopup.parameter.key,next)
+                    }
+                    onPressedChanged:if(!pressed)root.flushParameter(quickPopup.toolId,quickPopup.parameter.key)
+                }
+                SettingField {
                     id: quickValue
                     objectName:"quickNumericValue"
-                    Layout.fillWidth: true
+                    Layout.row:quickValueGrid.alongside||quickPopup.angleDial?0:1
+                    Layout.column:quickValueGrid.alongside?1:0
+                    Layout.alignment:quickValueGrid.alongside?Qt.AlignRight:Qt.AlignLeft
+                    horizontalAlignment:Text.AlignRight
+                    widthSample:quickPopup.parameter.percentage?"100.00":"−123.45"
+                    unit:quickPopup.angleDial?"°":quickPopup.parameter.percentage?"%":""
                     property real parsedValue:text.trim().length ? Number(text)/(quickPopup.parameter.percentage?100:1) : NaN
                     text: quickPopup.formatNumber(quickPopup.current)
                     Accessible.name:(quickPopup.parameter.label || "Value")+(quickPopup.parameter.percentage?" (percent)":"")
                     inputMethodHints: Qt.ImhFormattedNumbersOnly
                     onAccepted: if (quickApply.enabled) quickPopup.choose(quickPopup.parameter.integer ? Math.round(parsedValue) : parsedValue)
                 }
-                Label {visible:!!quickPopup.parameter.percentage;text:"%";color:root.uiOnSurfaceVariant}
                 Button {
                     id: quickApply
+                    Layout.row:quickValueGrid.alongside||quickPopup.angleDial?0:1
+                    Layout.column:quickValueGrid.alongside?2:1
+                    Layout.alignment:Qt.AlignLeft
                     text: "Apply"
                     enabled: Number.isFinite(quickValue.parsedValue) && quickValue.parsedValue>=quickPopup.kind.min && quickValue.parsedValue<=quickPopup.kind.max
                     onClicked: quickPopup.choose(quickPopup.parameter.integer ? Math.round(quickValue.parsedValue) : quickValue.parsedValue)
@@ -2479,11 +4083,129 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
+    DockUtilityPanel {
+        id:colorsPanel
+        objectName:"colorsSidebar"
+        desiredWidth:248
+        minimumPanelWidth:198
+        contentItem:ColumnLayout {
+            spacing:8
+            RowLayout {
+                Layout.fillWidth:true
+                Label{text:"Colors";font.pixelSize:22;font.weight:Font.Medium;Layout.fillWidth:true}
+                IconButton{glyph:glyphs.close;label:"Close colors";onClicked:colorsPanel.close()}
+            }
+            Label {
+                Layout.fillWidth:true
+                text:root.activeColorParameter?"Active tool: "+(root.activeToolDescriptor.label||canvas.tool):"The active tool has no color."
+                elide:Text.ElideRight;color:root.uiOnSurfaceVariant
+            }
+            SidebarScrollView {
+                objectName:"colorsPaletteScroll"
+                Layout.fillWidth:true;Layout.fillHeight:true
+                contentWidth:availableWidth;clip:true
+
+                ColumnLayout {
+                    width:colorsPanel.availableWidth
+                    spacing:8
+                    Repeater {
+                        model:root.paletteChoices
+                        delegate:Pane {
+                            id:paletteCard
+                            required property int index
+                            required property var modelData
+                            objectName:"sidebar-palette-card-"+index
+                            Layout.fillWidth:true
+                            padding:6
+                            readonly property bool selected:root.activePaletteName===modelData.key
+                            readonly property var entries:root.paletteEntries(root.activeColorParameter,modelData.key)
+                            function selectCollection() {
+                                root.selectSwatchPalette(modelData.key)
+                            }
+                            background:Rectangle {
+                                radius:10;color:paletteCard.selected?root.uiSelected:root.uiContainer
+                                border.width:1
+                                border.color:paletteCard.selected?root.uiFocus:root.uiOutline
+                            }
+                            contentItem:ColumnLayout {
+                                spacing:0
+                                UtilityRow {
+                                    objectName:"sidebar-palette-select-"+paletteCard.index
+                                    text:paletteCard.modelData.key===Colors.defaultSwatches
+                                        ? paletteCard.modelData.shortLabel : paletteCard.modelData.label
+                                    Accessible.name:paletteCard.modelData.label
+                                    highlighted:paletteCard.selected
+                                    Accessible.checkable:true;Accessible.checked:paletteCard.selected
+                                    onClicked:paletteCard.selectCollection()
+                                }
+                                Flow {
+                                    id:paletteChips
+                                    Layout.fillWidth:true
+                                    spacing:2
+                                    readonly property int columns:Math.max(1,Math.floor((width+spacing)/36))
+                                    readonly property int chipSize:Math.min(40,Math.floor((width+spacing)/columns)-spacing)
+                                    Repeater {
+                                        model:paletteCard.entries
+                                        delegate:ToolButton {
+                                            id:paletteChip
+                                            required property int index
+                                            required property var modelData
+                                            objectName:"sidebar-palette-color-"+paletteCard.index+"-"+index
+                                            width:paletteChips.chipSize;height:width;padding:0
+                                            enabled:!!root.activeColorParameter
+                                            Accessible.name:qsTr("%1, %2").arg(paletteCard.modelData.label).arg(modelData[0])
+                                            readonly property bool selected:paletteCard.selected && root.activeColor!==null
+                                                && root.hex(modelData[1])===root.hex(root.activeColor)
+                                            Accessible.checkable:true;Accessible.checked:selected
+                                            background:Rectangle {
+                                                anchors.centerIn:parent;width:Math.max(1,parent.width-6);height:width;radius:4
+                                                color:root.rgb(paletteChip.modelData[1])
+                                                border.color:paletteChip.selected||paletteChip.visualFocus?root.uiFocus:root.uiOutline
+                                                border.width:paletteChip.selected||paletteChip.visualFocus?2:1
+                                            }
+                                            onClicked:{
+                                                const active=root.activeColorParameter
+                                                if(active && root.applyParameter(canvas.tool,active.key,modelData[1]))
+                                                    paletteCard.selectCollection()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            UtilityRow {
+                text:qsTr("Use palette default")
+                objectName:"sidebarUsePaletteForeground"
+                visible:!!root.activeColorParameter&&canvas.canUsePaletteForeground(canvas.tool,root.activeColorParameter.key)
+                onClicked:canvas.usePaletteForeground(canvas.tool,root.activeColorParameter.key)
+            }
+            UtilityRow {
+                text:qsTr("Manage swatches…");disclosure:true
+                objectName:"sidebarManageSwatches"
+                onClicked:paletteManager.begin(false,true)
+            }
+            UtilityRow {
+                text:qsTr("Document palettes…");disclosure:true
+                objectName:"sidebarDocumentPalettes"
+                onClicked:documentPalette.begin()
+            }
+        }
+    }
+
+    DockUtilityPanel {
         id:paletteManager
         objectName:"paletteManager"
-        parent:root.contentItem
-        property rect anchorBox:Qt.rect(0,0,0,0)
+        property var sourceParameter:null
+        property bool returnToColors:false
+        readonly property var parameter:sourceParameter||root.activeColorParameter
+        function begin(colorPopup,fromSidebar){
+            sourceParameter=colorPopup?quickPopup.parameter:null
+            returnToColors=!!fromSidebar
+            open()
+        }
         readonly property var selected:root.namedPalettes.find(p=>p.name===root.activePaletteName)||null
         property int selectedSwatch:-1
         function editSwatch(value) {
@@ -2500,37 +4222,42 @@ ApplicationWindow {
             selectedSwatch+=delta
             root.replacePalette(selected.name,colors)
         }
-        width:Math.min(root.width-24,360)
-        x:root.popupX(anchorBox,width,height,true)
-        y:root.popupY(anchorBox,width,height,true)
-        z:45;modal:true;focus:true
-        title:"Manage palettes"
-        standardButtons:Dialog.Close
-        onOpened:{paletteName.text="";selectedSwatch=-1}
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        contentItem:ScrollView {
+        desiredWidth:380
+        onPanelOpened:{paletteName.text="";selectedSwatch=-1}
+        contentItem:ColumnLayout {
+            RowLayout {
+                Layout.fillWidth:true
+                IconButton {
+                    visible:paletteManager.returnToColors
+                    glyph:glyphs.arrowRight;rotation:180;label:"Back to Colors"
+                    onClicked:colorsPanel.open()
+                }
+                Label{text:"Manage swatches";font.pixelSize:22;font.weight:Font.Medium;Layout.fillWidth:true;elide:Text.ElideRight}
+                IconButton{glyph:glyphs.close;label:"Close swatches";onClicked:paletteManager.close()}
+            }
+            SidebarScrollView {
+                Layout.fillWidth:true;Layout.fillHeight:true
             id:paletteManagerScroll
             implicitHeight:Math.min(paletteBody.implicitHeight,Math.max(100,root.safeHeight-110))
             rightPadding:8
             contentWidth:availableWidth
             clip:true
-            ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
+
             ColumnLayout {
                 id:paletteBody
                 objectName:"paletteManagerBody"
                 width:paletteManagerScroll.availableWidth
-                spacing:8
-                ComboBox {
-                    Layout.fillWidth:true
-                    model:["Tool presets"].concat(root.namedPalettes.map(p=>p.name))
-                    currentIndex:Math.max(0,root.namedPalettes.findIndex(p=>p.name===root.activePaletteName)+1)
-                    Accessible.name:"Palette to edit"
-                    onActivated:{root.savePalettes(root.namedPalettes,currentIndex===0?"":root.namedPalettes[currentIndex-1].name);paletteManager.selectedSwatch=-1}
+                spacing:SettingGap.related
+                SwatchPaletteSelector {
+                    objectName:"paletteEditorSelection"
+                    Accessible.name:qsTr("Palette to edit")
+                    onPalettePicked:paletteManager.selectedSwatch=-1
                 }
-                TextField {
+                SettingField {
                     id:paletteName
                     objectName:"paletteNameField"
                     Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.setting
                     placeholderText:"New palette name"
                     Accessible.name:"Palette name"
                 }
@@ -2550,7 +4277,7 @@ ApplicationWindow {
                         leftPadding:6;rightPadding:6
                         text:"Duplicate"
                         enabled:root.paletteNameAvailable(paletteName.text)
-                        onClicked:if(root.createPalette(paletteName.text,root.paletteEntries(quickPopup.parameter).map(c=>c[1]))){paletteName.clear();paletteManager.selectedSwatch=-1}
+                        onClicked:if(root.createPalette(paletteName.text,root.paletteEntries(paletteManager.parameter,root.activePaletteName).map(c=>c[1]))){paletteName.clear();paletteManager.selectedSwatch=-1}
                     }
                     Button {
                         objectName:"renamePaletteButton"
@@ -2560,7 +4287,7 @@ ApplicationWindow {
                         enabled:!!paletteManager.selected && root.paletteNameAvailable(paletteName.text)
                         onClicked:{
                             let name=paletteName.text.trim(),old=paletteManager.selected.name
-                            root.savePalettes(root.namedPalettes.map(p=>p.name===old?{name:name,colors:p.colors}:p),name)
+                            root.renamePalette(old,name)
                             paletteName.clear()
                         }
                     }
@@ -2569,12 +4296,17 @@ ApplicationWindow {
                     Layout.fillWidth:true
                     wrapMode:Text.WordWrap
                     visible:!paletteManager.selected
-                    text:"Tool presets are contributed by the tool. Duplicate them to edit a custom palette."
+                    text:root.activePaletteName===Colors.defaultSwatches
+                        ? qsTr("System swatches follow your device. Duplicate them to edit a custom set.")
+                        : root.activePaletteName
+                            ? qsTr("This built-in palette is read-only. Duplicate it to make it your own.")
+                            : qsTr("Tool presets are contributed by the tool. Duplicate them to edit a custom palette.")
                 }
                 Label {
                     visible:!!paletteManager.selected
                     Layout.fillWidth:true
                     font.bold:true
+                    Layout.topMargin:SettingGap.section
                     text:"Swatches ("+(paletteManager.selected?paletteManager.selected.colors.length:0)+")"
                 }
                 Label {
@@ -2605,7 +4337,7 @@ ApplicationWindow {
                 RowLayout {
                     visible:!!paletteManager.selected
                     Layout.fillWidth:true
-                    TextField {
+                    SettingField {
                         id:swatchHex
                         Layout.fillWidth:true;Layout.minimumWidth:0
                         placeholderText:"#RRGGBB"
@@ -2634,8 +4366,22 @@ ApplicationWindow {
                 RowLayout {
                     visible:!!paletteManager.selected
                     Layout.fillWidth:true
-                    Button {text:"←";Layout.minimumWidth:48;Layout.preferredWidth:48;leftPadding:4;rightPadding:4;Accessible.name:"Move swatch earlier";enabled:paletteManager.selectedSwatch>0;onClicked:paletteManager.moveSwatch(-1)}
-                    Button {text:"→";Layout.minimumWidth:48;Layout.preferredWidth:48;leftPadding:4;rightPadding:4;Accessible.name:"Move swatch later";enabled:!!paletteManager.selected && paletteManager.selectedSwatch>=0 && paletteManager.selectedSwatch<paletteManager.selected.colors.length-1;onClicked:paletteManager.moveSwatch(1)}
+                    Button {
+                        Layout.minimumWidth:48;Layout.preferredWidth:48
+                        leftPadding:4;rightPadding:4
+                        contentItem:ToolGlyph{svg:glyphs.arrowRight;rotation:180}
+                        Accessible.name:"Move swatch earlier"
+                        enabled:paletteManager.selectedSwatch>0
+                        onClicked:paletteManager.moveSwatch(-1)
+                    }
+                    Button {
+                        Layout.minimumWidth:48;Layout.preferredWidth:48
+                        leftPadding:4;rightPadding:4
+                        contentItem:ToolGlyph{svg:glyphs.arrowRight}
+                        Accessible.name:"Move swatch later"
+                        enabled:!!paletteManager.selected && paletteManager.selectedSwatch>=0 && paletteManager.selectedSwatch<paletteManager.selected.colors.length-1
+                        onClicked:paletteManager.moveSwatch(1)
+                    }
                     Button {
                         objectName:"paletteRemoveSwatch"
                         Layout.fillWidth:true;Layout.minimumWidth:0;leftPadding:6;rightPadding:6
@@ -2648,6 +4394,18 @@ ApplicationWindow {
                         }
                     }
                 }
+                ThemePaletteEditor {
+                    visible:!!paletteManager.selected
+                    Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.section
+                    Layout.bottomMargin:SettingGap.section
+                    paletteEntry:paletteManager.selected
+                    surface:root.uiSurface; muted:root.uiOnSurfaceVariant; outline:root.uiOutline
+                    foreground:root.uiOnSurface; focusOutline:root.uiFocus; container:root.uiContainer
+                    onSaveTheme:appearance=>{
+                        if(paletteManager.selected)root.setPaletteTheme(paletteManager.selected.name,appearance)
+                    }
+                }
                 Button {
                     visible:!!paletteManager.selected
                     Layout.fillWidth:true
@@ -2656,6 +4414,7 @@ ApplicationWindow {
                 }
             }
         }
+        }
         Dialog {
             id:deletePaletteConfirm
             anchors.centerIn:parent
@@ -2663,7 +4422,7 @@ ApplicationWindow {
             title:"Delete palette?"
             standardButtons:Dialog.Cancel|Dialog.Ok
             onAccepted:{
-                root.savePalettes(root.namedPalettes.filter(p=>p.name!==root.activePaletteName),"")
+                root.savePalettes(root.namedPalettes.filter(p=>p.name!==root.activePaletteName),Colors.defaultSwatches)
                 paletteManager.selectedSwatch=-1
             }
         }
@@ -2692,6 +4451,7 @@ ApplicationWindow {
         onClosed:if(quickPopup.opened)quickPopup.contentItem.forceActiveFocus();else canvas.forceActiveFocus()
         background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         contentItem:ColumnLayout {
+            spacing:SettingGap.related
             Rectangle {
                 id:svPlane
                 Layout.fillWidth:true;implicitHeight:150;radius:8;clip:true
@@ -2716,12 +4476,16 @@ ApplicationWindow {
             }
             RowLayout{
                 Layout.fillWidth:true
-                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:root.rgb(quickPopup.current);border.color:"#c9ced4"}
-                ToolGlyph{svg:"M 4 12 L 20 12 M 14 6 L 20 12 L 14 18"}
-                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:advancedColor.selected;border.color:"#c9ced4"}
+                Layout.topMargin:SettingGap.setting
+                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:root.rgb(quickPopup.current);border.color:root.uiOutline}
+                ToolGlyph{svg:glyphs.arrowRight}
+                Rectangle{Layout.fillWidth:true;implicitHeight:36;radius:8;color:advancedColor.selected;border.color:root.uiOutline}
             }
-            TextField{
-                Layout.fillWidth:true
+            SettingField{
+                Layout.alignment:Qt.AlignHCenter
+                widthSample:"#WWWWWW"
+                Layout.minimumWidth:implicitWidth
+                maximumLength:7
                 objectName:"customHexField"
                 text:"#"+[advancedColor.selected.r,advancedColor.selected.g,advancedColor.selected.b].map(v=>Math.round(v*255).toString(16).padStart(2,"0")).join("")
                 Accessible.name:"Hex color"
@@ -2732,36 +4496,145 @@ ApplicationWindow {
             }
         }
     }
-    Dialog {
-        id: contextDialog
-        property var sections: []
-        modal: true
-        anchors.centerIn: parent
-        title: "Canvas actions"
-        width: Math.min(root.width - 24, 360)
-        standardButtons: Dialog.Close
-        onClosed: canvas.forceActiveFocus()
-        contentItem: ColumnLayout {
-            Repeater {
-                model: contextDialog.sections
-                delegate: ColumnLayout {
-                    id: section
-                    required property var modelData
-                    Label { text: section.modelData.menu.title; font.bold: true }
-                    Repeater {
-                        model: section.modelData.menu.choices
-                        delegate: Button {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            text: modelData.label
-                            onClicked: {
-                                const tool=section.modelData.tool
-                                const input=modelData.input
-                                contextDialog.close()
-                                if(input.context==="properties") {
-                                    objectInspector.openFor(tool,input)
-                                } else {
-                                    canvas.action(tool,input);canvas.forceActiveFocus()
+    Popup {
+        id:contextBubble
+        objectName:"canvasContextBubble"
+        parent:root.contentItem
+        property var sections:[]
+        property point at:Qt.point(0,0)
+        readonly property int pointerSize:9
+        readonly property bool below:at.y+height+pointerSize<=root.height-root.safeBottomMargin ||
+            at.y-height-pointerSize<root.safeMargin
+        modal:false
+        focus:true
+        closePolicy:Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        width:Math.min(296,root.width-16)
+        height:Math.min(choices.implicitHeight+pointerSize+16,root.safeHeight)
+        x:Math.max(8,Math.min(root.width-width-8,at.x-width/2))
+        y:Math.max(root.safeMargin,Math.min(root.height-root.safeBottomMargin-height,
+            below?at.y+pointerSize:at.y-height-pointerSize))
+        topPadding:below?pointerSize+8:8
+        bottomPadding:below?8:pointerSize+8
+        leftPadding:8;rightPadding:8
+        function openAt(items,position) {
+            sections=items
+            at=position
+            open()
+        }
+        // Keep focus on the actual action controls in displayed order, even
+        // across plugin sections. The same row receives keys and AT actions.
+        function focusAction(current, step) {
+            const rows=[]
+            for (let section=0;section<contextSections.count;++section) {
+                const actions=contextSections.itemAt(section).actions
+                for (let i=0;i<actions.count;++i)
+                    rows.push(actions.itemAt(i))
+            }
+            if (!rows.length) return
+            const index=rows.indexOf(current)
+            rows[index<0?(step<0?rows.length-1:0):(index+step+rows.length)%rows.length]
+                .forceActiveFocus(step<0?Qt.BacktabFocusReason:Qt.TabFocusReason)
+        }
+        function revealAction(row) {
+            const viewport=contextScroll.contentItem as Flickable
+            const y=row.mapToItem(choices,0,0).y
+            const maxY=Math.max(0,viewport.contentHeight-viewport.height)
+            if (y<viewport.contentY) viewport.contentY=Math.min(maxY,y)
+            else if (y+row.height>viewport.contentY+viewport.height)
+                viewport.contentY=Math.min(maxY,y+row.height-viewport.height)
+        }
+        onOpened: {
+            contextScroll.contentItem.contentY=0
+            Qt.callLater(()=>{if(opened)focusAction(null,1)})
+        }
+        onClosed:{
+            sections=[]
+            if(!objectInspector.visible)canvas.forceActiveFocus()
+            Qt.callLater(()=>{if(!visible)framePresenters.releaseClipboardSnapshot()})
+        }
+        background:Item {
+            Shape {
+                x:Math.max(15,Math.min(contextBubble.width-31,contextBubble.at.x-contextBubble.x-8))
+                y:contextBubble.below?0:parent.height
+                width:16
+                ShapePath {
+                    strokeColor:root.uiOutline
+                    fillColor:root.uiSurface
+                    startX:0;startY:contextBubble.below?contextBubble.pointerSize:-contextBubble.pointerSize
+                    PathLine{x:8;y:0}
+                    PathLine{x:16;y:contextBubble.below?contextBubble.pointerSize:-contextBubble.pointerSize}
+                }
+            }
+            Rectangle {
+                x:0;y:contextBubble.below?contextBubble.pointerSize:0
+                width:parent.width;height:parent.height-contextBubble.pointerSize
+                radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline
+            }
+        }
+        contentItem:SidebarScrollView {
+            id:contextScroll
+            clip:true
+            contentWidth:availableWidth
+            Accessible.role:Accessible.Grouping
+            Accessible.name:qsTr("Context actions")
+
+            ColumnLayout {
+                id:choices
+                width:contextBubble.availableWidth
+                spacing:1
+                Repeater {
+                    id:contextSections
+                    model:contextBubble.sections
+                    delegate:ColumnLayout {
+                        id:section
+                        Layout.fillWidth:true
+                        spacing:1
+                        required property var modelData
+                        property alias actions:actionRows
+                        UtilitySection {
+                            text:section.modelData.menu.title
+                            elide:Text.ElideRight
+                            Accessible.role:Accessible.Heading
+                            Accessible.name:text
+                        }
+                        Repeater {
+                            id:actionRows
+                            model:section.modelData.menu.choices
+                            delegate:UtilityRow {
+                                id:actionRow
+                                objectName:modelData.pagePaper?"canvasPagePaperAction":"canvasContextAction"
+                                required property var modelData
+                                text:modelData.label
+                                Accessible.role:Accessible.Button
+                                Accessible.name:text
+                                Accessible.description:section.modelData.menu.title
+                                Accessible.focusable:true
+                                onActiveFocusChanged:if(activeFocus)contextBubble.revealAction(actionRow)
+                                Keys.onDownPressed:contextBubble.focusAction(actionRow,1)
+                                Keys.onUpPressed:contextBubble.focusAction(actionRow,-1)
+                                Keys.onTabPressed:contextBubble.focusAction(actionRow,1)
+                                Keys.onBacktabPressed:contextBubble.focusAction(actionRow,-1)
+                                Keys.onReturnPressed:click()
+                                Keys.onEnterPressed:click()
+                                onClicked:{
+                                    const tool=section.modelData.tool
+                                    const input=modelData.input
+                                    const choice=modelData
+                                    const slot=choice.clipboardSlot
+                                    const at=contextBubble.at
+                                    contextBubble.close()
+                                    if(choice.pagePaper){paperSettings.begin();return}
+                                    if(slot||choice.clipboardTool){
+                                        root.applyPasteChoice(choice,at)
+                                        return
+                                    }
+                                    if(choice.frameAction){
+                                        framePresenters.invokeFrameContext(choice,at)
+                                        return
+                                    }
+                                    if(framePresenters.invokeContext(tool,input,canvas.mapToItem(null,at.x,at.y)))return
+                                    if(input.context==="properties")objectInspector.openFor(tool,input)
+                                    else canvas.action(tool,input)
                                 }
                             }
                         }
@@ -2772,31 +4645,26 @@ ApplicationWindow {
     }
     // Instance properties are distinct from persistent insertion settings.
     // The catalog, reference choices, units and locks come from the provider.
-    Popup {
+    DockUtilityPanel {
         id: objectInspector
         objectName:"objectPropertyInspector"
-        parent:root.contentItem
-        modal:false
-        focus:true
-        z:31
         padding:12
-        width:Math.min(340,Math.max(1,root.width-root.compactRailWidth-16))
-        height:Math.min(root.safeHeight,body.implicitHeight+24)
-        x:root.popupX(root.anchorRect(dock),width,height,true)
-        y:root.popupY(root.anchorRect(dock),width,height,true)
-        closePolicy:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        desiredWidth:340
         property string toolId:""
         property string objectId:""
         property var descriptor:({})
         property string editError:""
+        // The native inspector returns QVariantMap, not a QObject. In Qt 6.8
+        // typed AOT dot lookup on that map can crash before the panel opens.
+        function mapValue(map,key){return map[key]}
         function refresh(){
             const next=canvas.objectProperties(toolId,objectId)
-            if(!next.object){close();return}
+            if(!mapValue(next,"object")){close();return}
             descriptor=next
         }
         function openFor(tool,input){
             const result=canvas.actionResult(tool,input)
-            if(!result.ok)return
+            if(!mapValue(result,"ok"))return
             toolId=tool;objectId=input.object
             editError=""
             refresh()
@@ -2810,18 +4678,18 @@ ApplicationWindow {
             const change={key:field.key,value:n}
             if(reference)change.reference=reference
             const result=canvas.actionResult(toolId,{context:"set-property",object:objectId,change:change})
-            editError=result.ok?"":String(result.error||"Edit rejected")
-            if(result.ok)Qt.callLater(refresh)
+            const ok=mapValue(result,"ok")
+            editError=ok?"":String(mapValue(result,"error")||"Edit rejected")
+            if(ok)Qt.callLater(refresh)
         }
         onClosed:canvas.forceActiveFocus()
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
-        contentItem:ScrollView{
+        contentItem:SidebarScrollView {
             clip:true
             contentWidth:availableWidth
             ColumnLayout{
                 id:body
                 width:parent.width
-                spacing:8
+                spacing:SettingGap.setting
                 RowLayout{
                     Layout.fillWidth:true
                     Label{Layout.fillWidth:true;text:"Properties";font.bold:true}
@@ -2851,24 +4719,47 @@ ApplicationWindow {
                         id:propertyRow
                         required property var modelData
                         Layout.fillWidth:true
-                        spacing:2
+                        spacing:SettingGap.related
                         readonly property bool locked:!!modelData.read_only_reason
                         property var references:modelData.references||[]
+                        property var choices:modelData.choices||[]
                         RowLayout{
                             Layout.fillWidth:true
-                            Label{Layout.fillWidth:true;text:propertyRow.modelData.label;wrapMode:Text.WordWrap}
-                            TextField{
+                            Label{Layout.fillWidth:true;Layout.minimumWidth:0;text:propertyRow.modelData.label;wrapMode:Text.Wrap}
+                            SettingField{
                                 id:entry
-                                Layout.preferredWidth:108
-                                text:String(Number(Number(propertyRow.modelData.value).toPrecision(12)))
+                                objectName:propertyRow.modelData.toggle?"":"object-property-"+propertyRow.modelData.key
+                                visible:!propertyRow.modelData.toggle&&propertyRow.choices.length===0
+                                widthSample:"−1234.5678"
+                                unit:propertyRow.modelData.unit||""
+                                Layout.maximumWidth:Math.max(root.touchTarget,body.width*.43)
+                                horizontalAlignment:Text.AlignRight
+                                Accessible.name:propertyRow.modelData.label+(unit?" ("+unit+")":"")
+                                text:String(Number(Number(propertyRow.modelData.value).toPrecision(8)))
                                 readOnly:propertyRow.locked
                                 selectByMouse:true
                                 inputMethodHints:Qt.ImhFormattedNumbersOnly
                                 onAccepted:if(!propertyRow.locked)objectInspector.commit(propertyRow.modelData,text,referenceBox.currentValue)
                             }
-                            Label{text:propertyRow.modelData.unit||"";color:root.uiOnSurfaceVariant}
+                            Switch{
+                                objectName:propertyRow.modelData.toggle?"object-property-"+propertyRow.modelData.key:""
+                                visible:!!propertyRow.modelData.toggle
+                                enabled:!propertyRow.locked
+                                checked:propertyRow.modelData.value===1
+                                onToggled:objectInspector.commit(propertyRow.modelData,checked?1:0,null)
+                            }
+                            ComboBox{
+                                id:propertyChoice
+                                visible:propertyRow.choices.length>0
+                                enabled:!propertyRow.locked
+                                Layout.preferredWidth:166
+                                model:propertyRow.choices
+                                textRole:"label";valueRole:"value"
+                                currentIndex:propertyRow.choices.findIndex(choice=>choice.value===propertyRow.modelData.value)
+                                onActivated:(index)=>objectInspector.commit(propertyRow.modelData,valueAt(index),null)
+                            }
                             Button{
-                                visible:!propertyRow.locked
+                                visible:!propertyRow.modelData.toggle&&!propertyRow.locked&&propertyRow.choices.length===0
                                 text:"Set"
                                 onClicked:objectInspector.commit(propertyRow.modelData,entry.text,referenceBox.currentValue)
                             }
@@ -2905,32 +4796,557 @@ ApplicationWindow {
             function onToolSettingsChanged(){if(objectInspector.opened)Qt.callLater(objectInspector.refresh)}
         }
     }
+    DockUtilityPanel {
+        id:documentPalette
+        objectName:"documentPaletteEditor"
+        title:"Document colors"
+        desiredWidth:460
+        onClosed:canvas.forceActiveFocus()
+        property var draft:({presets:{},active:null,paper:null})
+        property string editing:""
+        readonly property var presetNames:Object.keys(draft.presets||{})
+        readonly property var slots:draft.active&&draft.presets[draft.active]?draft.presets[draft.active]:({})
+        function has(map,key){return Object.prototype.hasOwnProperty.call(map,key)}
+        function put(map,key,value){
+            Object.defineProperty(map,key,{value:value,enumerable:true,configurable:true,writable:true})
+        }
+        function begin(){draft=root.paintDraft();presetName.text="";clearEditor();open()}
+        function clearEditor(){editing="";slotKey.text="";slotLabel.text="";slotHex.text="#202020"}
+        function selectPreset(name){draft=Object.assign({},draft,{active:name});clearEditor()}
+        function makePreset(){
+            const name=presetName.text.trim()
+            if(!name||has(draft.presets,name))return
+            const next=JSON.parse(JSON.stringify(draft))
+            put(next.presets,name,JSON.parse(JSON.stringify(slots)))
+            next.active=name;draft=next;presetName.text="";clearEditor()
+        }
+        function updateSlot(){
+            const key=editing||slotKey.text.trim()
+            if(!draft.active||!key||(!editing&&has(slots,key))||!slotHex.acceptableInput)return
+            const next=JSON.parse(JSON.stringify(draft))
+            put(next.presets[next.active],key,{label:slotLabel.text.trim()||key,rgb:root.parsePaintHex(slotHex.text)})
+            draft=next;clearEditor()
+        }
+        contentItem:SidebarScrollView {
+            id:documentPaletteScroll
+            contentWidth:availableWidth
+            ColumnLayout {
+                width:documentPaletteScroll.availableWidth
+                spacing:SettingGap.related
+                Label{text:documentPalette.title;font.pixelSize:22;Layout.fillWidth:true}
+                Label{Layout.fillWidth:true;wrapMode:Text.WordWrap;text:"Linked brushes and paper follow their keys. Fixed colors never change when you switch palettes."}
+                ComboBox{
+                    objectName:"documentPaletteChooser"
+                    visible:documentPalette.presetNames.length>0
+                    Layout.fillWidth:true
+                    Accessible.name:"Active document palette"
+                    model:documentPalette.presetNames
+                    currentIndex:documentPalette.presetNames.indexOf(documentPalette.draft.active)
+                    onActivated:documentPalette.selectPreset(currentText)
+                }
+                Label {
+                    visible:documentPalette.presetNames.length===0
+                    Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.setting
+                    wrapMode:Text.Wrap
+                    text:qsTr("Create a palette to start linking swatches.")
+                    color:root.uiOnSurfaceVariant
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    SettingField{id:presetName;objectName:"documentPaletteName";Layout.fillWidth:true;placeholderText:"New palette name";maximumLength:64;Accessible.name:"New palette name"}
+                    Button{
+                        objectName:"createDocumentPalette";text:"Create"
+                        enabled:!!presetName.text.trim()&&!documentPalette.has(documentPalette.draft.presets,presetName.text.trim())
+                        onClicked:documentPalette.makePreset()
+                    }
+                }
+                UtilitySection {
+                    visible:!!documentPalette.draft.active
+                    text:qsTr("LINKED SWATCHES")
+                    Layout.leftMargin:0
+                }
+                SidebarScrollView {
+                    visible:slotList.implicitHeight>0
+                    Layout.fillWidth:true
+                    Layout.preferredHeight:Math.min(170,slotList.implicitHeight)
+                    contentWidth:availableWidth
+                    clip:true
+                    Column {
+                        id:slotList
+                        width:parent.width
+                        spacing:2
+                        Repeater{
+                            model:Object.keys(documentPalette.slots)
+                            delegate:Button{
+                                required property string modelData
+                                width:slotList.width
+                                objectName:"editDocumentSwatch-"+modelData
+                                id:slotButton
+                                readonly property var swatch:documentPalette.slots[modelData]
+                                text:swatch.label===modelData?modelData+"  "+root.hex(swatch.rgb):swatch.label+" ("+modelData+")  "+root.hex(swatch.rgb)
+                                Rectangle{
+                                    x:12;anchors.verticalCenter:parent.verticalCenter;width:16;height:16;radius:8
+                                    color:root.rgb(slotButton.swatch.rgb);border.color:root.uiOutline
+                                }
+                                onClicked:{
+                                    documentPalette.editing=modelData;slotKey.text=modelData
+                                    const swatch=documentPalette.slots[modelData]
+                                    slotLabel.text=swatch.label;slotHex.text=root.hex(swatch.rgb)
+                                }
+                            }
+                        }
+                    }
+                }
+                RowLayout{
+                    Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.setting
+                    visible:!!documentPalette.draft.active
+                    SettingField{id:slotKey;objectName:"documentSwatchKey";Layout.fillWidth:true;Layout.preferredWidth:70;placeholderText:"Key";maximumLength:96;readOnly:!!documentPalette.editing;Accessible.name:"Swatch key"}
+                    SettingField{id:slotLabel;objectName:"documentSwatchLabel";Layout.fillWidth:true;placeholderText:"Label";maximumLength:96;Accessible.name:"Swatch label"}
+                    SettingField{
+                        id:slotHex;objectName:"documentSwatchHex";widthSample:"#WWWWWW";placeholderText:"#000000";maximumLength:7
+                        validator:RegularExpressionValidator{regularExpression:/#[0-9a-fA-F]{6}/}
+                        Accessible.name:"Swatch RGB hex"
+                    }
+                }
+                RowLayout {
+                    visible:!!documentPalette.draft.active
+                    Button{
+                        objectName:"storeDocumentSwatch"
+                        text:documentPalette.editing?"Update swatch":"Add swatch"
+                        enabled:slotHex.acceptableInput&&!!slotKey.text.trim()&&
+                            (!!documentPalette.editing||!documentPalette.has(documentPalette.slots,slotKey.text.trim()))
+                        onClicked:documentPalette.updateSlot()
+                    }
+                    Button{text:"New swatch";visible:!!documentPalette.editing;onClicked:documentPalette.clearEditor()}
+                    Button{
+                        text:"Remove swatch";visible:!!documentPalette.editing
+                        onClicked:{
+                            const next=JSON.parse(JSON.stringify(documentPalette.draft))
+                            delete next.presets[next.active][documentPalette.editing]
+                            documentPalette.draft=next;documentPalette.clearEditor()
+                        }
+                    }
+                }
+                RowLayout {
+                    Item{Layout.fillWidth:true}
+                    Button{objectName:"cancelDocumentPalette";text:"Cancel";onClicked:documentPalette.close()}
+                    Button{
+                        id:commitDocumentPalette
+                        objectName:"applyDocumentPalette";text:"Save and activate"
+                        enabled:!!documentPalette.draft.active
+                        implicitHeight:root.touchTarget
+                        background:Rectangle{radius:16;color:commitDocumentPalette.enabled?root.uiPrimary:root.uiContainer}
+                        contentItem:Label{text:commitDocumentPalette.text;color:commitDocumentPalette.enabled?"white":root.uiOnSurface;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+                        onClicked:if(canvas.setDocumentPaint(documentPalette.draft))documentPalette.close()
+                    }
+                }
+            }
+        }
+    }
+
+    DockUtilityPanel {
+        id:paperSettings
+        objectName:"paperSettings"
+        title:"Canvas paper"
+        property bool documentColor:false
+        property string slot:""
+        function begin(){
+            paperPattern.currentIndex=root.paperStyle.pattern
+            customPaper.checked=root.paperStyle.customColor
+            const authored=canvas.documentPaint.catalog?.paper
+            slot=authored&&authored.slot?authored.slot:""
+            documentColor=!!authored
+            paperColor.text=authored?root.hex(authored.fallback):root.paperStyle.color
+            paperX.value=root.paperStyle.x
+            paperY.value=root.paperStyle.y
+            open()
+        }
+        desiredWidth:380
+        onClosed:canvas.forceActiveFocus()
+        contentItem:SidebarScrollView {
+            id:paperSettingsScroll
+            contentWidth:availableWidth
+            ColumnLayout {
+                width:paperSettingsScroll.availableWidth
+                spacing:SettingGap.related
+                Label{text:paperSettings.title;font.pixelSize:22;Layout.fillWidth:true}
+                Label{ text:"Paper is only visible on the canvas. Spacing is in canvas units."; wrapMode:Text.WordWrap; Layout.fillWidth:true; Layout.bottomMargin:SettingGap.setting }
+                UtilitySection {text:qsTr("PATTERN");Layout.leftMargin:0}
+                ComboBox {
+                    id:paperPattern
+                    objectName:"paperPattern"
+                    Accessible.name:"Paper pattern"
+                    Layout.fillWidth:true
+                    model:["Plain","Ruled","Rectangular grid","Hexagonal grid","Dot grid"]
+                }
+                GridLayout {
+                    columns:2
+                    visible:paperPattern.currentIndex>0
+                    Label {
+                        visible:paperX.visible
+                        text:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
+                    }
+                    SpinBox {
+                        id:paperX
+                        objectName:"paperX"
+                        Accessible.name:paperPattern.currentIndex===3?"Hex side length":"Horizontal spacing"
+                        visible:paperPattern.currentIndex>1
+                        editable:true;from:8;to:512
+                    }
+                    Label{visible:paperY.visible;text:paperPattern.currentIndex===1?"Line spacing":"Vertical spacing"}
+                    SpinBox {
+                        id:paperY
+                        objectName:"paperY"
+                        Accessible.name:paperPattern.currentIndex===1?"Line spacing":"Vertical spacing"
+                        visible:paperPattern.currentIndex!==3
+                        editable:true;from:8;to:512
+                    }
+                }
+                UtilitySection {text:qsTr("PAPER COLOR");Layout.leftMargin:0}
+                ComboBox{
+                    objectName:"paperPaintSource"
+                    Accessible.name:"Paper color source"
+                    Layout.fillWidth:true
+                    model:["Device paper color","Fixed document RGB"].concat(root.documentSlotKeys.map(key=>root.documentSlot(key).label+" ("+key+")"),
+                        paperSettings.slot&&!root.documentSlot(paperSettings.slot)?["Unavailable ("+paperSettings.slot+")"]:[])
+                    currentIndex:!paperSettings.documentColor?0:!paperSettings.slot?1:
+                        root.documentSlot(paperSettings.slot)?2+root.documentSlotKeys.indexOf(paperSettings.slot):model.length-1
+                    onActivated:index=>{
+                        paperSettings.documentColor=index>0
+                        paperSettings.slot=index<2?"":(root.documentSlotKeys[index-2]||paperSettings.slot)
+                        const chosen=root.documentSlot(paperSettings.slot)
+                        if(chosen)paperColor.text=root.hex(chosen.rgb)
+                    }
+                }
+                Label{
+                    visible:paperSettings.documentColor&&!!paperSettings.slot&&!root.documentSlot(paperSettings.slot)
+                    Layout.fillWidth:true;wrapMode:Text.WordWrap
+                    text:"This palette lacks the selected Paper key. Using the saved fallback instead."
+                }
+                CheckBox{id:customPaper;objectName:"customPaper";visible:!paperSettings.documentColor;text:"Custom device color"}
+                SettingField {
+                    id:paperColor
+                    objectName:"paperColor"
+                    visible:paperSettings.documentColor||customPaper.checked
+                    Accessible.name:paperSettings.slot?"Paper fallback RGB hex":"Paper RGB hex"
+                    placeholderText:"#faf9f4"
+                    widthSample:"#WWWWWW"
+                    validator:RegularExpressionValidator{regularExpression:/#[0-9a-fA-F]{6}/}
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.section
+                    Item{Layout.fillWidth:true}
+                    Button{text:"Cancel";onClicked:paperSettings.close()}
+                    Button {
+                        id:commitPaperStyle
+                        objectName:"applyPaperSettings"
+                        text:"Apply"
+                        enabled:(!paperSettings.documentColor&&!customPaper.checked)||paperColor.acceptableInput
+                        implicitHeight:root.touchTarget
+                        background:Rectangle{radius:16;color:commitPaperStyle.enabled?root.uiPrimary:root.uiContainer}
+                        contentItem:Label{text:commitPaperStyle.text;color:commitPaperStyle.enabled?"white":root.uiOnSurface;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+                        onClicked:{
+                            const draft=root.paintDraft()
+                            const paper=paperSettings.documentColor?{slot:paperSettings.slot||null,fallback:root.parsePaintHex(paperColor.text)}:null
+                            if(JSON.stringify(draft.paper)!==JSON.stringify(paper)){
+                                draft.paper=paper
+                                if(!canvas.setDocumentPaint(draft))return
+                            }
+                            if(!root.applyPaperStyle({pattern:paperPattern.currentIndex,
+                                customColor:paperSettings.documentColor?root.paperStyle.customColor:customPaper.checked,
+                                color:paperSettings.documentColor?root.paperStyle.color:paperColor.text,
+                                x:paperX.value,y:paperY.value},true))return
+                            paperSettings.close()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
     Dialog {
+        id:renamePage
+        objectName:"renamePageDialog"
+        parent:Overlay.overlay;anchors.centerIn:parent
+        title:qsTr("Rename page");modal:true
+        standardButtons:Dialog.Ok|Dialog.Cancel
+        property string pageId:""
+        onOpened:{
+            pageId=canvas.notebookPages.active
+            renameText.text=canvas.pageTitle(pageId)
+            renameText.forceActiveFocus();renameText.selectAll()
+        }
+        onAccepted:canvas.renameNotebookPage(pageId,renameText.text)
+        TextField {
+            id:renameText;objectName:"pageTitleInput";maximumLength:80
+            placeholderText:qsTr("Page name");Accessible.name:placeholderText
+            implicitWidth:Math.min(root.width-72,300);implicitHeight:root.touchTarget
+            onAccepted:renamePage.accept()
+        }
+    }
+    DockUtilityPanel {
+        id:pageSize
+        objectName:"notebookPageSizeDialog"
+        title:!adding?qsTr("Change page size"):
+            pagePicker.index===pagePicker.pages.length-1?qsTr("Add page"):qsTr("Insert after current page")
+        property bool adding:true
+        property bool returnToNotebook:false
+        desiredWidth:390
+        function begin(add) {
+            returnToNotebook=pagePicker.opened
+            if(returnToNotebook)fileMenu.close()
+            adding=add
+            const current=(canvas.notebookPages.pages||[]).find(p=>p.id===canvas.notebookPages.active)
+            sheetSize.currentIndex=add?5:current&&current.width_mm>0?12:0
+            sheetOrientation.currentIndex=0
+            pageWidth.text=String(!add&&current&&current.width_mm>0?current.width_mm:210)
+            pageHeight.text=String(!add&&current&&current.height_mm>0?current.height_mm:297)
+            open()
+        }
+        function finish(){close()}
+        onClosed:{
+            const reopen=returnToNotebook
+            returnToNotebook=false
+            if(reopen)Qt.callLater(()=>{
+                if(!root.sidebarUtility)fileMenu.openSection("notebook")
+            })
+        }
+        contentItem:SidebarScrollView {
+            id:pageSizeScroll
+            contentWidth:availableWidth
+            ColumnLayout {
+                width:pageSizeScroll.availableWidth
+                spacing:SettingGap.related
+                Label{text:pageSize.title;font.pixelSize:22;Layout.fillWidth:true}
+                Label{text:pageSize.adding?"Choose an infinite canvas or a sheet.":"Ink is kept beyond a smaller sheet’s edge.";Layout.fillWidth:true;wrapMode:Text.WordWrap}
+                ComboBox {
+                    id:sheetSize
+                    objectName:"notebookSheetSize"
+                    Accessible.name:"Page size"
+                    Layout.fillWidth:true
+                    model:["Infinite","DIN A0","DIN A1","DIN A2","DIN A3","DIN A4","DIN A5","DIN A6","DIN A7","DIN A8","DIN A9","DIN A10","Custom size"]
+                }
+                ComboBox {
+                    id:sheetOrientation
+                    objectName:"notebookSheetOrientation"
+                    Accessible.name:"Page orientation"
+                    Layout.fillWidth:true
+                    visible:sheetSize.currentIndex>0&&sheetSize.currentIndex<12
+                    model:["Portrait","Landscape"]
+                }
+                GridLayout {
+                    Layout.fillWidth:true
+                    columns:2
+                    visible:sheetSize.currentIndex===12
+                    Label{text:"Width (mm)"}
+                    SettingField{
+                        id:pageWidth;objectName:"notebookSheetWidth";Accessible.name:"Width in millimetres"
+                        widthSample:"10000.00"
+                        inputMethodHints:Qt.ImhFormattedNumbersOnly
+                        validator:DoubleValidator{bottom:1;top:10000;decimals:2;notation:DoubleValidator.StandardNotation}
+                    }
+                    Label{text:"Height (mm)"}
+                    SettingField{
+                        id:pageHeight;objectName:"notebookSheetHeight";Accessible.name:"Height in millimetres"
+                        widthSample:"10000.00"
+                        inputMethodHints:Qt.ImhFormattedNumbersOnly
+                        validator:DoubleValidator{bottom:1;top:10000;decimals:2;notation:DoubleValidator.StandardNotation}
+                    }
+                }
+                RowLayout {
+                    Layout.fillWidth:true
+                    Layout.topMargin:SettingGap.section
+                    Button{text:"Cancel";onClicked:pageSize.finish()}
+                    Item{Layout.fillWidth:true}
+                    Button{
+                        id:applySheet
+                        objectName:"applyNotebookSheetSize"
+                        text:pageSize.adding?"Add page":"Apply"
+                        enabled:sheetSize.currentIndex!==12||(pageWidth.acceptableInput&&pageHeight.acceptableInput)
+                        implicitHeight:root.touchTarget
+                        background:Rectangle{radius:16;color:applySheet.enabled?root.uiPrimary:root.uiContainer}
+                        contentItem:Label{text:applySheet.text;color:applySheet.enabled?"white":root.uiOnSurface;horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
+                        onClicked:{
+                            const index=sheetSize.currentIndex
+                            const options=index===0?{size:"infinite"}:index===12?{size:"custom",
+                                width_mm:Number.fromLocaleString(Qt.locale(),pageWidth.text),
+                                height_mm:Number.fromLocaleString(Qt.locale(),pageHeight.text)}:
+                                {size:"iso",number:index-1,landscape:sheetOrientation.currentIndex===1}
+                            if(!((pageSize.adding?canvas.insertNotebookPage(options):canvas.setNotebookPageSize(options))))return
+                            pageSize.finish()
+                            canvas.forceActiveFocus()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DockUtilityPanel {
+        id:savedViewsPanel
+        objectName:"savedViewsPanel"
+        property rect captureArea
+        property var renaming:null
+        desiredWidth:360
+        onPanelOpened:{captureArea=root.visibleViewArea();savedViewName.clear();externalTarget.clear()}
+        onClosed:renaming=null
+        function providerLabel(entry) {
+            if(entry.provider==="canvas.external")return qsTr("Web link")
+            if(entry.provider==="canvas.viewport")return qsTr("Canvas view")
+            if(entry.provider==="canvas.page")return qsTr("Notebook page")
+            return framePresenters.destinationLabel(entry)||qsTr("Unavailable type")
+        }
+        contentItem:ColumnLayout {
+            spacing:SettingGap.related
+            RowLayout {
+                Layout.fillWidth:true
+                Label{text:qsTr("Saved views");font.pixelSize:23;Layout.fillWidth:true}
+                IconButton{glyph:glyphs.close;label:qsTr("Close saved views");onClicked:savedViewsPanel.close()}
+            }
+            Label {
+                visible:canvas.savedDestinations.length===0
+                text:qsTr("Save a canvas view to return to the same area later.")
+                Layout.fillWidth:true;wrapMode:Text.Wrap;color:root.uiOnSurfaceVariant
+            }
+            SidebarListView {
+                id:savedDestinationList
+                objectName:"savedDestinationList"
+                Layout.fillWidth:true;Layout.fillHeight:true
+                model:canvas.savedDestinations
+                clip:true
+                delegate:RowLayout {
+                    id:savedRow
+                    required property var modelData
+                    width:ListView.view.width
+                    spacing:4
+                    ItemDelegate {
+                        objectName:"savedDestination-"+savedRow.modelData.id
+                        Layout.fillWidth:true;Layout.minimumWidth:0
+                        implicitHeight:66
+                        Accessible.name:savedRow.modelData.label
+                        Accessible.description:savedViewsPanel.providerLabel(savedRow.modelData)
+                        contentItem:RowLayout {
+                            spacing:8
+                            Image {
+                                id:targetPreview
+                                property string pageId:savedRow.modelData.payload?.page_id||""
+                                Layout.preferredWidth:44;Layout.preferredHeight:48
+                                visible:status===Image.Ready
+                                fillMode:Image.PreserveAspectFit
+                                source:pageId?canvas.pagePreview(pageId):""
+                                Accessible.ignored:true
+                                Connections {
+                                    target:canvas
+                                    function onPagePreviewReady(id,image){if(id===targetPreview.pageId)targetPreview.source=image}
+                                }
+                            }
+                            ToolGlyph {
+                                visible:!targetPreview.visible
+                                svg:glyphs.bookmark
+                                ink:root.uiIndicator
+                                Layout.preferredWidth:44
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth:true
+                                Label {
+                                    text:savedRow.modelData.label;elide:Text.ElideRight
+                                    Layout.fillWidth:true;font.weight:Font.Medium
+                                }
+                                Label {
+                                    text:savedViewsPanel.providerLabel(savedRow.modelData)
+                                    Layout.fillWidth:true;font.pixelSize:11;color:root.uiOnSurfaceVariant
+                                }
+                            }
+                        }
+                        onClicked:{
+                            const destination=savedRow.modelData.id
+                            savedViewsPanel.close()
+                            Qt.callLater(()=>{
+                                if(!canvas.followSavedDestination(destination,root.visibleViewArea()))
+                                    savedViewsPanel.open()
+                            })
+                        }
+                    }
+                    IconButton {
+                        objectName:"renameSavedDestination-"+savedRow.modelData.id
+                        glyph:glyphs.adjustments
+                        label:qsTr("Rename saved view")
+                        onClicked:{
+                            savedViewsPanel.renaming=savedRow.modelData.id
+                            savedViewName.text=savedRow.modelData.label
+                            savedViewName.forceActiveFocus()
+                        }
+                    }
+                    IconButton {
+                        glyph:glyphs.close
+                        label:qsTr("Remove saved view")
+                        onClicked:canvas.removeSavedDestination(savedRow.modelData.id)
+                    }
+                }
+            }
+            TextField {
+                id:savedViewName
+                objectName:"savedViewName"
+                Layout.fillWidth:true;implicitHeight:root.touchTarget
+                maximumLength:80;placeholderText:qsTr("Name this view or link")
+                Accessible.name:qsTr("Saved view name")
+            }
+            TextField {
+                id:externalTarget
+                objectName:"savedViewUrl"
+                visible:!savedViewsPanel.renaming
+                Layout.fillWidth:true;implicitHeight:root.touchTarget
+                maximumLength:2048
+                inputMethodHints:Qt.ImhUrlCharactersOnly
+                placeholderText:qsTr("Optional web address")
+                Accessible.name:placeholderText
+            }
+            Button {
+                objectName:"saveCurrentView"
+                Layout.fillWidth:true;implicitHeight:root.touchTarget
+                highlighted:true;enabled:!!savedViewName.text.trim()
+                text:savedViewsPanel.renaming?qsTr("Save name"):externalTarget.text.trim()?qsTr("Save link"):qsTr("Save current view")
+                onClicked:{
+                    const label=savedViewName.text
+                    const ok=savedViewsPanel.renaming?canvas.renameSavedDestination(savedViewsPanel.renaming,label):
+                        externalTarget.text.trim()?canvas.saveExternalDestination(label,externalTarget.text.trim()):
+                        canvas.saveViewportDestination(label,root.visibleViewArea())
+                    if(ok){savedViewsPanel.renaming=null;savedViewName.clear();externalTarget.clear()}
+                }
+            }
+        }
+    }
+
+    DockUtilityPanel {
         id: inputSettings
+        objectName:"inputSettingsPanel"
         property var draft: []
-        anchors.centerIn: parent
-        width: Math.min(root.width-16,720)
-        height: Math.min(root.height-24,640)
-        modal: true
+        desiredWidth:480
+        minimumPanelWidth:320
         title: "Input bindings"
-        standardButtons: Dialog.Cancel
         onClosed: canvas.forceActiveFocus()
         contentItem: ColumnLayout {
+            Label{text:inputSettings.title;font.pixelSize:22;Layout.fillWidth:true}
             Label { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: "Use + to combine signals, e.g. key.space or mod.ctrl+key.z. Device scope is optional. Higher priority wins. Hold bindings select a tool for the next gesture only." }
-            ListView {
+            SidebarListView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
-                spacing: 8
+                spacing: SettingGap.section
                 model: inputSettings.draft.length
                 delegate: ColumnLayout {
                     id: bindingRow
                     required property int index
                     property var rule: inputSettings.draft[index]
                     width: ListView.view.width
+                    spacing:SettingGap.related
                     RowLayout {
                         Layout.fillWidth: true
-                        TextField { Layout.fillWidth: true; text: bindingRow.rule.chord.join("+"); placeholderText: "Chord"; onTextEdited: bindingRow.rule.chord=text.split("+").map(s=>s.trim()).filter(s=>s.length) }
+                        SettingField { Layout.fillWidth: true; text: bindingRow.rule.chord.join("+"); placeholderText: "Chord"; onTextEdited: bindingRow.rule.chord=text.split("+").map(s=>s.trim()).filter(s=>s.length) }
                         ComboBox {
                             model: ["hold","select","toggle","action"]
                             currentIndex: model.indexOf(bindingRow.rule.mode)
@@ -2940,18 +5356,24 @@ ApplicationWindow {
                     }
                     RowLayout {
                         Layout.fillWidth: true
-                        TextField { Layout.fillWidth: true; text: bindingRow.rule.target; placeholderText: "Target ID"; onTextEdited: bindingRow.rule.target=text }
-                        TextField { Layout.preferredWidth: 120; text: (bindingRow.rule.devices || []).join(","); placeholderText: "Devices"; onTextEdited: bindingRow.rule.devices=text.split(",").map(s=>s.trim()).filter(s=>s.length) }
-                        SpinBox { from: -1000; to: 1000; value: bindingRow.rule.priority || 0; onValueModified: bindingRow.rule.priority=value }
+                        SettingField { Layout.fillWidth: true; text: bindingRow.rule.target; placeholderText: "Target ID"; onTextEdited: bindingRow.rule.target=text }
+                        SettingField { Layout.preferredWidth: 84; text: (bindingRow.rule.devices || []).join(","); placeholderText: "Devices"; onTextEdited: bindingRow.rule.devices=text.split(",").map(s=>s.trim()).filter(s=>s.length) }
                     }
-                    TextField { Layout.fillWidth: true; text: (bindingRow.rule.tools || []).join(","); placeholderText: "Active tool scopes (optional, comma-separated IDs)"; onTextEdited: bindingRow.rule.tools=text.split(",").map(s=>s.trim()).filter(s=>s.length) }
-                    CheckBox { text: "Exact modifiers"; checked: !!bindingRow.rule.exact_modifiers; onToggled: bindingRow.rule.exact_modifiers=checked }
-                    MenuSeparator { Layout.fillWidth: true }
+                    SettingField { Layout.fillWidth: true; text: (bindingRow.rule.tools || []).join(","); placeholderText: "Active tool scopes (optional, comma-separated IDs)"; onTextEdited: bindingRow.rule.tools=text.split(",").map(s=>s.trim()).filter(s=>s.length) }
+                    RowLayout {
+                        Layout.fillWidth:true
+                        CheckBox { text: "Exact modifiers"; checked: !!bindingRow.rule.exact_modifiers; onToggled: bindingRow.rule.exact_modifiers=checked }
+                        Item {Layout.fillWidth:true}
+                        Label {text:qsTr("Priority")}
+                        SpinBox { from: -1000; to: 1000; value: bindingRow.rule.priority || 0; Accessible.name:qsTr("Priority");onValueModified: bindingRow.rule.priority=value }
+                    }
+                    MenuSeparator { Layout.fillWidth: true; Layout.topMargin:SettingGap.related }
                 }
             }
             RowLayout {
+                Button {text:"Cancel";onClicked:inputSettings.close()}
                 Button { text: "Add"; onClicked: inputSettings.draft=inputSettings.draft.concat([{chord:["key.space"],devices:["mouse","pen"],mode:"hold",target:canvas.tool,input:null,priority:0,exact_modifiers:true,allow_during_gesture:false}]) }
-                Button { text: "Defaults"; onClicked: inputSettings.draft=JSON.parse(JSON.stringify(canvas.defaultBindings())) }
+                Button { text: "Reset bindings"; onClicked: inputSettings.draft=JSON.parse(JSON.stringify(canvas.defaultBindings())) }
                 Item { Layout.fillWidth: true }
                 Button { text: "Apply"; highlighted: true; onClicked: { if(canvas.setBindings(inputSettings.draft)) inputSettings.close() } }
             }
@@ -2959,49 +5381,115 @@ ApplicationWindow {
     }
     Dialog {
         id: rowAction
+        objectName:"rowActionDialog"
         property var pending: ({})
-        function openAction(action) {
+        property string targetTool: ""
+        property string actionError: ""
+        property var callback: null
+        function openCallback(label,initial,confirm,apply){
+            if(opened)return false
+            pending={label,confirm,text:initial===null?null:{key:"name",initial}}
+            actionError=""
+            callback=apply
+            actionText.text=initial||""
+            open()
+            Qt.callLater(()=>{if(opened&&pending.text){actionText.forceActiveFocus();actionText.selectAll()}})
+            return true
+        }
+        readonly property bool multiline: !!pending.text?.multiline
+        readonly property bool readOnly: !!pending.text?.read_only
+        function openAction(toolId, action) {
+            if (opened || !toolId) return false
             if (action.text || action.confirm) {
+                targetTool = toolId
+                actionError = ""
                 pending = action
-                actionText.text = action.text ? action.text.initial || "" : ""
+                let field = multiline ? actionArea : actionText
+                field.text = action.text ? action.text.initial || "" : ""
                 open()
-            } else settings.applyAction(action)
+                Qt.callLater(function() { if (rowAction.opened && pending.text) field.forceActiveFocus() })
+                return true
+            }
+            return apply(toolId,action)
         }
-        anchors.centerIn: parent
-        modal: true
-        title: pending.label || "Confirm"
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        ColumnLayout {
-            Label { visible: !!rowAction.pending.confirm; text: rowAction.pending.confirm || "" }
-            TextField { id: actionText; visible: !!rowAction.pending.text; Layout.fillWidth: true }
+        function apply(toolId,action) {
+            if(!canvas.action(toolId,action.input))return false
+            if(settings.opened&&settings.toolId===toolId)settings.menuData=menuWithVariants(toolId)
+            return true
         }
-        onClosed: if (!settings.opened) canvas.forceActiveFocus()
-        onAccepted: {
+        function submit() {
+            if(readOnly){close();return}
             let action = Object.assign({}, pending)
             if (pending.text) {
                 action.input = Object.assign({}, pending.input)
-                action.input[pending.text.key] = actionText.text
+                action.input[pending.text.key] = multiline ? actionArea.text : actionText.text
             }
-            settings.applyAction(action)
+            if(callback){
+                const result=callback(actionText.text.trim())
+                if(!result.ok){actionError=result.error||qsTr("Unable to apply change");return}
+                close();return
+            }
+            const result=canvas.actionResult(targetTool,action.input)
+            if(!result.ok){actionError=result.error || qsTr("Unable to apply change");return}
+            if(settings.opened&&settings.toolId===targetTool)settings.menuData=menuWithVariants(targetTool)
+            close()
         }
+        anchors.centerIn: parent
+        modal: true
+        width: Math.min(parent.width - 36, multiline ? 560 : 380)
+        background:Rectangle { color:root.uiSurface; radius:root.panelRadius }
+        Overlay.modal:Rectangle { color:Qt.rgba(0,0,0,0.43) }
+        title: pending.label || "Confirm"
+        contentItem: ColumnLayout {
+            spacing:SettingGap.related
+            Label { visible: !!rowAction.pending.confirm; text: rowAction.pending.confirm || ""; Layout.fillWidth:true; wrapMode:Text.WordWrap }
+            SettingField {
+                id: actionText; objectName:"rowActionLineInput"
+                visible: !!rowAction.pending.text && !rowAction.multiline
+                Layout.fillWidth: true
+                onAccepted:rowAction.submit()
+            }
+            ScrollView {
+                visible: rowAction.multiline
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(290, root.height * 0.39)
+                contentWidth:availableWidth
+                TextArea {
+                    id:actionArea; objectName:"rowActionMultilineInput"
+                    font.family:"monospace"; wrapMode: TextEdit.Wrap; textFormat:TextEdit.PlainText
+                    color:root.uiOnSurface; selectionColor:root.uiPrimary; selectedTextColor:root.uiSurface
+                    readOnly:rowAction.readOnly; selectByMouse:true
+                    Accessible.name:rowAction.title
+                }
+            }
+            Label { objectName:"rowActionError"; visible:!!rowAction.actionError; text:rowAction.actionError; color:root.uiOnSurface; Layout.fillWidth:true; wrapMode:Text.WordWrap }
+        }
+        footer: DialogButtonBox {
+            Button {
+                text:qsTr("Copy")
+                visible:rowAction.readOnly
+                objectName:"rowActionCopy"
+                onClicked:{ actionArea.selectAll(); actionArea.copy() }
+            }
+            Button { objectName:"rowActionClose"; text: rowAction.readOnly ? qsTr("Close") : qsTr("Cancel"); onClicked: rowAction.close() }
+            Button {
+                text:rowAction.callback&&rowAction.pending.confirm ? qsTr("Delete") : qsTr("Apply"); visible:!rowAction.readOnly; highlighted:true
+                objectName:"rowActionApply"; onClicked:rowAction.submit()
+            }
+        }
+        onClosed: {callback=null;canvas.forceActiveFocus()}
     }
     // Context-only actions may still use a transient host; the dock's
     // quick and full presentations share one permanently anchored slot.
-    Popup {
+    DockUtilityPanel {
         id:contextSettingsHost
-        parent:root.contentItem
-        modal:false;focus:true;z:30;padding:0
-        width:settings.panelWidth
-        height:Math.min(root.safeHeight,Math.max(140,settingsBody.implicitHeight+84))
-        x:root.popupX(root.anchorRect(dock),width,height,true)
-        y:root.popupY(root.anchorRect(dock),width,height,true)
-        closePolicy:(quickPopup.visible&&quickPopup.fromSettings)?Popup.NoAutoClose:Popup.CloseOnEscape|Popup.CloseOnPressOutside
+        objectName:"sidebarToolSettingsHost"
+        z:30;padding:0
+        desiredWidth:settings.panelWidth
         contentItem:Item {}
-        background:Rectangle{radius:root.panelRadius;color:root.uiSurface;border.color:root.uiOutline}
         onClosed:{
             if(!settings.dockMode){
                 settings.opened=false
-                settings.advancedExpanded=false
                 canvas.forceActiveFocus()
                 Qt.callLater(root.syncToolSettings)
             }
@@ -3014,206 +5502,212 @@ ApplicationWindow {
         anchors.fill:parent
         property bool dockMode:false
         property bool opened:false
-        visible:opened
+        visible:opened&&(!dockMode||root.inspectorShown)
         function open(){
             opened=true
             if(!dockMode)contextSettingsHost.open()
         }
         function close(){
             opened=false
-            advancedExpanded=false
             if(!dockMode)contextSettingsHost.close()
             dockMode=false
             canvas.forceActiveFocus()
         }
         property string toolId
+        function resetScroll() {
+            const requested=toolId
+            Qt.callLater(()=>{
+                if(toolId!==requested)return
+                const viewport=settingsScroll.contentItem
+                if(!viewport)return
+                viewport.cancelFlick()
+                viewport.contentY=viewport.originY
+            })
+        }
+        onToolIdChanged:resetScroll()
         property var menuData: ({})
         property var descriptorParameters:[]
+        readonly property bool contextual:(toolDescriptor.surfaces||[]).includes("canvas.surface.selection-inspector")
+        // Preserve the text delegates (and their focus) while values change.
+        // Track the actual action list and selection capability as bindings.
+        readonly property string inlineKeySignature:JSON.stringify(rowActions.filter(a=>isInline(a)).map(a=>a.label))
+        readonly property var inlineKeys:JSON.parse(inlineKeySignature)
+        readonly property var rowActions:menuData.rows_panel?.actions || []
+        readonly property bool compactRowActions:!!menuData.rows_panel?.reorder &&
+            rowActions.length>0&&rowActions.every(action=>!!action.icon)
+        function isInline(a){return contextual && !!a.text && !a.text.multiline && !a.text.read_only && !a.confirm}
+        function inlineAction(key){return rowActions.find(a=>isInline(a)&&a.label===key)}
+        function commitInline(action,text){
+            if(!action || !action.enabled)return qsTr("This property is no longer available")
+            if(text===(action.text.initial||""))return ""
+            const input=Object.assign({},action.input)
+            input[action.text.key]=text
+            const result=canvas.actionResult(toolId,input)
+            return result.ok?"":result.error||qsTr("Unable to apply change")
+        }
         onMenuDataChanged:{
             let next=menuData.panel?(menuData.panel.parameters||[]):[]
             if(JSON.stringify(next)!==JSON.stringify(descriptorParameters))descriptorParameters=next
         }
-        property bool advancedExpanded:false
-        onToolIdChanged:advancedExpanded=false
+        readonly property var values:menuData.panel?.values||({})
         readonly property var constructionModes:menuData.panel?(menuData.panel.construction_modes||[]):[]
         function isConstructionParameter(p){return constructionModes.length>0&&Object.prototype.hasOwnProperty.call(constructionModes[0].settings,p.key)}
         readonly property var primaryParameters:descriptorParameters.filter(p=>!p.advanced&&!isConstructionParameter(p))
         readonly property var additionalParameters:descriptorParameters.filter(p=>!!p.advanced&&!isConstructionParameter(p))
-        readonly property var orderedParameters:primaryParameters.concat(additionalParameters)
+        // The conventional brush controls stay together; tools without
+        // this trio retain their contributed order.
+        readonly property var brushBasics: {
+            const size=primaryParameters.find(p=>p.kind.type==="number"&&p.slider_style==="width")
+            const opacity=primaryParameters.find(p=>p.kind.type==="number"&&p.slider_style==="opacity")
+            const color=primaryParameters.find(p=>p.kind.type==="color")
+            return size&&opacity&&color?[size,opacity,color]:[]
+        }
+        readonly property var definingParameters:primaryParameters.filter(p=>p.defining)
+        readonly property var orderedParameters:brushBasics.concat(
+            primaryParameters.filter(p=>!p.defining&&!brushBasics.some(b=>b.key===p.key)),additionalParameters)
         readonly property var toolDescriptor:canvas.tools.find(t=>t.id===toolId)||({})
         function applyParameter(key, value) { root.applyParameter(toolId,key,value) }
         function applyAction(action) {
-            if (canvas.action(toolId, action.input))
-                menuData = canvas.menu(toolId)
+            return rowAction.apply(toolId,action)
         }
         readonly property real preferredPanelWidth:root.preferredSettingsWidth(menuData)
-        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.width-root.compactRailWidth*2-(familyRail.visible?root.familyRailWidth:0),340,root.width>=720?Math.max(240,Math.floor(root.width*0.28)):340))
+        readonly property real maximumPanelWidth:Math.max(1,Math.min(root.sidebarCapacity-(dockMode?root.familyInset:0),340))
         readonly property real panelWidth:Math.min(preferredPanelWidth,maximumPanelWidth)
         readonly property real availablePanelHeight:root.safeHeight
         padding:12
         topPadding:root.touchTarget+12
-        property string title:toolDescriptor.label || menuData.title || "Tool settings"
+        property string title: {
+            const child=ToolLabels.name(toolDescriptor)
+            if (menuData.rows_panel?.title) return menuData.rows_panel.title
+            if (dockMode && child) return child
+            return ToolLabels.local(toolDescriptor,menuData.panel?.title || child || menuData.title)
+                   || qsTr("Tool settings")
+        }
+        // Keep the fixed header opaque while the panel content moves beneath it.
+        Rectangle {
+            parent:settings
+            z:1
+            width:settings.width;height:settings.topPadding
+            color:root.uiSurface
+        }
         property Item header:RowLayout {
             parent:settings
+            z:2
             x:12;y:4;width:Math.max(0,settings.width-24);height:root.touchTarget
             spacing:6
-            DragHandler {
-                enabled:settings.dockMode
-                target:null
-                property point movement:Qt.point(0,0)
-                onActiveTranslationChanged:if(active)movement=activeTranslation
-                onActiveChanged:{
-                    if(active)movement=Qt.point(0,0)
-                    else root.settingsDisclosureSwipe(movement.x,movement.y,false)
-                }
-            }
             ToolGlyph {
-                Layout.leftMargin:12
                 Layout.alignment:Qt.AlignVCenter
                 svg:settings.toolDescriptor.icon||""
+                colorSample:settings.toolDescriptor.icon_color_sample||""
+                sampleColorHex:colorSample?root.hex(root.toolColor(settings.toolId,root.colorRevision)):""
                 visible:svg.length>0
             }
             Label {
+                objectName:"fullSettingsTitle"
+                Accessible.name:text
                 text:settings.title
                 font.bold:true
-                Layout.leftMargin:settings.toolDescriptor.icon?0:12
                 Layout.fillWidth:true
+                Layout.minimumWidth:0
+                wrapMode:Text.Wrap
+                maximumLineCount:2
                 elide:Text.ElideRight
             }
             IconButton {
                 objectName:"inspectorPin"
-                visible:!!settings.toolDescriptor.id
-                glyph:root.pins.includes(settings.toolId)?"M 8 3 L 16 3 L 15 9 L 19 13 L 5 13 L 9 9 Z M 12 13 L 12 22":"M 12 4 L 12 20 M 4 12 L 20 12"
+                visible:!settings.contextual&&!!settings.toolDescriptor.id
+                glyph:root.pins.includes(settings.toolId)?glyphs.pushPin:glyphs.add
                 label:root.pins.includes(settings.toolId)?"Unpin tool":"Pin tool"
                 onClicked:root.togglePin(settings.toolId)
             }
             IconButton {
-                objectName:"collapseFullSettings"
-                visible:settings.dockMode
-                label:"Collapse to quick settings"
-                Accessible.description:"Tap or swipe toward dock to collapse"
-                implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-                focusPolicy:Qt.NoFocus
-                padding:0
-                onClicked:root.toggleFullSettings()
-                contentItem:Ui.EdgeDragHandle {
-                    direction:root.sideDock?(root.dockX>0.5?Qt.RightArrow:Qt.LeftArrow):Qt.DownArrow
-                    edgeAlignment:root.sideDock?(root.dockX>0.5?Qt.AlignLeft:Qt.AlignRight):Qt.AlignBottom
-                    surfaceColor:root.uiContainer
-                    indicatorColor:root.uiPrimary
-                    activeColor:root.uiFocus
-                    highlighted:parent.hovered
-                    dragging:collapseSettingsDrag.dragging
-                }
-                Ui.EdgeDragHandler {
-                    id:collapseSettingsDrag
-                    verticalDrag:true
-                    onDragFinished:(dx,dy,committed)=>{if(committed)root.settingsDisclosureSwipe(dx,dy,false)}
-                }
-            }
-            IconButton {
                 visible:!settings.dockMode
                 label:"Close settings"
-                glyph:"M 6 6 L 18 18 M 18 6 L 6 18"
+                glyph:glyphs.close
                 onClicked:settings.close()
             }
         }
         background:Rectangle{radius:settings.dockMode?0:root.panelRadius;color:root.uiSurface}
-        contentItem:ScrollView {
+        contentItem:SidebarScrollView {
             id:settingsScroll
             objectName:"fullSettingsScroll"
-            // Fit the available height rather than clipping at a fixed
-            // 420px, with an always-visible cue whenever scrolling is needed.
+            // Use the available tablet height without reserving a scrollbar gutter.
             implicitHeight: Math.min(Math.max(80,settings.availablePanelHeight-96),settingsBody.implicitHeight)
-            rightPadding:12
             contentWidth:availableWidth
-            ScrollBar.horizontal.policy:ScrollBar.AlwaysOff
-            ScrollBar.vertical:ScrollBar {
-                id:inspectorScrollbar
-                objectName:"inspectorScrollbar"
-                // Explicit geometry: custom attached bars must not fall
-                // back to x=0 on Android's Material style.
-                parent:settingsScroll
-                x:settingsScroll.width-width
-                y:0
-                height:settingsScroll.height
-                policy:settingsScroll.contentHeight>settingsScroll.availableHeight+1?ScrollBar.AlwaysOn:ScrollBar.AlwaysOff
-                width:8
-                padding:2
-                contentItem:Rectangle {
-                    implicitWidth:4;implicitHeight:24
-                    radius:2
-                    color:inspectorScrollbar.pressed?root.uiFocus:root.uiIndicator
-                }
-                background:Rectangle{color:root.uiIndicatorTrack;radius:4}
-            }
             clip:true
+            Binding {
+                target:settingsScroll.contentItem
+                property:"boundsBehavior"
+                value:Flickable.StopAtBounds
+            }
             ColumnLayout {
                 id: settingsBody
                 width:settingsScroll.availableWidth
-                spacing:6
+                spacing:SettingGap.related
                 PreviewTrack {
                     objectName:"full-live-stroke"
-                    Layout.fillWidth:true;Layout.preferredHeight:rendered.length>0?64:0
+                    Layout.bottomMargin:renderedPreview?SettingGap.section:0
+                    Layout.fillWidth:true;Layout.preferredHeight:renderedPreview?64:0
                     sample:true;toolId:settings.toolId
-                    values:settings.menuData.panel?settings.menuData.panel.values:({})
-                    previewEnabled:settings.opened
+                    values:settings.values
+                    previewEnabled:settings.visible
                 }
-                Label {
-                    objectName:"inspectorReadiness"
-                    visible:settings.toolDescriptor.readiness!=="approved"
-                    Layout.fillWidth:true;text:"Work in progress";color:root.uiOnSurfaceVariant;font.pixelSize:11
+                ColumnLayout {
+                    id:settingsIntro
+                    readonly property bool pending:settings.toolDescriptor.readiness!=="approved"
+                    readonly property bool hasHint:settings.toolId===canvas.tool && !!canvas.interaction.hint
+                    visible:!settings.contextual&&(pending||hasHint)
+                    Layout.fillWidth:true
+                    Layout.bottomMargin:SettingGap.setting
+                    spacing:SettingGap.related
+                    Label {
+                        id:readiness
+                        objectName:"inspectorReadiness"
+                        visible:settingsIntro.pending
+                        Layout.fillWidth:true
+                        text:qsTr("Work in progress")
+                        color:root.uiOnSurfaceVariant
+                        font.pixelSize:11
+                    }
+                    Label {
+                        visible:settingsIntro.hasHint
+                        Layout.fillWidth:true
+                        wrapMode:Text.Wrap
+                        text:canvas.interaction.hint||""
+                        color:root.uiOnSurfaceVariant
+                        font.pixelSize:11
+                    }
                 }
-                Label {
-                    visible:settings.toolId===canvas.tool && !!canvas.interaction.hint
-                    Layout.fillWidth:true;wrapMode:Text.WordWrap;text:canvas.interaction.hint||"";color:root.uiOnSurfaceVariant;font.pixelSize:11
+                Repeater {
+                    model:settings.definingParameters
+                    delegate:settingsParameterRow
                 }
                 Label {
                     visible:settings.constructionModes.length>0
                     Layout.fillWidth:true
-                    text:"Construction method"
-                    color:root.uiOnSurfaceVariant
-                    font.pixelSize:12
+                    text:qsTr("Construction method")
+                    font.weight:Font.Medium
+                    color:root.uiOnSurface
                 }
                 GridLayout {
                     objectName:"constructionModeStrip"
                     visible:settings.constructionModes.length>0
                     Layout.fillWidth:true
-                    columns:Math.max(1,Math.min(settings.constructionModes.length,Math.floor(settingsBody.width/76)))
-                    columnSpacing:4;rowSpacing:4
+                    columns:SettingGap.choiceColumns(settings.constructionModes.length,width)
+                    columnSpacing:SettingGap.inline
+                    rowSpacing:SettingGap.inline
+                    uniformCellHeights:true
+                    Layout.bottomMargin:SettingGap.setting
                     Repeater {
                         model:settings.constructionModes
-                        delegate:ToolButton {
-                            id:methodButton
+                        delegate:SettingOptionCard {
                             required property var modelData
                             required property int index
                             objectName:"construction-mode-"+index
-                            Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1;Layout.preferredHeight:72
-                            checkable:true;checked:!!modelData.selected
-                            Accessible.name:modelData.label
-                            ToolTip.visible:hovered;ToolTip.text:modelData.label
-                            background:Rectangle {
-                                radius:8
-                                color:methodButton.checked?root.uiSelected:"transparent"
-                                border.color:methodButton.checked?root.uiPrimary:"#c9ced4"
-                                border.width:methodButton.checked?2:1
-                            }
-                            contentItem:ColumnLayout {
-                                spacing:2
-                                ChoiceGlyph {
-                                    objectName:"construction-glyph-"+methodButton.index
-                                    Layout.alignment:Qt.AlignHCenter
-                                    Layout.preferredWidth:36;Layout.preferredHeight:36
-                                    presentation:methodButton.modelData.icon
-                                }
-                                Label {
-                                    Layout.fillWidth:true
-                                    text:methodButton.modelData.label
-                                    horizontalAlignment:Text.AlignHCenter
-                                    wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
-                                    font.pixelSize:10;color:root.uiOnSurface
-                                }
-                            }
+                            glyphObjectName:"construction-glyph-"+index
+                            text:modelData.label
+                            presentation:modelData.icon
+                            checked:!!modelData.selected
                             onClicked:settings.applyAction({"input":{"settings":modelData.settings}})
                         }
                     }
@@ -3236,7 +5730,8 @@ ApplicationWindow {
                             Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
                             Layout.preferredHeight:64
                             showVariantLabel:true
-                            glyph:modelData.icon||"";label:modelData.label||""
+                            glyph:modelData.icon||"";label:ToolLabels.name(modelData)
+                            glyphColorSample:modelData.icon_color_sample||""
                             checked:settings.toolId===modelData.id
                             toolColor:root.toolColor(modelData.id,root.colorRevision)
                             onClicked:{
@@ -3254,77 +5749,71 @@ ApplicationWindow {
                     }
                 }
                 Repeater {
-                    model: settings.menuData.panel ? [] : (settings.menuData.choices || [])
+                    model: settings.menuData.panel || (settings.contextual && settings.rowActions.length) ? [] : (settings.menuData.choices || [])
                     delegate: Button {
                         required property var modelData
                         Layout.fillWidth: true
                         text: modelData.label
                         onClicked: {
                             canvas.action(settings.toolId, modelData.input)
-                            settings.menuData = canvas.menu(settings.toolId)
+                            settings.menuData = menuWithVariants(settings.toolId)
                         }
                     }
                 }
                 Repeater {
                     model:settings.orderedParameters
-                    delegate:ColumnLayout {
+                    delegate:settingsParameterRow
+                }
+                Component {
+                    id:settingsParameterRow
+                    ColumnLayout {
                         id:parameter
                         required property var modelData
                         required property int index
-                        property var value:settings.menuData.panel.values[modelData.key]
+                        property var value:settings.values[modelData.key]
                         property var kind:modelData.kind
                         Layout.fillWidth:true
-                        spacing:2
-                        visible:(!parameter.modelData.advanced || settings.advancedExpanded)
-                            && (!parameter.modelData.visible_when || settings.menuData.panel.values[parameter.modelData.visible_when[0]] === parameter.modelData.visible_when[1])
+                        spacing:SettingGap.related
+                        Layout.bottomMargin:SettingGap.setting
+                        readonly property bool marked:(modelData.marks||[]).length>0
+                        readonly property bool angle:modelData.slider_style==="angle"
+                        readonly property bool valueInHeader:angle||marked
+                        visible:root.parameterVisible(parameter.modelData,settings.values)
                         RowLayout {
                             visible:!root.isToggle(parameter.modelData)
                             Layout.fillWidth:true
+                            spacing:SettingGap.inline
                             Label {
+                                objectName:"full-label-"+parameter.modelData.key
                                 text:parameter.modelData.label
-                                Layout.maximumWidth:Math.max(42,parent.width-(parameter.kind.type==="number"?160:parameter.kind.type==="range"?160:42))
-                                wrapMode:Text.WordWrap
+                                Layout.minimumWidth:0
+                                Layout.fillWidth:true
+                                wrapMode:Text.Wrap
                                 font.weight:Font.Medium
                                 color:root.uiOnSurface
                             }
-                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.menuData.panel?settings.menuData.panel.values:({})}
-                            Item {Layout.fillWidth:true}
-                            TextField {
-                                id:fullInput
-                                objectName:"full-input-"+parameter.modelData.key
-                                visible:parameter.kind.type==="number"
-                                Layout.preferredWidth:64
-                                Layout.minimumHeight:root.touchTarget
-                                horizontalAlignment:Text.AlignRight
-                                inputMethodHints:Qt.ImhFormattedNumbersOnly
-                                Accessible.name:parameter.modelData.label
-                                readonly property string formatted:parameter.modelData.percentage?String(Number((Number(parameter.value)*100).toPrecision(5))):String(Number(Number(parameter.value).toPrecision(5)))
-                                Binding {target:fullInput;property:"text";value:fullInput.formatted;when:!fullInput.activeFocus;restoreMode:Binding.RestoreNone}
-                                function submit(){
-                                    let v=text.trim().length?Number(text)/(parameter.modelData.percentage?100:1):NaN
-                                    if(Number.isFinite(v)&&v>=numeric.lo&&v<=numeric.hi&&(!parameter.modelData.integer||Math.round(v)===v))
-                                        settings.applyParameter(parameter.modelData.key,v)
-                                    text=formatted
-                                }
-                                onAccepted:submit()
-                                onEditingFinished:submit()
+                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.values}
+                            SwatchPaletteSelector {
+                                visible:parameter.kind.type==="color"
+                                objectName:"full-color-palette-"+parameter.modelData.key
                             }
-                            Label {visible:fullInput.visible&&!!parameter.modelData.percentage;text:"%";color:root.uiOnSurfaceVariant}
-                            Button {
-                                id:fullValue
-                                objectName:"full-value-"+parameter.modelData.key
-                                focusPolicy:Qt.NoFocus
-                                visible:parameter.kind.type==="number"
-                                Layout.preferredWidth:28
-                                Layout.minimumHeight:root.touchTarget
-                                property real shownValue:numeric.pressed?numeric.actual(numeric.value):Number(parameter.value)||0
-                                text:parameter.modelData.percentage?Math.round(shownValue*100)+"%":String(Number(shownValue.toPrecision(3)))
-                                Accessible.name:parameter.modelData.label+" presets"
-                                contentItem:ToolGlyph{svg:"M 7 10 L 12 15 L 17 10";ink:root.uiOnSurface}
-                                background:Rectangle{radius:8;color:fullValue.down?root.uiSelected:"#eff3f7"}
-                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullValue,true)
+                            IconButton {
+                                id:fullPalette
+                                visible:parameter.kind.type==="color"
+                                objectName:"full-palette-"+parameter.modelData.key
+                                glyph:glyphs.add
+                                label:qsTr("More color options")
+                                implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
+                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullPalette,true)
                             }
-
+                            Item {
+                                id:headerValueSlot
+                                objectName:"full-header-value-box-"+parameter.modelData.key
+                                visible:parameter.kind.type==="number"&&parameter.valueInHeader
+                                Layout.preferredWidth:Math.max(84, fullInput.implicitWidth)
+                                Layout.preferredHeight:fullInput.implicitHeight
+                                Layout.minimumHeight:fullInput.implicitHeight
+                            }
                             Label {
                                 visible:parameter.kind.type==="range"
                                 text:parameter.kind.type==="range"?root.parameterLabel(parameter.modelData,parameter.value):""
@@ -3340,7 +5829,7 @@ ApplicationWindow {
                                 text:parameter.modelData.label
                                 color:root.uiOnSurface
                             }
-                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.menuData.panel?settings.menuData.panel.values:({})}
+                            ParameterHelp {description:parameter.modelData.description||"";descriptor:parameter.modelData;toolId:settings.toolId;values:settings.values}
                             Switch {
                                 objectName:"full-toggle-"+parameter.modelData.key
                                 checked:parameter.value===true
@@ -3358,7 +5847,7 @@ ApplicationWindow {
                             contentItem:RowLayout {
                                 ChoiceGlyph{visible:!!parameter.kind.icons;presentation:root.choiceIcon(parameter.modelData,parameter.value)}
                                 Label{Layout.fillWidth:true;elide:Text.ElideRight;text:fullChoice.text}
-                                ToolGlyph{svg:"M 7 10 L 12 15 L 17 10"}
+                                ToolGlyph{svg:glyphs.smallDown}
                             }
                             // The existing parameter popup excludes canvas input across its entire extent.
                             onClicked:root.openParameter(settings.toolId,parameter.modelData,fullChoice,true)
@@ -3367,45 +5856,24 @@ ApplicationWindow {
                             objectName:"full-choice-grid-"+parameter.modelData.key
                             visible:parameter.kind.type==="choice" && !!parameter.kind.icons
                             Layout.fillWidth:true
-                            columns:Math.max(1,Math.min((parameter.kind.choices||[]).length,Math.floor(width/76)))
-                            columnSpacing:4;rowSpacing:4
+                            columns:SettingGap.choiceColumns((parameter.kind.choices||[]).length,width)
+                            columnSpacing:SettingGap.inline
+                            rowSpacing:SettingGap.inline
+                            uniformCellHeights:true
                             Repeater {
                                 model:parameter.kind.icons?parameter.kind.choices:[]
-                                delegate:ToolButton {
-                                    id:choiceCard
+                                delegate:SettingOptionCard {
                                     required property var modelData
                                     required property int index
                                     objectName:"full-icon-choice-"+parameter.modelData.key+"-"+index
-                                    Layout.fillWidth:true;Layout.minimumWidth:0;Layout.preferredWidth:1
-                                    Layout.preferredHeight:68
-                                    checkable:true
+                                    text:modelData[0]
+                                    presentation:parameter.kind.icons[index]
                                     checked:JSON.stringify(parameter.value)===JSON.stringify(modelData[1])
-                                    Accessible.name:modelData[0]
-                                    ToolTip.visible:hovered;ToolTip.text:modelData[0]
-                                    background:Rectangle {
-                                        radius:8;color:choiceCard.checked?root.uiSelected:"transparent"
-                                        border.color:choiceCard.checked?root.uiPrimary:"#c9ced4"
-                                        border.width:choiceCard.checked?2:1
-                                    }
-                                    contentItem:ColumnLayout {
-                                        spacing:2
-                                        ChoiceGlyph {
-                                            Layout.alignment:Qt.AlignHCenter
-                                            Layout.preferredWidth:32;Layout.preferredHeight:32
-                                            presentation:parameter.kind.icons[choiceCard.index]
-                                        }
-                                        Label {
-                                            Layout.fillWidth:true
-                                            text:choiceCard.modelData[0];horizontalAlignment:Text.AlignHCenter
-                                            wrapMode:Text.WordWrap;maximumLineCount:2;elide:Text.ElideRight
-                                            font.pixelSize:11;color:root.uiOnSurface
-                                        }
-                                    }
                                     onClicked:settings.applyParameter(parameter.modelData.key,modelData[1])
                                 }
                             }
                         }
-                        TextField {
+                        SettingField {
                             id:numberListInput
                             visible:parameter.kind.type==="number_list"
                             objectName:"full-list-"+parameter.modelData.key
@@ -3429,8 +5897,28 @@ ApplicationWindow {
                         RowLayout {
                             visible:parameter.kind.type==="number"
                             Layout.fillWidth:true
-                            Slider {
+                            spacing:SettingGap.inline
+                            Loader {
+                                active:parameter.modelData.slider_style==="angle"
+                                visible:active
+                                Layout.preferredWidth:root.touchTarget
+                                Layout.preferredHeight:root.touchTarget
+                                sourceComponent:GuideAngleDial {
+                                    objectName:"full-inline-angle-"+parameter.modelData.key
+                                    compact:true
+                                    services:root
+                                    descriptor:parameter.modelData
+                                    value:Number(parameter.value)||0
+                                    onEdited:next=>root.queueParameter(settings.toolId,parameter.modelData.key,next)
+                                    onFinished:root.flushParameter(settings.toolId,parameter.modelData.key)
+                                }
+                            }
+                            Item { visible:parameter.modelData.slider_style==="angle"; Layout.fillWidth:true }
+                            StylusSlider {
                                 id:numeric
+                                visible:parameter.modelData.slider_style!=="angle"
+                                onPenMoved:t=>root.queueParameter(settings.toolId,parameter.modelData.key,actual(t))
+                                onPenFinished:root.flushParameter(settings.toolId,parameter.modelData.key)
                                 objectName:"full-slider-"+parameter.modelData.key
                                 Layout.fillWidth:true
                                 Layout.minimumWidth:60;Layout.preferredHeight:48
@@ -3440,27 +5928,20 @@ ApplicationWindow {
                                     x:numeric.leftPadding+5;y:(numeric.height-height)/2
                                     width:numeric.availableWidth-10;height:36
                                     descriptor:parameter.modelData
-                                    fraction:numeric.position
+                                    fraction:numeric.displayPosition;mirrored:numeric.mirrored;tickGroup:"full";focused:numeric.visualFocus
                                 }
                                 handle:Rectangle {
-                                    x:numeric.leftPadding+numeric.visualPosition*(numeric.availableWidth-width)
+                                    x:numeric.leftPadding+(numeric.mirrored?1-numeric.displayPosition:numeric.displayPosition)*(numeric.availableWidth-width)
                                     y:(numeric.height-height)/2
                                     width:10;height:40;radius:3;color:"transparent"
-                                    border.color:root.uiPrimary;border.width:2
-                                    Rectangle{anchors.fill:parent;anchors.margins:2;radius:1;border.color:"white";color:"transparent"}
                                 }
                                 focusPolicy:Qt.NoFocus
                                 Accessible.name:parameter.modelData.label
                                 property real lo:Number(parameter.kind.min ?? 0)
                                 property real hi:Number(parameter.kind.max ?? 1)
-                                property bool logarithmic:!!parameter.modelData.logarithmic && lo>0 && hi>lo
-                                function actual(t) {
-                                    let v=logarithmic?lo*Math.pow(hi/lo,t):lo+(hi-lo)*t
-                                    return parameter.modelData.integer?Math.round(v):v
-                                }
-                                function normalized(v) {
-                                    return hi<=lo?0:Math.max(0,Math.min(1,logarithmic?Math.log(Math.max(lo,v)/lo)/Math.log(hi/lo):(v-lo)/(hi-lo)))
-                                }
+                                readonly property real displayPosition:pressed?normalized(actual(value)):position
+                                function actual(t){return root.sliderValue(parameter.modelData,t)}
+                                function normalized(v){return root.sliderFraction(parameter.modelData,v)}
                                 from:0;to:1
                                 enabled:hi>lo
                                 value:normalized(Number(parameter.value)||0)
@@ -3471,9 +5952,50 @@ ApplicationWindow {
                                     if(visible&&Math.abs(actual(value)-Number(parameter.value))>0.000001)commitValue()
                                 }
                             }
+                            Item {
+                                id:inlineValueSlot
+                                objectName:"full-value-box-"+parameter.modelData.key
+                                visible:!parameter.valueInHeader
+                                Layout.preferredWidth:Math.max(84, fullInput.implicitWidth)
+                                Layout.preferredHeight:fullInput.implicitHeight
+                                Layout.minimumHeight:fullInput.implicitHeight
+                            }
+                            SettingField {
+                                id:fullInput
+                                // One editor, one draft, even when the presentation changes.
+                                parent:parameter.valueInHeader?headerValueSlot:inlineValueSlot
+                                anchors.fill:parent
+                                objectName:"full-input-"+parameter.modelData.key
+                                horizontalAlignment:Text.AlignRight
+                                inputMethodHints:Qt.ImhFormattedNumbersOnly
+                                unit:parameter.modelData.percentage?"%":parameter.angle?"°":""
+                                widthSample:parameter.modelData.percentage?"100.00":"−123.45"
+                                Accessible.name:parameter.modelData.label+(unit==="%"?" (percent)":unit==="°"?" (degrees)":"")
+                                readonly property string formatted:String(Number((Number(parameter.value)*(parameter.modelData.percentage?100:1)).toPrecision(5)))
+                                Binding {target:fullInput;property:"text";value:fullInput.formatted;when:!fullInput.activeFocus;restoreMode:Binding.RestoreNone}
+                                function submit(){
+                                    if(!visible)return
+                                    let v=text.trim().length?Number(text)/(parameter.modelData.percentage?100:1):NaN
+                                    if(Number.isFinite(v)&&v>=numeric.lo&&v<=numeric.hi&&(!parameter.modelData.integer||Math.round(v)===v))
+                                        settings.applyParameter(parameter.modelData.key,v)
+                                    text=formatted
+                                }
+                                onAccepted:submit()
+                                onEditingFinished:submit()
+                            }
+                            IconButton {
+                                id:fullAngleDial
+                                objectName:"full-angle-dial-"+parameter.modelData.key
+                                visible:parameter.modelData.slider_style==="angle"
+                                Layout.preferredWidth:root.touchTarget
+                                Layout.preferredHeight:root.touchTarget
+                                glyph:"M 12 3 A 9 9 0 1 1 11.99 3 M 12 12 V 4 M 12 12 L 18 17"
+                                label:qsTr("Open guide angle dial")
+                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullAngleDial,true)
+                            }
                         }
                         Item {
-                            visible:parameter.kind.type==="number" && (parameter.modelData.marks||[]).length>0
+                            visible:parameter.kind.type==="number" && parameter.modelData.slider_style!=="angle" && (parameter.modelData.marks||[]).length>0
                             objectName:"full-marks-"+parameter.modelData.key
                             Layout.fillWidth:true
                             Layout.preferredHeight:24
@@ -3489,6 +6011,8 @@ ApplicationWindow {
                                         y:6
                                         x:Math.max(-parent.x,Math.min(-implicitWidth/2,parent.parent.width-parent.x-implicitWidth))
                                         text:modelData[1]
+                                        // Keep all physical marks, thinning only captions in a narrow pane.
+                                        visible:parameter.modelData.slider_style!=="angle"||numeric.availableWidth>=350||Math.abs(Number(modelData[0]))%90===0
                                         font.pixelSize:10;color:root.uiOnSurfaceVariant
                                     }
                                 }
@@ -3502,10 +6026,82 @@ ApplicationWindow {
                                 objectName:"full-range-"+parameter.modelData.key
                                 Layout.fillWidth:true
                                 Layout.preferredHeight:48
+                                background:SemanticTrack {
+                                    readonly property real leading:rangeControl.first.handle ? rangeControl.first.handle.width/2 : 5
+                                    readonly property real trailing:rangeControl.second.handle ? rangeControl.second.handle.width/2 : 5
+                                    x:rangeControl.leftPadding+leading
+                                    y:(rangeControl.height-height)/2
+                                    width:Math.max(0,rangeControl.availableWidth-leading-trailing)
+                                    height:36
+                                    descriptor:parameter.modelData
+                                    lowerFraction:rangeControl.first.position
+                                    fraction:rangeControl.second.position
+                                    mirrored:rangeControl.mirrored
+                                    focused:rangeControl.visualFocus
+                                }
+                                // Qt handles mouse, touch and keyboard. Tablet events
+                                // need a horizontal handler like the single-value slider.
+                                function penFraction(point) {
+                                    const inset = first.handle ? first.handle.width/2 : 8
+                                    const room = Math.max(1, availableWidth - 2*inset)
+                                    const value = Math.max(0, Math.min(1, (point.x-leftPadding-inset)/room))
+                                    return mirrored ? 1-value : value
+                                }
+                                function penEndpoint(press, next) {
+                                    const nearFirst = Math.abs(press-first.position)
+                                    const nearSecond = Math.abs(press-second.position)
+                                    if (Math.abs(nearFirst-nearSecond) <= 0.000001)
+                                        return next < (first.position+second.position)*0.5 ? 0 : 1
+                                    return nearFirst < nearSecond ? 0 : 1
+                                }
+                                function samplePen(which, fraction) {
+                                    const value = from+fraction*(to-from)
+                                    const pair = which===0
+                                        ? [Math.min(value,second.value),second.value]
+                                        : [first.value,Math.max(value,first.value)]
+                                    root.queueParameter(settings.toolId,parameter.modelData.key,pair)
+                                }
+                                DragHandler {
+                                    target:null
+                                    acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                    acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                    xAxis.enabled:true
+                                    yAxis.enabled:false
+                                    property int endpoint:-1
+                                    onActiveChanged:{
+                                        if (active) {
+                                            const now = rangeControl.penFraction(centroid.position)
+                                            endpoint = rangeControl.penEndpoint(rangeControl.penFraction(centroid.pressPosition), now)
+                                            rangeControl.samplePen(endpoint, now)
+                                        } else if (endpoint>=0) {
+                                            endpoint = -1
+                                            root.flushParameter(settings.toolId,parameter.modelData.key)
+                                        }
+                                    }
+                                    onCentroidChanged:if(active&&endpoint>=0)
+                                        rangeControl.samplePen(endpoint,rangeControl.penFraction(centroid.position))
+                                }
+                                TapHandler {
+                                    acceptedDevices:PointerDevice.Stylus|PointerDevice.Airbrush
+                                    acceptedPointerTypes:PointerDevice.Pen|PointerDevice.Eraser
+                                    onTapped:point=>{
+                                        const next = rangeControl.penFraction(point.position)
+                                        rangeControl.samplePen(rangeControl.penEndpoint(next,next),next)
+                                        root.flushParameter(settings.toolId,parameter.modelData.key)
+                                    }
+                                }
+                                component RangeHit: Item {
+                                    required property real location
+                                    width:16;height:36
+                                    x:rangeControl.leftPadding+location*(rangeControl.availableWidth-width)
+                                    y:(rangeControl.height-height)/2
+                                }
+                                first.handle:RangeHit {location:rangeControl.first.visualPosition}
+                                second.handle:RangeHit {location:rangeControl.second.visualPosition}
                                 from:Number(parameter.kind.min ?? 0)
                                 to:Number(parameter.kind.max ?? 1)
-                                first.value:parameter.kind.type==="range"?Number(parameter.value[0]):from
-                                second.value:parameter.kind.type==="range"?Number(parameter.value[1]):to
+                                first.value:parameter.kind.type==="range"?Number(parameter.value?.[0] ?? from):from
+                                second.value:parameter.kind.type==="range"?Number(parameter.value?.[1] ?? to):to
                                 live:true
                                 first.onMoved:root.queueParameter(settings.toolId,parameter.modelData.key,[first.value,second.value])
                                 second.onMoved:root.queueParameter(settings.toolId,parameter.modelData.key,[first.value,second.value])
@@ -3519,125 +6115,216 @@ ApplicationWindow {
                             visible:parameter.kind.type==="color"
                             Layout.fillWidth:true
                             spacing:3
-                            // Reserve a full-size palette disclosure target.
-                            // Avoid stranding it alone on a second row.
-                            readonly property int presetCount:Math.max(1,Math.min(4,Math.floor((width+spacing-root.touchTarget)/(root.touchTarget+spacing))))
+                            objectName:"full-color-swatches-"+parameter.modelData.key
+                            readonly property var swatches:parameter.kind.type==="color"?root.paletteEntries(parameter.modelData):[]
                             Repeater {
-                                model:parameter.kind.type==="color"?root.paletteEntries(parameter.modelData).slice(0,fullColorRow.presetCount):[]
+                                model:fullColorRow.swatches
                                 delegate:ToolButton {
                                     id:fullSwatch
                                     required property var modelData
                                     required property int index
                                     objectName:"full-swatch-"+parameter.modelData.key+"-"+index
-                                    width:root.touchTarget;height:root.touchTarget;focusPolicy:Qt.NoFocus
+                                    width:root.touchTarget;height:root.touchTarget;focusPolicy:Qt.TabFocus
                                     Accessible.name:modelData[0]
-                                    property bool selected:root.hex(modelData[1])===root.hex(parameter.value)
+                                    Accessible.checkable:true;Accessible.checked:selected
+                                    readonly property bool selected:root.hex(modelData[1])===root.hex(parameter.value)
                                     background:Rectangle {
-                                        anchors.centerIn:parent;width:32;height:32;radius:16
+                                        anchors.centerIn:parent;width:34;height:34;radius:5
                                         color:root.rgb(fullSwatch.modelData[1])
-                                        border.color:fullSwatch.selected?root.uiPrimary:"#c9ced4"
-                                        border.width:fullSwatch.selected?3:1
+                                        border.color:fullSwatch.selected||fullSwatch.visualFocus?root.uiPrimary:root.uiOutline
+                                        border.width:fullSwatch.selected||fullSwatch.visualFocus?2:1
                                     }
                                     contentItem:Item {
                                         ToolGlyph {
                                             anchors.centerIn:parent
                                             visible:fullSwatch.selected
-                                            svg:"M 6 12 L 10 16 L 18 8"
+                                            svg:glyphs.check
                                             ink:Number(fullSwatch.modelData[1][0])+Number(fullSwatch.modelData[1][1])+Number(fullSwatch.modelData[1][2])>480?"#182433":"white"
                                         }
                                     }
                                     onClicked:settings.applyParameter(parameter.modelData.key,modelData[1])
                                 }
                             }
-                            IconButton {
-                                id:fullPalette
-                                objectName:"full-palette-"+parameter.modelData.key
-                                glyph:"M 12 4 L 12 20 M 4 12 L 20 12"
-                                label:"More colors"
-                                focusPolicy:Qt.NoFocus
-                                implicitWidth:root.touchTarget;implicitHeight:root.touchTarget
-                                onClicked:root.openParameter(settings.toolId,parameter.modelData,fullPalette,true)
-                            }
+                        }
+                        Rectangle {
+                            objectName:"brushBasicSettingsDivider-"+parameter.modelData.key
+                            visible:settings.brushBasics.length===3&&
+                                parameter.modelData.key===settings.brushBasics[2].key&&settings.orderedParameters.length>3
+                            Layout.fillWidth:true
+                            Layout.topMargin:SettingGap.setting
+                            Layout.preferredHeight:1
+                            color:root.uiOutline
                         }
                     }
                 }
-                Button {
-                    objectName:"advancedSettingsHeading"
-                    visible:settings.additionalParameters.length>0
+                Repeater {
+                    model: settings.inlineKeys
+                    delegate: ColumnLayout {
+                        id:inlineProperty
+                        required property string modelData
+                        Layout.fillWidth:true
+                        spacing:2
+                        readonly property var action:settings.inlineAction(modelData)
+                        property string error:""
+                        onActionChanged:error=""
+                        RowLayout {
+                            Layout.fillWidth:true
+                            Label {
+                                Layout.fillWidth:true
+                                text:inlineProperty.modelData
+                                wrapMode:Text.WordWrap
+                            }
+                            SettingField {
+                                objectName:"selectionProperty-"+inlineProperty.action?.input?.action
+                                Layout.preferredWidth:Math.min(126,settings.panelWidth*.46)
+                                Accessible.name:inlineProperty.modelData
+                                Accessible.description:inlineProperty.action?.input?.hint || ""
+                                placeholderText:inlineProperty.action?.input?.placeholder || ""
+                                text:inlineProperty.action?.text?.initial || ""
+                                selectByMouse:true
+                                onAccepted:inlineProperty.error=settings.commitInline(inlineProperty.action,text)
+                            }
+                        }
+                        Label {
+                            Layout.fillWidth:true
+                            visible:inlineProperty.error!==""
+                            text:inlineProperty.error
+                            color:"#a32020";wrapMode:Text.WordWrap
+                        }
+                    }
+                }
+                Flow {
                     Layout.fillWidth:true
-                    text:settings.advancedExpanded?"Hide advanced settings":"Show advanced settings"
-                    onClicked:settings.advancedExpanded=!settings.advancedExpanded
+                    visible:settings.compactRowActions
+                    spacing:4
+                    Repeater {
+                        model:settings.compactRowActions?settings.rowActions:[]
+                        delegate:IconButton {
+                            required property var modelData
+                            objectName:"toolRowAction-"+modelData.label
+                            glyph:modelData.icon
+                            label:modelData.label
+                            enabled:modelData.enabled!==false
+                            onClicked:rowAction.openAction(settings.toolId,modelData)
+                        }
+                    }
                 }
                 Repeater {
-                    model: settings.menuData.rows_panel ? settings.menuData.rows_panel.actions : []
+                    model: settings.compactRowActions?[]:settings.rowActions.filter(a=>!settings.isInline(a))
                     delegate: Button {
                         required property var modelData
                         Layout.fillWidth: true
                         text: modelData.label
+                        objectName: "toolRowAction-"+modelData.label
                         enabled: modelData.enabled !== false
-                        onClicked: rowAction.openAction(modelData)
+                        onClicked: rowAction.openAction(settings.toolId,modelData)
                     }
                 }
+                Label {
+                    visible:!!settings.menuData.rows_panel?.reorder
+                    text:"Drag a grip to reorder. With a grip focused, use ↑ or ↓."
+                    wrapMode:Text.WordWrap;Layout.fillWidth:true
+                    font.pixelSize:12;color:root.uiOnSurfaceVariant
+                }
                 Repeater {
-                    model: settings.menuData.rows_panel ? settings.menuData.rows_panel.rows : []
-                    delegate: ColumnLayout {
-                        id: row
+                    id:settingsActionRows
+                    model:settings.menuData.rows_panel?.rows||[]
+                    property int dropIndex:-1
+                    function rowAt(x,y) {
+                        if(x<0||x>settingsBody.width)return -1
+                        for(let i=0;i<count;++i){
+                            const item=itemAt(i)
+                            if(item&&y>=item.y&&y<item.y+item.height)return i
+                        }
+                        return -1
+                    }
+                    delegate:Pane {
+                        id:row
                         required property var modelData
                         required property int index
-                        Layout.fillWidth: true
-                        function reorderTo(target) {
-                            let r=settings.menuData.rows_panel.reorder
-                            let input=Object.assign({},r.input)
-                            input[r.source_key]=row.modelData.key
-                            input[r.target_key]=target.key
-                            settings.applyAction({input:input})
+                        objectName:"actionRow-"+modelData.key
+                        Layout.fillWidth:true
+                        padding:4
+                        property bool dropHere:settingsActionRows.dropIndex===index
+                        background:Rectangle {
+                            radius:12
+                            color:row.modelData.selected?root.uiSelected:root.uiContainer
+                            border.color:row.dropHere?root.uiFocus:"transparent"
+                            border.width:2
                         }
-                        RowLayout {
-                            Layout.fillWidth: true
-                            IconButton {
-                                glyph:"M 12 20 L 12 4 M 6 10 L 12 4 L 18 10"
-                                visible:!!settings.menuData.rows_panel.reorder
-                                enabled:row.index>0
-                                label:"Move up"
-                                onClicked: row.reorderTo(settings.menuData.rows_panel.rows[row.index-1])
+                        function reorderTo(destination) {
+                            const panel=settings.menuData.rows_panel
+                            const target=panel?.rows?.[destination]
+                            const reorder=panel?.reorder
+                            if(!target||!reorder||destination===index)return
+                            const input=Object.assign({},reorder.input)
+                            input[reorder.source_key]=modelData.key
+                            input[reorder.target_key]=target.key
+                            const toolId=settings.toolId
+                            // The descriptor refresh will replace delegates; finish the gesture first.
+                            Qt.callLater(()=>{if(settings.opened&&settings.toolId===toolId)settings.applyAction({input:input})})
+                        }
+                        contentItem:ColumnLayout {
+                            spacing:0
+                            RowLayout {
+                                Layout.fillWidth:true
+                                IconButton {
+                                    id:grip
+                                    objectName:"reorderGrip-"+row.modelData.key
+                                    glyph:"M 7 8 H 17 M 7 12 H 17 M 7 16 H 17"
+                                    visible:!!settings.menuData.rows_panel?.reorder && settingsActionRows.count>1
+                                    label:"Reorder "+row.modelData.label
+                                    Accessible.description:"Drag to reorder, or press Up and Down."
+                                    focusPolicy:Qt.StrongFocus
+                                    Keys.onUpPressed:row.reorderTo(row.index-1)
+                                    Keys.onDownPressed:row.reorderTo(row.index+1)
+                                    HoverHandler{cursorShape:drag.active?Qt.ClosedHandCursor:Qt.OpenHandCursor}
+                                    DragHandler {
+                                        id:drag
+                                        target:null
+                                        xAxis.enabled:false
+                                        onCentroidChanged:if(active){
+                                            const p=grip.mapToItem(settingsBody,centroid.position.x,centroid.position.y)
+                                            settingsActionRows.dropIndex=settingsActionRows.rowAt(p.x,p.y)
+                                        }
+                                        onGrabChanged:transition=>{
+                                            if(transition===PointerDevice.CancelGrabExclusive)settingsActionRows.dropIndex=-1
+                                            if(transition===PointerDevice.UngrabExclusive){
+                                                const destination=settingsActionRows.dropIndex
+                                                settingsActionRows.dropIndex=-1
+                                                row.reorderTo(destination)
+                                            }
+                                        }
+                                    }
+                                }
+                                ItemDelegate {
+                                    Layout.fillWidth:true
+                                    text:row.modelData.label
+                                    highlighted:!!row.modelData.selected
+                                    enabled:!!row.modelData.primary
+                                    onClicked:settings.applyAction({input:row.modelData.primary})
+                                }
                             }
-                            IconButton {
-                                glyph:"M 12 4 L 12 20 M 6 14 L 12 20 L 18 14"
-                                visible:!!settings.menuData.rows_panel.reorder
-                                enabled:row.index+1<settings.menuData.rows_panel.rows.length
-                                label:"Move down"
-                                onClicked: row.reorderTo(settings.menuData.rows_panel.rows[row.index+1])
-                            }
-                        }
-                        Button {
-                            Layout.fillWidth: true
-                            text: row.modelData.label
-                            highlighted: !!row.modelData.selected
-                            enabled: !!row.modelData.primary
-                            onClicked: settings.applyAction({input: row.modelData.primary})
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 4
-                            Repeater {
-                                model: row.modelData.actions
-                                delegate: Button {
-                                    required property var modelData
-                                    text: modelData.label
-                                    enabled: modelData.enabled !== false
-                                    highlighted: !!modelData.selected
-                                    onClicked: rowAction.openAction(modelData)
+                            Flow {
+                                Layout.fillWidth:true
+                                spacing:0
+                                Repeater {
+                                    model:row.modelData.actions
+                                    delegate:IconButton {
+                                        required property var modelData
+                                        objectName:"rowAction-"+row.modelData.key+"-"+(modelData.input?.op||modelData.label)
+                                        glyph:modelData.icon||""
+                                        label:modelData.label
+                                        enabled:modelData.enabled!==false
+                                        checked:!!modelData.selected
+                                        onClicked:rowAction.openAction(settings.toolId,modelData)
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                Label {
-                    visible: !!settings.menuData.rows_panel && !!settings.menuData.rows_panel.reorder
-                    text: "Use the arrows to reorder rows."
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
+
             }
         }
     }

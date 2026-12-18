@@ -1,4 +1,16 @@
-# Architecture rules
+# Agent guidance
+
+This repository owns the document model, plugin composition, tools and input behavior. Check phenix-qt-lib and phenix-plugins for shared contracts.
+
+## Issues and pull requests
+
+- Answer questions directly. Before filing, search open and closed issues and PRs in the owning and affected repositories. Reuse the matching thread.
+- Report bugs and feature requests in issues with the expected outcome. For bugs, comment there with reproduction evidence and the cause or remaining uncertainty.
+- Branch from verified `dev`. Open a PR to `dev` for a concrete diff. Link issues with `Refs owner/repo#N`. Keep review fixes on that PR. Report checks and gaps.
+- Local work can proceed offline. Follow the [shared guide](https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#from-report-to-acceptance) when publishing. Merge only with delegated authority. Keep issues open until acceptance on `main`.
+- Before promotion, [reconcile documentation](https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#reconcile-documentation). Squash topics into `dev` and releases into `main`. Merge `main` back into `dev` normally.
+
+## Architecture rules
 
 - Do not add built-in semantic object types or tools to core. Standard and external contributions share the same contract.
 - Use open traits for open behavior; use closed enums only for intentionally closed protocols. Avoid enum-plus-Custom dispatch wrappers.
@@ -8,6 +20,17 @@
 - Keep note-taking responsive; no storage or expensive widget execution on the live input path.
 - Test actual behavior: core-only composition, external plugin symmetry, transactional rollback, preservation with absent providers.
 - Keep documentation concise and central. Add implementation details in code only where non-obvious.
+
+## What ought to be a plugin
+
+- A plugin is a capability or cohesive family that has a reason to be enabled, omitted, or replaced as a unit. One plugin can contribute several tools, object providers, mathematical adapters, and workspaces.
+- Use internal modules for variants that share an authored model or implementation invariants and normally ship together. Do not create a plugin for every tool, setting, file, renderer primitive, or toolbar category.
+- Put domain behavior and replaceable UI policy in ordinary contributions. Put document integrity, routing, lifetime, authority, storage transactions, and rendering contracts in core or the host. Put defaults and activation choices in composition, not in special cases for a bundled provider.
+- Tool plugins opt into surface capabilities independently. A presenter owns its layout, visuals, and local gestures; it consumes shared commands and settings rather than owning tool state. The host arbitrates input, canvas occlusion, focus, and component lifetime.
+- A bundled plugin must use the same registration and service contract as a replacement. Preserve stable object/tool IDs and keep documents round-trippable with absent providers. Do not make a larger plugin “generic” by leaking its private model into an unrelated provider.
+- Require executable evidence for a new boundary: resolve the family in isolation when practical, exercise an independent consumer or replacement, and show that omission does not break unrelated work. If the second use case is hypothetical, keep a module before introducing a public extension protocol.
+
+See [Canvas plugin families](docs/plugin-families.md) and [frontend presenters](docs/frontend-presenters.md).
 
 ## Interaction rules
 

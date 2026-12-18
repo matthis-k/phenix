@@ -58,14 +58,17 @@ impl PayloadEditing for PointType{
     }
 }
 impl Construction for PointType{
+    fn surfaces(&self)->&'static [&'static str]{&[canvas_core::WHEEL_SURFACE,canvas_core::SIDEBAR_SURFACE]}
     fn scenario_position_only(&self)->bool{true}
     fn object(&self)->&dyn ObjectType{self}
     fn tool_id(&self)->&'static str{POINT_TOOL}
     fn label(&self)->&'static str{"Point"}
-    fn icon(&self)->Option<&'static str>{Some("M 12 4 L 12 20 M 4 12 L 20 12")}
-    fn captures(&self,_:&Value)->&'static [Capture]{&[Capture::Point]}
+    fn icon(&self)->Option<&'static str>{Some("M 12 4.5 V 19.5 M 4.5 12 H 19.5")}
+    fn capture_flow(&self,_:&Value)->canvas_core::CaptureFlow{
+        canvas_core::CaptureFlow::new(&[Capture::Point]).bind(&[(0,"point")])
+    }
+    fn capture_hint(&self,_:usize,_:&Value)->Option<&'static str>{Some("Tap to place a point · the outline marks a snap target")}
     fn scenario_points(&self,_:&Value)->Option<Vec<Point>>{Some(vec![Point::new(60.,60.)])}
-    fn attachment_handles(&self,_:&Value)->Vec<(usize,&'static str)>{vec![(0,"point")]}
     fn build(&self,p:&[Point],_:&Value)->Result<ObjectDraft>{Ok(ObjectDraft::local(serde_json::to_value(p[0])?))}
 }
 pub fn register(r:&mut phenix_plugin::Registrar)->std::result::Result<(),phenix_plugin::Failure>{

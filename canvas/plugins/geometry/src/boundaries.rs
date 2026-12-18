@@ -9,7 +9,7 @@ pub fn controls(p:&[Point],v:Viewport)->Vec<CanvasControl>{
         let (x,y)=if vertical{(1.,0.)}else{(0.,1.)};
         let at=|a:f64,c:f64|Point::new(x*a+y*c,y*a+x*c);
         CanvasControl{key:key.into(),position:a,target:ControlTarget::Segment{end:b},radius:9.,
-            icon:vec![PathCommand::Move(at(-0.8,0.)),PathCommand::Line(at(0.8,0.)),PathCommand::Move(at(-0.4,-0.4)),PathCommand::Line(at(-0.8,0.)),PathCommand::Line(at(-0.4,0.4)),PathCommand::Move(at(0.4,-0.4)),PathCommand::Line(at(0.8,0.)),PathCommand::Line(at(0.4,0.4))],gesture:ControlGesture::DragAlong{axis:Point::new(x,y)},selected:false}
+            icon:vec![PathCommand::Move(at(-0.8,0.)),PathCommand::Line(at(0.8,0.)),PathCommand::Move(at(-0.4,-0.4)),PathCommand::Line(at(-0.8,0.)),PathCommand::Line(at(-0.4,0.4)),PathCommand::Move(at(0.4,-0.4)),PathCommand::Line(at(0.8,0.)),PathCommand::Line(at(0.4,0.4))],gesture:ControlGesture::DragAlong{axis:Point::new(x,y)},shape:Default::default(),selected:false}
     };
     let mut controls=vec![control("left",Point::new(l,t-pad),Point::new(l,b+pad),true),control("right",Point::new(r,t-pad),Point::new(r,b+pad),true),
          control("top",Point::new(l-pad,t),Point::new(r+pad,t),false),control("bottom",Point::new(l-pad,b),Point::new(r+pad,b),false)];
@@ -26,7 +26,11 @@ pub fn edit(p:&[Point],key:&str,d:Point)->Result<Vec<Point>>{
         "bottom_left"=>{l=(l+d.x).min(r-min);b=(b+d.y).max(t+min);},
         "bottom_right"=>{r=(r+d.x).max(l+min);b=(b+d.y).max(t+min);},
         _=>return Err("unknown boundary".into())}
-    Ok(vec![Point::new(l,t),Point::new(r,b)])
+    // Keep the original defining corner slots when adjusting a reversed
+    // diagonal; the draft can carry independent snap anchors for each.
+    let (x0,x1)=if p[0].x<=p[1].x{(l,r)}else{(r,l)};
+    let (y0,y1)=if p[0].y<=p[1].y{(t,b)}else{(b,t)};
+    Ok(vec![Point::new(x0,y0),Point::new(x1,y1)])
 }
 
 /// Project a diagonal onto the closest square diagonal, retaining its
@@ -74,4 +78,24 @@ pub fn square_controls(p:&[Point],v:Viewport)->Vec<CanvasControl>{
         control.gesture=ControlGesture::DragAlong{axis};
     }
     result
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn editing_one_boundary_keeps_the_untouched_capture_slot()->Result<()>{
+        let p=[Point::new(700.,620.),Point::new(370.,240.)];
+        assert_eq!(edit(&p,"bottom",Point::new(0.,35.))?,
+            vec![Point::new(700.,655.),p[1]]);
+        for [a,b] in [[Point::new(370.,620.),Point::new(700.,240.)],
+                      [Point::new(700.,240.),Point::new(370.,620.)]]{
+            let next=edit(&[a,b],"top",Point::new(0.,-30.))?;
+            assert_eq!(next[0].x,a.x);
+            assert_eq!(next[1].x,b.x);
+            assert_eq!(next[0].y,if a.y<b.y{a.y-30.}else{a.y});
+            assert_eq!(next[1].y,if b.y<a.y{b.y-30.}else{b.y});
+        }
+        Ok(())
+    }
 }

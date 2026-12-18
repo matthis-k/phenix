@@ -58,6 +58,32 @@ Not implemented capabilities remain outside product acceptance.
 4. Try layer panel and notebook library. Enable additional tools through Tools; long-press a pinned tool for related variants and settings.
 5. Evaluate graphite and geometric construction. For graphite test light/heavy pressure, tilted vs upright, rapid vs slow motion, and long repeated shading. For geometry, check shared guides, locked snapping and shape adjustment.
 
+### Tool families and presets
+
+Browse the sidebar and the radial wheel: each group lists a family once.
+The Tools search still opens named presets such as Circle, Ray, or Square directly.
+
+- **Guides → Ellipse:** choose independent/equal radii and full/arc bounds
+  separately. Changing the radii of an arc should keep its start, end and
+  sweep. Circle methods (radius, diameter, three points) are still available
+  with equal radii and full bounds.
+- **Shapes → Ellipse:** the same radii control chooses an ellipse or a circle
+  drawn as artwork. Arc bounds are currently offered under Guides, not Shapes.
+- **Guides → Line:** choose segment, ray or infinite bounds independently of
+  placement and guide angle. Arrow options only appear on finite ends.
+- **Guides → Polygon:** choose side count and constraint. Square is the
+  four-sided regular preset, not an extra family. **Extract** selects whether
+  to extract curve segments or area segments.
+
+## Record a diagnostic
+
+1. Reproduce in a notebook you are comfortable sharing. In the notebook menu, choose **Record diagnostic** and confirm. A **REC** indicator stays visible until you stop.
+2. Repeat the shortest interaction that shows the problem. Useful examples are a long eraser sweep, a guide crossing that disappears, or rapidly changing brush width while its preview is visible.
+3. Lift the pen or finish the gesture, tap **Stop**, and save the JSON locally. If you cancel the picker or saving fails, use **Save pending diagnostic** to try again, or **Discard pending diagnostic** to delete the in-memory copy.
+4. Share the file separately only if you choose. It can contain the starting notebook, assets, raw pointer and command-key events, settings, and timing data. Nothing is uploaded automatically. Include what you expected and where the result diverged.
+
+The replay tools work on disposable copies. Some recordings can only be inspected, not replayed exactly: for example, timed native replay currently requires standard bindings and does not support captured touch/trackpad events or interactions with the radial/settings shell itself. Settings changes routed through the canvas can be replayed, but the standalone adapter does not recreate QML settings-preview rendering. Earlier history and unsupported operations can make semantic replay partial; timing observations are not proof of on-device frame latency.
+
 ## Feedback format
 
 For user-approved tools: goal, steps, expected result, actual result, and whether repeatable. For work-in-progress tools: intended outcome, interaction that felt wrong, preferred behavior, and a sketch if helpful. For performance: tool, stroke count, whether slowdown is during pen motion or pen-up, zoom, approximate gesture duration, and whether a large image/PDF/table is present. Device screenshots or short recordings are useful, but no diagnostic data is required.
@@ -107,3 +133,13 @@ Adaptive GPU contact subdivision now uses footprint-relative curvature tolerance
 The GPU contact path can now be selected on the tablet through Notebooks and actions → GPU graphite (preview), then restarting the app. The same switch restores the CPU reference on the next launch. A restart deliberately avoids swapping incompatible scene graph node types while rendering. Software scene graphs always use the reference backend. Android smoke coverage exercises the setting, restarts, checks backend negotiation, draws graphite through the real UI, and verifies the persisted textured stroke. The setting remains opt-in until physical-device feel and mixed-page resource usage are reviewed.
 
 Owner feedback: graphite still looked like the old dots and felt slow; approval remains withheld. The status strip now reports the actual selected stroke path (GPU shader vs CPU fallback), and Android smoke requires a shader preview and changed pixels on the stroke rather than backend negotiation alone. Shader grain is a continuous paper-space relief field with a cheap minification branch, not binary cells; GPU grain is no longer enlarged by the CPU allocation lane cap. Oriented contact rectangles reduce diagonal overdraw. Mixed-scene portable runs now allocate cropped physical-pixel textures and key committed runs by per-group generation, not the global document revision. Typed brush contact previews reuse smoothing history without JSON encoding. Zero accumulation and legacy smooth-base materials still require the portable reference; the status explicitly reports fallback. These changes require CI and real-device validation.
+
+To compare graphite finishes, open Graphite → Full settings → Crisp pigment.
+The switch defaults off and affects new strokes, not existing marks. Compare
+an upright pressure ramp, tilted shading, and a crosshatched patch at the
+same width. The crisp finish should carry pigment farther toward the outline
+with a shorter fade without becoming a smooth marker. The paper grain should
+still vary, and overlapping strokes should deposit more pigment. The matched
+pen cases `pigment-standard` and `pigment-crisp` in the Qt plugin gallery
+hold positions, pressure and tilt fixed. Crisp pigment uses the analytic
+contact renderer; the legacy, zero-buildup mode does not apply the finish.

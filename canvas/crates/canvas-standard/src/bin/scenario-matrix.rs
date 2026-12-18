@@ -1,5 +1,5 @@
-//! Run the scenario matrix of the resolved composition. Missing coverage is
-//! advisory; bad declarations or failing executable scenarios fail CI.
+//! Run the scenario matrix of the bundled composition. Each declared cell
+//! must have a passing fixture; exact normalized aliases are counted separately.
 use canvas_core::{Document,Editor,Result,run_tool_scenario,scenario_replay_groups};
 use std::{collections::{BTreeMap,BTreeSet},io::Write};
 fn main()->Result<()>{
@@ -52,8 +52,8 @@ fn main()->Result<()>{
         }
     }
     out.flush()?;
-    eprintln!("scenario matrix: {passed} passed, {missing} missing (advisory), {failed} failed");
+    eprintln!("scenario matrix: {passed} passed, {missing} missing, {failed} failed");
     eprintln!("normalized replays: {executed} executed, {aliases} identical aliases");
-    if failed>0{return Err(format!("{failed} scenario cells failed").into());}
+    if missing>0||failed>0{return Err(format!("{missing} missing and {failed} failed scenario cells").into());}
     Ok(())
 }

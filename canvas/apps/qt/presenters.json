@@ -1,0 +1,44 @@
+[
+  {
+    "id": "phenix.canvas.wheel",
+    "slot": "tool-popup",
+    "capability": "canvas.surface.wheel",
+    "component": "qrc:/qt/qml/Phenix/Canvas/WheelPresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.sidebar",
+    "slot": "sidebar",
+    "capability": "canvas.surface.sidebar",
+    "component": "qrc:/qt/qml/Phenix/Canvas/SidebarPresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.media-frames",
+    "slot": "frames.media",
+    "capability": "canvas.surface.frames",
+    "component": "qrc:/qt/qml/Phenix/Canvas/MediaFramePresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.diagram-paste",
+    "slot": "frames.diagram",
+    "capability": "canvas.surface.clipboard",
+    "component": "qrc:/qt/qml/Phenix/Canvas/DiagramPastePresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.text-paste",
+    "slot": "context.text",
+    "capability": "canvas.surface.clipboard",
+    "component": "qrc:/qt/qml/Phenix/Canvas/TextPastePresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.wireframe-paste",
+    "slot": "context.wireframe",
+    "capability": "canvas.surface.clipboard",
+    "component": "qrc:/qt/qml/Phenix/Canvas/WireframePastePresenter.qml"
+  },
+  {
+    "id": "phenix.canvas.drawing-boards",
+    "slot": "frames.layers",
+    "capability": "canvas.surface.frames",
+    "component": "qrc:/qt/qml/Phenix/Canvas/CanvasFramePresenter.qml"
+  }
+]

@@ -19,6 +19,9 @@ pub struct LayoutSlot{
 }
 pub trait ContainerLayout:Send+Sync{
     fn slots(&self,schema:u32,payload:&Value)->Result<Vec<LayoutSlot>>;
+    /// Freeform containers preserve coordinates and allow bleed at their boundaries.
+    fn freeform_content(&self)->bool {false}
+    fn accepts_contact(&self,_schema:u32,_payload:&Value,_at:Point)->Result<bool>{Ok(true)}
 }
 fn slots(c:&Contributions,o:&Object)->Result<Vec<LayoutSlot>>{
     let Some(p)=c.objects.get(o.type_id.as_str())else{return Ok(vec![]);};
@@ -51,18 +54,60 @@ pub(crate) fn validate_attachments(c:&Contributions,d:&Document)->Result<()>{
     Ok(())
 }
 fn contains([x,y,w,h]:[f64;4],p:Point)->bool{p.x>=x&&p.x<x+w&&p.y>=y&&p.y<y+h}
-fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attachment>>{
-    for p in d.objects().iter().rev().filter(|o|o.layer==layer&&o.attachment.is_none()&&c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some())){
+fn is_container(c:&Contributions,o:&Object)->bool{
+    o.attachment.is_none()&&c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some())
+}
+
+fn contact_slot<'a>(c:&Contributions,at:Point,parents:impl Iterator<Item=&'a Object>)->Result<Option<Attachment>>{
+    for p in parents{
         if let Some(inv)=p.transform.inverse(){
             let local=inv.apply(at);
+            let layout=c.objects[&p.type_id].0.container().expect("filtered container");
+            if !layout.accepts_contact(p.schema,&p.payload,local)?{continue;}
             if let Some(s)=slots(c,p)?.into_iter().find(|s|contains(s.rect,local)){return Ok(Some(Attachment{parent:p.id,slot:s.key}));}
         }
     }
     Ok(None)
 }
+pub(crate) fn slot_at(c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attachment>>{
+    contact_slot(c,at,d.objects().iter().rev().filter(|o|o.layer==layer&&is_container(c,o)))
+}
+
+/// Only authored, top-level container positions are indexed. Keep exact
+/// contact/slot checks and reverse paint order; do not assume a provider's
+/// rendered bounds enclose all its slots.
+#[derive(Default)]
+pub(crate) struct ContainerPositions{
+    positions:std::sync::OnceLock<BTreeSet<(u64,usize)>>,
+}
+impl ContainerPositions{
+    pub(crate) fn slot_at(&self,c:&Contributions,d:&Document,at:Point,layer:u64)->Result<Option<Attachment>>{
+        let positions=self.positions.get_or_init(||d.objects().iter().enumerate()
+            .filter(|(_,o)|is_container(c,o)).map(|(i,o)|(o.layer,i)).collect());
+        contact_slot(c,at,positions.range((layer,0)..=(layer,usize::MAX)).rev()
+            .map(|&(_,i)|&d.objects()[i]))
+    }
+    pub(crate) fn update(&mut self,c:&Contributions,changes:&DocumentChanges){
+        if !changes.positions_preserved||changes.layers_changed{
+            self.positions.take();
+            return;
+        }
+        let Some(positions)=self.positions.get_mut() else{return};
+        for change in changes.objects.values(){
+            if let (Some(o),Some(i))=(&change.before,change.before_pos){
+                positions.remove(&(o.layer,i));
+            }
+        }
+        for change in changes.objects.values(){
+            if let (Some(o),Some(i))=(&change.after,change.after_pos){
+                if is_container(c,o){positions.insert((o.layer,i));}
+            }
+        }
+    }
+}
 static EMPTY_CONTROL_STATE:BTreeMap<u64,Value>=BTreeMap::new();
 fn read<'a>(c:&'a Contributions,d:&'a Document,selection:&'a BTreeSet<u64>,settings:&'a Value)->ToolRead<'a>{
-    ToolRead{profile:InteractionProfile::Normal,spatial:None,input_precision:1.,screen_extent:[1280.,800.],document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,selection_pivot:None,clipboard:None}
+    ToolRead{fallback_paper:Color(255,255,255),paper_grid:Default::default(),profile:InteractionProfile::Normal,authoring_context:crate::AuthoringContext::default(),quick_draw:false,spatial:None,input_precision:1.,screen_extent:[1280.,800.],document:d,contributions:c,view:Viewport::default(),selection,active_layer:0,settings,focus:None,control_state:&EMPTY_CONTROL_STATE,selection_pivot:None,clipboard:None,clipboard_owner:None}
 }
 fn merge(a:Option<[f64;4]>,b:[f64;4])->Option<[f64;4]>{Some(match a{None=>b,Some(a)=>[a[0].min(b[0]),a[1].min(b[1]),a[2].max(b[2]),a[3].max(b[3])]})}
 /// Bounds of the content as one group in the container's coordinate space.
@@ -92,6 +137,56 @@ fn axis(align:Alignment,start:f64,size:f64,min:f64,max:f64)->Result<(f64,f64)>{
 fn slot_origin(s:&LayoutSlot)->Transform{
     Transform::translation(Point::new(s.rect[0]+s.padding,s.rect[1]+s.padding))
 }
+
+impl ToolContext<'_> {
+    /// Change a freeform container's boundary/placement while keeping its
+    /// existing children exactly where they are. Store their coordinates in
+    /// the new frame so later ordinary moves still carry the children.
+    pub fn reframe_freeform_container(
+        &mut self,
+        id: u64,
+        payload: Value,
+        transform: Transform,
+    ) -> Result<()> {
+        let index = self.document.editable_position(id)?;
+        let mut frame = self.document.objects()[index].clone();
+        let provider = self.contributions.objects.get(&frame.type_id)
+            .ok_or("missing container provider")?;
+        if frame.attachment.is_some()
+            || !provider.0.container().is_some_and(|layout| layout.freeform_content())
+        {
+            return Err("reframing requires a top-level freeform container".into());
+        }
+        if !transform.0.iter().all(|v| v.is_finite()) || transform.inverse().is_none() {
+            return Err("invalid container transform".into());
+        }
+        provider.0.validate(frame.schema, &payload)?;
+        frame.payload = Arc::new(payload);
+        frame.transform = transform;
+        let new_slots = slots(self.contributions, &frame)?;
+        let mut updates = Vec::new();
+        for (i, child) in self.document.objects().iter().enumerate() {
+            let Some(attachment) = child.attachment.as_ref().filter(|a| a.parent == id) else {
+                continue;
+            };
+            let slot = new_slots.iter().find(|s| s.key == attachment.slot)
+                .ok_or("reframing cannot remove an occupied slot")?;
+            let world_to_base = slot_origin(slot).then(transform).inverse()
+                .ok_or("invalid container slot transform")?;
+            let base = child.transform.then(world_to_base);
+            if !base.0.iter().all(|v| v.is_finite()) {
+                return Err("invalid reframed child transform".into());
+            }
+            updates.push((i, base));
+        }
+        let objects = self.document.objects.make_mut();
+        objects[index] = frame;
+        for (i, base) in updates {
+            objects[i].layout_base = Some(base);
+        }
+        Ok(())
+    }
+}
 fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>{
     Ok(match o.layout_base{
         Some(base)=>base.then(slot_origin(slot)).then(parent.transform),
@@ -104,8 +199,9 @@ fn intrinsic_world(o:&Object,parent:&Object,slot:&LayoutSlot)->Result<Transform>
 pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document,origin:Option<Point>,layer:u64)->Result<()>{
     if let Some(at)=origin{
         if let Some(a)=slot_at(c,old,at,layer)?{
-            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
-                if c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
+            let scope_owners:BTreeSet<_>=next.layers().iter().filter_map(|l|l.frame).collect();
+            for o in next.objects.make_mut().iter_mut().filter(|o|o.id>=old.next_id&&o.layer==layer){
+                if scope_owners.contains(&o.id)||o.has_geometry_dependencies()||c.objects.get(&o.type_id).is_some_and(|p|p.0.container().is_some()){continue;}
                 o.attachment=Some(a.clone());
             }
         }
@@ -156,17 +252,27 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
                     if let Some(inverse)=o.transform.inverse(){display_to_base=inverse.then(intrinsic_world(o,p,s)?).then(inv);}
                 }
             }
-            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
+            let freeform=c.objects[&parent.type_id].0.container().is_some_and(|l|l.freeform_content());
+            let to_world=slot_origin(slot).then(parent.transform);
+            for o in next.objects.make_mut().iter_mut().filter(|o|group.contains(&o.id)){
                 let before=old.object(o.id);
-                // A copied container carries intrinsic child coordinates.
-                if previous.is_none()&&before.is_none()&&o.layout_base.is_some(){continue;}
-                if let Some(old_child)=before{
-                    if old_child.transform==o.transform{
-                        if let Some(base)=old_child.layout_base{o.layout_base=Some(base);continue;}
-                    }
+                // Reframing explicitly stores the new base and keeps the
+                // original materialized transform, including exact bits.
+                if freeform && before.is_some_and(|b|
+                    b.transform==o.transform && b.attachment==o.attachment && b.layout_base!=o.layout_base)
+                {
+                    continue;
                 }
-                o.layout_base=Some(o.transform.then(display_to_base));
+                // A copied container carries intrinsic child coordinates.
+                if !(previous.is_none()&&before.is_none()&&o.layout_base.is_some()){
+                    let unchanged=before.filter(|b|b.transform==o.transform).and_then(|b|b.layout_base);
+                    o.layout_base=Some(unchanged.unwrap_or_else(||o.transform.then(display_to_base)));
+                }
+                if freeform {
+                    o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(to_world);
+                }
             }
+            if freeform {continue;}
             let selection=BTreeSet::new();let settings=Value::Null;
             let ctx=read(c,next,&selection,&settings);
             let mut bounds=None;
@@ -179,7 +285,7 @@ pub(crate) fn reconcile_layout(c:&Contributions,old:&Document,next:&mut Document
             let (sx,dx)=axis(slot.horizontal,0.,w,bounds[0],bounds[2])?;
             let (sy,dy)=axis(slot.vertical,0.,h,bounds[1],bounds[3])?;
             let adjustment=Transform([sx,0.,0.,sy,dx,dy]).then(slot_origin(slot)).then(parent.transform);
-            for o in Arc::make_mut(&mut next.objects).iter_mut().filter(|o|group.contains(&o.id)){
+            for o in next.objects.make_mut().iter_mut().filter(|o|group.contains(&o.id)){
                 o.transform=o.layout_base.ok_or("missing intrinsic transform")?.then(adjustment);
             }
         }
@@ -195,6 +301,9 @@ pub enum ControlGesture{Tap,Drag,DragAlong{axis:Point},Position}
 /// pointer; the full segment remains an eligible contact target.
 #[derive(Clone,Copy,Debug)]
 pub enum ControlTarget{Point,Segment{end:Point}}
+/// The visual form does not change hit testing or the command.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum ControlShape { #[default] Square, Round }
 #[derive(Clone,Debug)]
 pub struct CanvasControl{
     pub key:String,
@@ -203,11 +312,16 @@ pub struct CanvasControl{
     pub radius:f64, // screen-space dp
     pub icon:Vec<PathCommand>, // normalized [-1,1] coordinates
     pub gesture:ControlGesture,
+    pub shape:ControlShape,
     pub selected:bool,
 }
 impl CanvasControl{
     pub fn handle(key:impl Into<String>,position:Point)->Self{
-        Self{key:key.into(),position,target:ControlTarget::Point,radius:6.,icon:vec![],gesture:ControlGesture::Drag,selected:false}
+        Self{key:key.into(),position,target:ControlTarget::Point,radius:6.,icon:vec![],gesture:ControlGesture::Drag,shape:ControlShape::Square,selected:false}
+    }
+    /// Tangent handles are round, unlike endpoints or corners.
+    pub fn tangent_handle(key:impl Into<String>,position:Point)->Self{
+        Self{shape:ControlShape::Round,..Self::handle(key,position)}
     }
     /// A semantic handle constrained to a local axis. Plugins declare the
     /// axis; the shared interaction resolver handles pointer projection and snapping.
@@ -316,7 +430,8 @@ fn draw_control(h:&ControlHit,view:Viewport,out:&mut Vec<Primitive>){draw_contro
 pub(crate) fn draw_control_at(control:&CanvasControl,p:Point,view:Viewport,out:&mut Vec<Primitive>){
     let radius=control.radius/view.scale;
     let rect=vec![PathCommand::Move(Point::new(p.x-radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y-radius)),PathCommand::Line(Point::new(p.x+radius,p.y+radius)),PathCommand::Line(Point::new(p.x-radius,p.y+radius)),PathCommand::Close];
-    out.push(Primitive::Path{commands:rect,fill:Some(if control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
+    let commands=match control.shape{ControlShape::Square=>rect,ControlShape::Round=>crate::construction_ink::ring(p,radius)};
+    out.push(Primitive::Path{commands,fill:Some(if control.selected{Color(185,215,245)}else{Color(250,250,250)}),stroke:Some(Stroke{color:Color(70,140,230),width:1./view.scale,opacity:1.})});
     if control.icon.is_empty(){return;}
     let t=Transform([radius*0.82,0.,0.,radius*0.82,p.x,p.y]);
     out.push(Primitive::Path{commands:control.icon.iter().map(|p|p.transformed(t)).collect(),fill:None,stroke:Some(Stroke{color:Color(35,90,145),width:1.5/view.scale,opacity:1.})});
@@ -363,5 +478,74 @@ mod input_precision_tests{
         let at=Point::new(60.,29.);
         assert!(c.contact(Transform::default(),at,Viewport::default()).is_none());
         assert!(c.contact_with_precision(Transform::default(),at,Viewport::default(),1.5).is_some());
+    }
+}
+
+#[cfg(test)]
+mod container_position_tests{
+    use super::*;
+    use phenix_plugin::{Failure,PluginCatalog,PluginInstance,Registrar};
+
+    const ID:&str="test.slot.container";
+    struct Container;
+    impl ContainerLayout for Container{
+        fn slots(&self,_:u32,_:&Value)->Result<Vec<LayoutSlot>>{
+            Ok(vec![LayoutSlot{key:"ink".into(),rect:[10.,10.,20.,20.],padding:0.,
+                horizontal:Alignment::Free,vertical:Alignment::Free}])
+        }
+    }
+    impl ObjectType for Container{
+        fn id(&self)->&'static str{ID}
+        fn validate(&self,_:u32,_:&Value)->Result<()>{Ok(())}
+        fn render(&self,_:u32,_:&Value,_:&mut Vec<Primitive>)->Result<()>{Ok(())}
+        fn container(&self)->Option<&dyn ContainerLayout>{Some(self)}
+    }
+    struct Provider;
+    impl PluginInstance for Provider{
+        fn contribute(&self,r:&mut Registrar)->std::result::Result<(),Failure>{
+            r.add(ObjectContribution(Box::new(Container)))
+        }
+    }
+
+    #[test]
+    fn exact_slot_priority_survives_append_move_reorder_and_undo()->Result<()>{
+        let mut catalog=PluginCatalog::new();
+        let plugin=catalog.register("test.slot",|()|Ok(Provider))?;
+        let mut set=catalog.instance();
+        set.load(&plugin,())?;
+        let c=Contributions::resolve(&set)?;
+        let mut cache=ContainerPositions::default();
+        let mut d=Document::default();
+        let other=d.add_layer("other")?;
+        let lower=d.insert(0,ID,1,Value::Null)?;
+        let upper=d.insert(0,ID,1,Value::Null)?;
+        let separate=d.insert(other,ID,1,Value::Null)?;
+        let at=Point::new(15.,15.);
+        let check=|cache:&ContainerPositions,d:&Document,layer,expected|->Result<()>{
+            let result=cache.slot_at(&c,d,at,layer)?;
+            assert_eq!(result,slot_at(&c,d,at,layer)?);
+            assert_eq!(result.map(|a|a.parent),expected);
+            Ok(())
+        };
+        let update=|cache:&mut ContainerPositions,a:&Document,b:&Document|{
+            cache.update(&c,&DocumentChanges::between(a,b,0,1));
+        };
+        check(&cache,&d,0,Some(upper))?;
+        check(&cache,&d,other,Some(separate))?;
+        let mut next=d.clone();
+        let new=next.insert(0,ID,1,Value::Null)?;
+        update(&mut cache,&d,&next);
+        check(&cache,&next,0,Some(new))?;
+        let previous=next.clone();
+        next.translate(new,Point::new(100.,0.))?;
+        update(&mut cache,&previous,&next);
+        check(&cache,&next,0,Some(upper))?;
+        let before_reorder=next.clone();
+        next.objects.make_mut().swap(0,1);
+        update(&mut cache,&before_reorder,&next);
+        check(&cache,&next,0,Some(lower))?;
+        update(&mut cache,&next,&d);
+        check(&cache,&d,0,Some(upper))?;
+        Ok(())
     }
 }

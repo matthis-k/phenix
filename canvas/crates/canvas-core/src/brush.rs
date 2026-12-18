@@ -1,10 +1,23 @@
 //! Optional free-form adapter. Plugins own stroke semantics and rendering.
 use super::*;
 
-/// Document-space pressure samples, independent of the platform and brush.
+const INTERACTION_INPUT_BUDGET:usize=20_000;
+const GUIDED_INPUT_BUDGET:usize=20_000;
+const GUIDED_OUTPUT_BUDGET:usize=20_000;
+// Bound freehand work without imposing the lasso and guide subdivision
+// budget on a stroke that stores and renders its full input.
+const FREEHAND_SAMPLE_BUDGET:usize=64*1024;
+
+/// Document-space pressure samples for a bounded, general interaction.
 pub fn document_samples(samples:&[PointerSample],view:Viewport)->Result<Vec<PointerSample>>{
-    if samples.is_empty()||samples.len()>20000{return Err("invalid stroke sample count".into());}
-    let mut result=Vec::with_capacity(samples.len());
+    normalize_samples(samples,view,INTERACTION_INPUT_BUDGET,"invalid stroke sample count")
+}
+
+fn normalize_samples(samples:&[PointerSample],view:Viewport,budget:usize,budget_error:&'static str)->Result<Vec<PointerSample>>{
+    if samples.is_empty(){return Err("invalid stroke sample count".into());}
+    if samples.len()>budget{return Err(budget_error.into());}
+    let mut result=Vec::new();
+    result.try_reserve_exact(samples.len())?;
     let origin=samples[0].time_ms;let mut previous:Option<PointerSample>=None;
     for sample in samples{
         sample.validate()?;
@@ -26,6 +39,9 @@ pub trait Brush:Send+Sync{
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
+    fn icon_color_sample(&self)->Option<&'static str>{None}
+    fn palette_foreground(&self)->Option<&'static str>{None}
+    fn surfaces(&self)->&'static [&'static str]{&[]}
     fn group(&self)->Option<ToolGroup>{None}
     fn uniform_coverage(&self,_settings:&Value)->bool{false}
     /// Default guide-following preference, independently selected by each brush.
@@ -76,10 +92,23 @@ impl<B:Brush> BrushTool<B>{
         p
     }
 }
+fn brush_settings_patch(parameters:&[Parameter],patch:&Value)->Value{
+    let mut patch=patch.clone();
+    if let Some(fields)=patch.as_object_mut(){
+        if fields.contains_key("color")&&parameters.iter().any(|p|matches!(p.kind,ParameterKind::NamedColorSlot)){
+            fields.entry("color_slot").or_insert_with(||Value::String(String::new()));
+        }
+    }
+    patch
+}
 impl<B:Brush> Tool for BrushTool<B>{
+    fn authoring_context(&self)->Option<crate::AuthoringContext>{Some(crate::AuthoringContext::Artwork)}
     fn id(&self)->&'static str{self.0.tool_id()}
     fn label(&self)->&'static str{self.0.label()}
     fn icon(&self)->Option<&'static str>{self.0.icon()}
+    fn icon_color_sample(&self)->Option<&'static str>{self.0.icon_color_sample()}
+    fn palette_foreground(&self)->Option<&'static str>{self.0.palette_foreground()}
+    fn surfaces(&self)->&'static [&'static str]{self.0.surfaces()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn requires_finger_ink(&self)->bool{true}
@@ -112,12 +141,13 @@ impl<B:Brush> Tool for BrushTool<B>{
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
         if ctx.settings["follow_guides"].as_bool().unwrap_or_else(||ctx.profile.is_construction()&&self.0.follow_guides_by_default()){ctx.reference_overlay(out)?;}
+        ctx.brush_replication_overlay(out)?;
         Ok(())
     }
     fn parameter_settings_edit(&self,ctx:&ToolRead<'_>,patch:&Value)->Result<Option<ParameterSettingsEdit>>{
         let parameters=self.parameters(ctx.profile);
         let before=resolve_parameters(&parameters,ctx.settings)?;
-        let settings=update_parameter_overrides(&parameters,ctx.settings,patch)?;
+        let settings=update_parameter_overrides(&parameters,ctx.settings,&brush_settings_patch(&parameters,patch))?;
         let after=resolve_parameters(&parameters,&settings)?;
         // The adapter's committed overlay depends only on guide visibility;
         // the transient hover footprint is invalidated by the host.
@@ -125,10 +155,18 @@ impl<B:Brush> Tool for BrushTool<B>{
     }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
-            *ctx.settings=update_parameter_overrides(&self.parameters(ctx.profile),ctx.settings,settings)?;return Ok(());
+            let parameters=self.parameters(ctx.profile);
+            *ctx.settings=update_parameter_overrides(&parameters,ctx.settings,&brush_settings_patch(&parameters,settings))?;return Ok(());
         }
         let provider=self.0.object_type();
-        provider.validate(1,&input)?;ctx.document.insert(ctx.layer,provider.id(),1,input)?;Ok(())
+        provider.validate(1,&input)?;
+        if let Some(copies)=ctx.initial_brush_copies()?{
+            let payload=std::sync::Arc::new(input);
+            for placement in std::iter::once(crate::Transform::default()).chain(copies.iter().copied()){
+                ctx.document.insert_shared(ctx.layer,provider.id(),1,payload.clone(),vec![],placement)?;
+            }
+        }else{ctx.document.insert(ctx.layer,provider.id(),1,input)?;}
+        Ok(())
     }
 }
 /// Geometry-driven subdivision of a retained parameter interval. Evaluate
@@ -158,7 +196,7 @@ fn append_curve_interval(guide:&CurveGuide<'_>,a:(f64,PointerSample),b:(f64,Poin
     }else{
         // Never silently omit the remainder or join distant points when
         // the bounded stroke budget is exceeded.
-        if out.len()>=20000{return Err("guided stroke exceeds sample budget".into());}
+        if out.len()>=GUIDED_OUTPUT_BUDGET{return Err("guided stroke exceeds sample budget".into());}
         out.push(b.1);
     }
     Ok(())
@@ -240,11 +278,13 @@ fn trace(guide:&CurveGuide<'_>,samples:&[PointerSample],view:Viewport,reversible
 impl<B:Brush> BrushTool<B>{
     fn prepare(&self,raw:&[PointerSample],ctx:&ToolRead<'_>)->Result<(Option<(Vec<PointerSample>,Value)>,Presentation,MeasurementFormat)>{
         let mut settings=resolve_parameters(&self.parameters(ctx.profile),ctx.settings)?;
-        let mut samples=document_samples(raw,ctx.view)?;let mut details=Presentation::default();
+        let mut samples=normalize_samples(raw,ctx.view,FREEHAND_SAMPLE_BUDGET,"freehand stroke exceeds sample budget")?;
+        let mut details=Presentation::default();
         let radians=settings["angle_radians"].as_bool().unwrap_or(false);
         let mut format=ctx.document.measurement().format(ctx.document.measurement().units_per_mm,radians);
         if settings["follow_guides"].as_bool().unwrap_or(false){
             if let Some(guide)=ctx.nearest_curve(samples[0].position,20./ctx.view.scale)?{
+                if raw.len()>GUIDED_INPUT_BUDGET{return Err("guided stroke exceeds input sample budget".into());}
                 let reversible=settings["reversible_guides"].as_bool().unwrap_or(true);
                 let moved=samples.len()>1;
                 let origin=guide.project(samples[0].position).ok_or("curve projection failed")?.point;
@@ -260,13 +300,17 @@ impl<B:Brush> BrushTool<B>{
 }
 impl<B:Brush> GestureTool for BrushTool<B>{
     fn contact_preview(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<Option<GesturePreview>>{
+        let samples_origin=samples.first().map(|s|ctx.view.to_document(s.position));
         let (input,details,format)=self.prepare(samples,ctx)?;
         let Some((samples,settings))=input else{return Ok(None);};
         let Some((mesh,state))=self.0.contact_samples(&samples,&settings,ctx,previous.and_then(|h|h.state.as_ref()))?else{return Ok(None);};
         let mut preview=GesturePreview::new(ctx.view);
         preview.state=state;
         details.emit(ctx.view,format,&mut preview.paths);
-        preview.contact_groups.push(crate::ContactPreviewGroup{source:None,transform:crate::Transform::default(),contacts:mesh});
+        if let Some(copies)=ctx.brush_copies(samples_origin)?{
+            preview.contact_groups.extend(copies.iter().map(|t|crate::ContactPreviewGroup{source:None,transform:*t,contacts:mesh.clone()}));
+        }
+        preview.contact_groups.insert(0,crate::ContactPreviewGroup{source:None,transform:crate::Transform::default(),contacts:mesh});
         Ok(Some(preview))
     }
     fn input(&self,samples:&[PointerSample],ctx:&ToolRead<'_>)->Result<Option<Value>>{
@@ -276,12 +320,33 @@ impl<B:Brush> GestureTool for BrushTool<B>{
         Ok(Some(payload))
     }
     fn preview_samples(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],previous:Option<&PreviewHistory>)->Result<GesturePreview>{
+        let samples_origin=samples.first().map(|s|ctx.view.to_document(s.position));
         let (input,details,format)=self.prepare(samples,ctx)?;
         let mut p=GesturePreview::new(ctx.view);
-        if let Some((samples,settings))=input{p.state=self.0.render_samples_incremental(&samples,&settings,ctx,previous.and_then(|h|h.state.as_ref()),&mut p.paths)?;}
+        if let Some((samples,settings))=input{
+            p.state=self.0.render_samples_incremental(&samples,&settings,ctx,previous.and_then(|h|h.state.as_ref()),&mut p.paths)?;
+            place_preview(&mut p,ctx,samples_origin,self.0.uniform_coverage(&settings))?;
+        }
         details.emit(ctx.view,format,&mut p.paths);Ok(p)
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
-        let mut p=GesturePreview::new(ctx.view);self.0.render_preview(ctx,input,&mut p.paths)?;Ok(p)
+        let mut p=GesturePreview::new(ctx.view);
+        self.0.render_preview(ctx,input,&mut p.paths)?;
+        let settings=resolve_parameters(&self.parameters(ctx.profile),ctx.settings)?;
+        place_preview(&mut p,ctx,None,self.0.uniform_coverage(&settings))?;
+        Ok(p)
     }
+}
+
+/// Measure only the original gesture and keep the original paint order.
+fn place_preview(preview:&mut GesturePreview,ctx:&ToolRead<'_>,origin:Option<Point>,uniform:bool)->Result<()> {
+    let Some(copies)=ctx.brush_copies(origin)? else{return Ok(());};
+    let paths=std::mem::take(&mut preview.paths);
+    if paths.is_empty(){return Ok(());}
+    let count=preview.groups.len();
+    let mut extra=copies.iter().map(|t|(*t,paths.clone())).collect::<Vec<_>>();
+    preview.groups.push((crate::Transform::default(),paths));
+    preview.groups.append(&mut extra);
+    if uniform{preview.uniform_groups.extend(count..preview.groups.len());}
+    Ok(())
 }

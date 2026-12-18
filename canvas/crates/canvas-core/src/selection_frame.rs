@@ -46,7 +46,7 @@ pub fn paint_hull(paths:&[Primitive])->Vec<Point>{
         match p{
             Primitive::Image{rect:[x,y,w,h],..}=>all.extend([Point::new(*x,*y),Point::new(x+w,*y),Point::new(x+w,y+h),Point::new(*x,y+h)]),
             Primitive::Ribbon{sections,..}=>for s in sections{all.extend([s.left,s.right]);},
-            Primitive::Path{commands,stroke,..}=>{
+            Primitive::Path{commands,..}|Primitive::PaintedPath{commands,..}=>{
                 let mut points=vec![];let mut last=None;let mut first=None;
                 for cmd in commands{
                     match *cmd{
@@ -56,7 +56,7 @@ pub fn paint_hull(paths:&[Primitive])->Vec<Point>{
                         PathCommand::Close=>last=first,
                     }
                 }
-                if let Some(s)=stroke.as_ref().filter(|s|s.width>0.){
+                if let Some(s)=match p{Primitive::Path{stroke,..}=>stroke.as_ref().filter(|s|s.width>0.),_=>None}{
                     // Minkowski sum of the centerline hull and an outer
                     // 16-gon of the stroke disk (under 2% radius overhead).
                     let radius=s.width*0.5/(std::f64::consts::PI/16.).cos();

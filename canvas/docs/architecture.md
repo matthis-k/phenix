@@ -4,7 +4,28 @@
 
 A document is a resource store plus an ordered collection of typed objects. Resource IDs belong to the document, not to a specific placement; identical MIME and bytes deduplicate. An object has a stable identity, transform, layer, opaque versioned plugin payload, and explicit resource references. Copying an object does not require copying the source bytes. Unknown object payloads remain intact. Plugins define behavior; the renderer consumes a closed graphics vocabulary. Derived geometry and raster previews are caches, never authoritative content.
 
-## Planned bounded views (not implemented)
+## Review implementation: PDF frames and Saved Views
+
+The first Media placement embeds an immutable PDF once per notebook page.
+Independent frames persist their bounds, active PDF page, optional allowed
+range, and marks in normalized PDF coordinates. A bounded Qt presenter
+decodes visible pages and handles in-frame text and ink without putting a
+decoder in the document or geometry engine. Its previews are disposable,
+not the PDF source. Android page drawing uses PdfRenderer; Android PDF text
+operations require API 35. Older Android can still show pages. Replacing
+source text or OCR on image-only pages is not part of this reader.
+
+In this first version the live reader is a screen presenter; retained scene
+export and generic page thumbnails show the Media provider’s frame placeholder,
+not the live PDF or its marks. Marks stay with their own PDF page and frame.
+External destinations open only by explicit selection and are not fetched for
+previews. Notebook-local Saved Views preserve the camera region, name, or
+typed reference; PDF targets also carry the host page, placement and resource
+identity. A missing placement is unavailable, not silently redirected.
+Stable cross-notebook IDs, pane navigation and content-aware page views in
+export remain future work.
+
+## Generalizing bounded views
 
 A PDF reader, audio player, or other stateful view should be an ordinary contributed object, not a special document mode, stroke variant, or top-level Android-only overlay. Several placements may reference one resource independently. Example: a PDF resource R, view A with page 12 and its own viewport, view B with page 83, each with its own frame. Audio source R may have separate placements with independent resume positions. Moving, resizing, hiding and deleting a view should use existing mechanisms. Deleting a placement does not implicitly delete its source.
 
@@ -56,8 +77,66 @@ References support a natural thinking process rather than a file-management work
 
 ### Optional assistant integration
 
-If an AI assistant such as ChatGPT is added, treat it as an optional plugin/service consuming the same addressable locations and user-selected context across panes and notebooks. References should remain navigable and attributable to original sources; an assistant may return links or proposed edits through ordinary mechanisms. Pane visibility does not authorize sending notebook content to a remote service; explicitly scope external access and disclose what is sent. The assistant does not own navigation, identity, resource storage or the document model. No assistant integration, panes, or bookmarks are implemented yet.
+If an AI assistant such as ChatGPT is added, treat it as an optional plugin/service consuming the same addressable locations and user-selected context across panes and notebooks. References should remain navigable and attributable to original sources; an assistant may return links or proposed edits through ordinary mechanisms. Pane visibility does not authorize sending notebook content to a remote service; explicitly scope external access and disclose what is sent. The assistant does not own navigation, identity, resource storage or the document model. Assistant integration and cross-notebook panes are not implemented.
 
 ## Performance policy
 
 Static geometry caches are bounded, keyed by immutable payload identity and style, independent of placement transform. Derived data is evictable and never persisted as canonical state. Only affected container layouts are reconciled. Keep rendering work proportional to visible/changed content, not notebook size; runtime widgets should invalidate their own regions rather than force entire scene regeneration.
+
+### Document named colors
+
+Document swatches have stable, exact keys and separately editable labels.
+Changing the active swatch map never rewrites paint, and missing keys use a
+stroke's authored literal RGB fallback. Keys are not inferred from color,
+position or theme. The Ink provider opts in for its single primary paint
+channel; legacy/literal strokes do not carry a key. Portable/export and native
+contact output resolve at the scene boundary. Only objects whose resolved
+RGB changed need new committed render groups.
+
+Copy/paste preserves an ink stroke's key and fallback, not the source
+document palette. The destination resolves only the same exact key when
+present. Otherwise it keeps the original fallback and remains unresolved
+until that key exists; paste never creates, overwrites, or guesses swatches.
+
+### Multimedia placements
+
+The Media plugin uses one retained, resizable placement for audio, video, YouTube, and HTTPS raster references. Local audio/video use the existing notebook asset store; local still images keep the existing native artwork/import path. Remote cards store canonical descriptors, not downloaded bytes or browser state. PDF and multimedia share the Qt frame placement layer (transforms, paint-order among live frames, and tablet exclusion). Playback and animation are view state, not document undo.
+
+The player only opens a vetted temporary file after Play and never streams notebook-supplied media URLs. The web image loader runs only on Load, disallows redirects and nonpublic destinations, and caches validated bounded raster bytes in a private temporary directory. GIF animation has a separate play control. A YouTube card stores only its video ID. Arbitrary web pages are not supported. The desktop WebEngine dependency is optional and is never part of the Android package. As with the PDF live presenter, the document can persist and edit the frame geometry, but Qt-only playback and live web images are not captured by retained-scene export.
+
+YouTube frames use the official embedded player on Android, with the installed application ID in the HTTPS referrer and a separate player viewport of at least 200 × 200. Only **Play here** creates the WebView; a covered, rotated, offscreen, or backgrounded player closes instead of floating over the notebook. On desktop Qt builds with WebEngine Quick, the same action instantiates one off-the-record embedded player in the Qt frame. The desktop HTML wrapper is generated from a validated video ID and identifies the application using its own HTTPS base origin. Builds without the desktop module use the browser fallback. The existing thumbnail cache is shared across both backends. Canvas never downloads or caches the video stream itself. Explicit add and **Paste as video** fetch only title and thumbnail; the device-only cache is keyed by video ID. Opening a notebook reads cached metadata without contacting YouTube, and an uncached existing frame offers **Load preview**.
+
+Frame contributors are composed through the trusted frontend profile's
+`frames.<plugin>` slots. The shared [frame presenter library](../plugins/frame-ui/README.md)
+owns only placement and UI routing. Media's Qt runtime and Android source overlay
+are owned by Media. No Media-specific method is added to the canvas surface for
+new frame controls, and the Rust core and notebook schema are unchanged by this refactor.
+
+### Page and frame layer stacks
+
+A notebook page is the root editing scope. A freeform frame is an ordinary placement
+from the Layers plugin whose child layers form a separate scope. Layer IDs stay
+document-unique; layer names can repeat. The owner and its local stack are saved
+with the page, while editing focus is session state and starts at the page on reopen.
+The document validates scope ownership and disallows cross-scope geometry links.
+Parent layer visibility and locks apply to descendants. Shared hit testing and
+snapping use the active scope; artwork in other scopes remains on screen.
+
+Use **Frame** in the Tool Library to drag a frame, or **Add frame** in Layers.
+Under **Select**, tap a frame border to enter. The blue border and the Layers
+title show the active scope. A tap outside or **Page** in Layers exits; neither
+swaps the notebook page nor moves the camera. Normal ink input does not switch
+scope when it crosses a border. At the parent scope, dragging the border moves
+the placement and its contents. This pass does not clip paint at the frame edge
+or copy a whole frame with its layer stack. Existing media and wireframe
+placements retain their existing specialized content.
+
+**Frames collection.** Notebook → Frames shows placements on the current page
+and named saved shortcuts elsewhere in the notebook. Providers contribute index
+types and creation actions through the same frontend registration as frame
+presenters; the shared sidebar does not interpret PDFs, media, or diagrams.
+Index names are placement metadata, not media source titles or diagram source.
+Reveal adjusts the camera. Duplicate stays in the source parent stack, preserves
+nested drawing-board layers with new IDs, and shares immutable document resources.
+Saved view copies duplicate the destination rather than create live nested
+viewports. Frame placement lists are page-local.

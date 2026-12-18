@@ -17,7 +17,8 @@ impl ObjectDraft {
 /// Reusable geometric interpretation of a first axis capture. The
 /// provider selects center-to-extent or end-to-end semantics; all
 /// subsequent perpendicular captures use the same local coordinate frame.
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
 pub enum AxisCaptureOrigin{Center,Diameter,Base}
 #[derive(Clone,Copy,Debug)]
 pub struct CapturedAxis{pub frame:Transform,pub extent:f64,pub origin:AxisCaptureOrigin}
@@ -48,6 +49,193 @@ impl CapturedAxis{
         out
     }
 }
+const DIRECTION_SOURCE:&str="direction";
+
+pub(crate) const BASE_ORIGIN:&str="base-origin";
+pub(crate) const BASE_DIRECTION:&str="base-direction";
+pub(crate) const BASE_HANDLE:&str="base";
+
+/// What the selected construction method can take from a straight feature.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum BaselineReuse {
+    /// The tapped vertex and a short oriented arm (e.g. Angle).
+    Direction,
+    /// The actual two endpoints of a finite segment.
+    Segment,
+    /// The midpoint and a tip of a finite segment for center+extent capture.
+    CenteredSegment,
+}
+/// A first endpoint pair that can come from an existing guide instead of
+/// a manual drag. The constructor determines how the input stays live.
+#[derive(Clone,Copy,Debug)]
+pub struct BaselineInput {
+    mode:BaselineReuse,
+    frame:Option<AxisCaptureOrigin>,
+    hint:&'static str,
+}
+
+impl BaselineInput {
+    /// Borrow an origin and direction. Bind both positions to native handles.
+    pub const fn direction(hint:&'static str)->Self{
+        Self{mode:BaselineReuse::Direction,frame:None,hint}
+    }
+
+    /// Borrow the two ends of a finite segment. Bind both positions to handles.
+    pub const fn segment(hint:&'static str)->Self{
+        Self{mode:BaselineReuse::Segment,frame:None,hint}
+    }
+
+    /// Borrow an axis as a unit. The core retains both ends and resolves the
+    /// frame; the plugin rebuilds its local dimensions via apply_attached_axis.
+    pub const fn axis(origin:AxisCaptureOrigin,hint:&'static str)->Self{
+        let mode=match origin{
+            AxisCaptureOrigin::Center=>BaselineReuse::CenteredSegment,
+            AxisCaptureOrigin::Base|AxisCaptureOrigin::Diameter=>BaselineReuse::Segment,
+        };
+        Self{mode,frame:Some(origin),hint}
+    }
+}
+
+/// An angle from the tangent at one persistent point of a contributed curve.
+fn curve_axis(tangent:kurbo::Vec2,degrees:f64)->kurbo::Vec2{
+    let (sin,cos)=degrees.to_radians().sin_cos();
+    kurbo::Vec2::new(tangent.x*cos-tangent.y*sin,tangent.x*sin+tangent.y*cos)
+}
+
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub(crate) struct DirectionBinding {
+    pub from:String,
+    pub to:String,
+    pub degrees:f64,
+    pub length:f64,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub through_point:bool,
+    /// Legacy through-point lines used `from` for their direction guide;
+    /// a snapped origin needs a separate slot for that same guide.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub source:Option<String>,
+}
+impl DirectionBinding {
+    pub(crate) fn source_key(&self)->&str{self.source.as_deref().unwrap_or(&self.from)}
+    pub(crate) fn axis(&self,tangent:kurbo::Vec2)->kurbo::Vec2{curve_axis(tangent,self.degrees)}
+    pub(crate) fn of(object:&Object)->Result<Option<Self>>{
+        let Some(value)=object.construction.as_ref().and_then(|v|v.get("attached_direction"))else{return Ok(None);};
+        let binding:Self=serde_json::from_value(value.clone())?;
+        if binding.from==binding.to||binding.to.is_empty()
+            ||binding.source.as_ref().is_some_and(|s|!binding.through_point||s!=DIRECTION_SOURCE||s==&binding.from||s==&binding.to)||!binding.degrees.is_finite()||!binding.length.is_finite()||binding.length==0.{
+            return Err("invalid attached direction".into());
+        }
+        // Clipboard or a detach can deliberately omit the parent binding.
+        Ok(object.geometry_bindings.contains_key(binding.source_key()).then_some(binding))
+    }
+}
+
+// The placement changes where the origin comes from, not how the
+// direction is defined. Both placements use the same signed guide angle.
+#[derive(Clone,Copy,Debug)]
+struct CurvePointer {
+    degrees: f64,
+    through_point: bool,
+}
+impl CurvePointer {
+    fn through_point(self)->bool{self.through_point}
+}
+
+/// Declarative gesture and source rules for one construction method.
+/// The adapter owns tap/drag arbitration, source lookup, preview, and commit.
+#[derive(Clone,Copy,Debug)]
+pub struct CaptureFlow {
+    steps:&'static [Capture],
+    bindings:&'static [(usize,&'static str)],
+    baseline:Option<BaselineInput>,
+    curve_direction:Option<(CurvePointer,&'static str,&'static str)>,
+    defining_point:Option<&'static str>,
+    crossing_point:Option<&'static str>,
+}
+
+impl CaptureFlow {
+    pub const fn new(steps:&'static [Capture])->Self{
+        Self{steps,bindings:&[],baseline:None,curve_direction:None,defining_point:None,crossing_point:None}
+    }
+
+    /// Map flattened capture slots to native geometry handles.
+    pub const fn bind(mut self,bindings:&'static [(usize,&'static str)])->Self{
+        self.bindings=bindings;self
+    }
+
+    pub const fn reuse_baseline(mut self,input:BaselineInput)->Self{
+        self.baseline=Some(input);self
+    }
+
+    /// Capture one endpoint on a curve and constrain the second to its direction.
+    pub const fn along_curve(mut self,degrees:f64,from:&'static str,to:&'static str)->Self{
+        self.curve_direction=Some((CurvePointer{degrees,through_point:false},from,to));self
+    }
+
+    /// Pick a straight reference, then set the origin independently. The
+    /// output borrows direction (and an initial length), not position.
+    pub const fn through_point_offset(mut self,degrees:f64,from:&'static str,to:&'static str)->Self{
+        self.curve_direction=Some((CurvePointer{degrees,through_point:true},from,to));self
+    }
+
+    /// Materialize an independent point only for a captured crossing.
+    pub const fn crossing_point(mut self,type_id:&'static str)->Self{
+        self.crossing_point=Some(type_id);self
+    }
+
+    /// Use a point provider for defining positions, even if not snapped.
+    pub const fn defining_points(mut self,type_id:&'static str)->Self{
+        self.defining_point=Some(type_id);self
+    }
+
+    pub const fn steps(&self)->&'static [Capture]{self.steps}
+
+    pub const fn bindings(&self)->&'static [(usize,&'static str)]{self.bindings}
+
+    fn baseline_mode(&self)->Option<BaselineReuse>{self.baseline.map(|b|b.mode)}
+
+    fn attached_axis_origin(&self)->Option<AxisCaptureOrigin>{self.baseline.and_then(|b|b.frame)}
+
+    fn baseline_hint(&self)->&'static str{
+        self.baseline.map_or("Choose the next point",|b|b.hint)
+    }
+
+    fn crossing_type(&self)->Option<&'static str>{self.crossing_point.or(self.defining_point)}
+
+    fn can_attach(&self)->bool{!self.bindings.is_empty()||self.baseline.is_some()||self.curve_direction.is_some()}
+
+    fn validate(&self)->Result<()>{
+        let slots:usize=self.steps.iter().map(|c|c.arity()).sum();
+        if slots==0{return Err("construction flow has no captures".into());}
+        for (i,(slot,key)) in self.bindings.iter().enumerate(){
+            if *slot>=slots||key.is_empty()||matches!(*key,BASE_ORIGIN|BASE_DIRECTION|DIRECTION_SOURCE)
+                ||self.bindings[..i].iter().any(|(s,k)|s==slot||k==key){
+                return Err("invalid construction flow binding".into());
+            }
+        }
+        if let Some((pointer,from,to))=self.curve_direction{
+            if !pointer.degrees.is_finite()||
+                self.steps.first()!=Some(&Capture::Endpoints)||self.baseline.is_some()||
+                self.bindings.iter().any(|(slot,key)|*slot<2||*key==from||*key==to)||
+                from.is_empty()||to.is_empty()||from==to||[from,to].iter().any(|k|matches!(*k,BASE_ORIGIN|BASE_DIRECTION|DIRECTION_SOURCE)){
+                return Err("curve direction requires the first pair and its two dedicated handles".into());
+            }
+        }
+        if let Some(b)=self.baseline{
+            if self.steps.first()!=Some(&Capture::Endpoints){
+                return Err("baseline requires an initial endpoint pair".into());
+            }
+            if b.frame.is_none()&&![0,1].iter().all(|index|self.bindings.iter().any(|(slot,_)|slot==index)){
+                return Err("a borrowed baseline must have two defining handles".into());
+            }
+            if b.frame.is_some()&&self.bindings.iter().any(|(slot,_)|*slot<2){
+                return Err("an attached axis already owns its first two capture slots".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Open behavior. No shape registry or privileged builtin implementation.
 pub trait Construction: Send + Sync {
     fn object(&self)->&dyn ObjectType;
@@ -85,30 +273,28 @@ pub trait Construction: Send + Sync {
     fn tool_id(&self)->&'static str;
     fn label(&self)->&'static str;
     fn icon(&self)->Option<&'static str>{None}
+    fn surfaces(&self)->&'static [&'static str]{&[]}
     fn group(&self)->Option<ToolGroup>{None}
-    fn captures(&self,settings:&Value)->&'static [Capture];
+    fn capture_flow(&self,settings:&Value)->CaptureFlow;
     /// Optional semantic instruction per capture; generic wording is the fallback.
     fn capture_hint(&self,_step:usize,_settings:&Value)->Option<&'static str>{None}
     fn build(&self,points:&[Point],settings:&Value)->Result<ObjectDraft>;
-    /// Map captured point indices to persistent receiver handles. A shape
-    /// opts in only where a captured point has well-defined edit semantics.
-    fn attachment_handles(&self,_settings:&Value)->Vec<(usize,&'static str)>{vec![]}
-    /// Optional point factory for independent defining positions. The
-    /// plugin names a registered point provider and supplies its codec;
-    /// the core owns identity allocation, incidence, and transactions.
-    fn defining_point_type(&self)->Option<&'static str>{None}
-    /// A provider may opt into materializing a locked crossing without
-    /// requiring every free capture to become a separate point object.
-    fn intersection_point_type(&self)->Option<&'static str>{self.defining_point_type()}
+    /// Finalize shape-owned semantics for an attached baseline. Preview
+    /// geometry is identical; this only controls future constraint updates.
+    fn finish_attached_baseline(&self,_shape:&mut ObjectDraft)->Result<()>{Ok(())}
     /// Optional paired reference codec for a quick shape. The visual
     /// provider, not the core or a brush, owns its appearance.
     fn linked_reference_type(&self)->Option<&'static str>{None}
     /// Optional outline controls, not a requirement for arbitrary objects.
     fn outline_color(&self)->Option<[u8;3]>{None}
+    fn outline_parameters(&self)->Vec<Parameter>{
+        self.outline_color().map_or_else(Vec::new, OutlineStyle::parameters)
+    }
+    /// Closed artwork providers may expose the shared solid drawing style.
+    fn offers_solid_fill(&self)->bool{false}
     fn shows_references(&self)->bool{false}
-    /// Completed references normally accept on an outside tap. A drag
-    /// remains a new capture, allowing chained geometry without extra taps.
-    fn accept_on_outside_tap(&self)->bool{self.shows_references()&&self.object().geometry().and_then(|g|g.independent_point_handle()).is_none()}
+    /// Whether this artwork tool offers explicit capture against paper.
+    fn paper_snap_opt_in(&self)->bool{false}
     /// Reuse semantic anchor snapping for rigid translation of guides.
     fn snap_translation_anchors(&self)->bool{self.shows_references()}
 }
@@ -128,6 +314,12 @@ impl<S:Construction> ObjectType for ReferenceConstruction<S>{
     fn reference_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Primitive>>>{
         let mut paths=vec![];self.shape.object().render(s,v,&mut paths)?;Ok(Some(paths))
     }
+    fn source_paths(&self,s:u32,v:&Value)->Result<Option<Vec<Vec<PathCommand>>>>{
+        if let Some(exact)=self.shape.object().source_paths(s,v)?{return Ok(Some(exact));}
+        Ok(self.reference_paths(s,v)?.map(|paths|paths.into_iter().filter_map(|p|match p{
+            Primitive::Path{commands,..}=>Some(commands),_=>None,
+        }).collect()))
+    }
 }
 impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn object(&self)->&dyn ObjectType{self}
@@ -145,15 +337,14 @@ impl<S:Construction> Construction for ReferenceConstruction<S>{
     fn constrain_tangent(&self,index:usize,anchor:Point,raw:Point,target:Option<&GeometryAnchor>,samples:&[PointerSample],ctx:&ToolRead<'_>,s:&Value)->Result<Point>{self.shape.constrain_tangent(index,anchor,raw,target,samples,ctx,s)}
     fn scenario_points(&self,s:&Value)->Option<Vec<Point>>{self.shape.scenario_points(s)}
     fn scenario_position_only(&self)->bool{self.shape.scenario_position_only()}
-    fn captures(&self,s:&Value)->&'static [Capture]{self.shape.captures(s)}
+    fn capture_flow(&self,s:&Value)->CaptureFlow{self.shape.capture_flow(s)}
     fn capture_hint(&self,step:usize,s:&Value)->Option<&'static str>{self.shape.capture_hint(step,s)}
     fn build(&self,p:&[Point],s:&Value)->Result<ObjectDraft>{self.shape.build(p,s)}
-    fn attachment_handles(&self,s:&Value)->Vec<(usize,&'static str)>{self.shape.attachment_handles(s)}
-    fn defining_point_type(&self)->Option<&'static str>{self.shape.defining_point_type()}
-    fn intersection_point_type(&self)->Option<&'static str>{self.shape.intersection_point_type()}
+    fn finish_attached_baseline(&self,shape:&mut ObjectDraft)->Result<()>{self.shape.finish_attached_baseline(shape)}
     fn tool_id(&self)->&'static str{self.tool_id}
     fn label(&self)->&'static str{self.label}
     fn icon(&self)->Option<&'static str>{self.shape.icon()}
+    fn surfaces(&self)->&'static [&'static str]{self.shape.surfaces()}
     fn group(&self)->Option<ToolGroup>{Some(ToolGroup{id:"canvas.construction.references",label:"Construction guides"})}
     fn shows_references(&self)->bool{true}
 }
@@ -172,12 +363,28 @@ pub struct GeometryProperty{
     pub read_only_reason:Option<&'static str>,
     #[serde(skip_serializing_if="Vec::is_empty")]
     pub references:Vec<PropertyReference>,
+    #[serde(skip_serializing_if="Vec::is_empty")]
+    pub choices:Vec<GeometryPropertyChoice>,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    pub toggle:bool,
 }
+#[derive(Clone,Debug,Serialize)]
+pub struct GeometryPropertyChoice{pub value:f64,pub label:&'static str}
 #[derive(Clone,Debug,Serialize)]
 pub struct PropertyReference{pub key:&'static str,pub label:&'static str}
 impl GeometryProperty{
     pub fn number(key:&'static str,label:&'static str,value:f64,unit:&'static str,editable:bool)->Self{
-        Self{key,label,value,unit,read_only_reason:(!editable).then_some("Constrained by defining geometry"),references:vec![]}
+        Self{key,label,value,unit,read_only_reason:(!editable).then_some("Constrained by defining geometry"),references:vec![],choices:vec![],toggle:false}
+    }
+    pub fn choice(key:&'static str,label:&'static str,value:f64,choices:Vec<(f64,&'static str)>,editable:bool)->Self{
+        let mut property=Self::number(key,label,value,"",editable);
+        property.choices=choices.into_iter().map(|(value,label)|GeometryPropertyChoice{value,label}).collect();
+        property
+    }
+    pub fn toggle(key:&'static str,label:&'static str,value:bool,editable:bool)->Self{
+        let mut property=Self::number(key,label,if value{1.}else{0.},"",editable);
+        property.toggle=true;
+        property
     }
     pub fn references(mut self,choices:Vec<PropertyReference>)->Self{
         self.references=choices;self
@@ -190,6 +397,8 @@ pub struct PropertySubject<'a>{
 }
 impl PropertySubject<'_>{
     pub fn can_move(&self,key:&str)->bool{self.movable.contains(key)}
+    pub fn direction_locked(&self)->bool{DirectionBinding::of(self.object).is_ok_and(|d|d.is_some())}
+    pub fn direction_through_point(&self)->bool{DirectionBinding::of(self.object).is_ok_and(|d|d.is_some_and(|binding|binding.through_point))}
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 pub struct PropertyChange{
@@ -295,6 +504,9 @@ pub trait PayloadEditing:Send+Sync{
     /// Optional batch receiver capability. Apply all local attachment points
     /// together, without relying on the order of single-handle edits.
     fn apply_geometry_points(&self,_schema:u32,_payload:&Value,_points:&BTreeMap<String,Point>)->Result<Option<Value>>{Ok(None)}
+    /// Rebuild the local dimensions around a resolved borrowed axis, then
+    /// let the editor publish the shape and its frame in the same transaction.
+    fn apply_attached_axis(&self,_schema:u32,_payload:&Value,_axis:CapturedAxis)->Result<Option<Value>>{Ok(None)}
     /// Method-aware local guides; absent method information uses the ordinary editing guides.
     fn method_guides(&self,schema:u32,payload:&Value,_method:Option<&Value>)->Result<Vec<(Point,Point)>>{self.guide_lines(schema,payload)}
     /// Optional local construction lines, visible only during editing.
@@ -312,6 +524,18 @@ fn stroke(color:Color,width:f64,commands:Vec<PathCommand>)->Primitive{
 }
 fn dot(p:Point,view:Viewport,color:Color)->Primitive{
     stroke(color,8./view.scale,vec![PathCommand::Move(p),PathCommand::Line(Point::new(p.x+0.001/view.scale,p.y))])
+}
+// Keylines keep transient capture marks legible on either light or dark paper.
+fn draw_capture_cross(at:Point,view:Viewport,color:Color,radius:f64,diagonal:bool,out:&mut Vec<Primitive>){
+    let r=radius/view.scale;
+    let at=|x,y|Point::new(at.x+x*r,at.y+y*r);
+    let commands=if diagonal{
+        vec![PathCommand::Move(at(-1.,-1.)),PathCommand::Line(at(1.,1.)),PathCommand::Move(at(-1.,1.)),PathCommand::Line(at(1.,-1.))]
+    }else{
+        vec![PathCommand::Move(at(-1.,0.)),PathCommand::Line(at(1.,0.)),PathCommand::Move(at(0.,-1.)),PathCommand::Line(at(0.,1.))]
+    };
+    out.push(stroke(Color(255,255,255),4./view.scale,commands.clone()));
+    out.push(stroke(color,2./view.scale,commands));
 }
 fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primitive>){
     let color=Color(115,115,125);
@@ -333,22 +557,60 @@ fn guides(points:&[Point],captures:&[Capture],view:Viewport,out:&mut Vec<Primiti
 enum CapturedTarget{
     Anchor(GeometryAnchor),
     Crossing{relation:CurveIntersection,point:Point},
+    Baseline{direction_source:GeometryAnchor},
 }
 type CapturedAnchors=Vec<(usize,CapturedTarget)>;
+fn borrowed_baseline(anchors:&CapturedAnchors)->Option<&GeometryAnchor>{
+    anchors.iter().find_map(|(_,item)|match item{
+        CapturedTarget::Baseline{direction_source}=>Some(direction_source),_=>None,
+    })
+}
+fn draw_borrowed_baseline(ctx:&ToolRead<'_>,anchors:&CapturedAnchors,out:&mut Vec<Primitive>)->Result<()>{
+    if let Some(target)=borrowed_baseline(anchors){
+        if ctx.resolve_geometry_anchor(target)?.is_some(){
+            crate::geometry::draw_constraint_locus(ctx,target.object_id,&target.feature.feature,ctx.construction_accent(),out)?;
+        }
+    }
+    Ok(())
+}
+fn draw_direction_source(ctx:&ToolRead<'_>,anchors:&CapturedAnchors,out:&mut Vec<Primitive>)->Result<()>{
+    if let Some((_,CapturedTarget::Anchor(target)))=anchors.iter().find(|(slot,_)|*slot==0){
+        if ctx.resolve_geometry_anchor(target)?.is_some(){
+            crate::geometry::draw_constraint_locus(ctx,target.object_id,&target.feature.feature,ctx.construction_accent(),out)?;
+        }
+    }
+    Ok(())
+}
 fn captured_anchors(settings:&Value)->Result<CapturedAnchors>{
     match settings.get("anchors"){Some(v)=>Ok(serde_json::from_value(v.clone())?),None=>Ok(Vec::new())}
 }
-fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,handles:&[(usize,&str)],samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(usize,&[Point],Point)->Result<Point>,tangent:impl Fn(usize,Point,Point,Option<&GeometryAnchor>)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
+fn capture_match(ctx:&ToolRead<'_>,at:Point,tolerance:f64,paper:paper::PaperSnap,lock:bool)->Result<Option<SnapMatch>> {
+    let semantic=if lock{ctx.snap_match(at,tolerance)?}
+        else{ctx.snap_hit(at,tolerance)?.map(|hit|SnapMatch{hit,target:None,intersection:None})};
+    // Paper only supplies coordinates, never a document anchor or intersection.
+    Ok(semantic.or_else(||{
+        if paper==paper::PaperSnap::Off||!ctx.paper_grid.visible_in(ctx.view,ctx.screen_extent){return None;}
+        ctx.paper_grid.nearby(at,tolerance,ctx.view.scale,paper)
+            .map(|hit|SnapMatch{hit,target:None,intersection:None})
+    }))
+}
+
+// Classify the whole stream: a stroke that loops back is not a tap.
+fn is_tap(samples:&[PointerSample],radius:f64)->bool{
+    samples.first().is_some_and(|first|samples.iter().all(|s|dist(first.position,s.position)<=radius))
+}
+
+fn collect(tolerance:f64,paper:paper::PaperSnap,captures:&[Capture],mut points:Vec<Point>,mut anchors:CapturedAnchors,lock_slot:impl Fn(usize)->bool,samples:&[PointerSample],ctx:&ToolRead<'_>,constraint:impl Fn(usize,&[Point],Point)->Result<Point>,tangent:impl Fn(usize,Point,Point,Option<&GeometryAnchor>)->Result<Point>)->Result<(Vec<Point>,Option<SnapHit>,CapturedAnchors)>{
     let a=ctx.view.to_document(samples.first().ok_or("empty gesture")?.position);
     let b=ctx.view.to_document(samples.last().ok_or("empty gesture")?.position);
     if !finite(a)||!finite(b){return Err("invalid pointer".into());}
-    let tap=dist(a,b)*ctx.view.scale<=3.;
+    let tap=is_tap(samples,3.);
     let mut feedback=None;
     let mut snap=|p,index,prior:&[Point],need_target:bool|->Result<(Point,Option<GeometryAnchor>)>{
         if tolerance<=0.{feedback=None;return Ok((constraint(index,prior,p)?,None));}
-        let lock=handles.iter().any(|(i,_)|*i==index);
+        let lock=lock_slot(index);
         let target=if lock||need_target{
-            let hit=ctx.snap_match(p,tolerance)?;
+            let hit=capture_match(ctx,p,tolerance,paper,true)?;
             feedback=hit.as_ref().map(|h|h.hit);
             let target=hit.as_ref().and_then(|h|h.target.clone());
             if lock{
@@ -362,7 +624,7 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
                 }
             }
             target
-        }else{feedback=ctx.snap_hit(p,tolerance)?;None};
+        }else{feedback=capture_match(ctx,p,tolerance,paper,false)?.map(|m|m.hit);None};
         Ok((if let Some(hit)=feedback{hit.point}else{constraint(index,prior,p)?},target))
     };
     let mut start=0;
@@ -393,14 +655,46 @@ fn collect(tolerance:f64,captures:&[Capture],mut points:Vec<Point>,mut anchors:C
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(tag="kind",rename_all="snake_case")]
-enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors,#[serde(default,skip_serializing_if="Option::is_none")] intersection:Option<CurveIntersection>}, ReusePoint{id:u64}, Unlock{id:u64,handle:String}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, Accept, Cancel, Confirm }
+enum Command { Capture{points:Vec<Point>,#[serde(default)] snap:Option<SnapHit>,#[serde(default)] anchors:CapturedAnchors,#[serde(default,skip_serializing_if="Option::is_none")] intersection:Option<CurveIntersection>}, ReusePoint{id:u64,#[serde(default,skip_serializing_if="Option::is_none")] snap:Option<SnapHit>}, Unlock{id:u64,handle:String}, DetachIntersection{id:u64}, RotateDraft{transform:Transform}, Convert{id:u64,method:Value}, Adjust{edit:Adjustment,#[serde(default)] feedback:AdjustmentFeedback}, Select{id:u64}, Remove{id:u64}, Back, PositionOnly, Accept, Cancel, Confirm, ConfirmAndAccept }
 
 pub struct ConstructionTool<S:Construction>(pub S);
 impl<S:Construction> ConstructionTool<S>{
+    fn offers_paper_snap(&self)->bool{self.0.shows_references()||self.0.paper_snap_opt_in()}
+    fn paper_mode(&self,settings:&Value)->paper::PaperSnap{
+        if self.offers_paper_snap(){paper::PaperSnap::from_key(settings["snap_to_paper"].as_str().unwrap_or("off"))}
+        else{paper::PaperSnap::Off}
+    }
+    fn panel_spec(&self,ctx:&ToolRead<'_>)->(Vec<Parameter>,Value){
+        let mut parameters=self.parameters_for(ctx.profile);
+        let mut style=ctx.settings.get("style").cloned().unwrap_or(Value::Null);
+        if let Some(parameter)=parameters.iter_mut().find(|p|p.key=="snap_to_paper"){
+            let pattern=ctx.paper_grid.pattern;
+            if let ParameterKind::Choice{choices}=&mut parameter.kind{
+                choices.retain(|(_,key)| pattern.available_snaps()
+                    .contains(&paper::PaperSnap::from_key(key.as_str().unwrap_or("off"))));
+            }
+            if let Some(mode)=style.get("snap_to_paper").and_then(Value::as_str){
+                style["snap_to_paper"]=json!(pattern.available_snap(paper::PaperSnap::from_key(mode)).key());
+            }
+        }
+        // A curve-relative capture has exactly one angle control. Its
+        // direction does not use free-placement property or paper snapping.
+        if self.settings_for(ctx.settings,ctx.profile).is_ok_and(|settings|{
+            let flow=self.0.capture_flow(&settings);
+            flow.curve_direction.is_some()&&flow.steps()==[Capture::Endpoints]
+        }){
+            parameters.retain(|p|!matches!(p.key,"snap_property"|"snap_to_paper")&&
+                p.visible_when.as_ref().is_none_or(|(key,_)|*key!="snap_property"));
+            if let Some(style)=style.as_object_mut(){
+                style.retain(|key,_|parameters.iter().any(|p|p.key==key));
+            }
+        }
+        (parameters,style)
+    }
+
     // The gallery fixture must really be outside the mathematical shape,
     // including unbounded curves. Never use an arbitrary AABB corner.
     fn scenario_acceptance_point(&self,shape:&ObjectDraft)->Result<Option<Point>>{
-        if !self.0.accept_on_outside_tap(){return Ok(None);}
         let Some(g)=self.0.object().geometry()else{return Ok(None);};
         let curves=g.curves(1,&shape.payload)?;
         let anchors=g.anchors(1,&shape.payload)?;
@@ -408,15 +702,149 @@ impl<S:Construction> ConstructionTool<S>{
             anchors.iter().all(|a|dist(*p,shape.transform.apply(*a))>24.)&&
             curves.iter().all(|c|c.project(*p,shape.transform).is_some_and(|q|q.distance>24.))))
     }
-    fn selected_reference_accepts(&self,ctx:&ToolRead<'_>,samples:&[PointerSample])->Result<bool>{
-        if !self.0.accept_on_outside_tap(){return Ok(false);}
+    fn places_point(&self)->bool{
+        self.0.shows_references()&&self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_some()
+    }
+    /// The reference tool that placed (or explicitly selected) the object
+    /// owns its pending adjustment. A different tool's selected geometry is
+    /// still available as a capture source, but must not consume a gesture.
+    fn pending_reference<'a>(&self,ctx:&'a ToolRead<'_>)->Result<Option<&'a Object>>{
+        if !self.0.shows_references()||ctx.selection.len()!=1{return Ok(None);}
+        let Some(o)=ctx.selection.first().and_then(|id|editable(ctx,*id))else{return Ok(None);};
+        let owned=(!ctx.quick_draw&&ctx.settings["adjust_reference"].as_u64()==Some(o.id))
+            ||ctx.settings["edit_reference"].as_u64()==Some(o.id);
+        Ok((owned&&self.editable_target(ctx,o)?).then_some(o))
+    }
+    fn direction_capture(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],prior:&[Point],settings:&Value,pointer:CurvePointer,hover:bool)->Result<Option<Command>>{
+        let (a,b)=gesture_points(samples,ctx)?;
+        let snap_distance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance());
+        let tolerance=snap_distance.max(5.)/ctx.view.scale;
+        let (target,at,tangent)=if prior.is_empty(){
+            let Some(found)=ctx.capture_curve_direction(a,tolerance,pointer.through_point())?else{return Ok(None);};
+            found
+        }else{
+            let anchors=captured_anchors(ctx.settings)?;
+            let Some((_,CapturedTarget::Anchor(target)))=anchors.into_iter().find(|(slot,_)|*slot==0)else{return Ok(None);};
+            let Some((at,tangent))=crate::geometry::resolve_curve_direction(ctx.contributions,ctx.document,&target)?else{return Ok(None);};
+            (target,at,tangent)
+        };
+        let hit=SnapHit{point:at,distance:dist(a,at),kind:SnapKind::Curve};
+        let direction=curve_axis(tangent,pointer.degrees);
+        if pointer.through_point(){
+            let mut anchors=vec![(0,CapturedTarget::Anchor(target.clone()))];
+            let (points,snap)=if prior.is_empty(){(vec![at],Some(hit))}else{
+                // This gesture positions the start; its displacement only
+                // sets the signed length. Use the same point during hover,
+                // drag preview and commit, without snapping the drag tip.
+                let lock=settings["lock_snaps"]==true;
+                let snap=if snap_distance>0.{
+                    capture_match(ctx,a,snap_distance/ctx.view.scale,paper::PaperSnap::Off,lock)?
+                        .filter(|m|m.hit.kind!=SnapKind::Curve)
+                }else{None};
+                if let Some(m)=snap.as_ref().filter(|_|lock){
+                    if let Some(point)=&m.target{
+                        anchors.push((1,CapturedTarget::Anchor(point.clone())));
+                    }else if let Some(relation)=&m.intersection{
+                        anchors.push((1,CapturedTarget::Crossing{relation:relation.clone(),point:m.hit.point}));
+                    }
+                }
+                let origin=snap.as_ref().map_or(a,|m|m.hit.point);
+                let projected=(b-a).dot(direction);
+                let length=if projected.abs()*ctx.view.scale>=2.{projected}else{
+                    crate::geometry::straight_reference_length(ctx,&target)?.filter(|n|n*ctx.view.scale>=2.).unwrap_or(76./ctx.view.scale)
+                };
+                (vec![origin,origin+direction*length],snap.map(|m|m.hit))
+            };
+            return Ok(Some(Command::Capture{points,snap,anchors,intersection:None}));
+        }
+        let anchors=vec![(0,CapturedTarget::Anchor(target))];
+        let mut points=vec![at];
+        if !prior.is_empty()||(!hover&&!is_tap(samples,3.)){
+            // Use relative motion for a drag that started within the capture
+            // halo. A second tap instead projects its absolute position.
+            let origin=if prior.is_empty(){a}else{at};
+            let raw=b-origin;
+            let length=raw.dot(direction);
+            if length.abs()*ctx.view.scale<2.{
+                if !prior.is_empty(){return Ok(None);}
+            }else{
+                points.push(at+direction*length);
+            }
+        }
+        Ok(Some(Command::Capture{points,snap:Some(hit),anchors,intersection:None}))
+    }
+
+    fn capture(&self,ctx:&ToolRead<'_>,samples:&[PointerSample],prior:Vec<Point>)->Result<Command>{
+        let settings=self.settings_for(ctx.settings,ctx.profile)?;
+        let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
+        let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        if prior.is_empty()&&self.places_point()&&tolerance>0.{
+            let (_,at)=gesture_points(samples,ctx)?;
+            if let Some(m)=ctx.snap_match(at,tolerance)?{
+                if let Some(target)=&m.target{
+                    let target=canonical_point_target(ctx.contributions,ctx.document,target)?;
+                    if target.feature.coordinate.is_null()&&ctx.document.editable_object(target.object_id).is_some_and(|o|o.type_id==self.0.object().id()){
+                        return Ok(Command::ReusePoint{id:target.object_id,snap:Some(m.hit)});
+                    }
+                }
+                if lock&&m.hit.kind==SnapKind::Intersection{
+                    let relation=m.intersection.ok_or("intersection curve has no persistent feature identity")?;
+                    return Ok(Command::Capture{points:vec![m.hit.point],snap:Some(m.hit),anchors:Vec::new(),intersection:Some(relation)});
+                }
+            }
+        }
+        let flow=self.0.capture_flow(&settings);
+        flow.validate()?;
+        let handles=if lock{flow.bindings()}else{&[]};
+        // Position only keeps snapping as a placement aid without binding
+        // the independent first arm back to the guide.
+        let lock_slot=|index|!(ctx.settings["position_only"]==true&&index==1)
+            &&handles.iter().any(|(slot,_)|*slot==index);
+        let anchors=captured_anchors(ctx.settings)?;
+        if ctx.settings["position_only"]!=true&&tolerance>0.&&is_tap(samples,3.){
+            if let Some(reuse)=flow.baseline_mode().filter(|mode|
+                prior.is_empty()||(*mode==BaselineReuse::Direction&&prior.len()==1)){
+                let (at,_)=gesture_points(samples,ctx)?;
+                if let Some(m)=ctx.snap_match(at,tolerance)?{
+                    // Named points and intersections take precedence. Angle
+                    // can subsequently pick a line through the chosen point.
+                    if let (SnapKind::Curve,Some(source))=(m.hit.kind,m.target){
+                        let pair=match reuse{
+                            BaselineReuse::Direction=>{
+                                let vertex=prior.first().copied().unwrap_or(m.hit.point);
+                                let side=(!prior.is_empty()).then_some(m.hit.point);
+                                crate::geometry::affine_baseline(ctx,&source,vertex,side)?
+                                    .map(|(binding,end)|[(source,vertex),(binding,end)])
+                            }
+                            BaselineReuse::Segment|BaselineReuse::CenteredSegment=>
+                                crate::geometry::affine_segment(ctx,&source,reuse==BaselineReuse::CenteredSegment)?,
+                        };
+                        if let Some([(position_source,vertex),(direction_source,first)])=pair{
+                            let mut anchors=anchors;
+                            // The picked source is draft input. The setting
+                            // at commit decides whether it becomes a relation.
+                            if prior.is_empty(){anchors.push((0,CapturedTarget::Anchor(position_source)));}
+                            anchors.push((1,CapturedTarget::Baseline{direction_source}));
+                            return Ok(Command::Capture{points:vec![vertex,first],snap:Some(m.hit),anchors,intersection:None});
+                        }
+                    }
+                }
+            }
+        }
+        let (points,snap,anchors)=collect(tolerance,self.paper_mode(&settings),flow.steps(),prior,anchors,lock_slot,samples,ctx,|index,prior,raw|{
+            if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(raw);}
+            let format=ctx.measurement_format_at(prior.first().copied().unwrap_or(raw),false)?;
+            Ok(self.0.capture_mapping(index,prior,&settings,format).map_or(raw,|mapping|mapping.apply(raw,&settings)))
+        },|index,anchor,raw,target|self.0.constrain_tangent(index,anchor,raw,target,samples,ctx,&settings))?;
+        Ok(Command::Capture{points,snap,anchors,intersection:None})
+    }
+    fn selected_adjustment_accepts(&self,ctx:&ToolRead<'_>,samples:&[PointerSample])->Result<bool>{
         let (a,_)=gesture_points(samples,ctx)?;
-        // A loop returning to its origin is a stroke, not a tap.
-        if samples.iter().any(|s|dist(a,ctx.view.to_document(s.position))*ctx.view.scale>8.*ctx.input_precision){return Ok(false);}
+        if !is_tap(samples,8.*ctx.input_precision){return Ok(false);}
         let mut selected=false;
         for &id in ctx.selection{
             let Some(o)=editable(ctx,id)else{continue;};
-            if !self.editable_target(ctx,o)?||!is_editable_reference(ctx,o)?{continue;}
+            if !self.editable_target(ctx,o)?{continue;}
             selected=true;
             let tolerance=ctx.control_tolerance(8.);
             if handle_positions(ctx,o)?.iter().any(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).is_some()){
@@ -442,7 +870,7 @@ impl<S:Construction> ConstructionTool<S>{
         for (label,settings) in methods{
             let settings=resolve_parameters(&self.0.construction_parameters(),&settings)?;
             let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
-            let captures=self.0.captures(&full);
+            let captures=self.0.capture_flow(&full).steps();
             let mut combinations=vec![Vec::new()];
             for capture in captures{
                 let modes:&[u8]=if *capture==Capture::Endpoints{&[0,1,2]}else{&[0]};
@@ -462,7 +890,17 @@ impl<S:Construction> ConstructionTool<S>{
         }
         Ok(out)
     }
-    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if !self.0.attachment_handles(&Value::Null).is_empty()||self.0.representations().iter().any(|(_,method)|!self.0.attachment_handles(method).is_empty()){p.push(Parameter::toggle("lock_snaps","Lock snaps",false).describe("Keep snapped geometry attached when its target moves."));}if let Some(c)=self.0.outline_color(){p.extend(OutlineStyle::parameters(c));}if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
+    fn can_attach(&self,settings:&Value)->bool{
+        self.0.capture_flow(settings).can_attach()
+    }
+    fn parameters(&self)->Vec<Parameter>{let mut p=self.0.construction_parameters();p.extend(self.0.capture_parameters());if self.offers_paper_snap(){p.push(Parameter::choice("snap_to_paper","Snap to paper",json!("off"),vec![
+        ("Off",json!("off")),("Lines",json!("lines")),("Points",json!("points")),("Both",json!("both"))
+    ]).describe("Use nearby paper marks when no construction or artwork target is available. Paper does not create links."));}if self.can_attach(&Value::Null)||self.0.representations().iter().any(|(_,method)|self.can_attach(method)){p.push(Parameter::toggle("lock_snaps","Stay attached",false).describe("Keep snapped points and shapes attached when the geometry they snapped to moves."));}p.extend(self.0.outline_parameters());if self.0.offers_solid_fill()&&!self.0.shows_references(){
+        // Same active color and opacity, no second object or Fill transaction.
+        if let Some(width)=p.iter_mut().find(|p|p.key=="width"){*width=width.clone().visible_when("solid_fill",json!(false));}
+        p.push(Parameter::toggle("solid_fill","Solid fill",false).describe("Paint the whole shape with the current color instead of drawing an outline.")
+            .quick("M 5 5 H 19 V 19 H 5 Z"));
+    }if self.0.shows_references(){p.push(Parameter::toggle("angle_radians","Angles in radians",false));}p}
     fn profile(&self,profile:InteractionProfile)->InteractionProfile{
         // Choosing an explicit reference tool is itself construction intent.
         if self.0.shows_references(){InteractionProfile::Construction}else{profile}
@@ -497,12 +935,12 @@ impl<S:Construction> ConstructionTool<S>{
     }
     fn settings_for(&self,s:&Value,profile:InteractionProfile)->Result<Value>{resolve_parameters(&self.parameters_for(profile),s.get("style").unwrap_or(&Value::Null))}
     fn radians(&self,s:&Value)->bool{s["style"]["angle_radians"].as_bool().unwrap_or(false)}
-    fn captures(&self,s:&Value,profile:InteractionProfile)->Result<&'static [Capture]>{Ok(self.0.captures(&self.settings_for(s,profile)?))}
+    fn captures(&self,s:&Value,profile:InteractionProfile)->Result<&'static [Capture]>{Ok(self.0.capture_flow(&self.settings_for(s,profile)?).steps())}
     fn outline(&self,settings:&Value,profile:InteractionProfile)->Result<Option<OutlineStyle>>{
         if self.0.outline_color().is_none(){return Ok(None);}
         // Resolve the complete tool schema; outline decoding ignores the
         // construction-specific keys rather than treating them as invalid.
-        Ok(Some(serde_json::from_value(self.settings_for(settings,profile)?)?))
+        Ok(Some(OutlineStyle::from_settings(self.settings_for(settings,profile)?)?))
     }
     fn needs_confirm(&self,s:&Value,profile:InteractionProfile)->Result<bool>{Ok(self.0.confirm_required(&self.settings_for(s,profile)?))}
     fn draft_transform(&self,s:&Value)->Transform{serde_json::from_value(s["draft_transform"].clone()).unwrap_or_default()}
@@ -524,19 +962,71 @@ impl<S:Construction> ConstructionTool<S>{
         if !shape.transform.0.iter().all(|v|v.is_finite()){return Err("invalid shape transform".into());}
         Ok(shape)
     }
-    fn insert(&self,ctx:&mut ToolContext<'_>,shape:ObjectDraft,select:bool,anchors:CapturedAnchors,intersection:Option<CurveIntersection>)->Result<()>{
-        self.0.object().validate(1,&shape.payload)?;
+    fn insert(&self,ctx:&mut ToolContext<'_>,mut shape:ObjectDraft,captured:bool,select:bool,anchors:CapturedAnchors,intersection:Option<CurveIntersection>)->Result<()>{
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
-        let reference_type=if select&&!self.0.shows_references(){self.0.linked_reference_type()}else{None};
+        let flow=self.0.capture_flow(&settings);
+        flow.validate()?;
+        if captured&&settings["lock_snaps"]==true&&borrowed_baseline(&anchors).is_some(){
+            self.0.finish_attached_baseline(&mut shape)?;
+        }
+        self.0.object().validate(1,&shape.payload)?;
+        let reference_type=if captured&&!self.0.shows_references(){self.0.linked_reference_type()}else{None};
         let mut bindings=Vec::new();
-        if select{
+        let mut attached_axis=None;
+        let mut attached_direction=None;
+        if captured{
             let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
-            let handles=self.0.attachment_handles(&settings);
-            let factory=if self.0.shows_references()||reference_type.is_some(){self.0.defining_point_type()}else{None};
+            let handles=flow.bindings();
+            if lock{
+                if let Some((pointer,from,to))=flow.curve_direction{
+                    let Some((_,CapturedTarget::Anchor(target)))=anchors.iter().find(|(i,_)|*i==0)
+                        else{return Err("missing direction source".into());};
+                    let (at,tangent)=crate::geometry::resolve_curve_direction(ctx.contributions,ctx.document,target)?
+                        .ok_or("direction source is unavailable")?;
+                    let editing=self.0.object().editing().ok_or("missing direction editing")?;
+                    let controls=editing.handles(1,&shape.payload)?;
+                    let end=controls.iter().find(|h|h.key==to).ok_or("missing direction endpoint")?;
+                    let origin=if pointer.through_point(){
+                        shape.transform.apply(controls.iter().find(|h|h.key==from).ok_or("missing direction origin")?.position)
+                    }else{at};
+                    let delta=shape.transform.apply(end.position)-origin;
+                    let degrees=pointer.degrees;
+                    let length=delta.dot(curve_axis(tangent,degrees));
+                    if !length.is_finite()||length==0.{return Err("invalid direction length".into());}
+                    let position=if pointer.through_point(){
+                        match anchors.iter().find(|(slot,_)|*slot==1).map(|(_,target)|target){
+                            Some(CapturedTarget::Anchor(anchor))=>Some(canonical_point_target(ctx.contributions,ctx.document,anchor)?),
+                            Some(CapturedTarget::Crossing{relation,point})=>{
+                                if let Some(type_id)=flow.crossing_type(){
+                                    let anchor=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,*point)?;
+                                    ctx.document.bind_intersection(anchor.object_id,relation.clone())?;
+                                    Some(anchor)
+                                }else{None}
+                            }
+                            _=>None,
+                        }
+                    }else{None};
+                    let source=position.map(|position|{
+                        bindings.push((from,position));
+                        DIRECTION_SOURCE.to_owned()
+                    });
+                    bindings.push((if source.is_some(){DIRECTION_SOURCE}else{from},target.clone()));
+                    attached_direction=Some(DirectionBinding{from:from.into(),to:to.into(),degrees,length,through_point:pointer.through_point(),source});
+                }
+                if let Some(origin)=flow.attached_axis_origin(){
+                    if let (Some((_,CapturedTarget::Anchor(start))),Some(end))=
+                        (anchors.iter().find(|(i,_)|*i==0),borrowed_baseline(&anchors)){
+                        bindings.push((BASE_ORIGIN,start.clone()));
+                        bindings.push((BASE_DIRECTION,end.clone()));
+                        attached_axis=Some(origin);
+                    }
+                }
+            }
+            let factory=if self.0.shows_references()||reference_type.is_some(){flow.defining_point}else{None};
             let controls=if factory.is_some(){
                 self.0.object().editing().ok_or("defining points require editable handles")?.handles(1,&shape.payload)?
             }else{vec![]};
-            for (index,handle) in handles{
+            for &(index,handle) in handles{
                 let captured=anchors.iter().find(|(i,_)|lock&&*i==index).map(|(_,target)|target);
                 let mut bound=false;
                 match captured{
@@ -544,8 +1034,11 @@ impl<S:Construction> ConstructionTool<S>{
                         let target=if self.0.shows_references()||reference_type.is_some(){canonical_point_target(ctx.contributions,ctx.document,target)?}else{target.clone()};
                         bindings.push((handle,target));bound=true;
                     }
+                    Some(CapturedTarget::Baseline{direction_source})=>{
+                        bindings.push((handle,direction_source.clone()));bound=true;
+                    }
                     Some(CapturedTarget::Crossing{relation,point})=>{
-                        if let Some(type_id)=self.0.intersection_point_type(){
+                        if let Some(type_id)=flow.crossing_type(){
                             let target=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,*point)?;
                             ctx.document.bind_intersection(target.object_id,relation.clone())?;
                             bindings.push((handle,target));bound=true;
@@ -559,6 +1052,7 @@ impl<S:Construction> ConstructionTool<S>{
                     // Insert dependencies first, keeping the constructed
                     // shape last in stacking and scenario expectations.
                     let target=insert_independent_point(ctx.contributions,ctx.document,ctx.layer,type_id,world)?;
+                    ctx.document.set_object_lifetime(target.object_id,crate::ObjectLifetime::OwnedByGeometryUsers)?;
                     bindings.push((handle,target));
                 }}
             }
@@ -575,8 +1069,10 @@ impl<S:Construction> ConstructionTool<S>{
         }else{None};
         let id=ctx.document.insert(ctx.layer,self.0.object().id(),1,shape.payload)?;
         ctx.document.set_transform(id,shape.transform)?;
-        if select{
-            let method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
+        if captured{
+            let mut method:serde_json::Map<String,Value>=self.0.construction_parameters().into_iter().map(|p|(p.key.to_string(),settings[p.key].clone())).collect();
+            if let Some(binding)=attached_direction{method.insert("attached_direction".into(),serde_json::to_value(binding)?);}
+            if let Some(origin)=attached_axis{method.insert("attached_axis".into(),serde_json::to_value(origin)?);}
             ctx.document.set_construction(id,Value::Object(method.clone()))?;
             if let Some(source)=source{
                 ctx.document.set_construction(source,Value::Object(method))?;
@@ -591,15 +1087,27 @@ impl<S:Construction> ConstructionTool<S>{
             ctx.document.bind_intersection(id,relation)?;
         }
         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{ctx.document.set_outline(id,style)?;}
-        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");}
-        if select{ctx.selection.clear();ctx.selection.insert(id);if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}}
+        if let Some(settings)=ctx.settings.as_object_mut(){settings.remove("points");settings.remove("draft_transform");settings.remove("anchors");settings.remove("position_only");}
+        if captured {
+            ctx.selection.clear();
+            if select {ctx.selection.insert(id);}
+            if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");s.remove("adjust_reference");}
+            if select&&self.0.shows_references(){
+                if ctx.settings.is_null(){*ctx.settings=json!({});}
+                ctx.settings["adjust_reference"]=json!(id);
+            }
+        }
         Ok(())
     }
 }
 impl<S:Construction> Tool for ConstructionTool<S>{
+    fn authoring_context(&self)->Option<AuthoringContext>{
+        Some(if self.0.shows_references(){AuthoringContext::Construction}else{AuthoringContext::Artwork})
+    }
     fn id(&self)->&'static str{self.0.tool_id()}
     fn label(&self)->&'static str{self.0.label()}
     fn icon(&self)->Option<&'static str>{self.0.icon()}
+    fn surfaces(&self)->&'static [&'static str]{self.0.surfaces()}
     fn group(&self)->Option<ToolGroup>{self.0.group()}
     fn gesture(&self)->Option<&dyn GestureTool>{Some(self)}
     fn scenario_methods(&self)->Result<Vec<ScenarioMethod>>{
@@ -614,13 +1122,13 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     if let Some(points)=self.0.scenario_points(&full){
                         if self.0.draft_rotation_bounds(&points,&full).is_some(){rows.push(ScenarioMethod::pointer(format!("{}/rotate-draft",method.id)));}
                     }
-                }else if self.0.captures(&full).len()>1{
+                }else if self.0.capture_flow(&full).steps().len()>1{
                     for operation in ["cancel-partial","back-and-recapture-partial"]{
                         rows.push(ScenarioMethod::pointer(format!("{}/{}",method.id,operation)));
                     }
                 }
             }
-            if !acceptance_added&&modes.iter().all(|m|*m==0)&&self.0.accept_on_outside_tap(){
+            if !acceptance_added&&modes.iter().all(|m|*m==0){
                 let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
                 if let Some(points)=self.0.scenario_points(&full){
                     if self.scenario_acceptance_point(&self.0.build(&points,&full)?)?.is_some(){
@@ -639,13 +1147,14 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         for (method,settings,modes) in self.scenario_variants()?{
             let full=resolve_parameters(&self.parameters_for(InteractionProfile::Normal),&settings)?;
             let Some(points)=self.0.scenario_points(&full)else{continue;};
-            let captures=self.0.captures(&full);
+            let captures=self.0.capture_flow(&full).steps();
             if points.len()!=captures.iter().map(|c|c.arity()).sum::<usize>(){return Err(format!("invalid scenario point count: {}",method.id).into());}
             let expected=self.0.build(&points,&full)?;
             let acceptance=if !acceptance_added&&modes.iter().all(|m|*m==0){self.scenario_acceptance_point(&expected)?}else{None};
             if acceptance.is_some(){acceptance_added=true;}
             let linked=!self.0.shows_references()&&self.0.linked_reference_type().is_some();
-            let committed_objects=1+(if linked{1}else{0})+if (self.0.shows_references()||linked)&&self.0.defining_point_type().is_some(){self.0.attachment_handles(&full).len()}else{0};
+            let flow=self.0.capture_flow(&full);
+            let committed_objects=1+(if linked{1}else{0})+if (self.0.shows_references()||linked)&&flow.defining_point.is_some(){flow.bindings().len()}else{0};
             for device in &method.devices{
                 let fixture_device=if self.0.scenario_position_only(){"mouse"}else{device.as_str()};
                 let mut steps=vec![ScenarioStep::Action{tool:None,input:json!({"settings":settings})}];
@@ -728,7 +1237,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn has_menu(&self)->bool{true}
     fn parameter_panel(&self,ctx:&ToolRead<'_>)->Result<Option<ParameterPanel>>{
-        let Some(mut panel)=ParameterPanel::new(self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?else{return Ok(None);};
+        let (parameters,style)=self.panel_spec(ctx);
+        let Some(mut panel)=ParameterPanel::new(parameters,&style)?else{return Ok(None);};
+        // A draw method may project its inputs rather than retaining
+        // their exact feature positions. Do not promise attachment there.
+        if !self.can_attach(&panel.values){panel.parameters.retain(|p|p.key!="lock_snaps");}
         let representations=self.0.representations();
         let icons=self.0.representation_icons();
         if !icons.is_empty()&&icons.len()==representations.len(){
@@ -744,11 +1257,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         Ok(Some(panel))
     }
     fn menu(&self,ctx:&ToolRead<'_>)->Result<Option<ToolMenu>>{
-        let mut choices=parameter_choices(&self.parameters_for(ctx.profile),ctx.settings.get("style").unwrap_or(&Value::Null))?;
+        let (parameters,style)=self.panel_spec(ctx);
+        let mut choices=parameter_choices(&parameters,&style)?;
         if points(ctx)?.is_empty(){
             for &id in ctx.selection{if let Some(o)=editable(ctx,id){if self.editable_target(ctx,o)?{
                 let source=ctx.document.object(geometry_edit_target(ctx.contributions,ctx.document,id)?).ok_or("missing geometry target")?;
-                for handle in source.geometry_bindings.keys(){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
+                for handle in visible_binding_handles(source){choices.push(MenuChoice{label:format!("Unlock {handle}"),input:json!({"construction":Command::Unlock{id,handle:handle.clone()}})});}
                 // Representation conversion remains owned by the active
                 // shape provider; removing a binding is generic.
                 if o.type_id==self.0.object().id(){
@@ -760,23 +1274,78 @@ impl<S:Construction> Tool for ConstructionTool<S>{
     }
     fn interaction_status(&self,ctx:&ToolRead<'_>)->Result<Option<InteractionStatus>>{
         let points=points(ctx)?;
+        if points.is_empty() && ctx.selection.len()==1 {
+            if let Some(selected)=ctx.selection.first().and_then(|id|editable(ctx,*id)){
+                if (self.0.shows_references()&&self.pending_reference(ctx)?.is_some())
+                    ||(!self.0.shows_references()&&self.editable_target(ctx,selected)?){
+                    let attached=selected.intersection.is_some();
+                    let axis=has_attached_axis(selected);
+                    let direction=if selected.construction.as_ref().is_some_and(|m|m.get("attached_direction").is_some()){
+                        let source=ctx.document.object(geometry_edit_target(ctx.contributions,ctx.document,selected.id)?).ok_or("missing geometry target")?;
+                        DirectionBinding::of(source)?
+                    }else{None};
+                    let hint=if direction.as_ref().is_some_and(|d|d.through_point){"Drag the through point or adjust the length"}
+                        else if direction.is_some(){"Drag the contact along the guide or adjust the length"}
+                        else if axis{"Follows the base segment"}
+                        else if attached{"Follows both guides"}
+                        else if !self.places_point(){"Adjust the shape or tap away to finish"}
+                        else if selected.geometry_bindings.values().any(|b|!b.feature.coordinate.is_null()){"Drag along the guide, or tap away to finish"}
+                        else{"Drag the point to adjust it, or tap away to finish"};
+                    return Ok(Some(InteractionStatus{hint:hint.into(),pending:false,
+                        cancel:None,back:None,confirm:None,
+                        secondary:if let Some(direction)=direction{Some(MenuChoice{label:if direction.through_point{"Detach direction".into()}else{"Detach from curve".into()},
+                            input:json!({"construction":Command::Unlock{id:selected.id,handle:direction.source_key().to_owned()}})})}
+                            else if axis{Some(MenuChoice{label:"Detach base".into(),
+                            input:json!({"construction":Command::Unlock{id:selected.id,handle:BASE_HANDLE.into()}})})}
+                            else{attached.then(||MenuChoice{label:"Detach".into(),
+                                input:json!({"construction":Command::DetachIntersection{id:selected.id}})})},
+                        accept_adjustment:Some(json!({"construction":Command::Accept}))}));
+                }
+            }
+        }
+        let anchors=captured_anchors(ctx.settings)?;
+        if points.len()==2&&borrowed_baseline(&anchors).is_some(){
+            let settings=self.settings_for(ctx.settings,ctx.profile)?;
+            return Ok(Some(InteractionStatus{hint:self.0.capture_flow(&settings).baseline_hint().into(),
+                pending:true,cancel:Some(json!({"construction":Command::Cancel})),
+                back:Some(json!({"construction":Command::Back})),confirm:None,accept_adjustment:None,
+                secondary:Some(MenuChoice{label:"Position only".into(),
+                    input:json!({"construction":Command::PositionOnly})})}));
+        }
         let mut offset=0;
-        for (step,capture) in self.captures(ctx.settings,ctx.profile)?.iter().enumerate(){
+        let captures=self.captures(ctx.settings,ctx.profile)?;
+        for (step,capture) in captures.iter().enumerate(){
             let end=offset+capture.arity();
             if points.len()<end{
-                let hint=if *capture==Capture::Endpoints&&points.len()>offset{"Choose second point"}else{
+                let hint=if *capture==Capture::Endpoints&&points.len()>offset{
+                        if self.0.capture_flow(&self.settings_for(ctx.settings,ctx.profile)?).baseline_mode()==Some(BaselineReuse::Direction)&&ctx.settings["position_only"]!=true{
+                            "Draw the first direction or tap a guide through this point"
+                        }else if let Some((pointer,_,_))=self.0.capture_flow(&self.settings_for(ctx.settings,ctx.profile)?).curve_direction{
+                            if pointer.through_point(){"Tap the through point · drag to set length or side"}else{"Tap or drag to set the length"}
+                        }else{"Tap the second point"}
+                    }else{
                     self.0.capture_hint(step,&self.settings_for(ctx.settings,ctx.profile)?).unwrap_or(match capture{
-                        Capture::Point=>"Choose point",Capture::Endpoints=>"Drag between two points",Capture::Tangent=>"Drag from anchor in tangent direction"
+                        Capture::Point=>"Tap to place a point",Capture::Endpoints=>"Drag between endpoints or tap each one",Capture::Tangent=>"Drag from the anchor along the tangent"
                     })
                 };
                 let pending=!points.is_empty();
-                return Ok(Some(InteractionStatus{hint:format!("{} · {}",step+1,hint),pending,
+                let hint=if captures.len()>1{format!("Step {} of {} · {}",step+1,captures.len(),hint)}else{hint.into()};
+                return Ok(Some(InteractionStatus{hint,pending,
                     cancel:pending.then(||json!({"construction":Command::Cancel})),
-                    back:pending.then(||json!({"construction":Command::Back})),confirm:None}));
+                    back:pending.then(||json!({"construction":Command::Back})),confirm:None,accept_adjustment:None,secondary:None}));
             }
             offset=end;
         }
-        if !points.is_empty()&&self.needs_confirm(ctx.settings,ctx.profile)?{return Ok(Some(InteractionStatus{hint:"Adjust draft, then confirm".into(),pending:true,cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),confirm:self.shape(&points,ctx.settings,ctx.profile).ok().map(|_|json!({"construction":Command::Confirm}))}));}
+        if !points.is_empty()&&self.needs_confirm(ctx.settings,ctx.profile)?{
+            let valid=self.shape(&points,ctx.settings,ctx.profile).is_ok();
+            let hint=if valid{"Adjust draft · Done to confirm"}
+                else if self.draft_controls(&points,ctx,self.draft_transform(ctx.settings))?.is_empty(){"Invalid draft · Go Back and place the points again"}
+                else{"Invalid draft · Move a handle or go Back"};
+            return Ok(Some(InteractionStatus{hint:hint.into(),pending:true,
+                cancel:Some(json!({"construction":Command::Cancel})),back:Some(json!({"construction":Command::Back})),
+                confirm:valid.then(||json!({"construction":Command::Confirm})),
+                accept_adjustment:valid.then(||json!({"construction":Command::ConfirmAndAccept})),secondary:None}));
+        }
         Ok(None)
     }
     fn selection_pivot_frame(&self,ctx:&ToolRead<'_>)->Result<Option<SelectionFrame>>{
@@ -785,11 +1354,32 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         if !self.editable_target(ctx,o)?{return Ok(None);}
         object_frame(ctx,o)
     }
-    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{let p=points(ctx)?;let t=self.draft_transform(ctx.settings);Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())}
+    fn touch_target(&self,ctx:&ToolRead<'_>,at:Point)->Result<bool>{
+        let p=points(ctx)?;
+        if p.is_empty(){
+            if let Some(o)=self.pending_reference(ctx)?{
+                return Ok(nearest_geometry_handle(ctx,o,&handle_positions(ctx,o)?,at).is_some());
+            }
+        }
+        let t=self.draft_transform(ctx.settings);
+        Ok(self.rotation_frame(&p,ctx,t)?.is_some_and(|f|dist(at,f.rotation_handle(ctx.view))<=ctx.control_tolerance(8.))
+            ||draft_control_at_with_precision(&self.draft_controls(&p,ctx,t)?,at,ctx.view,ctx.input_precision).is_some())
+    }
     fn pointer_hover(&self,ctx:&ToolRead<'_>,sample:PointerSample,out:&mut Vec<Primitive>)->Result<()>{
         // Hover uses the same document-space semantic query and tolerance
         // as capture. Selected edit controls take precedence over capture.
         let prior=points(ctx)?;
+        if prior.is_empty(){
+            if let Some(o)=self.pending_reference(ctx)?{
+                let handles=handle_positions(ctx,o)?;
+                if let Some((_,at))=nearest_geometry_handle(ctx,o,&handles,sample.position){
+                    if !self.places_point()||!ctx.draw_point_link_hover(sample.position,out)?{
+                        SnapHit{point:at,distance:dist(at,sample.position),kind:SnapKind::Anchor}.draw(ctx.view,out);
+                    }
+                }
+                return Ok(());
+            }
+        }
         if prior.is_empty()&&!self.0.shows_references(){
             for &id in ctx.selection{
                 if let Some(o)=editable(ctx,id){
@@ -802,14 +1392,59 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
             }
         }
-        let tolerance=self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        if prior.is_empty()&&self.places_point(){
+            if ctx.draw_point_link_hover(sample.position,out)?{return Ok(());}
+            // The input resolver owns snap priority, locked intersections, reuse,
+            // and the precise landing position. Hover is not a second solver.
+            let screen_sample=PointerSample{position:ctx.view.to_screen(sample.position),..sample};
+            let samples=[screen_sample];
+            match self.capture(ctx,&samples,prior)?{
+                Command::Capture{snap:Some(hit),..}|Command::ReusePoint{snap:Some(hit),..}=>ctx.draw_snap_marker(hit,out)?,
+                Command::Capture{points,..}=>{if let Some(&at)=points.first(){draw_capture_cross(at,ctx.view,Color(25,95,190),6.,false,out);}},
+                _=>{}
+            }
+            return Ok(());
+        }
+        let settings=self.settings_for(ctx.settings,ctx.profile)?;
+        let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
+        let paper=self.paper_mode(&settings);
+        if let Some((direction,_,_))=self.0.capture_flow(&settings).curve_direction.filter(|_|prior.len()<2){
+            let screen=PointerSample{position:ctx.view.to_screen(sample.position),..sample};
+            if let Some(command)=self.direction_capture(ctx,&[screen],&prior,&settings,direction,true)?{
+                if let Command::Capture{points,snap,anchors,..}=command{
+                    draw_direction_source(ctx,&anchors,out)?;
+                    self.draw_capture_guides(&points,ctx,out)?;
+                    if let Some(hit)=snap{ctx.draw_snap_marker(hit,out)?;}
+                }
+            }
+            return Ok(());
+        }
+        if self.0.capture_flow(&settings).baseline_mode().is_some()&&prior.len()<self.count(ctx.settings,ctx.profile)?{
+            let screen=PointerSample{position:ctx.view.to_screen(sample.position),..sample};
+            if prior.is_empty()&&!self.0.shows_references()&&self.selected_adjustment_accepts(ctx,&[screen])?{return Ok(());}
+            let was_borrowed=borrowed_baseline(&captured_anchors(ctx.settings)?).is_some();
+            if let Command::Capture{points,snap,anchors,..}=self.capture(ctx,&[screen],prior.clone())?{
+                if borrowed_baseline(&anchors).is_some(){
+                    if !was_borrowed{draw_borrowed_baseline(ctx,&anchors,out)?;}
+                    if was_borrowed&&points.len()==self.count(ctx.settings,ctx.profile)?{
+                        if let Ok(shape)=self.shape(&points,ctx.settings,ctx.profile){
+                            self.draw_capture_guides(&points,ctx,out)?;
+                            present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,
+                                transform:shape.transform},ctx,self.radians(ctx.settings),out)?;
+                        }
+                    }
+                    if let Some(hit)=snap{ctx.draw_snap_marker(hit,out)?;}
+                    return Ok(());
+                }
+            }
+        }
         if self.0.shows_references()&&prior.is_empty(){
             if let Some(id)=ctx.nearest_editable_reference(sample.position,8./ctx.view.scale)?{
                 if let Some(o)=editable(ctx,id){highlight_reference(ctx,o,Color(61,155,205),2.5,out)?;}
             }
         }
         // Capture candidates remain separate from the reference highlight.
-        if tolerance>0.{if let Some(hit)=ctx.snap_hit(sample.position,tolerance)?{hit.draw(ctx.view,out);}}
+        if tolerance>0.{if let Some(m)=capture_match(ctx,sample.position,tolerance,paper,false)?{ctx.draw_snap_marker(m.hit,out)?;}}
         Ok(())
     }
     fn overlay(&self,ctx:&ToolRead<'_>,out:&mut Vec<Primitive>)->Result<()>{
@@ -817,10 +1452,12 @@ impl<S:Construction> Tool for ConstructionTool<S>{
         let complete=!points.is_empty()&&points.len()==self.count(ctx.settings,ctx.profile)?&&self.needs_confirm(ctx.settings,ctx.profile)?;
         if self.profile(ctx.profile).is_construction()&&!complete{ctx.reference_overlay(out)?;}
         if points.is_empty(){
+            let pending=self.pending_reference(ctx)?.map(|o|o.id);
             for &id in ctx.selection{
+                if self.0.shows_references()&&pending!=Some(id){continue;}
                 if let Some(o)=editable(ctx,id){
                     if !self.editable_target(ctx,o)?{continue;}
-                    if !self.0.shows_references(){adjustment_overlay(ctx,id,out)?;}
+                    adjustment_overlay(ctx,id,out)?;
                     if self.profile(ctx.profile).is_construction(){if let Some(p)=provider(ctx,o){present_details(p,PresentationSubject{schema:o.schema,payload:&o.payload,transform:o.transform},ctx,self.radians(ctx.settings),out)?;}}
                 }
             }
@@ -828,20 +1465,57 @@ impl<S:Construction> Tool for ConstructionTool<S>{
             let p=self.preview(ctx,&json!({"construction":Command::Capture{points,snap:None,anchors:Vec::new(),intersection:None}}))?;
             for (t,paths) in p.groups{for primitive in paths{if let Primitive::Path{commands,fill,stroke}=primitive{out.push(Primitive::Path{commands:commands.iter().map(|p|p.transformed(t)).collect(),fill,stroke});}}}
             out.extend(p.paths);
-        }else{self.draw_capture_guides(&points,ctx,out)?;}
+        }else{
+            let anchors=captured_anchors(ctx.settings)?;
+            draw_borrowed_baseline(ctx,&anchors,out)?;
+            if self.0.capture_flow(&self.settings_for(ctx.settings,ctx.profile)?).curve_direction.is_some(){
+                draw_direction_source(ctx,&anchors,out)?;
+            }
+            self.draw_capture_guides(&points,ctx,out)?;
+        }
         Ok(())
     }
     fn context_menu(&self,_ctx:&ToolRead<'_>,_at:Point)->Result<Option<ToolMenu>>{Ok(None)}
+    fn diagnostic_action(&self,input:&Value)->bool{
+        // Construction commands are pure document/editor operations. Reject
+        // unknown fields at the envelope rather than treating them as actions.
+        let Some(fields)=input.as_object()else{return false;};
+        if fields.len()!=1{return false;}
+        if let Some(command)=fields.get("construction"){
+            return serde_json::from_value::<Command>(command.clone()).is_ok();
+        }
+        // Settings are validated against the contributing shape's descriptors
+        // during apply; this action cannot load a resource or run host code.
+        fields.get("settings").is_some_and(Value::is_object)
+    }
     fn apply(&self,ctx:&mut ToolContext<'_>,input:Value)->Result<()>{
         if let Some(settings)=input.get("settings"){
+            if let Some(key)=settings.get("snap_to_paper").and_then(Value::as_str){
+                let mode=paper::PaperSnap::from_key(key);
+                if !ctx.paper_grid.pattern.available_snaps().contains(&mode){
+                    return Err("paper pattern does not support this snap mode".into());
+                }
+            }
             let old=self.settings_for(ctx.settings,ctx.profile)?;
             let spec=self.parameters_for(ctx.profile);
             let overrides=update_parameter_overrides(&spec,ctx.settings.get("style").unwrap_or(&Value::Null),settings)?;
             let style=resolve_parameters(&spec,&overrides)?;
             let mode_changed=self.0.construction_parameters().iter().any(|p|old[p.key]!=style[p.key]);
+            if mode_changed&&self.pending_reference(&ctx.read())?.is_some(){
+                // Switching construction methods accepts the previous result;
+                // it does not swallow the first source pick of the new method.
+                ctx.selection.clear();
+                if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");s.remove("adjust_reference");}
+            }
             if ctx.settings.is_null(){*ctx.settings=json!({});}
-            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");ctx.settings.as_object_mut().unwrap().remove("anchors");}
-            if style["lock_snaps"].as_bool()==Some(false){ctx.settings.as_object_mut().unwrap().remove("anchors");}
+            if mode_changed{ctx.settings.as_object_mut().unwrap().remove("position_only");ctx.settings.as_object_mut().unwrap().remove("points");ctx.settings.as_object_mut().unwrap().remove("draft_transform");ctx.settings.as_object_mut().unwrap().remove("anchors");}
+            if style["lock_snaps"].as_bool()==Some(false){
+                let mut anchors=captured_anchors(ctx.settings)?;
+                let explicit_baseline=borrowed_baseline(&anchors).is_some();
+                let direction=self.0.capture_flow(&style).curve_direction.is_some();
+                anchors.retain(|(slot,_)|explicit_baseline&&*slot<2||direction&&*slot==0);
+                ctx.settings["anchors"]=serde_json::to_value(anchors)?;
+            }
             ctx.settings["style"]=overrides;
             return Ok(());
         }
@@ -855,6 +1529,17 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     }
                     detach_geometry_handle(ctx,id,&handle)
                 }
+                Command::DetachIntersection{id}=>{
+                    let read=ctx.read();
+                    let point=editable(&read,id).ok_or("select an attached point")?;
+                    if !self.places_point()||read.selection.len()!=1||!read.selection.contains(&id)
+                        ||!points(&read)?.is_empty()||!self.editable_target(&read,point)?
+                        ||point.intersection.is_none(){
+                        return Err("select an attached point".into());
+                    }
+                    ctx.document.unbind_intersection(id)?;
+                    Ok(())
+                }
                 Command::Convert{id,method}=>{
                     if !points(&ctx.read())?.is_empty()||!ctx.selection.contains(&id)||!ctx.document.objects().iter().any(|o|o.id==id&&o.type_id==self.0.object().id()){return Err("not a selected compatible object".into());}
                     let spec=self.0.construction_parameters();let method=resolve_parameters(&spec,&method)?;
@@ -866,8 +1551,30 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||self.rotation_frame(&p,&ctx.read(),transform)?.is_none()||transform.inverse().is_none(){return Err("invalid draft rotation".into());}
                     ctx.settings["draft_transform"]=serde_json::to_value(transform)?;ctx.settings.as_object_mut().unwrap().remove("anchors");Ok(())
                 }
-                Command::Confirm=>{let p=points(&ctx.read())?;if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{return Err("no complete draft".into());}let shape=self.shape(&p,ctx.settings,ctx.profile)?;let anchors=captured_anchors(ctx.settings)?;self.insert(ctx,shape,true,anchors,None)}
-                Command::Accept|Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("edit_reference");}ctx.selection.clear();Ok(())}
+                variant @ (Command::Confirm|Command::ConfirmAndAccept)=>{
+                    let p=points(&ctx.read())?;
+                    if !self.needs_confirm(ctx.settings,ctx.profile)?||p.len()!=self.count(ctx.settings,ctx.profile)?{
+                        return Err("no complete draft".into());
+                    }
+                    let shape=self.shape(&p,ctx.settings,ctx.profile)?;
+                    let anchors=captured_anchors(ctx.settings)?;
+                    self.insert(ctx,shape,true,!ctx.quick_draw&&matches!(variant,Command::Confirm),anchors,None)
+                }
+                Command::Accept|Command::Cancel=>{if let Some(s)=ctx.settings.as_object_mut(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("position_only");s.remove("edit_reference");s.remove("adjust_reference");}ctx.selection.clear();Ok(())}
+                Command::PositionOnly=>{
+                    let settings=self.settings_for(ctx.settings,ctx.profile)?;
+                    let mut prior=points(&ctx.read())?;
+                    let mut anchors=captured_anchors(ctx.settings)?;
+                    if self.0.capture_flow(&settings).baseline_mode().is_none()||prior.len()!=2||borrowed_baseline(&anchors).is_none(){
+                        return Err("no borrowed baseline".into());
+                    }
+                    prior.truncate(1);
+                    anchors.retain(|(index,_)|*index==0);
+                    ctx.settings["points"]=serde_json::to_value(prior)?;
+                    ctx.settings["anchors"]=serde_json::to_value(anchors)?;
+                    ctx.settings["position_only"]=json!(true);
+                    Ok(())
+                }
                 Command::Back=>{
                     let mut prior=points(&ctx.read())?;
                     let mut offset=0;
@@ -878,15 +1585,19 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                     }
                     let mut anchors=captured_anchors(ctx.settings)?;anchors.retain(|(index,_)|*index<prior.len());
                     if let Some(s)=ctx.settings.as_object_mut(){
-                        if prior.is_empty(){s.remove("points");s.remove("draft_transform");s.remove("anchors");}else{s.insert("points".into(),serde_json::to_value(prior)?);s.insert("anchors".into(),serde_json::to_value(anchors)?);}
+                        if prior.is_empty(){s.remove("points");s.remove("draft_transform");s.remove("anchors");s.remove("position_only");}else{s.insert("points".into(),serde_json::to_value(prior)?);s.insert("anchors".into(),serde_json::to_value(anchors)?);}
                     }
                     Ok(())
                 }
-                Command::ReusePoint{id}=>{
+                Command::ReusePoint{id,..}=>{
                     let o=ctx.document.editable_object(id).ok_or("point not editable")?;
                     if o.type_id!=self.0.object().id()||self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_none(){return Err("not a reusable point".into());}
-                    ctx.selection.clear();ctx.selection.insert(id);
-                    if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}
+                    ctx.selection.clear();if !ctx.quick_draw{ctx.selection.insert(id);}
+                    if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");s.remove("adjust_reference");}
+                    if !ctx.quick_draw{
+                        if ctx.settings.is_null(){*ctx.settings=json!({});}
+                        ctx.settings["adjust_reference"]=json!(id);
+                    }
                     Ok(())
                 }
                 Command::Select{id}|Command::Remove{id}=>{
@@ -895,10 +1606,11 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                         let Some(o)=editable(&read,id)else{return Err("not an editable reference".into());};
                         if !self.0.shows_references()||!is_editable_reference(&read,o)?{return Err("not an editable reference".into());}
                     }
-                    if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");}}
+                    if matches!(serde_json::from_value::<Command>(command.clone())?,Command::Remove{..}){ctx.document.remove(id)?;ctx.selection.clear();if let Some(s)=ctx.settings.as_object_mut(){s.remove("edit_reference");s.remove("adjust_reference");}}
                     else{
                         ctx.selection.clear();ctx.selection.insert(id);
                         if ctx.settings.is_null(){*ctx.settings=json!({});}
+                        ctx.settings.as_object_mut().unwrap().remove("adjust_reference");
                         ctx.settings["edit_reference"]=json!(id);
                     }
                     Ok(())
@@ -913,14 +1625,14 @@ impl<S:Construction> Tool for ConstructionTool<S>{
                 }
                 Command::Capture{points,anchors,intersection,..}=>{
                     if points.len()>self.count(ctx.settings,ctx.profile)?||points.is_empty()||!points.iter().copied().all(finite){return Err("invalid capture".into());}
-                    if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,anchors,intersection)}
+                    if points.len()==self.count(ctx.settings,ctx.profile)?&&!self.needs_confirm(ctx.settings,ctx.profile)?{let shape=self.shape(&points,ctx.settings,ctx.profile)?;self.insert(ctx,shape,true,!ctx.quick_draw,anchors,intersection)}
                     else{if ctx.settings.is_null(){*ctx.settings=json!({});}ctx.settings["points"]=serde_json::to_value(points)?;ctx.settings["anchors"]=serde_json::to_value(anchors)?;ctx.settings.as_object_mut().unwrap().remove("edit_reference");ctx.selection.clear();Ok(())}
                 }
             }
         }else{
             // Programmatic insertion uses the exact same object codec.
             let shape=if input.get("payload").is_some()&&input.get("transform").is_some(){serde_json::from_value(input)?}else{ObjectDraft::local(input)};
-            self.insert(ctx,shape,false,Vec::new(),None)
+            self.insert(ctx,shape,false,false,Vec::new(),None)
         }
     }
 }
@@ -936,7 +1648,7 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             let controls=self.draft_controls(&prior,ctx,t)?;
             // A completed draft can be accepted with a tap away from its
             // adjustment affordances, without requiring the confirm button.
-            if self.profile(ctx.profile).is_construction()&&dist(a,b)*ctx.view.scale<=8.
+            if self.profile(ctx.profile).is_construction()&&is_tap(samples,8.*ctx.input_precision)
                 &&draft_control_at_with_precision(&controls,a,ctx.view,ctx.input_precision).is_none()
                 &&self.shape(&prior,ctx.settings,ctx.profile).is_ok(){
                 return Ok(Some(json!({"construction":Command::Confirm})));
@@ -961,48 +1673,47 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         _=>{}
                     }
                     {let inv=t.inverse().ok_or("invalid draft transform")?;let local=delta(inv.apply(Point::new(0.,0.)),inv.apply(motion));self.0.edit_draft(&prior,&control.key,local,&self.settings_for(ctx.settings,ctx.profile)?)?}
-                }else{prior}
-            }else{prior};return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors:Vec::new(),intersection:None}})));
-        }
-        if prior.is_empty()&&self.selected_reference_accepts(ctx,samples)?{
-            return Ok(Some(json!({"construction":Command::Accept})));
-        }
-        let point_creator=self.0.shows_references()&&self.0.object().geometry().and_then(|g|g.independent_point_handle()).is_some();
-        if prior.is_empty()&&point_creator{
-            let (_,at)=gesture_points(samples,ctx)?;
-            let settings=self.settings_for(ctx.settings,ctx.profile)?;
-            let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
-            let lock=settings["lock_snaps"].as_bool().unwrap_or(false);
-            if tolerance>0.{
-                if let Some(m)=ctx.snap_match(at,tolerance)?{
-                    if let Some(target)=&m.target{
-                        let target=canonical_point_target(ctx.contributions,ctx.document,target)?;
-                        if target.feature.coordinate.is_null()&&ctx.document.editable_object(target.object_id).is_some_and(|o|o.type_id==self.0.object().id()){
-                            return Ok(Some(json!({"construction":Command::ReusePoint{id:target.object_id}})));
-                        }
-                    }
-                    if lock&&m.hit.kind==SnapKind::Intersection{
-                        let relation=m.intersection.ok_or("intersection curve has no persistent feature identity")?;
-                        return Ok(Some(json!({"construction":Command::Capture{points:vec![m.hit.point],snap:Some(m.hit),anchors:Vec::new(),intersection:Some(relation)}})));
-                    }
-                }
-            }
-        }
-        if prior.is_empty()&&!self.0.shows_references(){
-            let (a,b)=gesture_points(samples,ctx)?;
-            let only_type=Some(self.0.object().id());
-            if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
+                }else{return Ok(None);}
+            }else{return Ok(None);};
+            if next==prior{return Ok(None);}
+            let mut anchors=captured_anchors(ctx.settings)?;
+            anchors.retain(|(index,_)|prior.get(*index)==next.get(*index)&&next.get(*index).is_some());
+            return Ok(Some(json!({"construction":Command::Capture{points:next,snap,anchors,intersection:None}})));
         }
         let settings=self.settings_for(ctx.settings,ctx.profile)?;
-        let handles=if settings["lock_snaps"].as_bool()==Some(true){self.0.attachment_handles(&settings)}else{vec![]};
-        let anchors=if handles.is_empty(){Vec::new()}else{captured_anchors(ctx.settings)?};
-        let tolerance=settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance())/ctx.view.scale;
-        let (points,snap,anchors)=collect(tolerance,self.captures(ctx.settings,ctx.profile)?,prior,anchors,&handles,samples,ctx,|index,prior,raw|{
-            if settings["snap_property"].as_str().is_none_or(|p|p=="off"){return Ok(raw);}
-            let format=ctx.measurement_format_at(prior.first().copied().unwrap_or(raw),false)?;
-            Ok(self.0.capture_mapping(index,prior,&settings,format).map_or(raw,|mapping|mapping.apply(raw,&settings)))
-        },|index,anchor,raw,target|self.0.constrain_tangent(index,anchor,raw,target,samples,ctx,&settings))?;
-        Ok(Some(json!({"construction":Command::Capture{points,snap,anchors,intersection:None}})))
+        let direction=self.0.capture_flow(&settings).curve_direction.filter(|_|prior.len()<2);
+        // Resolve the whole gesture from its initial contact. A pending
+        // reference can be adjusted or accepted, but this gesture must
+        // never start a second construction (even if it is a drag).
+        if prior.is_empty(){
+            if let Some(o)=self.pending_reference(ctx)?{
+                let (a,b)=gesture_points(samples,ctx)?;
+                let command=match adjustment_with_feedback_mode(ctx,a,b,Some(&o.type_id),self.0.snap_translation_anchors(),
+                    settings["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{
+                    Some((edit,feedback))=>Command::Adjust{edit,feedback},
+                    None=>Command::Accept,
+                };
+                return Ok(Some(json!({"construction":command})));
+            }
+        }
+        // The first step in an explicit two-tap method picks a source.
+        if let Some((pointer,_,_))=direction.filter(|(pointer,_,_)|pointer.through_point()){
+            return Ok(self.direction_capture(ctx,samples,&prior,&settings,pointer,false)?.map(|command|json!({"construction":command})));
+        }
+        if prior.is_empty()&&!self.0.shows_references()&&self.selected_adjustment_accepts(ctx,samples)?{
+            return Ok(Some(json!({"construction":Command::Accept})));
+        }
+        if prior.is_empty(){
+            let (a,b)=gesture_points(samples,ctx)?;
+            if !self.0.shows_references(){
+                let only_type=Some(self.0.object().id());
+                if let Some((edit,feedback))=adjustment_with_feedback_mode(ctx,a,b,only_type,self.0.snap_translation_anchors(),self.settings_for(ctx.settings,ctx.profile)?["geometry_snap_distance"].as_f64().unwrap_or(self.profile(ctx.profile).snap_distance()))?{return Ok(Some(json!({"construction":Command::Adjust{edit,feedback}})));}
+            }
+        }
+        if let Some((pointer,_,_))=direction{
+            return Ok(self.direction_capture(ctx,samples,&prior,&settings,pointer,false)?.map(|command|json!({"construction":command})));
+        }
+        Ok(Some(json!({"construction":self.capture(ctx,samples,prior)?})))
     }
     fn preview(&self,ctx:&ToolRead<'_>,input:&Value)->Result<GesturePreview>{
         let command:Command=serde_json::from_value(input["construction"].clone())?;
@@ -1020,12 +1731,17 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
             Command::Accept|Command::Cancel=>{
                 if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
             }
-            Command::Unlock{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::Confirm|Command::Select{..}|Command::ReusePoint{..}|Command::Remove{..}=>{},
-            Command::Capture{points,snap,..}=>{
-                if points.len()==self.count(ctx.settings,ctx.profile)?{
+            Command::ReusePoint{snap,..}=>{
+                if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
+                if let Some(hit)=snap{ctx.draw_snap_marker(hit,&mut preview.paths)?;}
+            }
+            Command::Unlock{..}|Command::DetachIntersection{..}|Command::Convert{..}|Command::RotateDraft{..}|Command::Back|Command::PositionOnly|Command::Confirm|Command::ConfirmAndAccept|Command::Select{..}|Command::Remove{..}=>{},
+            Command::Capture{points:proposed,snap,anchors,..}=>{
+                let mut invalid_review=false;
+                if proposed.len()==self.count(ctx.settings,ctx.profile)?{
                     // Invalid intermediate geometry (e.g. zero radius) still
                     // displays the construction guides and can be corrected.
-                    if let Ok(mut shape)=self.shape(&points,ctx.settings,ctx.profile){
+                    if let Ok(mut shape)=self.shape(&proposed,ctx.settings,ctx.profile){
                         let inv=self.draft_transform(ctx.settings).inverse().ok_or("invalid draft transform")?;
                         shape.transform=shape.transform.then(inv).then(draft_transform);
                         let mut paths=vec![];
@@ -1035,13 +1751,28 @@ impl<S:Construction> GestureTool for ConstructionTool<S>{
                         if let Some(style)=self.outline(ctx.settings,ctx.profile)?{style.apply(&mut paths);}
                         preview.groups.push((shape.transform,paths));
                         if self.profile(ctx.profile).is_construction()||self.needs_confirm(ctx.settings,ctx.profile)?{present_details(self.0.object(),PresentationSubject{schema:1,payload:&shape.payload,transform:shape.transform},ctx,self.radians(ctx.settings),&mut preview.paths)?;}
+                    }else{
+                        invalid_review=self.needs_confirm(ctx.settings,ctx.profile)?&&points(ctx)?.len()==proposed.len();
                     }
                 }
                 if self.profile(ctx.profile).is_construction(){ctx.reference_overlay(&mut preview.paths)?;}
-                let controls=self.draft_controls(&points,ctx,draft_transform)?;
-                if let Some(frame)=self.rotation_frame(&points,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
-                if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings,ctx.profile)?.len()>1{self.draw_capture_guides(&points,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
-                if let Some(hit)=snap{hit.draw(ctx.view,&mut preview.paths);}
+                draw_borrowed_baseline(ctx,&anchors,&mut preview.paths)?;
+                if self.0.capture_flow(&self.settings_for(ctx.settings,ctx.profile)?).curve_direction.is_some(){
+                    draw_direction_source(ctx,&anchors,&mut preview.paths)?;
+                }
+                let controls=self.draft_controls(&proposed,ctx,draft_transform)?;
+                if let Some(frame)=self.rotation_frame(&proposed,ctx,draft_transform)?{frame.draw(ctx.view,&mut preview.paths);}
+                if controls.is_empty(){if self.profile(ctx.profile).is_construction()||self.captures(ctx.settings,ctx.profile)?.len()>1{self.draw_capture_guides(&proposed,ctx,&mut preview.paths)?;}}else{draw_draft_controls(&controls,ctx.view,&mut preview.paths);}
+                if invalid_review{
+                    for (i,&p) in proposed.iter().enumerate(){
+                        if proposed[..i].contains(&p){continue;}
+                        draw_capture_cross(draft_transform.apply(p),ctx.view,Color(178,45,38),5.,true,&mut preview.paths);
+                    }
+                    let locations:Vec<_>=proposed.iter().map(|&p|draft_transform.apply(p)).collect();
+                    crate::construction_ink::invalid_edges(&locations,ctx.view,&mut preview.paths);
+                }
+                if let Some(hit)=snap{ctx.draw_snap_marker(hit,&mut preview.paths)?;}
+                else if self.places_point(){if let Some(&at)=proposed.first(){draw_capture_cross(at,ctx.view,Color(25,95,190),6.,false,&mut preview.paths);}}
             }
         }
         Ok(preview)
@@ -1219,7 +1950,8 @@ pub fn alignment_parameter(profile:InteractionProfile)->Parameter{Parameter::num
 pub fn rotation_parameters()->Vec<Parameter>{rotation_parameters_for(InteractionProfile::Normal)}
 pub fn rotation_parameters_for(profile:InteractionProfile)->Vec<Parameter>{
     vec![
-        Parameter::number("rotation_step","Rotation step (°)",profile.angle_step(),0.,180.,&[0.,0.1,0.5,1.,5.,10.,15.,45.,90.])
+        Parameter::number("rotation_step","Rotation step (°)",profile.angle_step(),0.,180.,&[])
+            .marks(&[(0.,"Off"),(45.,"45°"),(90.,"90°"),(180.,"180°")]).snap_marks()
             .describe("Snap the absolute frame orientation to the nearest increment. Zero disables increments."),
         Parameter::toggle("rotation_follow_guides","Snap rotation to guides",true)
             .describe("Align a frame edge with nearby geometry before applying the angle increment."),
@@ -1284,7 +2016,7 @@ pub fn group_adjustment(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)-
 pub fn group_adjustment_with_feedback(ctx:&ToolRead<'_>,a:Point,b:Point,rotate_anywhere:bool)->Result<Option<(SelectionFrame,Transform,AdjustmentFeedback)>>{
     if ctx.selection.len()<2{return Ok(None);}
     let Some(frame)=group_frame(ctx)?else{return Ok(None);};
-    let rotating=rotate_anywhere||dist(a,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(8.);
+    let rotating=rotate_anywhere||rotation_control_hit(ctx,frame,a,8.);
     if !rotating&&!frame.contains(a){return Ok(None);}
     let mut feedback=AdjustmentFeedback::default();
     let change=if dist(a,b)*ctx.view.scale<=3.{Transform::default()}else if rotating{
@@ -1316,11 +2048,41 @@ pub fn set_geometry_editing_representation(ctx:&mut ToolContext<'_>,id:u64,mode:
     ctx.document.set_construction(target,method)?;
     ctx.selection.clear();ctx.selection.insert(id);Ok(())
 }
+pub(crate) fn has_attached_axis(object:&Object)->bool{
+    object.geometry_bindings.contains_key(BASE_ORIGIN)&&object.geometry_bindings.contains_key(BASE_DIRECTION)
+}
+fn visible_binding_handles(object:&Object)->Vec<String>{
+    let mut keys:Vec<_>=object.geometry_bindings.keys().filter(|key|
+        !matches!(key.as_str(),BASE_ORIGIN|BASE_DIRECTION)).cloned().collect();
+    if has_attached_axis(object){keys.push(BASE_HANDLE.to_owned());}
+    keys
+}
 /// Detach an incidence without losing the defining position. Shared or
 /// constrained targets become new independent points where supported.
 pub fn detach_geometry_handle(ctx:&mut ToolContext<'_>,id:u64,handle:&str)->Result<()>{
     let id=geometry_edit_target(ctx.contributions,ctx.document,id)?;
     let receiver=ctx.document.object(id).ok_or("missing receiver")?;
+    if matches!(handle,BASE_HANDLE|BASE_ORIGIN|BASE_DIRECTION)&&has_attached_axis(receiver){
+        let mut method=receiver.construction.clone().ok_or("missing base method")?;
+        method.as_object_mut().ok_or("invalid base method")?.remove("attached_axis");
+        ctx.document.unbind_geometry(id,BASE_ORIGIN)?;
+        ctx.document.unbind_geometry(id,BASE_DIRECTION)?;
+        ctx.document.set_construction(id,method)?;
+        return Ok(());
+    }
+    if DirectionBinding::of(receiver)?.is_some_and(|direction|direction.source_key()==handle){
+        let mut method=receiver.construction.clone().ok_or("missing direction method")?;
+        method.as_object_mut().ok_or("invalid direction method")?.remove("attached_direction");
+        ctx.document.unbind_geometry(id,handle)?;
+        ctx.document.set_construction(id,method)?;
+        return Ok(());
+    }
+    if DirectionBinding::of(receiver)?.is_some_and(|direction|direction.source.is_some()&&direction.from==handle){
+        // The origin was independent before the snap. Unlock it without
+        // replacing the point object or detaching the separate direction.
+        ctx.document.unbind_geometry(id,handle)?;
+        return Ok(());
+    }
     let binding=receiver.geometry_bindings.get(handle).cloned().ok_or("missing geometry binding")?;
     let type_id=if let Some(provider)=ctx.contributions.objects.get(&receiver.type_id){
         if provider.0.reference_paths(receiver.schema,&receiver.payload)?.is_some(){
@@ -1344,11 +2106,19 @@ impl ToolRead<'_>{
     /// Only a context action receives the generous selection halo. Normal
     /// hit testing, drag initiation, and other objects keep their tolerances.
     pub fn selected_context_hit(&self,at:Point,pixels:f64)->Result<bool>{
-        if self.selection.len()!=1||!finite(at)||!pixels.is_finite()||pixels<=0.{return Ok(false);}
+        if self.selection.is_empty()||!finite(at)||!pixels.is_finite()||pixels<=0.{return Ok(false);}
+        let tolerance=pixels/self.view.scale;
+        if self.selection.len()>1{
+            let Some(frame)=group_frame(self)?else{return Ok(false);};
+            let Some(inverse)=frame.transform.inverse()else{return Ok(false);};
+            let local=inverse.apply(at);
+            let [l,t,r,b]=frame.bounds;
+            let closest=frame.transform.apply(Point::new(local.x.clamp(l,r),local.y.clamp(t,b)));
+            return Ok(dist(at,closest)<=tolerance);
+        }
         let id=*self.selection.first().unwrap();
         let Some(o)=self.document.editable_object(id)else{return Ok(false);};
         let Some(p)=provider(self,o)else{return Ok(false);};
-        let tolerance=pixels/self.view.scale;
         if let Some(g)=p.geometry(){
             for curve in g.curves(o.schema,&o.payload)?{
                 if curve.project(at,o.transform).is_some_and(|h|h.distance<=tolerance){return Ok(true);}
@@ -1372,7 +2142,7 @@ impl ToolRead<'_>{
     }
     pub fn geometry_binding_handles(&self,id:u64)->Result<Vec<String>>{
         let id=geometry_edit_target(self.contributions,self.document,id)?;
-        Ok(self.document.object(id).ok_or("missing geometry target")?.geometry_bindings.keys().cloned().collect())
+        Ok(visible_binding_handles(self.document.object(id).ok_or("missing geometry target")?))
     }
     fn property_subject(&self,id:u64)->Result<(PropertySubject<'_>,&dyn PayloadEditing)>{
         let id=geometry_edit_target(self.contributions,self.document,id)?;
@@ -1382,12 +2152,13 @@ impl ToolRead<'_>{
         let handles=editing.handles(object.schema,&object.payload)?;
         let mut movable=BTreeSet::new();
         if object.intersection.is_none()&&object.attachment.is_none(){
+            let through=DirectionBinding::of(object)?.filter(|d|d.through_point);
             for h in &handles{
                 let free=match object.geometry_bindings.get(&h.key){
                     None=>true,
                     Some(binding)=>p.reference_only()&&independent_binding_target(self.contributions,self.document,binding).is_some(),
                 };
-                if free{movable.insert(h.key.clone());}
+                if free||through.as_ref().is_some_and(|d|d.source.is_none()&&d.from==h.key){movable.insert(h.key.clone());}
             }
         }
         let origin=handles.first().map_or_else(||object.transform.apply(Point::new(0.,0.)),|h|object.transform.apply(h.position));
@@ -1417,6 +2188,9 @@ impl ToolRead<'_>{
         let fields=editing.properties(&subject)?;
         let field=fields.iter().find(|f|f.key==change.key).ok_or("unknown property")?;
         if let Some(reason)=field.read_only_reason{return Err(reason.into());}
+        if !field.choices.is_empty()&&!field.choices.iter().any(|choice|choice.value==change.value){
+            return Err("unsupported property choice".into());
+        }
         let payload=editing.edit_property(&subject,change)?;
         provider(self,o).ok_or("missing property provider")?.validate(o.schema,&payload)?;
         // Do not trust a provider to respect a constrained handle merely
@@ -1476,6 +2250,26 @@ fn handle_positions(ctx:&ToolRead<'_>,o:&Object)->Result<Vec<CanvasControl>>{
         Some(e)=>{let mut handles=e.representation_handles(o.schema,&o.payload,o.construction.as_ref(),o.transform)?;for h in &mut handles{h.radius*=ctx.input_precision;}Ok(handles)},None=>Ok(vec![])
     }
 }
+fn rotation_control_hit(ctx:&ToolRead<'_>,frame:SelectionFrame,at:Point,tolerance:f64)->bool{
+    dist(at,frame.rotation_handle(ctx.view))<=ctx.control_tolerance(tolerance)
+}
+fn nearest_geometry_handle<'a>(ctx:&ToolRead<'_>,o:&Object,handles:&'a [CanvasControl],at:Point)->Option<(&'a CanvasControl,Point)>{
+    handles.iter().filter_map(|h|h.contact_with_precision(o.transform,at,ctx.view,ctx.input_precision).map(|(s,p)|(s,h,p)))
+        .min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,h,p)|(h,p))
+}
+/// Visible adjustment handles have priority over a stationary context hold.
+/// The selected interior is not a handle: it can still open group actions.
+pub(crate) fn selection_handle_hit(ctx:&ToolRead<'_>,at:Point)->Result<bool>{
+    if ctx.selection.len()>1{
+        return Ok(group_frame(ctx)?.is_some_and(|frame|rotation_control_hit(ctx,frame,at,8.)));
+    }
+    let Some(o)=ctx.selection.first().and_then(|id|editable(ctx,*id))else{return Ok(false);};
+    if o.intersection.is_some(){return Ok(false);}
+    let Some(frame)=object_frame(ctx,o)?else{return Ok(false);};
+    let point=provider(ctx,o).and_then(|p|p.geometry()).and_then(|g|g.independent_point_handle()).is_some();
+    Ok((!point&&rotation_control_hit(ctx,frame,at,6.))||
+       nearest_geometry_handle(ctx,o,&handle_positions(ctx,o)?,at).is_some())
+}
 /// Hit precedence: rotation, semantic handles, selected interior, then the
 /// caller may interpret a gesture as new construction or ordinary selection.
 pub fn adjustment_at(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Option<&str>)->Result<Option<Adjustment>>{Ok(adjustment_with_feedback(ctx,a,b,only_type)?.map(|(edit,_)|edit))}
@@ -1531,17 +2325,17 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
             }
             continue;
         }
-        let pivot=selection_rotation_pivot(ctx,frame);let rotation=frame.rotation_handle(ctx.view);
+        let pivot=selection_rotation_pivot(ctx,frame);
         let tolerance=ctx.control_tolerance(6.);
         let mut edit=Adjustment{id,transform:o.transform,payload:None};
         let mut feedback=AdjustmentFeedback::default();
         let moving=dist(a,b)*ctx.view.scale>3.;
-        if dist(a,rotation)<=tolerance{
+        if rotation_control_hit(ctx,frame,a,6.){
             if moving{edit.transform=o.transform.then(Transform::rotation_about(pivot,snapped_rotation_about(ctx,frame,pivot,a,b,Some(id),ctx.settings.get("style").unwrap_or(ctx.settings))?));}
             return Ok(Some((edit,feedback)));
         }
         let handles=handle_positions(ctx,o)?;
-        if let Some((h,anchor))=handles.iter().filter_map(|h|h.contact_with_precision(o.transform,a,ctx.view,ctx.input_precision).map(|(s,at)|(s,h,at))).min_by(|x,y|x.0.total_cmp(&y.0)).map(|(_,h,at)|(h,at)){
+        if let Some((h,anchor))=nearest_geometry_handle(ctx,o,&handles,a){
             if let Some(d)=h.command(o.transform,anchor,a,b,ctx.view){
                 let inverse=o.transform.inverse().ok_or("noninvertible transform")?;
                 let target=inverse.apply(anchor);
@@ -1634,6 +2428,15 @@ fn adjustment_with_feedback_mode(ctx:&ToolRead<'_>,a:Point,b:Point,only_type:Opt
     }
     Ok(None)
 }
+fn move_shared_point(c:&Contributions,doc:&mut Document,id:u64,world:Point)->Result<()>{
+    let point=doc.object(id).ok_or("missing shared point")?;
+    let p=c.objects.get(&point.type_id).ok_or("missing point provider")?;
+    let key=p.0.geometry().and_then(|g|g.independent_point_handle()).ok_or("missing point handle")?;
+    let inverse=point.transform.inverse().ok_or("invalid point transform")?;
+    let payload=p.0.editing().ok_or("point not editable")?.edit(point.schema,&point.payload,key,inverse.apply(world))?;
+    p.0.validate(point.schema,&payload)?;
+    doc.set_payload(id,payload)
+}
 /// Route edits of reference handles to independent point identities.
 /// Other bindings (curve coordinates, derived or locked points) retain
 /// their existing constraint semantics. Preview and commit use the same
@@ -1675,6 +2478,60 @@ fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment
             return apply_geometry_adjustment(c,doc,&source_edit);
         }
     }
+    if let Some(mut direction)=DirectionBinding::of(&receiver)?{
+        let binding=&receiver.geometry_bindings[direction.source_key()];
+        let editing=c.objects.get(&receiver.type_id).and_then(|p|p.0.editing()).ok_or("direction receiver not editable")?;
+        let endpoints=|payload:&Value,transform:Transform|->Result<[Point;2]>{
+            let handles=editing.handles(receiver.schema,payload)?;
+            let at=|key:&str|handles.iter().find(|h|h.key==key).map(|h|transform.apply(h.position)).ok_or("missing direction handle");
+            Ok([at(&direction.from)?,at(&direction.to)?])
+        };
+        let [a,b]=endpoints(&receiver.payload,receiver.transform)?;
+        let [start,end]=endpoints(edit.payload.as_ref().unwrap_or(&receiver.payload),edit.transform)?;
+        if edit.transform==receiver.transform&&a==start&&b==end{
+            // A payload-only edit (for example changing arrowheads)
+            // doesn't change the constrained handles or borrowed direction.
+            if let Some(payload)=&edit.payload{doc.set_payload(edit.id,payload.clone())?;}
+            return Ok(());
+        }
+        if dist(a,start)>1e-8{
+            if direction.through_point{
+                // Move a materialized shared point rather than replacing
+                // its identity. A derived/locked origin requires detaching.
+                if direction.source.is_some(){
+                    if let Some(target)=receiver.geometry_bindings.get(&direction.from){
+                        let Some(id)=independent_binding_target(c,doc,target)else{return Ok(());};
+                        return move_shared_point(c,doc,id,start);
+                    }
+                }
+                // Otherwise the origin is a free document position.
+                let Some((_,tangent))=crate::geometry::resolve_curve_direction(c,doc,binding)?else{return Ok(());};
+                let inv=edit.transform.inverse().ok_or("invalid direction transform")?;
+                let points=BTreeMap::from([(direction.from.clone(),inv.apply(start)),
+                    (direction.to.clone(),inv.apply(start+direction.axis(tangent)*direction.length))]);
+                let payload=editing.apply_geometry_points(receiver.schema,&receiver.payload,&points)?.ok_or("cannot move through point")?;
+                doc.set_payload(receiver.id,payload)?;
+                doc.set_transform(receiver.id,edit.transform)?;
+                return Ok(());
+            }
+            if let Some(next)=crate::geometry::project_binding_coordinate(c,doc,binding,start)?{
+                if crate::geometry::resolve_curve_direction(c,doc,&next)?.is_some()&& &next!=binding{
+                    doc.bind_geometry(receiver.id,direction.source_key(),next)?;
+                }
+            }
+        }else if dist(b,end)>1e-8{
+            let Some((at,tangent))=crate::geometry::resolve_curve_direction(c,doc,binding)?else{return Ok(());};
+            let origin=if direction.through_point{a}else{at};
+            let length=(end-origin).dot(direction.axis(tangent));
+            if length.is_finite()&&length.abs()>1e-8{
+                direction.length=length;
+                let mut method=receiver.construction.clone().ok_or("missing direction method")?;
+                method["attached_direction"]=serde_json::to_value(direction)?;
+                doc.set_construction(receiver.id,method)?;
+            }
+        }
+        return Ok(());
+    }
     let mut moves=BTreeMap::<u64,Point>::new();
     if !receiver.geometry_bindings.is_empty(){
         let provider=c.objects.get(&receiver.type_id).ok_or("missing receiver provider")?;
@@ -1696,15 +2553,7 @@ fn apply_geometry_adjustment(c:&Contributions,doc:&mut Document,edit:&Adjustment
             }
         }
     }
-    for (id,world) in moves{
-        let point=doc.object(id).ok_or("missing shared point")?;
-        let p=c.objects.get(&point.type_id).ok_or("missing point provider")?;
-        let key=p.0.geometry().and_then(|g|g.independent_point_handle()).ok_or("missing point handle")?;
-        let inverse=point.transform.inverse().ok_or("invalid point transform")?;
-        let payload=p.0.editing().ok_or("point not editable")?.edit(point.schema,&point.payload,key,inverse.apply(world))?;
-        p.0.validate(point.schema,&payload)?;
-        doc.set_payload(id,payload)?;
-    }
+    for (id,world) in moves{move_shared_point(c,doc,id,world)?;}
     if let Some(payload)=&edit.payload{doc.set_payload(edit.id,payload.clone())?;}
     doc.set_transform(edit.id,edit.transform)
 }
@@ -1717,6 +2566,13 @@ pub fn apply_adjustment(ctx:&mut ToolContext<'_>,edit:&Adjustment)->Result<()>{
 fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mut Vec<Primitive>)->Result<bool>{
     if o.geometry_unavailable{return Ok(false);}
     let Some(provider)=provider(ctx,o)else{return Ok(false);};
+    let ink=crate::construction_ink::ConstructionInk::from_document(ctx.document,ctx.fallback_paper);
+    if provider.reference_only(){
+        if let Some(at)=crate::geometry::point_reference(provider,o,o.transform)?{
+            ink.point(at,ctx.view,o.intersection.is_some(),out);
+            return Ok(true);
+        }
+    }
     let Some(mut paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?else{return Ok(false);};
     for path in &mut paths{
         if let Primitive::Path{stroke:Some(stroke),..}=path{
@@ -1725,49 +2581,137 @@ fn highlight_reference(ctx:&ToolRead<'_>,o:&Object,color:Color,width:f64,out:&mu
     }
     out.extend(paths);Ok(true)
 }
+fn draw_point_links(ctx:&ToolRead<'_>,point:&Object,out:&mut Vec<Primitive>)->Result<()> {
+    let ink=crate::construction_ink::ConstructionInk::from_document(ctx.document,ctx.fallback_paper);
+    let color=ink.linked;
+    let visible=|id|ctx.document.object(id).filter(|o|!o.geometry_unavailable&&
+        ctx.document.layers().iter().any(|l|l.id==o.layer&&l.visible));
+    let mut featured=BTreeSet::new();
+    if let Some(intersection)=&point.intersection{
+        for source in &intersection.curves{
+            if visible(source.object_id).is_some()&&featured.insert((source.object_id,source.feature.as_str())){
+                crate::geometry::draw_constraint_locus(ctx,source.object_id,&source.feature,color,out)?;
+            }
+        }
+    }
+    for source in point.geometry_bindings.values().filter(|source|!source.feature.coordinate.is_null()){
+        if visible(source.object_id).is_some()&&featured.insert((source.object_id,source.feature.feature.as_str())){
+            crate::geometry::draw_constraint_locus(ctx,source.object_id,&source.feature.feature,color,out)?;
+        }
+    }
+
+    let mut ids:BTreeSet<_>=point.geometry_sources().collect();
+    if let Some(caches)=ctx.spatial{
+        ids.extend(caches.geometry_dependents.of(ctx.document,point.id));
+    }else{
+        ids.extend(ctx.document.objects().iter().filter(|o|o.geometry_sources().any(|id|id==point.id)).map(|o|o.id));
+    }
+    for id in ids{
+        if featured.iter().any(|(source,_)|*source==id){continue;}
+        let Some(object)=visible(id) else { continue; };
+        let Some(provider)=provider(ctx,object) else { continue; };
+        if let Some(p)=crate::geometry::point_reference(provider,object,object.transform)?{
+            ink.link_ring(p,ctx.view,out);
+        }else if let Some(paths)=crate::geometry::reference_object_paths(provider,object,object.transform,ctx.view,
+            ctx.screen_extent,0.82,ink)?{
+            out.extend(paths.into_iter().map(|mut path|{
+                if let Primitive::Path{stroke:Some(stroke),..}=&mut path{
+                    stroke.color=color;stroke.width=2.5/ctx.view.scale;
+                }
+                path
+            }));
+        }
+    }
+    Ok(())
+}
+
+impl ToolRead<'_> {
+    /// Inspect a saved point without changing the selection or snap state.
+    /// The caller decides when construction geometry is visible.
+    pub fn draw_point_link_hover(&self,at:Point,out:&mut Vec<Primitive>)->Result<bool>{
+        let r=self.control_tolerance(8.);
+        let mut nearest=None;
+        for object in self.semantic_candidates([at.x-r,at.y-r,at.x+r,at.y+r]){
+            let Some(provider)=provider(self,object).filter(|p|p.reference_only()) else {continue;};
+            let Some(p)=crate::geometry::point_reference(provider,object,object.transform)? else {continue;};
+            let d=dist(at,p);
+            if d<=r&&nearest.as_ref().is_none_or(|(old,previous,_):&(f64,&Object,Point)|
+                d<*old||(d==*old&&object.id<previous.id)){
+                nearest=Some((d,object,p));
+            }
+        }
+        let Some((_,object,p))=nearest else {return Ok(false);};
+        // An explicitly selected point stays the focus. Mixing its links
+        // with another point's hover links would make the amber ambiguous.
+        if self.selection.len()==1&&self.selection.iter().any(|id|
+            self.document.editable_object(*id).and_then(|o|provider(self,o))
+                .and_then(|p|p.geometry()).and_then(|g|g.independent_point_handle()).is_some()){
+            return Ok(true);
+        }
+        draw_point_links(self,object,out)?;
+        let ink=crate::construction_ink::ConstructionInk::from_document(self.document,self.fallback_paper);
+        ink.point(p,self.view,object.intersection.is_some(),out);
+        ink.selection_ring(p,self.view,out);
+        Ok(true)
+    }
+}
+
 /// Draw provisional selection membership using the same semantic shape
 /// as the committed single-object adjustment overlay. Artwork keeps its
 /// selected frame; construction references use their actual visible path.
 pub fn draw_selection_outline(ctx:&ToolRead<'_>,o:&Object,out:&mut Vec<Primitive>)->Result<()>{
-    if !highlight_reference(ctx,o,Color(70,140,230),3.,out)?{
+    if let Some(provider)=provider(ctx,o).filter(|p|p.reference_only()){
+        if let Some(p)=crate::geometry::point_reference(provider,o,o.transform)?{
+            draw_point_links(ctx,o,out)?;
+            let ink=crate::construction_ink::ConstructionInk::from_document(ctx.document,ctx.fallback_paper);
+            ink.point(p,ctx.view,o.intersection.is_some(),out);
+            ink.selection_ring(p,ctx.view,out);
+            return Ok(());
+        }
+    }
+    if !highlight_reference(ctx,o,ctx.construction_accent(),3.,out)?{
         if let Some(frame)=object_frame(ctx,o)?{frame.draw_outline(ctx.view,out);}
     }
     Ok(())
 }
 fn draw_adjustment(ctx:&ToolRead<'_>,o:&Object,frame:SelectionFrame,out:&mut Vec<Primitive>)->Result<()>{
-    let blue=Color(70,140,230);
-    let constrained=Color(205,128,34);
-    if let Some(relation)=&o.intersection{
-        // A crossing itself has no free degree of motion. Show its two
-        // parent features, not an apparently draggable free point.
-        for source in &relation.curves{
-            crate::geometry::draw_constraint_locus(ctx,source.object_id,&source.feature,constrained,out)?;
-        }
-        if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
-            for p in g.anchors(o.schema,&o.payload)?{
-                let p=o.transform.apply(p);
-                SnapHit{point:p,distance:0.,kind:SnapKind::Intersection}.draw(ctx.view,out);
-                let at=Point::new(p.x,p.y-17./ctx.view.scale);
-                out.push(Primitive::OverlayLabel{position:at,text:"Derived crossing: move parents".into(),size:11./ctx.view.scale,color:constrained});
-            }
-        }
-        return Ok(());
-    }
-    // A standalone point bound to a curve can change its native coordinate,
-    // but remains attached to that exact feature and parameter domain.
-    if let Some(g)=provider(ctx,o).and_then(|p|p.geometry()){
-        if let Some(key)=g.independent_point_handle(){
-            if let Some(binding)=o.geometry_bindings.get(key).filter(|b|!b.feature.coordinate.is_null()){
-                if let Some(local)=g.anchors(o.schema,&o.payload)?.first(){
-                    let at=o.transform.apply(*local);
-                    if crate::geometry::project_binding_coordinate(ctx.contributions,ctx.document,binding,at)?.is_some(){
-                        crate::geometry::draw_constraint_locus(ctx,binding.object_id,&binding.feature.feature,constrained,out)?;
-                        SnapHit{point:at,distance:0.,kind:SnapKind::Curve}.draw(ctx.view,out);
-                        out.push(Primitive::OverlayLabel{position:Point::new(at.x,at.y-17./ctx.view.scale),text:"Move along guide".into(),size:11./ctx.view.scale,color:constrained});
-                        return Ok(());
+    let ink=crate::construction_ink::ConstructionInk::from_document(ctx.document,ctx.fallback_paper);
+    let blue=ink.blue;
+    if let Some(provider)=provider(ctx,o){
+        if let Some(at)=crate::geometry::point_reference(provider,o,o.transform)? {
+            draw_point_links(ctx,o,out)?;
+            let label=if o.intersection.is_some() {
+                ink.selection_ring(at,ctx.view,out);
+                None
+            } else if let Some(binding)=provider.geometry().and_then(|g|g.independent_point_handle())
+                        .and_then(|key|o.geometry_bindings.get(key)) {
+                ink.selection_ring(at,ctx.view,out);
+                if binding.feature.coordinate.is_null(){
+                    Some("Follows an anchor")
+                }else {
+                    if let Some(tangent)=crate::geometry::binding_tangent(ctx,binding,at)?{
+                        ink.slide(at,tangent,ctx.view,out);
                     }
+                    Some("Move along guide")
                 }
+            }else{
+                // Free points have a position handle, not a rotation frame.
+                for h in handle_positions(ctx,o)?{crate::layout::draw_control_at(&h,o.transform.apply(h.position),ctx.view,out);}
+                None
+            };
+            ink.point(at,ctx.view,o.intersection.is_some(),out);
+            if let Some(text)=label{
+                let p=ctx.view.to_screen(at);
+                // Host labels are centered; leave room for the point and the pen.
+                let half=(text.len() as f64)*3.1+4.;
+                let offset=half+15.;
+                let side=if p.x+offset+half>ctx.screen_extent[0]{-1.}else{1.};
+                let center=(p.x+side*offset).max(half).min((ctx.screen_extent[0]-half).max(half));
+                let position=ctx.view.to_document(Point::new(center,(p.y-14.).max(9.)));
+                // OverlayLabel hosts already supply a light badge, even on dark paper.
+                out.push(Primitive::OverlayLabel{position,text:text.into(),size:11./ctx.view.scale,color:Color(29,65,123)});
             }
+            return Ok(());
         }
     }
     if !highlight_reference(ctx,o,blue,3.,out)?{
@@ -1813,8 +2757,8 @@ fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_re
         apply_geometry_adjustment(ctx.contributions,&mut next,edit)?;
         reconcile_layout(ctx.contributions,ctx.document,&mut next,None,ctx.active_layer)?;
         reconcile_geometry_bindings(ctx.contributions,ctx.document,&mut next)?;
-        preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent)?;
-        let read=ToolRead{profile:ctx.profile,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,selection_pivot:ctx.selection_pivot,clipboard:ctx.clipboard};
+        preview_geometry_delta(ctx.contributions,ctx.document,&next,&mut p,true,ctx.screen_extent,ctx.fallback_paper)?;
+        let read=ToolRead{fallback_paper:ctx.fallback_paper,paper_grid:ctx.paper_grid,profile:ctx.profile,authoring_context:ctx.authoring_context,quick_draw:ctx.quick_draw,spatial:None,input_precision:ctx.input_precision,screen_extent:ctx.screen_extent,document:&next,contributions:ctx.contributions,view:ctx.view,selection:ctx.selection,active_layer:ctx.active_layer,settings:ctx.settings,focus:ctx.focus,control_state:ctx.control_state,selection_pivot:ctx.selection_pivot,clipboard:ctx.clipboard,clipboard_owner:ctx.clipboard_owner};
         if show_references{
             // The delta already includes the proposed paths of hidden
             // (replaced) objects; use the reconciled document for the rest.
@@ -1839,8 +2783,29 @@ fn preview_adjustment_with_references(ctx:&ToolRead<'_>,edit:&Adjustment,show_re
     }
     // Bounds of edited payload must be computed from the same proposed object.
     if let Some(provider)=provider(ctx,&o){
-        if let Some(paths)=reference_world_paths(provider,o.schema,&o.payload,o.transform,ctx.view,ctx.screen_extent,1.)?{p.reference_overrides.insert(o.id);p.paths.extend(paths);}
+        if let Some(paths)=crate::geometry::reference_object_paths(provider,&o,o.transform,ctx.view,ctx.screen_extent,0.42,crate::construction_ink::ConstructionInk::from_document(ctx.document,ctx.fallback_paper))?{p.reference_overrides.insert(o.id);p.paths.extend(paths);}
     }
     if let Some(frame)=object_frame(ctx,&o)?{draw_adjustment(ctx,&o,frame,&mut p.paths)?;}
     Ok(p)
+}
+
+#[cfg(test)]
+mod capture_flow_tests{
+    use super::*;
+    #[test]
+    fn rejects_baselines_without_a_pair_or_live_receivers(){
+        let axis=BaselineInput::axis(AxisCaptureOrigin::Center,"Choose height");
+        assert!(CaptureFlow::new(&[]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Point]).reuse_baseline(axis).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Endpoints]).reuse_baseline(BaselineInput::direction("Set angle"))
+            .bind(&[(0,"origin")]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Endpoints]).reuse_baseline(axis)
+            .bind(&[(1,"conflicting-handle")]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Point]).bind(&[(2,"outside")]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Endpoints]).bind(&[(0,"first"),(0,"second")]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Endpoints]).bind(&[(0,"point"),(1,"point")]).validate().is_err());
+        assert!(CaptureFlow::new(&[Capture::Endpoints,Capture::Point]).reuse_baseline(axis).validate().is_ok());
+        assert!(CaptureFlow::new(&[Capture::Endpoints]).bind(&[(0,"left"),(1,"right")])
+            .reuse_baseline(BaselineInput::segment("Use diameter")).validate().is_ok());
+    }
 }
