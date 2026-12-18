@@ -7,17 +7,10 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   flake-checks:
-    if: ${{ github.repository == 'matthis-k/phenix-canvas' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main') }}
-    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-nix-builders.yml@496e64ead6b18b4f20384bc6a214e1c6fa0f08ea
+    uses: matthis-k/phenix-flake-ci/.github/workflows/flake-dag-staged.yml@496e64ead6b18b4f20384bc6a214e1c6fa0f08ea
     with:
       config: "ci/flake-check-config.nix"
       library_ref: "496e64ead6b18b4f20384bc6a214e1c6fa0f08ea"
-      worker_count: 4
-      slots_per_worker: 2
-    secrets:
-      TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID || vars.TS_OAUTH_CLIENT_ID }}
-      TS_AUDIENCE: ${{ format('api.tailscale.com/{0}', secrets.TS_OAUTH_CLIENT_ID || vars.TS_OAUTH_CLIENT_ID) }}
