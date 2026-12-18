@@ -134,6 +134,14 @@ let
       ...
     }:
     let
+      targetCacheArgs = lib.escapeShellArgs [
+        "--option"
+        "extra-substituters"
+        (lib.concatStringsSep " " cacheConfig.extra-substituters)
+        "--option"
+        "extra-trusted-public-keys"
+        (lib.concatStringsSep " " cacheConfig.extra-trusted-public-keys)
+      ];
       targetInstaller = pkgs.writeShellApplication {
         name = "phenix-install-target";
         runtimeInputs = [
@@ -144,11 +152,9 @@ let
         ];
         text = ''
           export NIXOS_INSTALL=${lib.getExe pkgs.nixos-install}
-          cache_args=(${lib.escapeShellArgs [
-            "--option" "extra-substituters" (lib.concatStringsSep " " cacheConfig.extra-substituters)
-            "--option" "extra-trusted-public-keys" (lib.concatStringsSep " " cacheConfig.extra-trusted-public-keys)
-          ]})
-        '' + builtins.readFile ./installer/install-target.sh;
+          cache_args=(${targetCacheArgs})
+        ''
+        + builtins.readFile ./installer/install-target.sh;
       };
       installerRoot = pkgs.writeShellApplication {
         name = "phenix-installer-root";
@@ -162,7 +168,11 @@ let
       };
       verifyMedia = pkgs.writeShellApplication {
         name = "phenix-verify-media";
-        runtimeInputs = [ pkgs.coreutils pkgs.findutils pkgs.util-linux ];
+        runtimeInputs = [
+          pkgs.coreutils
+          pkgs.findutils
+          pkgs.util-linux
+        ];
         text = ''
           test "$(findmnt -no FSTYPE --mountpoint /nix/.ro-store)" = squashfs
           printf 'Reading the live Nix store to detect decompression and I/O errors...\n' >&2

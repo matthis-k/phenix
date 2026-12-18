@@ -1023,16 +1023,17 @@
         "zen-flake": "zen-flake"
       },
       "locked": {
-        "lastModified": 1797320806,
-        "narHash": "sha256-t6jjbiF0eDm4eGkz39iWAM8hgPw1gG6nbvSUivC6/vw=",
+        "lastModified": 1797509427,
+        "narHash": "sha256-aYZ8NKIo6BiJ+ST673JPev4lIEmI0gV53ASJUHswShg=",
         "owner": "matthis-k",
         "repo": "phenix-de",
-        "rev": "0221754dc54b97f63442ae8057f35d0a2a0776d5",
+        "rev": "d263aa0eff8a723f0470d981ca2d809c56c00a5c",
         "type": "github"
       },
       "original": {
         "owner": "matthis-k",
         "repo": "phenix-de",
+        "rev": "d263aa0eff8a723f0470d981ca2d809c56c00a5c",
         "type": "github"
       }
     },
