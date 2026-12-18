@@ -33,19 +33,19 @@ jobs:
             max-jobs = auto
 
       - name: "Nix formatting"
-        run: nix run .#phenix-maintenance -- check nix-format
+        run: "printf '%s\\n' '{\"command\":\"check/nix-format\",\"source\":{\"job\":\"source\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-0cf40b64a88c -- invoke"
 
       - name: "Statix"
-        run: nix run .#phenix-maintenance -- check statix
+        run: "printf '%s\\n' '{\"command\":\"check/statix\",\"source\":{\"job\":\"source\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-5cf547392d03 -- invoke"
 
       - name: "Deadnix"
-        run: nix run .#phenix-maintenance -- check deadnix
+        run: "printf '%s\\n' '{\"command\":\"check/deadnix\",\"source\":{\"job\":\"source\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-2889fb83daaa -- invoke"
 
       - name: "Actionlint"
-        run: nix run .#phenix-maintenance -- check actionlint
+        run: "printf '%s\\n' '{\"command\":\"check/actionlint\",\"source\":{\"job\":\"source\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-d61084af1d2e -- invoke"
 
       - name: "Generated workflow"
-        run: nix run .#phenix-maintenance -- check workflow-sync
+        run: "printf '%s\\n' '{\"command\":\"check/workflow-sync\",\"source\":{\"job\":\"source\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-e54466bbc0ce -- invoke"
 
       - name: Repository remains clean
         if: ${{ !cancelled() }}
@@ -74,7 +74,7 @@ jobs:
             max-jobs = auto
 
       - name: "Program wrapper behavior"
-        run: nix run .#phenix-maintenance -- test program-library
+        run: "printf '%s\\n' '{\"command\":\"test/program-library\",\"source\":{\"job\":\"product\",\"type\":\"github-actions\"}}' | nix run --quiet .#phenix-maintenance-command-c7d1ef4fd741 -- invoke"
 
       - name: Repository remains clean
         if: ${{ !cancelled() }}

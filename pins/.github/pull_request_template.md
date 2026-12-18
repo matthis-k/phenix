@@ -1,13 +1,11 @@
-<!-- Link existing issues with Refs owner/repo#N. Keep issues open through verification on main. -->
+Refs <!-- canonical owner/repo#issue -->
 
-## Change
-
-<!-- What changes for users? Mention affected consumers, dependencies or rollback risks when relevant. -->
+<!-- What concrete change does this make? Name affected consumers, input changes and rollback. -->
 
 ## Verification
 
-<!-- What did you check, on which revision, and what remains unverified? -->
+<!-- Map each criterion to a check, tested revision and result. Identify remaining gaps. -->
 
-<!-- Release PRs only. Compare the candidate and final pins. Record evidence, decisions
-and follow-ups for affected IS, OUGHT and FUTURE claims.
+<!-- Release PRs only: link the candidate and record the affected IS, OUGHT and FUTURE
+claims, evidence, decisions and open issues. Recheck after repins.
 https://github.com/matthis-k/phenix/blob/dev/CONTRIBUTING.md#reconcile-documentation -->

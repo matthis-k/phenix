@@ -7,6 +7,7 @@ in
     inherit (inputs) nixpkgs;
     inherit (inputs) nixpkgs-unstable;
     inherit (inputs) nixpkgs-stable;
+    inherit (inputs) rust-overlay;
     lib = phenixLib;
   };
 
