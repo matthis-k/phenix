@@ -273,7 +273,9 @@
     "phenix-ai-fbp": {
       "inputs": {
         "nixpkgs": "nixpkgs_2",
-        "phenix-flake-ci": "phenix-flake-ci"
+        "phenix-flake-ci": [
+          "phenix-flake-ci"
+        ]
       },
       "locked": {
         "lastModified": 1797140959,
@@ -319,27 +321,11 @@
     },
     "phenix-flake-ci": {
       "locked": {
-        "lastModified": 1793272695,
-        "narHash": "sha256-mv/D5BkrE51dfmjQdNSae4AoA+TmGxoIxQSngt8m/hw=",
+        "lastModified": 1797505046,
+        "narHash": "sha256-XEO9GsTNuHADGs86lmMd2uojXTV33/GMVkOfr1cKTl0=",
         "owner": "matthis-k",
         "repo": "phenix-flake-ci",
-        "rev": "e83c6029afc0140a242ae8240dbff6efe5979725",
-        "type": "github"
-      },
-      "original": {
-        "owner": "matthis-k",
-        "repo": "phenix-flake-ci",
-        "rev": "e83c6029afc0140a242ae8240dbff6efe5979725",
-        "type": "github"
-      }
-    },
-    "phenix-flake-ci_2": {
-      "locked": {
-        "lastModified": 1789310966,
-        "narHash": "sha256-PI0njC1QjQzv62/6MeduUKm0NiGfkz7vljyCK89Fol4=",
-        "owner": "matthis-k",
-        "repo": "phenix-flake-ci",
-        "rev": "abe3c9f6e0c68e0573db9f66c020fdede851165a",
+        "rev": "32493b9a57c7923dc43fa721259b1b19e87a055a",
         "type": "github"
       },
       "original": {
@@ -360,14 +346,15 @@
         "phenix-flake-ci": [
           "phenix-flake-ci"
         ],
+        "rust-overlay": "rust-overlay",
         "sops-nix": "sops-nix"
       },
       "locked": {
-        "lastModified": 1787172797,
-        "narHash": "sha256-2etK9rW7tHUPGo2z4UjvxaIXZGySLhB7hwBBmSjXTvs=",
+        "lastModified": 1797580874,
+        "narHash": "sha256-Q5pJwBVGeCuv0YIj7/st5pGPCHeCseN9U+5zDbcgYFw=",
         "owner": "matthis-k",
         "repo": "phenix-pins",
-        "rev": "c6605da679d1d4f4f17ccdb1e40090297c8ed24a",
+        "rev": "2b5ec25b3f7e255d21c1093c6b3451d9c618b197",
         "type": "github"
       },
       "original": {
@@ -403,9 +390,30 @@
         ],
         "phenix-ai": "phenix-ai",
         "phenix-ai-nvim": "phenix-ai-nvim",
-        "phenix-flake-ci": "phenix-flake-ci_2",
+        "phenix-flake-ci": "phenix-flake-ci",
         "phenix-pins": "phenix-pins",
         "plugins-pick-resession-nvim": "plugins-pick-resession-nvim"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "phenix-pins",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797495327,
+        "narHash": "sha256-iaVY4RPGul5aSYu0UtdPH+7OBt6kWplOWlSSPeeyqc0=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "d7247da512f137bc56f529511a0fea50ec0b37b3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     },
     "sops-nix": {

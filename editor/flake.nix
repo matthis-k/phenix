@@ -19,7 +19,10 @@
     phenix-ai.url = "github:matthis-k/phenix-ai/ead8fb49bb58180e2c0d109d984376eaf11580c5";
     phenix-ai-nvim = {
       url = "github:matthis-k/phenix-ai.nvim/4b53939a934da04a1a2ea86ed6c96e6ca83d49ad";
-      inputs.phenix-ai.follows = "phenix-ai";
+      inputs = {
+        phenix-ai.follows = "phenix-ai";
+        phenix-ai-fbp.inputs.phenix-flake-ci.follows = "phenix-flake-ci";
+      };
     };
     nixpkgs.follows = "phenix-pins/nixpkgs";
     nix-wrapper-modules = {
