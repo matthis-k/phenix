@@ -13,3 +13,6 @@ Keep feedback on the same PR. See [integration and releases](https://github.com/
 
 Follow the [component contracts](README.md) and [local checks](AGENTS.md#local-requirements).
 For shared controls, verify affected host behavior as well as headless Qt tests.
+
+For Qt QML changes, consult the [code quality guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md).
+The `code-quality` artifact highlights review candidates without changing required checks.
