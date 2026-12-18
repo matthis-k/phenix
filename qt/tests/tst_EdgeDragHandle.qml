@@ -56,6 +56,16 @@ Rectangle {
             handle.direction = Qt.LeftArrow
             handle.edgeAlignment = Qt.AlignLeft
             handle.highlighted = false
+            handle.cue = ""
+            handle.indicatorObjectName = "edgeDragIndicator"
+            handle.markerOffset = 0
+            handle.markerRadius = 2
+            handleHost.width = Qt.binding(() => handle.implicitWidth)
+            handleHost.height = Qt.binding(() => handle.implicitHeight)
+            handle.markerWidth = Qt.binding(() => handle.verticalMarker
+                ? handle.markerExtent : Math.round(handle.width * 0.62))
+            handle.markerHeight = Qt.binding(() => handle.verticalMarker
+                ? Math.round(handle.height * 0.62) : handle.markerExtent)
             handler.dragEnabled = true
             handler.horizontalDrag = true
             handler.verticalDrag = false
@@ -183,6 +193,39 @@ Rectangle {
             verify(hostHandler)
             mouseClick(host, host.width / 2, host.height / 2)
             compare(scene.hostClicks, 1)
+        }
+
+        function test_expandablePillPreservesCanvasGeometryAndCue() {
+            handleHost.width = 16
+            handleHost.height = 100
+            handle.cue = "both"
+            handle.markerWidth = 12
+            handle.markerHeight = 36
+            handle.markerRadius = 6
+            handle.markerOffset = 3
+            handle.indicatorObjectName = "sidebarStepArrow"
+            handle.surfaceColor = "#ff8800"
+            compare(handle.pillMarker, true)
+            const grip = findChild(handle, "edgeDragGrip")
+            const pill = findChild(handle, "sidebarStepArrow")
+            verify(grip)
+            verify(pill)
+            compare(grip.width, 12)
+            compare(grip.height, 36)
+            compare(grip.radius, 6)
+            compare(grip.x, 5)
+            compare(grip.y, 32)
+            compare(pill.visible, true)
+
+            handle.cue = "none"
+            compare(pill.visible, false)
+            handle.cue = "left"
+            compare(pill.visible, true)
+            compare(pill.rotation, 0)
+
+            handle.cue = ""
+            compare(handle.pillMarker, false)
+            compare(pill.objectName, "")
         }
     }
 }
