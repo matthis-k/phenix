@@ -6,7 +6,7 @@ The root repository is aggregation-only. It pins child flakes, re-exports packag
 
 ## Agent architecture
 
-Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the last verified ACP runtime revision (`phenix-ai` `dbfe3476`); the FBP preview cutover is deferred to `matthis-k/phenix-ai#1497`.
+Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the selected ACP compatibility revision (`phenix-ai` `dbfe3476`); the FBP preview cutover is deferred to [phenix-ai#1497](https://github.com/matthis-k/phenix-ai/issues/1497).
 
 - `phenix-ai` owns the headless ACP runtime, provider integration, sessions, routing, workflows, and execution semantics.
 - `phenix-ai.nvim` owns the editor-side AI plugin and FBP preview work.
@@ -15,6 +15,22 @@ Phenix uses one canonical runtime/configuration stack. Checkpoint 0 pins the las
 - `phenix-hosts` installs the frontend and runtime for concrete systems.
 
 All Phenix inputs in this root are unified through `follows` so the root lock graph contains exactly one revision of each participating repository. Product flakes keep their standalone pins; the root resolves them to this checkpoint baseline.
+
+## Flake interface
+
+| Output | Use |
+| --- | --- |
+| `packages.<system>.default` | Stitch CLI |
+| `packages.<system>.phenix-ai`, `phenix-ai-basic-acp` | Integrated ACP executables |
+| `packages.<system>.phenix-ai-nvim`, `phenix-nvim` | Editor client and Neovim distribution |
+| `apps.<system>.phenix-shell`, `phenix-canvas` | Graphical desktop shell and Canvas |
+| `nixosConfigurations` | [Host configurations](https://github.com/matthis-k/phenix-hosts) |
+| `nixosModules`, `homeModules` | [Selected provider modules](phenix-re-exports.nix) |
+
+Run `nix run .#stitch -- --help` or build the integrated editor with
+`nix build .#phenix-nvim`. Use the locked flake for acceptance. Local
+workspace overrides can select newer sources, including an incompatible
+AI package layout. See [the topology](docs/architecture/flake-topology.md).
 
 ## Local workspace
 

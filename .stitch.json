@@ -1,15 +1,3 @@
 {
-  "role": "root",
-  "dependencies": [
-    "phenix-pins",
-    "phenix-packages",
-    "phenix-stitch",
-    "phenix-opencode",
-    "phenix-tools",
-    "phenix-nvim",
-    "phenix-de",
-    "phenix-agent-harness",
-    "phenix-hosts",
-    "phenix-shell"
-  ]
+  "role": "root"
 }

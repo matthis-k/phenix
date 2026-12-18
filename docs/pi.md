@@ -1,5 +1,4 @@
-# Pi integration
+# Historical Pi integration
 
-The Phenix agent harness packages Pi, injects Phenix-managed workflow guidance, and exposes contract-bound session and delegation tools.
-
-Repository verification is requested through the owning repository's standalone maintenance commands. Multi-repository verification uses Stitch to invoke those commands in a deterministic order.
+The former Pi packaging has been retired. See [current AI integration](../README.md#agent-architecture)
+for the runtime and client used by this flake.
