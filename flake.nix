@@ -173,6 +173,7 @@
         ./phenix-re-exports.nix
         ./workspace-apps.nix
         ./modules/development.nix
+        ./checkpoint-checks.nix
       ];
 
       perSystem =

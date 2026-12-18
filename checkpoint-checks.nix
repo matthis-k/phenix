@@ -1,0 +1,50 @@
+# Build these independently on release runners. Keep the workstation closures
+# out of the fast workspace inventory check.
+{ inputs, ... }:
+{
+  perSystem =
+    { pkgs, system, ... }:
+    let
+      apps = inputs.self.apps.${system};
+      packages = inputs.self.packages.${system};
+      client = inputs.phenix-ai-nvim;
+    in
+    {
+      packages = pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+        checkpoint-editor = pkgs.runCommand "checkpoint-editor" { } ''
+          export HOME="$TMPDIR/home"
+          export XDG_STATE_HOME="$HOME/state" XDG_CACHE_HOME="$HOME/cache"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data"
+          mkdir -p "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
+          export PHENIX_BASIC_SQLITE_PATH="$TMPDIR/basic.sqlite"
+          export PHENIX_P1_BIN="${packages.phenix-ai-basic-acp}/bin/phenix-basic-acp"
+          export PHENIX_AUTH_BIN="${apps.phenix-ai.program}"
+          test -x "$PHENIX_AUTH_BIN"
+          test -x "$PHENIX_P1_BIN"
+          test "$(cat ${packages.phenix-ai-nvim}/share/phenix-ai.nvim/phenix-ai-revision)" = "${inputs.phenix-ai.rev}"
+          # Start the installed distribution normally. Check its auth launcher,
+          # then exercise the installed client with the scripted ACP composition.
+          timeout 180 "${apps.phenix-nvim.program}" --headless \
+            "+lua local ok, err = pcall(dofile, '${./tests/editor.lua}'); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            "+lua local ok, err = pcall(dofile, '${client}/tests/p1_client_product.lua'); if not ok then io.stderr:write(tostring(err)); vim.cmd('cquit 1') end" \
+            '+qa!'
+          test -s "$PHENIX_BASIC_SQLITE_PATH"
+          touch "$out"
+        '';
+
+        checkpoint-shell = pkgs.runCommand "checkpoint-shell" { } ''
+          "${apps.phenix-shell.program}" --check-runtime
+          touch "$out"
+        '';
+
+        checkpoint-canvas = pkgs.runCommand "checkpoint-canvas" { } ''
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software
+          export FONTCONFIG_FILE="${pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; }}"
+          export HOME="$TMPDIR/home" XDG_RUNTIME_DIR="$TMPDIR/runtime"
+          mkdir -m 700 "$HOME" "$XDG_RUNTIME_DIR"
+          timeout 240 "${apps.phenix-canvas.program}" --smoke-test
+          touch "$out"
+        '';
+      };
+    };
+}

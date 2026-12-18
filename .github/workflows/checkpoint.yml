@@ -1,0 +1,42 @@
+name: Checkpoint acceptance
+on:
+  pull_request:
+    paths:
+      - flake.nix
+      - flake.lock
+      - checkpoint-checks.nix
+      - phenix-re-exports.nix
+      - tests/checkpoint.sh
+      - tests/editor.lua
+      - .github/workflows/checkpoint.yml
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checkpoint-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  product:
+    name: Integrated ${{ matrix.product }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        product: [editor, shell, canvas, hosts]
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@a49548c11d9846ad46ecc0115273879b045f001c
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            accept-flake-config = true
+      - run: bash tests/checkpoint.sh "${{ matrix.product }}"
