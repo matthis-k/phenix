@@ -145,6 +145,7 @@
       imports = [
         ./phenix-re-exports.nix
         ./workspace-apps.nix
+        ./checkpoint-checks.nix
       ];
 
       perSystem =
