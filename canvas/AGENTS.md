@@ -61,3 +61,9 @@ See [Canvas plugin families](docs/plugin-families.md) and [frontend presenters](
 - Preserve resource identity independent of placements. Stateful views are future ordinary plugin objects with separate persisted instance state and disposable runtime state. Do not implement speculative widget APIs; see docs/architecture.md for the required extension seams. Keep derived geometry caches bounded and avoid unrelated layout reconciliation.
 
 - Notebook titles are local presentation metadata, separate from stable file identities; media preparation runs off the UI thread. Row action panels remain nonmodal and refresh from plugin descriptors. Navigation previews reuse the retained raster and redraw exposed areas, followed by an exact vector redraw at release.
+
+## Code review
+
+For Rust and Qt QML changes, apply the [Phenix quality guide](https://github.com/matthis-k/phenix/blob/dev/docs/code-quality.md).
+Trace a tool change from intent to commit or cancellation. Keep tool behavior in plugins, document history in the domain owner and transient visual feedback in the view.
+Use the `code-quality` artifact to investigate warnings. Its findings are advisory.
