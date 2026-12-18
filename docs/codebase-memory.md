@@ -6,7 +6,7 @@ permalink: phenix/codebase-memory
 
 # Codebase memory
 
-A codebase-memory MCP service may be attached to the Pi runtime to provide a cheap
+A codebase-memory MCP service may be used with a compatible client to provide a cheap
 structural overview before expensive file-by-file exploration.
 
 It is most useful for architecture discovery, dependency analysis, impact analysis,
