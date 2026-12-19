@@ -105,14 +105,50 @@ Singleton {
         return searchAsync(backends, rawQuery, state, opts, function() { return true; }, null);
     }
 
+    function failureRow(message, stage) {
+        var detail = String(message || qsTr("The launcher could not evaluate this query"));
+        return {
+            id: "launcher:search-error",
+            nodeId: "launcher:search-error",
+            source: "launcher",
+            backendId: "launcher",
+            kind: "status",
+            title: qsTr("Search unavailable"),
+            label: qsTr("Search unavailable"),
+            subtitle: detail,
+            icon: "dialog-error-symbolic",
+            iconColor: null,
+            depth: 0,
+            placement: "standalone",
+            score: 0,
+            ownScore: 0,
+            ownVisible: true,
+            visible: true,
+            selectable: false,
+            executable: false,
+            hasAction: false,
+            canExecuteNow: false,
+            expandable: false,
+            alwaysExpanded: false,
+            actions: [],
+            children: [],
+            breadcrumbs: [],
+            breadcrumbText: "",
+            enter: { type: "noop" },
+            shiftEnter: { type: "noop" },
+            metadata: { searchError: true, stage: stage || "" }
+        };
+    }
+
     function searchAsync(backends, rawQuery, state, options, isCurrent, onComplete) {
         tracer.info("searchAsync", function() { return { query: rawQuery } })
 
         var sync = options && options.sync;
-        var schedule = sync ? function(fn) { fn(); } : Qt.callLater;
         var totalStart = Tokenize.nowMs();
         var routingTree = options && options.routingTree;
-        var ctx = Object.assign({ query: null, directive: null, routingTree: routingTree, route: null, visibilityThreshold: 0.18, showHidden: false, includePath: true, _policyTimings: null }, options || {});
+        var ctx = Object.assign({ query: null, directive: null, routingTree: routingTree, route: null, visibilityThreshold: 0.18, showHidden: false, includePath: true, _policyTimings: null, _backendErrors: [] }, options || {});
+        if (!Array.isArray(ctx._backendErrors))
+            ctx._backendErrors = [];
         if (ctx.trace) {
             ctx._evidenceTrace = {};
             ctx._scoreTrace = {};
@@ -128,10 +164,80 @@ Singleton {
         var timings = null;
         var phases = [];
         var syncResult = null;
+        var finished = false;
+
+        function complete(result) {
+            if (finished)
+                return;
+            finished = true;
+            syncResult = result;
+            if (onComplete)
+                onComplete(result);
+        }
 
         function abort() {
-            if (onComplete) onComplete(null);
+            if (finished)
+                return;
+            finished = true;
+            if (onComplete)
+                onComplete(null);
         }
+
+        function failureOutput(stage, error) {
+            var message = error && error.message ? error.message : String(error);
+            var failureQuery = query || Tokenize.tokenize(rawQuery || "");
+            var failureDirective = directive || {
+                active: false, raw: rawQuery || "", searchRaw: rawQuery || "",
+                prefix: "", label: "All", tags: [], kinds: [], backendIds: []
+            };
+            return {
+                rows: [failureRow(message, stage)],
+                query: failureQuery,
+                directive: failureDirective,
+                route: route,
+                evaluatedRoot: ctx.evaluated || null,
+                shapedResult: null,
+                timings: timings || {
+                    totalMs: Tokenize.nowMs() - totalStart,
+                    activeBackends: active ? active.length : 0,
+                    backendRoots: children ? children.length : 0,
+                    rows: 1
+                },
+                phases: phases,
+                evaluation: null,
+                error: { code: "search-failed", stage: stage || "", message: message }
+            };
+        }
+
+        function guarded(name, phaseFn) {
+            return function() {
+                try {
+                    phaseFn();
+                } catch (error) {
+                    if (!isCurrent()) {
+                        abort();
+                        return;
+                    }
+                    tracer.error("searchFailed", function() { return { stage: name, error: String(error) }; });
+                    complete(failureOutput(name, error));
+                }
+            };
+        }
+
+        var schedule = sync
+            ? function(fn) { fn(); }
+            : function(fn) {
+                Qt.callLater(function() {
+                    try { fn(); }
+                    catch (error) {
+                        tracer.error("searchFailed", function() { return { stage: "scheduled", error: String(error) }; });
+                        if (isCurrent())
+                            complete(failureOutput("scheduled", error));
+                        else
+                            abort();
+                    }
+                });
+            };
 
         function phase0() {
             if (!isCurrent()) { abort(); return; }
@@ -169,7 +275,7 @@ Singleton {
                 });
             }
 
-            schedule(phase1);
+            schedule(guarded("gateBackends", phase1));
         }
 
         function phase1() {
@@ -183,13 +289,24 @@ Singleton {
             for (var i = 0; i < active.length; i += 1) {
                 var backend = active[i];
                 var bStart = Tokenize.nowMs();
-                var node = backend.rootNode ? backend.rootNode(query, ctx) : null;
-                var bMs = Tokenize.nowMs() - bStart;
-                if (node) {
-                    node.backendId = node.backendId || backend.backendId;
-                    node.backendPriority = backend.priority || 0;
-                    children.push(Tokenize.makeNode(node));
+                try {
+                    var node = backend.rootNode ? backend.rootNode(query, ctx) : null;
+                    if (node) {
+                        node.backendId = node.backendId || backend.backendId;
+                        node.backendPriority = backend.priority || 0;
+                        children.push(Tokenize.makeNode(node));
+                    }
+                } catch (error) {
+                    var backendFailure = {
+                        backendId: backend.backendId || "",
+                        name: backend.name || "",
+                        stage: "rootNode",
+                        message: error && error.message ? error.message : String(error)
+                    };
+                    ctx._backendErrors.push(backendFailure);
+                    tracer.warn("backendRootFailed", function() { return backendFailure; });
                 }
+                var bMs = Tokenize.nowMs() - bStart;
                 backendTimings["root:" + (backend.backendId || i)] = bMs;
             }
             ctx.backendTimings = backendTimings;
@@ -207,7 +324,7 @@ Singleton {
                 });
             }
 
-            schedule(phase2);
+            schedule(guarded("collectCandidates", phase2));
         }
 
         function phase2() {
@@ -228,7 +345,7 @@ Singleton {
                 });
             }
 
-            schedule(phase3);
+            schedule(guarded("scoreCandidates", phase3));
         }
 
         function phase3() {
@@ -274,7 +391,7 @@ Singleton {
                 });
             }
 
-            schedule(phase5);
+            schedule(guarded("shapeRows", phase5));
         }
 
         function phase5() {
@@ -288,6 +405,8 @@ Singleton {
             const waitingForFile = active.some(backend => backend.pendingExactFileCheck?.(rawQuery) === true);
             rows = IntentArbitration.choose(rows, ctx.directive, waitingForFile);
             rows = Rows.finalizeRows(rows, query, directive, ctx);
+            if ((!rows || rows.length === 0) && (ctx._backendErrors || []).length > 0)
+                rows = [failureRow(ctx._backendErrors[0].message, "backends")];
             var shapeMs = Tokenize.nowMs() - shapeStart;
 
             var policyTimingsOut = {};
@@ -369,12 +488,18 @@ Singleton {
                 }
             })
 
-            var result = { rows: rows, query: query, directive: directive, route: route, evaluatedRoot: ctx.evaluated, shapedResult: shapedResult, timings: timings, phases: phases, evaluation: evaluation };
-            syncResult = result;
-            if (onComplete) onComplete(result);
+            var result = {
+                rows: rows, query: query, directive: directive, route: route,
+                evaluatedRoot: ctx.evaluated, shapedResult: shapedResult, timings: timings,
+                phases: phases, evaluation: evaluation,
+                error: (ctx._backendErrors || []).length > 0
+                    ? { code: "backend-failed", message: ctx._backendErrors[0].message, backends: ctx._backendErrors }
+                    : undefined
+            };
+            complete(result);
         }
 
-        schedule(phase0);
+        schedule(guarded("directive", phase0));
         return syncResult;
     }
 }

@@ -462,6 +462,7 @@ PanelWindow {
             generation: controller.generation,
             queryRevision: controller.queryRevision,
             loading: controller.loading,
+            searchError: controller.searchError || "",
             modelBusy: controller.loading || (
                 (controller.query || "") !== "" &&
                 !controller.resultsCurrent
