@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 import QtQml
 import "../logic/DesktopIntent.js" as Intent
+import "../logic/InteractionSemantics.js" as Semantics
 
 // Owns Desktop Entry interpretation. Results describe candidates and typed
 // actions; launching and cross-provider precedence are host responsibilities.
@@ -46,6 +47,27 @@ QtObject {
     // Null means "not a special interpretation"; the compatibility adapter
     // may still use ordinary indexed entry matching. Explicit v1 fixtures do
     // not opt into legacy fallback, so null becomes an empty scoped result.
+    function declaredDesktopActions(app) {
+        return ((app && app.children) || []).map(action => Object.assign({}, action));
+    }
+
+    function newInstanceAction(app) {
+        const declared = declaredDesktopActions(app);
+        return declared.find(action => Semantics.actionRole({
+            id: action.desktopActionId || action.id,
+            label: action.title || action.label || ""
+        }) === "new-instance") || null;
+    }
+
+    function appCapabilities(app) {
+        const declared = declaredDesktopActions(app);
+        return {
+            declaredActions: declared,
+            newInstanceAction: newInstanceAction(app),
+            hasDesktopActions: declared.length > 0
+        };
+    }
+
     function interpret(request) {
         const resolved = Intent.resolve(indexed, request.text, request.browse);
         if (!resolved) return null;
@@ -57,7 +79,7 @@ QtObject {
         const evidence = matchEvidence(request.tokens, typo || companion ? "fuzzy" : exactName ? "exact" : "prefix");
         return resolved.entries.map(entry => {
             const app = entry.app;
-            return Object.assign({}, app, {
+            return Object.assign({}, app, appCapabilities(app), {
                 children: resolved.browse ? app.children : [],
                 subtitle: typo ? qsTr("Spelling suggestion") : ambiguous ? app.entryId : app.subtitle,
                 evidence, explicitSelection: ambiguous || resolved.mode !== "apps",
@@ -91,13 +113,13 @@ QtObject {
             const sharedName = competitive.some(hit => hit.entry.app.entryId !== app.entryId && hit.entry.title === hits[0].entry.title);
             if (hits.length > 1) {
                 const shown = hits.filter(hit => visible.has(hit)).map(hit => hit.action);
-                return Object.assign({}, app, { kind: "heading", action: null, children: shown,
+                return Object.assign({}, app, appCapabilities(app), { kind: "heading", action: null, children: shown,
                     subtitle: sharedName ? app.entryId : app.subtitle,
                     evidence, explicitSelection: true,
                     compatibility: { shape: "action-group", sharedName } });
             }
             const action = hits[0].action;
-            return Object.assign({}, action, {
+            return Object.assign({}, action, appCapabilities(app), {
                 entryId: app.entryId,
                 subtitle: sharedName ? qsTr("%1 · %2").arg(app.title).arg(app.entryId) : app.title,
                 evidence, explicitSelection: ambiguous, compatibility: { shape: "direct-action" }

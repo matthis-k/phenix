@@ -18,7 +18,6 @@ Components.JoinedSurface {
     implicitWidth: row.implicitWidth
     implicitHeight: row.implicitHeight
     radius: Math.min(unit, shapeRadius)
-    joinsBelow: joinsPanel
 
     // One background owns the silhouette, even while the bar changes width.
     RowLayout {

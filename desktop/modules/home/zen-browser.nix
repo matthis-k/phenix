@@ -203,6 +203,7 @@ in
         "browser.download.useDownloadDir" = false;
         "browser.urlbar.showFullURL" = true;
         "browser.urlbar.trimURLs" = false;
+        "extensions.autoDisableScopes" = 14;
         "extensions.pocket.enabled" = false;
         "general.autoScroll" = true;
         "media.ffmpeg.vaapi.enabled" = true;
@@ -212,8 +213,10 @@ in
         "privacy.trackingprotection.pbmode.enabled" = true;
         "signon.rememberSignons" = false;
         "toolkit.legacyUserProfileCustomizations.stylesheets" = true;
+        "zen.updates.show-update-notification" = false;
         "zen.urlbar.behavior" = "normal";
         "zen.view.use-single-toolbar" = false;
+        "zen.welcome-screen.seen" = true;
       };
 
       pinsForce = true;

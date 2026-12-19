@@ -22,7 +22,7 @@ Item {
 
     SemanticColumn {
         id: body
-        width: Math.min(parent.width, Config.controlMetrics.sliderMaximumLength)
+        width: parent.width
         group: SemanticColumn.TextPair
 
         SemanticRow {
@@ -54,6 +54,7 @@ Item {
             id: rail
             objectName: root.objectName + ":rail"
             Layout.fillWidth: true
+            Layout.maximumWidth: Infinity
             enabled: root.readingAvailable
             Accessible.name: root.label
             from: root.from

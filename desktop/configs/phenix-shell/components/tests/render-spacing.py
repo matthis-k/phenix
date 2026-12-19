@@ -53,10 +53,16 @@ NETS
   monitor) exec sleep 60;;
 esac
 """,
-        "brightnessctl": """#!/bin/sh
+        "brightnessctl": f"""#!/bin/sh
+state="{tmp}/brightness-state"
+[ -f "$state" ] || echo 60 > "$state"
 case "$*" in
-  '-q -c backlight g') echo 60;;
+  '-q -c backlight g') cat "$state";;
   '-q -c backlight m') echo 100;;
+  *" set "*)
+    for value do :; done
+    printf '%s\\n' "${{value%\\%}}" > "$state"
+    ;;
 esac
 """,
     }

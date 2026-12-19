@@ -36,11 +36,13 @@ Rectangle {
     }
 
     TrayIndicator {
+        id: tray
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: right.left
         width: implicitWidth
         availableWidth: Math.max(0, right.x - (center.x + center.width) - Config.spacing.xs)
+        joinsRight: true
         screenState: root.screenState
     }
 
@@ -58,7 +60,7 @@ Rectangle {
         requestedStyle: Config.bar.statusIndicatorStyle
         shapeRadius: Config.styling.shapeRadius
         unit: Config.spacing.unit
-        joinsPanel: root.rightExpanded
+        joinsLeft: tray.visible
         color: Config.controlTones.control
         clip: true
 

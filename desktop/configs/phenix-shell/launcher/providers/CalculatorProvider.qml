@@ -42,6 +42,8 @@ QtObject {
     function copyValue(actionId, metadata) {
         if (actionId === "copy") return metadata.result;
         if (actionId === "copy-expression") return metadata.expression;
+        if (actionId === "copy-expression-result")
+            return metadata.expression + " = " + metadata.result;
         return undefined;
     }
 

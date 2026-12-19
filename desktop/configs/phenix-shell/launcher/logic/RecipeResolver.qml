@@ -1,6 +1,7 @@
 pragma Singleton
 import Quickshell
 import qs.services
+import "InteractionSemantics.js" as Semantics
 
 Singleton {
     readonly property var tracer: Logger.scope("launcher.recipeResolver", { category: "launcher" })
@@ -47,8 +48,24 @@ Singleton {
     }
 
     function resolveActivate(target, options) {
-        if (target.recipes && target.recipes.activate)
-            return normalizeRecipeArray(target.recipes.activate);
+        var recipe = target.recipes && target.recipes.activate
+            ? normalizeRecipeArray(target.recipes.activate)
+            : null;
+
+        if (target.control && target.control.kind === "slider") {
+            if (isExplicitActionRecipe(target, recipe))
+                return sanitizeRecipe(target, recipe);
+            return normalizeRecipeArray([["noop"]]);
+        }
+
+        if (target.switchActions) {
+            if (isExplicitActionRecipe(target, recipe))
+                return sanitizeRecipe(target, recipe);
+            return normalizeRecipeArray([["toggle-control"]]);
+        }
+
+        if (recipe && recipe.length > 0)
+            return sanitizeRecipe(target, recipe);
 
         if (hasReplaceQuery(target))
             return normalizeRecipeArray([["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]]);
@@ -57,6 +74,31 @@ Singleton {
             return normalizeRecipeArray([["run-action", { action: "default" }], ["close"]]);
 
         return normalizeRecipeArray([["noop"]]);
+    }
+
+    function isExplicitActionRecipe(target, recipe) {
+        if (target && target.projection && target.projection.explicitAction)
+            return true;
+        if (!recipe || recipe.length === 0)
+            return false;
+        var first = recipe[0];
+        if (!first)
+            return false;
+        if (first.kind === "run-action" || first.kind === "activate") {
+            var actionId = first.args ? (first.args.action || "") : "";
+            return !!actionId && actionId !== "default" && actionId !== "toggle";
+        }
+        if (first.kind === "adjust-control" || first.kind === "set-control" ||
+                first.kind === "toggle-control" || first.kind === "noop")
+            return false;
+        return true;
+    }
+
+    function sanitizeRecipe(target, recipe) {
+        var normalized = normalizeRecipeArray(recipe || []);
+        if (!target || !(target.control && target.control.kind === "slider") && !target.switchActions)
+            return normalized;
+        return normalized.filter(function(command) { return !command || command.kind !== "close"; });
     }
 
     function resolveComplete(target, options) {
@@ -72,29 +114,77 @@ Singleton {
         return [];
     }
 
+    function actionRecipe(target, action) {
+        if (!target || !action)
+            return [];
+        var recipe = null;
+        if (action.recipe)
+            recipe = normalizeRecipeArray(action.recipe);
+        else if (action.command)
+            recipe = normalizeRecipeArray([action.command]);
+        else if (action.id)
+            recipe = normalizeRecipeArray([["run-action", { action: action.id }]]);
+        else
+            recipe = [];
+
+        if (Semantics.actionKeepsOpen(action))
+            return recipe.filter(function(command) { return command && command.kind !== "close"; });
+        if (!recipe.some(function(command) { return command && command.kind === "close"; }))
+            recipe = recipe.concat([{ kind: "close", args: {} }]);
+        return recipe;
+    }
+
     function buildDefaultInteractions(target, options) {
         var out = {};
+        var hasSlider = target.control && target.control.kind === "slider";
+        var hasSwitch = !!target.switchActions;
 
-        if (target.control && target.control.kind === "slider") {
-            out["h"] = { label: "Decrease", recipe: normalizeRecipeArray([["adjust-control", { delta: -1 }]]) };
-            out["l"] = { label: "Increase", recipe: normalizeRecipeArray([["adjust-control", { delta: 1 }]]) };
+        if (hasSlider) {
+            out["h"] = {
+                label: "Decrease",
+                role: "decrease",
+                recipe: normalizeRecipeArray([["adjust-control", { delta: -1 }]]),
+                dismiss: "keep",
+                indicator: true,
+                shortcut: "Alt H"
+            };
+            out["l"] = {
+                label: "Increase",
+                role: "increase",
+                recipe: normalizeRecipeArray([["adjust-control", { delta: 1 }]]),
+                dismiss: "keep",
+                indicator: true,
+                shortcut: "Alt L"
+            };
         }
 
-        if (target.switchActions) {
+        if (hasSwitch && !hasSlider) {
             out["h"] = {
                 label: "Off",
-                recipe: normalizeRecipeArray([["run-action", { prefer: ["off", "disable", "decrease", "left"] }]])
+                role: "off",
+                recipe: normalizeRecipeArray([["run-action", { prefer: ["off", "disable", "decrease", "left"] }]]),
+                dismiss: "keep",
+                indicator: false,
+                shortcut: "Alt H"
             };
             out["l"] = {
                 label: "On",
-                recipe: normalizeRecipeArray([["run-action", { prefer: ["on", "enable", "increase", "right"] }]])
+                role: "on",
+                recipe: normalizeRecipeArray([["run-action", { prefer: ["on", "enable", "increase", "right"] }]]),
+                dismiss: "keep",
+                indicator: false,
+                shortcut: "Alt L"
             };
         }
 
-        if (target.switchActions && target.switchActions.toggle) {
+        if (hasSwitch) {
             out["m"] = {
-                label: "Mute",
-                recipe: normalizeRecipeArray([["run-action", { prefer: ["toggle", "mute", "toggle-mute"] }]])
+                label: "Toggle",
+                role: "toggle",
+                recipe: normalizeRecipeArray([["toggle-control"]]),
+                dismiss: "keep",
+                indicator: false,
+                shortcut: "Alt M"
             };
         }
 
@@ -103,15 +193,30 @@ Singleton {
             var action = actions[i];
             var id = action.id || "";
 
-            if (id === "off" || id === "disable" || id === "decrease" || id === "left")
-                out["h"] = { label: action.label || id, recipe: normalizeRecipeArray([["run-action", { action: id }]]) };
-            else if (id === "on" || id === "enable" || id === "increase" || id === "right")
-                out["l"] = { label: action.label || id, recipe: normalizeRecipeArray([["run-action", { action: id }]]) };
-            else if (id === "toggle" || id === "mute" || id === "toggle-mute")
-                out["m"] = { label: action.label || id, recipe: normalizeRecipeArray([["run-action", { action: id }]]) };
+            if (!out["h"] && (id === "off" || id === "disable" || id === "decrease" || id === "left"))
+                out["h"] = actionInteraction(action, keyLabel("h"), normalizeRecipeArray([["run-action", { action: id }]]));
+            else if (!out["l"] && (id === "on" || id === "enable" || id === "increase" || id === "right"))
+                out["l"] = actionInteraction(action, keyLabel("l"), normalizeRecipeArray([["run-action", { action: id }]]));
+            else if (!out["m"] && (id === "toggle" || id === "mute" || id === "toggle-mute"))
+                out["m"] = actionInteraction(action, keyLabel("m"), normalizeRecipeArray([["run-action", { action: id }]]));
         }
 
         return out;
+    }
+
+    function actionInteraction(action, fallbackLabel, recipe) {
+        return {
+            label: action.label || action.title || fallbackLabel,
+            role: action.role || "",
+            recipe: recipe,
+            dismiss: Semantics.actionKeepsOpen(action) ? "keep" : "dismiss",
+            indicator: action.indicator === true,
+            shortcut: action.shortcut || ""
+        };
+    }
+
+    function keyLabel(key) {
+        return key === "h" ? "Alt H" : key === "l" ? "Alt L" : key.toUpperCase();
     }
 
     function mergeInteractions(base, overrides) {
@@ -123,10 +228,22 @@ Singleton {
             if (val === false || val === null) {
                 delete base[key];
             } else if (val && typeof val === "object") {
-                base[key] = {
+                var entry = {
                     label: val.label || key.toUpperCase(),
-                    recipe: normalizeRecipeArray(val.recipe || [])
+                    recipe: normalizeRecipeArray(val.recipe !== undefined ? val.recipe
+                        : (val.command ? [val.command] : [])),
+                    dismiss: val.dismiss !== undefined ? val.dismiss
+                        : (val.dismissal !== undefined ? val.dismissal
+                        : (val.keepOpen !== undefined ? (val.keepOpen ? "keep" : "dismiss") : undefined)),
+                    indicator: val.indicator === true,
+                    shortcut: val.shortcut ? String(val.shortcut) : "",
+                    role: val.role || "",
+                    actionId: val.actionId || "",
+                    enabled: val.enabled !== false
                 };
+                if (entry.dismiss === undefined)
+                    delete entry.dismiss;
+                base[key] = entry;
             }
         }
     }

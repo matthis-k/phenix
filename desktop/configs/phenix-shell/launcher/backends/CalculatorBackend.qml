@@ -79,7 +79,10 @@ LauncherBackendBase {
     function activate(result, action) {
         const metadata = result.metadata || {};
         const value = provider.copyValue(action?.id, metadata);
-        if (typeof value === "string")
+        if (typeof value === "string") {
             root.copyText(value);
+            return true;
+        }
+        return false;
     }
 }

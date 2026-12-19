@@ -25,6 +25,7 @@ Item {
     property var resultTreeViews: ({})
     property var resultView: null
     property string activeNodeKey: ""
+    property string pendingSelectionKey: ""
 
     NavigationTargets {
         id: targets
@@ -134,7 +135,48 @@ Item {
     }
 
     function refreshResults() {
-        results = results.slice();
+        results = results.map(function(row) { return Object.assign({}, row); });
+    }
+
+    function patchRow(key, patch) {
+        if (!key)
+            return false;
+        var found = false;
+        function visit(row) {
+            if (found || !row)
+                return row;
+            if (root.rowKey(row) === key) {
+                found = true;
+                return Object.assign({}, row, patch);
+            }
+            var children = row.children || [];
+            if (children.length === 0)
+                return row;
+            var next = children.map(visit);
+            return next.some(function(child, index) { return child !== children[index]; })
+                ? Object.assign({}, row, { children: next }) : row;
+        }
+        var updated = results.map(visit);
+        if (found)
+            results = updated;
+        return found;
+    }
+
+    function findResultByKey(key) {
+        if (!key)
+            return null;
+        return targets.findRowByKey(results, key);
+    }
+
+    function selectResultByKey(key) {
+        if (!key)
+            return false;
+        var flatTargets = root.navigationTargets();
+        var target = flatTargets.find(function(item) { return item.key === key; });
+        if (!target)
+            return false;
+        root.applyNavigationTarget(target);
+        return true;
     }
 
     function resetSelection() {
@@ -142,6 +184,7 @@ Item {
         selectedIndex = -1;
         selectedActionIndex = 0;
         activeNodeKey = "";
+        pendingSelectionKey = "";
         treeAdapter.clear();
     }
 
@@ -159,7 +202,7 @@ Item {
     function _setResults(newResults, sourceQuery) {
         tracer.info("setResults", function() { return { count: (newResults || []).length, query: sourceQuery, prevCount: results.length, sameQuery: (sourceQuery || "") === (resultsQuery || "") }; });
         var sameQuery = (sourceQuery || "") === (resultsQuery || "");
-        var previousActiveKey = sameQuery ? activeNodeKey : "";
+        var previousActiveKey = sameQuery ? (activeNodeKey || pendingSelectionKey) : "";
         var oldResults = results;
 
         for (var previousIndex = 0; previousIndex < oldResults.length; previousIndex += 1) {
@@ -174,6 +217,8 @@ Item {
         resultsQuery = sourceQuery || "";
         selectedActionIndex = 0;
         treeAdapter.clear();
+        if (!sameQuery)
+            pendingSelectionKey = "";
         collapseState.collapsedResultIndices = collapseState.preserveCollapsedState(
             oldResults, results, function(r) { return targets.rowKey(r); }
         );
@@ -182,10 +227,14 @@ Item {
         var selectedTarget = previousActiveKey
             ? flatTargets.find(function(t) { return t.key === previousActiveKey; })
             : null;
+        if (previousActiveKey && !selectedTarget)
+            pendingSelectionKey = previousActiveKey;
+        else if (selectedTarget)
+            pendingSelectionKey = "";
         // An advisory first row requires deliberate navigation. Do not select
         // a lower-ranked action (e.g. Web) behind the suggestion either.
         var firstTarget = flatTargets[0];
-        if (!selectedTarget && firstTarget && firstTarget.row.metadata?.explicitSelection !== true)
+        if (!selectedTarget && !previousActiveKey && firstTarget && firstTarget.row.metadata?.explicitSelection !== true)
             selectedTarget = firstTarget;
         tracer.debug("setResults", function() { return { flatTargets: flatTargets.length, selectedKey: (selectedTarget || {}).key, prevActiveKey: previousActiveKey }; });
         root.applyNavigationTarget(selectedTarget || null);

@@ -9,46 +9,16 @@ QtObject {
 
     property var controller: null
     property var actionController: null
-    // Compatibility injection only. Switch state projection is owned by CommandExecutor.
     property var controlHandler: null
     required property var commandExecutor
 
     function _activateResultAction(result, actionId) {
-        if (!result) {
+        if (!result || !root.controller || !root.controller.actions) {
             tracer.debug("activateResultAction", function() { return { reason: "no result", actionId: actionId || "" }; });
             return false;
         }
-
-        var action = actionFor(result, actionId);
-        if (!action) {
-            tracer.debug("activateResultAction", function() {
-                return { resultId: result.id || result.nodeId || "", actionId: actionId || "", reason: "no matching action" };
-            });
-            return false;
-        }
-
-        tracer.info("activateResultAction", function() {
-            return {
-                resultId: result.id || result.nodeId || "",
-                title: result.title || "",
-                actionId: actionId || "",
-                hasSwitchActions: !!result.switchActions,
-                switchState: result.switchState
-            };
-        });
-
-        var confirmationTarget = Object.assign({}, result, {
-            risk: action.risk || result.risk,
-            dangerous: !!(action.dangerous || result.dangerous)
-        });
-        var execute = function() {
-            return root.commandExecutor.executeRecipe([
-                { kind: "activate", args: { action: actionId } }
-            ], result).success;
-        };
-        return root.actionController
-            ? root.actionController.activateWithConfirmation(confirmationTarget, execute)
-            : execute();
+        var outcome = root.controller.actions._activateResultAction(result, actionId);
+        return !!(outcome && outcome.success);
     }
 
     readonly property var activateResultAction: prof.fn("activateResultAction", _activateResultAction)

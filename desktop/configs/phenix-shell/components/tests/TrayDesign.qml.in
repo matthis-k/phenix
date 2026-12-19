@@ -333,8 +333,10 @@ ShellRoot {
         if (!indicator || grip.width !== 8 || toggle.width > 12
             || indicator.rotation !== (tray.expanded ? 180 : 0))
             return "Shared slim grip or directional indicator is incorrect";
-        if (!!named("trayStatusSeparator") !== shouldExpand)
-            return "Section separator should appear with the revealed tray only";
+        const separator = named("trayStatusSeparator");
+        if (!separator || separator.width < 1 || separator.height < 1
+            || Math.abs(separator.mapToItem(tray, 0, separator.height / 2).y - tray.height / 2) > 0.5)
+            return "Tray separator is missing or misaligned";
         if (step === 19 && (!tray.dragInProgress || tray.expanded || Math.abs(tray.reveal - 48) > 1))
             return "Background did not follow press-and-drag before release; width=" + tray.reveal;
         if (step === 20 && (tray.dragInProgress || tray.reveal !== tray.maximumReveal))

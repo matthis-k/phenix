@@ -5,6 +5,7 @@ import "../logic/DebugLogger.js" as DebugLogger
 import "../logic/DesktopLaunch.js" as DesktopLaunch
 import "../providers" as Providers
 import "../logic/EvaluationProfiles.js" as EvalProfiles
+import "../logic/InteractionSemantics.js" as Semantics
 
 ModelTreeBackendBase {
     id: root
@@ -13,6 +14,7 @@ ModelTreeBackendBase {
     // Injected by the visible launcher to acquire an activation token.
     property bool allowDesktopActivation: !TestMode.isActive
     property var launchApplication: (command, desktopId) => Quickshell.execDetached({ command: command })
+    property var copyText: value => Quickshell.execDetached({ command: ["wl-copy", value] })
 
     readonly property var tracer: Logger.scope("backend.desktop", { category: "backend" })
     readonly property var prof: Profiler.scope("backend.desktop", { category: "backend" })
@@ -100,6 +102,78 @@ ModelTreeBackendBase {
             : { actionId: "open", entryId: entryId };
     }
 
+    function withInteractions(node, interactions) {
+        if (!node || !interactions || Object.keys(interactions).length === 0)
+            return node;
+        node.interactions = interactions;
+        return node;
+    }
+
+    function declaredActionsFor(candidate) {
+        if (candidate && candidate.declaredActions)
+            return candidate.declaredActions;
+        return (candidate && candidate.children) || [];
+    }
+
+    function appInteractions(candidate, visibleChildren) {
+        const out = {};
+        const entryId = candidate && candidate.entryId ? candidate.entryId : "";
+        if (entryId) {
+            const commandPayload = desktopPayload(entryId, candidate.desktopActionId || "");
+            out["copy-command"] = {
+                label: qsTr("Copy launch command"),
+                recipe: [["backend-action", { actionId: "copy-launch-command", payload: commandPayload }]],
+                dismiss: "keep",
+                indicator: false
+            };
+        }
+
+        const declared = declaredActionsFor(candidate);
+        const newAction = candidate.newInstanceAction
+            || declared.find(action => Semantics.actionRole({
+                id: action.desktopActionId || action.id,
+                label: action.title || action.label || ""
+            }) === "new-instance") || null;
+        if (newAction && newAction.desktopActionId && newAction.desktopActionId !== candidate.desktopActionId) {
+            out.secondary = {
+                label: newAction.title || qsTr("New Instance"),
+                recipe: [["backend-action", {
+                    actionId: newAction.desktopActionId,
+                    payload: desktopPayload(entryId, newAction.desktopActionId)
+                }]],
+                dismiss: "dismiss"
+            };
+        }
+
+        for (const action of declared) {
+            const actionId = action.desktopActionId || action.id || "";
+            if (!actionId || actionId === newAction?.desktopActionId || actionId === candidate.desktopActionId)
+                continue;
+            const role = Semantics.actionRole({ id: actionId, label: action.title || action.label || "" });
+            if (["settings", "related-resource", "remove"].indexOf(role) < 0 || out[role])
+                continue;
+            out[role] = {
+                label: action.title || action.label || role,
+                recipe: [["backend-action", {
+                    actionId: actionId,
+                    payload: desktopPayload(entryId, actionId)
+                }]],
+                dismiss: role === "settings" || role === "related-resource" || role === "remove" ? "dismiss" : "keep"
+            };
+        }
+
+        const shape = candidate.compatibility && candidate.compatibility.shape;
+        if (!visibleChildren && shape === "owner" && candidate.hasDesktopActions === true && entryId) {
+            out.expand = {
+                label: qsTr("Show actions"),
+                recipe: [["edit-query", { mode: "append", text: " " }]],
+                dismiss: "keep",
+                indicator: true
+            };
+        }
+        return out;
+    }
+
     function discoveryActionRows(candidate, request, explicitSelection) {
         const id = "desktop:apps:" + candidate.entryId;
         const declared = candidate.children;
@@ -121,22 +195,22 @@ ModelTreeBackendBase {
             const activate = root.actionDto("open-app-action", candidate.title,
                 desktopPayload(candidate.entryId, candidate.desktopActionId));
             activate.default = true;
-            return root.nodeDto({
+            return withInteractions(root.nodeDto({
                 id: "desktop:" + candidate.entryId + ":" + candidate.desktopActionId,
                 label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
                 evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
                 actionList: [activate],
                 meta: { showSubtitle: true, explicitSelection: candidate.explicitSelection,
                     actionHint: qsTr("Run"), discovery: { request, score: 0.99 } }
-            });
+            }), appInteractions(candidate, true));
         }
 
         const id = "desktop:apps:" + candidate.entryId;
         if (shape.shape === "action-group") {
             const actions = discoveryActionRows(candidate, request, true);
-            return root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, null, candidate.icon, {
+            return withInteractions(root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, null, candidate.icon, {
                 subtitle: candidate.subtitle, showSubtitle: shape.sharedName, maxChildren: actions.length
-            });
+            }), appInteractions(candidate, true));
         }
 
         const actions = discoveryActionRows(candidate, request, shape.ambiguous);
@@ -145,16 +219,16 @@ ModelTreeBackendBase {
         const options = { exactAppName: shape.exactAppName, explicitSelection: candidate.explicitSelection,
             fallbackCompanion: shape.fallbackCompanion, spellingSuggestion: shape.spellingSuggestion };
         if (actions.length)
-            return root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, open, candidate.icon, {
+            return withInteractions(root.discoveryGroupDto(request, id, candidate.title, actions, 0.99, open, candidate.icon, {
                 subtitle: candidate.subtitle, maxChildren: actions.length, recordUsage: true, showSubtitle: shape.ambiguous, meta: options
-            });
-        return root.nodeDto({
+            }), appInteractions(candidate, true));
+        return withInteractions(root.nodeDto({
             id, label: candidate.title, subtitle: candidate.subtitle, icon: candidate.icon,
             evaluationProfile: EvalProfiles.leafProfile({ strategies: [], evidence: ["provider-discovery"] }),
             actionList: [open],
             meta: Object.assign({ showSubtitle: shape.ambiguous || shape.spellingSuggestion,
                 discovery: { request, score: shape.fallbackCompanion ? 0.12 : 0.99 } }, options)
-        });
+        }), appInteractions(candidate, false));
     }
 
     function entryNode(candidate) {
@@ -180,6 +254,15 @@ ModelTreeBackendBase {
 
     function activate(result, action) {
         tracer.info("activate", function() { return { resultId: result ? result.id : null, entryId: result ? result.metadata?.desktopEntry : null, testMode: TestMode.isActive }; });
+        if (action && action.id === "copy-launch-command") {
+            const payload = action.payload || {};
+            const entryId = payload.entryId || "";
+            if (!entryId)
+                return false;
+            const command = DesktopLaunch.command(entryId, payload.desktopActionId || "");
+            root.copyText(command.join(" "));
+            return true;
+        }
         if (!root.allowDesktopActivation) {
             root.debugLog("desktop-launch", "Test mode: skipping desktop activation", {
                 resultId: result ? result.id : null

@@ -70,13 +70,21 @@ Flickable {
 
             width: root.width
 
+            onActivationRequested: function(key) {
+                if (!root.controller || !root.controller.actions)
+                    return;
+                if (key && typeof root.controller.selectResultByKey === "function")
+                    root.controller.selectResultByKey(key);
+                var result = root.controller.actions.activateByKey(key, false);
+                if (result && result.closeRequested)
+                    root.closeRequested();
+            }
             onActivated: function(rank) {
                 if (!root.controller)
                     return;
-
                 if (!root.controller.navigation.selectRoot(rank))
                     return;
-                var result = root.controller._handleActivationWithConfirm();
+                var result = root.controller.actions._handleActivationWithConfirm();
                 if (result && result.closeRequested)
                     root.closeRequested();
             }

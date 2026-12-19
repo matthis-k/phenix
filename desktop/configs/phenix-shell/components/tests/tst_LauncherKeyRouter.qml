@@ -23,7 +23,10 @@ Item {
             function toggleExpandResultTree() { scene.operations = scene.operations.concat(["expand"]); }
         }
         readonly property QtObject actions: QtObject {
+            property bool actionMenuOpen: false
             function runRecipeSlot(slot) { scene.operations = scene.operations.concat([slot]); }
+            function toggleActionMenu(mode) { scene.operations = scene.operations.concat(["menu:" + mode]); }
+            function copySelected(extended) { scene.operations = scene.operations.concat(["copy:" + (!!extended)]); }
         }
     }
 
@@ -42,7 +45,7 @@ Item {
         text: state.query
         placeholderText: "Search apps"
         onTextEdited: state.query = text
-        Keys.onPressed: event => { if (keys.handle(event, length)) event.accepted = true; }
+        Keys.onPressed: event => { if (keys.handle(event, length, (field.selectedText || "").length > 0)) event.accepted = true; }
     }
 
     TestCase {
@@ -78,6 +81,40 @@ Item {
             keyClick(Qt.Key_H, Qt.AltModifier);
             compare(scene.operations.join(","), "move:1,collapse,expand,complete,activate:true,alt:h");
             compare(state.query, "");
+        }
+
+        function test_copy_menu_collision_and_selection_precedence() {
+            keyClick(Qt.Key_Return, Qt.AltModifier);
+            compare(scene.operations, ["menu:actions"]);
+            scene.operations = [];
+
+            keyClick(Qt.Key_H, Qt.ControlModifier | Qt.AltModifier);
+            compare(scene.operations, []);
+
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(scene.operations, ["copy:false"]);
+
+            scene.operations = [];
+            state.query = "wifi";
+            field.select(0, 4);
+            verify(field.selectedText.length > 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(scene.operations, []);
+
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(scene.operations, ["copy:true"]);
+
+            scene.operations = [];
+            keyClick(Qt.Key_Delete, Qt.AltModifier);
+            compare(scene.operations, ["alt:delete"]);
+
+            scene.operations = [];
+            keyClick(Qt.Key_Question, Qt.AltModifier);
+            compare(scene.operations, ["alt:?"]);
+
+            scene.operations = [];
+            keyClick(Qt.Key_Tab, Qt.AltModifier);
+            compare(scene.operations, []);
         }
     }
 }

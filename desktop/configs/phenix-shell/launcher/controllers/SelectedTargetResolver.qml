@@ -14,48 +14,49 @@ QtObject {
             return null;
         }
 
-        if (root.controller.isInTree() && root.controller.currentTreeKey) {
+        if (root.controller.currentTreeKey) {
             var treeRow = root.controller.findTreeRowData(root.controller.currentTreeKey);
-            if (treeRow) {
-                var parent = root.controller.results ? root.controller.results[root.controller.selectedIndex] : null;
-                return Object.assign({}, treeRow, {
-                    source: treeRow.source || (parent ? parent.source || parent.backendId : ""),
-                    category: treeRow.category || (parent ? parent.category : "")
-                });
-            }
+            if (treeRow)
+                return root.targetForKey(root.controller.currentTreeKey) || treeRow;
+            return null;
         }
         return root.controller.selectedResult();
     }
 
-    function _activateTreeRowByKey(key, actionId) {
-        if (!root.controller) {
-            tracer.debug("activateTreeRowByKey", function() { return { key: key, reason: "no controller" }; });
-            return false;
+    function targetForKey(key) {
+        if (!root.controller || !key)
+            return null;
+        var row = null;
+        if (typeof root.controller.findTreeRowData === "function")
+            row = root.controller.findTreeRowData(key);
+        if (!row && root.controller.results) {
+            for (var i = 0; i < root.controller.results.length; i += 1) {
+                if (root.controller.rowKey(root.controller.results[i]) === key) {
+                    row = root.controller.results[i];
+                    break;
+                }
+            }
         }
-        var row = root.controller.findTreeRowData(key);
-        if (!root.controller.navigation.isRowSelectable(row)) return false;
-        var parent = root.controller.findParentResultByKey(key);
-        var target = Object.assign({}, row, {
+        if (!row)
+            return null;
+        var parent = typeof root.controller.findParentResultByKey === "function"
+            ? root.controller.findParentResultByKey(key)
+            : null;
+        return Object.assign({}, row, {
             source: row.source || (parent ? parent.source || parent.backendId : ""),
             category: row.category || (parent ? parent.category : "")
         });
-        if (actionId) {
-            var activated = root.controller.activateResultAction(target, actionId);
-            if (activated && target.switchActions && root.controller.selectedIndex >= 0) {
-                row.switchState = target.switchState;
-                if (typeof root.controller.treeSwitchRefreshRequested === "function")
-                    root.controller.treeSwitchRefreshRequested(root.controller.selectedIndex);
-            }
-            return activated;
+    }
+
+    function _activateTreeRowByKey(key, actionId) {
+        if (!root.controller || !root.controller.actions) {
+            tracer.debug("activateTreeRowByKey", function() { return { key: key, reason: "no controller" }; });
+            return false;
         }
-        if (root.controller.actions && typeof root.controller.actions.activateWithConfirmation === "function") {
-            return root.controller.actions.activateWithConfirmation(target, function() {
-                if (target.metadata?.providerNonce !== undefined)
-                    return root.controller.actions.executeRecipeSlot(target, "activate").close === true;
-                return root.controller.applyIntent(target, target.enter);
-            });
-        }
-        return root.controller.applyIntent(target, target.enter);
+        if (actionId)
+            return root.controller.actions.dispatchActionByKey(key, actionId);
+        var result = root.controller.actions.activateByKey(key, false);
+        return !!(result && result.success);
     }
 
     readonly property var activateTreeRowByKey: prof.fn("activateTreeRowByKey", _activateTreeRowByKey)

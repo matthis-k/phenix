@@ -58,6 +58,7 @@ QtObject {
             switchActions: switchActions,
             switchState: node.switchState === undefined ? null : node.switchState,
             control: node.control || null,
+            interactions: node.interactions || null,
             presentation: display,
             dangerous: !!node.dangerous,
             risk: node.risk || null,

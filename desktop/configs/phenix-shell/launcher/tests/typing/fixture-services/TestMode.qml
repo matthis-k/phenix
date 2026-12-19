@@ -10,7 +10,12 @@ QtObject {
             { name: "Firefox ESR", desktopName: "firefox-esr.desktop", actions: [{id:"new-window",name:"New Window"}] },
             { name: "Aurora Browser", desktopName: "aurora-browser.desktop", actions: [{id:"new-window",name:"New Window"}] },
             { name: "Nimbus Terminal", desktopName: "nimbus-terminal.desktop", actions: [{id:"new-window",name:"New Window"}, {id:"new-tab",name:"New Tab"}] },
-            { name: "Nimbus Notes", desktopName: "nimbus-notes.desktop", actions: [{id:"new-window",name:"New Window"}] }
+            { name: "Nimbus Notes", desktopName: "nimbus-notes.desktop", actions: [{id:"new-window",name:"New Window"}] },
+            { name: "Zeta Utility", desktopName: "zeta.desktop", actions: [
+                {id:"settings",name:"Settings"},
+                {id:"uninstall",name:"Uninstall"},
+                {id:"show-in-folder",name:"Show in Folder"}
+            ] }
         ];
     }
 }

@@ -1,4 +1,5 @@
 import QtQml
+import "InteractionSemantics.js" as Semantics
 
 // Command-side capability for launcher controls. Domain services are injected at
 // composition time and hidden from generic command execution.
@@ -9,19 +10,37 @@ QtObject {
     required property var audio
     required property var power
 
-    function adjust(control, delta) {
+    function adjust(control, delta, stepOverride) {
         if (!control || control.kind !== "slider")
             return adjustment(false, null);
 
         var direction = Number(delta || 0);
-        if (direction === 0)
+        if (!isFinite(direction) || direction === 0)
             return adjustment(false, null);
         direction = direction < 0 ? -1 : 1;
 
-        var step = Number(control.step || 1);
+        var step = stepOverride !== undefined && stepOverride !== null
+            ? Number(stepOverride)
+            : Number(control.step || 1);
+        if (!isFinite(step) || step <= 0)
+            return adjustment(false, null);
+
+        var range = Semantics.sliderRange(control);
+        if (!range)
+            return adjustment(false, null);
+        var from = range.from;
+        var to = range.to;
+
         switch (control.target) {
         case "brightness": {
-            var value = alignedValue(brightness.percent, direction, step, control.from || 0, control.to || 100);
+            if (!brightness || brightness.available === false)
+                return adjustment(false, null);
+            var currentBrightness = Number(brightness.percent);
+            if (!isFinite(currentBrightness))
+                return adjustment(false, null);
+            var value = adjustedValue(currentBrightness, direction, step, from, to);
+            if (value === null)
+                return adjustment(false, null);
             brightness.setPercent(value);
             return adjustment(true, value);
         }
@@ -30,15 +49,24 @@ QtObject {
             var current = audio.volumePercentById(control.nodeId);
             if (current === null || current === undefined)
                 return adjustment(false, null);
-            var volume = alignedValue(current, direction, step, control.from || 0, control.to || 150);
+            current = Number(current);
+            if (!isFinite(current))
+                return adjustment(false, null);
+            var volume = adjustedValue(current, direction, step, from, to);
+            if (volume === null)
+                return adjustment(false, null);
             var success = audio.setVolumeById(control.nodeId, volume);
             return adjustment(success, success ? volume : null);
         }
         case "power-profile": {
-            var currentProfile = Number(control.value);
-            if (!isFinite(currentProfile))
-                currentProfile = power.profileIndex(power.profile);
-            var profile = alignedValue(currentProfile, direction, step, control.from || 0, control.to || 2);
+            if (!power)
+                return adjustment(false, null);
+            var currentProfile = power.profileIndex(power.profile);
+            if (!isFinite(Number(currentProfile)))
+                return adjustment(false, null);
+            var profile = adjustedValue(Number(currentProfile), direction, step, from, to);
+            if (profile === null)
+                return adjustment(false, null);
             power.setProfile(power.profileFromIndex(profile));
             return adjustment(true, profile);
         }
@@ -47,19 +75,36 @@ QtObject {
         }
     }
 
+    function adjustedValue(current, direction, step, from, to) {
+        var value = Number(current) + (direction < 0 ? -1 : 1) * Number(step);
+        if (!isFinite(value))
+            return null;
+        return Math.max(Number(from), Math.min(Number(to), value));
+    }
+
     function setValue(control, value) {
-        if (!control)
+        if (!control || control.kind !== "slider" || !isFinite(Number(value)))
+            return false;
+
+        var clamped = Semantics.clampSliderValue(control, Number(value));
+        if (clamped === null)
             return false;
 
         switch (control.target) {
         case "brightness":
-            brightness.setPercent(Number(value));
+            if (!brightness || brightness.available === false)
+                return false;
+            brightness.setPercent(clamped);
             return true;
         case "pipewire":
         case "audio":
-            return audio.setVolumeById(control.nodeId, Number(value));
+            if (!audio)
+                return false;
+            return audio.setVolumeById(control.nodeId, clamped);
         case "power-profile":
-            power.setProfile(power.profileFromIndex(Number(value)));
+            if (!power)
+                return false;
+            power.setProfile(power.profileFromIndex(clamped));
             return true;
         default:
             return false;
@@ -67,10 +112,7 @@ QtObject {
     }
 
     function alignedValue(current, delta, step, from, to) {
-        var base = delta < 0 ? Math.floor(current / step) * step : Math.ceil(current / step) * step;
-        if (Math.abs(base - current) < 0.0001)
-            base += delta * step;
-        return Math.max(from, Math.min(to, base));
+        return Semantics.alignedValue(current, delta, step, from, to);
     }
 
     function adjustment(success, value) {

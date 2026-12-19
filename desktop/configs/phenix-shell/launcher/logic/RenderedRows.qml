@@ -10,6 +10,7 @@ import "PolicyChain.qml"
 import "DecisionDecider.qml"
 import "PresentationContext.qml"
 import "IntentProjection.qml"
+import "InteractionSemantics.js" as Semantics
 
 Singleton {
     readonly property var prof: Profiler.scope("launcher.renderedRows", { category: "launcher" })
@@ -251,13 +252,33 @@ Singleton {
             interactions: node.interactions || null
         };
 
-        if (hasReplaceQuery)
+        if (hasReplaceQuery) {
             row.recipes = { activate: [["edit-query", { mode: "replace", from: "metadata.replaceQuery" }]] };
-        else if (action) {
+        } else if (row.control && row.control.kind === "slider") {
+            var explicitSliderAction = intentRow && intentRow.explicitAction && action &&
+                row.switchActions && action.id && action.id !== "toggle";
+            row.recipes = {
+                activate: explicitSliderAction
+                    ? [["run-action", { action: action.id }]]
+                    : [["noop"]]
+            };
+        } else if (row.switchActions) {
+            var explicitSwitchAction = intentRow && intentRow.explicitAction && action;
+            row.recipes = {
+                activate: explicitSwitchAction
+                    ? [["run-action", { action: action.id || "default" }]]
+                    : [["toggle-control"]]
+            };
+        } else if (action) {
             var activationActionId = intentRow && intentRow.activationExplicit && intentRow.actionOwnerId
                 ? intentRow.actionOwnerId
                 : "default";
-            row.recipes = { activate: [["run-action", { action: activationActionId }], ["close"]] };
+            var keepOpen = Semantics.dismissalOverride(action) === "keep";
+            row.recipes = {
+                activate: keepOpen
+                    ? [["run-action", { action: activationActionId }]]
+                    : [["run-action", { action: activationActionId }], ["close"]]
+            };
         }
 
         if (hasReplaceQuery || (!suppressOwnActions && node.behavior && node.behavior.filterable))
@@ -419,7 +440,13 @@ Singleton {
             intent: a.intent || null, payload: copyPayload(a.payload),
             dangerous: !!a.dangerous,
             risk: a.risk || null,
-            state: a.state !== undefined ? a.state : undefined
+            state: a.state !== undefined ? a.state : undefined,
+            role: a.role || a.semantic || "",
+            shortcut: a.shortcut || "",
+            dismiss: a.dismiss !== undefined ? a.dismiss : a.dismissal,
+            keepOpen: a.keepOpen,
+            indicator: a.indicator,
+            recipe: a.recipe ? a.recipe.map(function(command) { return copyPayload(command); }) : null
         };
     }
 

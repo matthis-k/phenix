@@ -269,9 +269,15 @@ PanelWindow {
         const k = String(key || "").toLowerCase();
         if (k === "space" || k === "spc")
             return "space";
-        if (["h", "j", "k", "l", "m"].indexOf(k) >= 0)
-            return k;
+        if (k === "del")
+            return "delete";
+        if (k === "enter")
+            return "return";
+        if (k === "question" || k === "questionmark")
+            return "?";
         if (k.length === 1)
+            return k;
+        if (["delete", "backspace", "return", "tab", "space"].indexOf(k) >= 0)
             return k;
         return "";
     }
@@ -280,36 +286,17 @@ PanelWindow {
         return controller.actions.activateSelectedFromInteraction(!!shiftPressed);
     }
 
-    function altInteractCore(keyName, qtKey) {
+    function altInteractCore(keyName, qtKey, modifiers) {
         const normalized = root.normalizeInteractionKey(keyName);
         if (!normalized)
             return { close: false, success: false, reason: "empty_key" };
 
-        const target = controller.actions.selectedActionTarget();
-
-        if (qtKey !== undefined && qtKey !== null) {
-            const preset = KeybindPresets.altActionForKey(target, qtKey);
-
-            if (preset === "switch-on" || preset === "slider-inc") {
-                const result = controller.actions.adjustSelectedValue(1);
-                return result === undefined
-                    ? { close: false, success: true, mode: preset }
-                    : Object.assign({ mode: preset }, result);
-            }
-
-            if (preset === "switch-off" || preset === "slider-dec") {
-                const result = controller.actions.adjustSelectedValue(-1);
-                return result === undefined
-                    ? { close: false, success: true, mode: preset }
-                    : Object.assign({ mode: preset }, result);
-            }
-
-            if (preset === "switch-toggle") {
-                const result = controller.actions.toggleSelectedMute();
-                return result === undefined
-                    ? { close: false, success: true, mode: preset }
-                    : Object.assign({ mode: preset }, result);
-            }
+        if (controller.actions && typeof controller.actions.dispatchContextKey === "function") {
+            const mods = modifiers === undefined || modifiers === null ? undefined : Number(modifiers);
+            const result = controller.actions.dispatchContextKey(normalized, mods, qtKey);
+            return result === undefined
+                ? { close: false, success: false, mode: "contract" }
+                : Object.assign({ mode: "contract" }, result);
         }
 
         const recipeResult = controller.actions.runInteractionForKey(normalized);
@@ -398,17 +385,18 @@ PanelWindow {
         };
     }
 
-    function altInteractSemantic(key, qtKey) {
+    function altInteractSemantic(key, qtKey, modifiers) {
         const normalized = root.normalizeInteractionKey(key);
         if (!normalized)
             return { changed: false, reason: "empty_key" };
 
         const target = controller.actions.selectedActionTarget();
-        const result = root.altInteractCore(normalized, qtKey);
+        const result = root.altInteractCore(normalized, qtKey, modifiers);
 
         return {
             key: normalized,
             qtKey: qtKey === undefined ? null : qtKey,
+            modifiers: modifiers === undefined ? null : modifiers,
             targetId: target ? target.id || target.nodeId || "" : "",
             targetKind: target ? target.kind || "" : "",
             result: result === undefined ? null : result
@@ -421,6 +409,21 @@ PanelWindow {
             enabled === true ||
             value === "1" || value === "true" || value === "on" || value === "yes";
         return { debugEnabled: transitionCoordinator.debugEnabled };
+    }
+
+    function setControlByKey_Semantic(key, value) {
+        const success = controller.actions.setControlByKey(key, value);
+        return { key: key || "", value: value, success: !!success };
+    }
+
+    function toggleByKey_Semantic(key) {
+        const success = controller.actions.toggleByKey(key);
+        return { key: key || "", success: !!success };
+    }
+
+    function adjustByKey_Semantic(key, delta, coarse) {
+        const success = controller.actions.adjustByKey(key, delta, coarse);
+        return { key: key || "", delta: delta, coarse: !!coarse, success: !!success };
     }
 
     // ── visual debug (refactored to use semantic helper) ──
@@ -477,6 +480,9 @@ PanelWindow {
             inTree: controller.navigation.isInTree(),
             currentTreeKey: controller.currentTreeKey || "",
             treeVisualRow: controller.treeVisualRow,
+            actionMenuOpen: controller.actions ? !!controller.actions.actionMenuOpen : false,
+            actionMenuMode: controller.actions ? controller.actions.actionMenuMode || "" : "",
+            actionMenuSelectedId: controller.actions ? controller.actions.actionMenuSelectedId || "" : "",
             testMode: Quickshell.env("PHENIX_SHELL_TEST_MODE") === "1",
             testInstanceId: Quickshell.env("PHENIX_SHELL_TEST_INSTANCE_ID") || "",
             ipcNamespace: Quickshell.env("PHENIX_SHELL_IPC_NAMESPACE") || ""
@@ -680,7 +686,52 @@ PanelWindow {
             case "altInteract":
                 result = root.altInteractSemantic(
                     String(payload.key || ""),
+                    payload.qtKey === undefined ? undefined : Number(payload.qtKey),
+                    payload.modifiers === undefined ? undefined : Number(payload.modifiers)
+                );
+                break;
+
+            case "copySelected":
+                result = controller.actions.copySelected(!!payload.extended);
+                break;
+
+            case "contextKey":
+                result = controller.actions.dispatchContextKey(
+                    String(payload.key || ""),
+                    payload.modifiers === undefined ? undefined : Number(payload.modifiers),
                     payload.qtKey === undefined ? undefined : Number(payload.qtKey)
+                );
+                break;
+
+            case "tab":
+                result = controller.actions.contextualTab(!!payload.backward);
+                break;
+
+            case "toggleActionMenu":
+                result = { open: controller.actions.toggleActionMenu(payload.mode || "actions") };
+                break;
+
+            case "closeActionMenu":
+                result = { closed: controller.actions.closeActionMenu() };
+                break;
+
+            case "activateMenuItem":
+                result = controller.actions.activateMenuItem(payload.id || "");
+                break;
+
+            case "setControl":
+                result = root.setControlByKey_Semantic(payload.key || controller.activeNodeKey, Number(payload.value));
+                break;
+
+            case "toggleControl":
+                result = root.toggleByKey_Semantic(payload.key || controller.activeNodeKey);
+                break;
+
+            case "adjustControl":
+                result = root.adjustByKey_Semantic(
+                    payload.key || controller.activeNodeKey,
+                    Number(payload.delta || 0),
+                    !!payload.coarse
                 );
                 break;
 
@@ -849,10 +900,14 @@ PanelWindow {
         target: root.controller
         function onQueryReplacementRequested(text) {
             input.text = text;
-            root.controller.updateQuery(text);
             input.forceActiveFocus();
             input.cursorPosition = input.text.length;
         }
+    }
+
+    Connections {
+        target: root.controller.actions
+        function onDismissRequested() { root.close(); }
     }
 
     State.LauncherKeyRouter {
@@ -861,7 +916,9 @@ PanelWindow {
         onClearRequested: root.clearLauncherQuery()
         onCloseRequested: root.close()
         onActivateRequested: alternate => root.applyActivationClose(root.activateSelectedCore(alternate))
-        onInteractionRequested: (key, qtKey) => root.altInteractCore(key, qtKey)
+        onContextInteractionRequested: (key, qtKey, modifiers) => root.altInteractCore(key, qtKey, modifiers)
+        onActionMenuRequested: root.controller.actions.toggleActionMenu("actions")
+        onCopyRequested: extended => root.controller.actions.copySelected(extended)
     }
 
     MouseArea {
@@ -914,7 +971,7 @@ PanelWindow {
             showSubtitles: root.showSubtitles
             showActionHint: root.showActionHint
             showEvidence: root.showEvidence
-            onInputKey: event => { if (keyboard.handle(event, input.length)) event.accepted = true; }
+            onInputKey: (event, hasSelection) => { if (keyboard.handle(event, input.length, hasSelection)) event.accepted = true; }
             onQueryEdited: text => controller.updateQuery(text)
             onSnapshotRequested: root.applyVisualSnapshot()
             onCloseRequested: root.close()

@@ -52,8 +52,17 @@ Item {
 
         Component.onCompleted: appeared = true
 
+        JoinedSurface {
+            anchors.fill: parent
+            color: Config.controlTones.card
+            radius: Config.styling.shapeRadius
+        }
+
         ActionButton {
             id: ws
+            backgroundColor: "transparent"
+            surfaceRadius: Config.styling.shapeRadius
+            joinsRight: toplevelRepeater.count > 0
             implicitHeight: root.height
             implicitWidth: root.height
             fillOnHover: false
@@ -89,6 +98,13 @@ Item {
             }
         }
 
+        JoinedSurface {
+            anchors.fill: toplevels
+            color: Config.controlTones.control
+            radius: Config.styling.shapeRadius
+            visible: toplevelRepeater.count > 0
+        }
+
         RowLayout {
             id: toplevels
             implicitHeight: root.height
@@ -96,15 +112,21 @@ Item {
             spacing: 0
 
             Repeater {
+                id: toplevelRepeater
                 model: workspace.toplevels
-                delegate: TopLevel {}
+                delegate: TopLevel { siblingCount: toplevelRepeater.count }
             }
         }
     }
 
     component TopLevel: ActionButton {
         id: tl
+        required property int index
         required property HyprlandToplevel modelData
+        backgroundColor: "transparent"
+        joinsLeft: index > 0
+        required property int siblingCount
+        joinsRight: index < siblingCount - 1
         property HyprlandToplevel toplevel: modelData
         property bool appeared: false
         property DesktopEntry entry: {

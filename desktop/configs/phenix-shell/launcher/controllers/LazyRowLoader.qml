@@ -44,8 +44,13 @@ QtObject {
         tracer.info("loadLazyChildren", function() { return { key: key, path: path, sourceId: sourceId }; });
         backend.scanDirectory(path, function(children) {
             tracer.trace("loadLazyChildren", function() { return { key: key, childrenLoaded: (children || []).length }; });
-            treeRow.children = children;
-            treeRow.lazy = false;
+            var patched = root.controller && root.controller.navigation &&
+                typeof root.controller.navigation.patchRow === "function" &&
+                root.controller.navigation.patchRow(key, { children: children || [], lazy: false });
+            if (!patched) {
+                treeRow.children = children || [];
+                treeRow.lazy = false;
+            }
             root.expandedNodeIds[treeRow.nodeId || treeRow.id] = true;
             if (root.controller && typeof root.controller.searchRequested === "function")
                 root.controller.searchRequested(root.controller.query, root.controller.generation);

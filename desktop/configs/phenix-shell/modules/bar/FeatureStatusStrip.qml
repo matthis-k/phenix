@@ -14,9 +14,8 @@ StatusStrip {
     NetworkIcon {
         networkState: strip.features.network
         screenState: strip.screenState
-        leadingEdge: true
-        stripRadius: strip.capRadius
-        joinsPanel: strip.joinsPanel
+        leadingEdge: !strip.joinsLeft
+        stripRadius: strip.radius
         indicatorStyle: strip.effectiveStyle
     }
 
@@ -30,8 +29,7 @@ StatusStrip {
         iconColor: strip.summary.accent
         screenState: strip.screenState
         trailingEdge: true
-        stripRadius: strip.capRadius
-        joinsPanel: strip.joinsPanel
+        stripRadius: strip.radius
         indicatorStyle: strip.effectiveStyle
     }
 }

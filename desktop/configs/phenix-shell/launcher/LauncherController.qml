@@ -150,6 +150,7 @@ Item {
     P.ExpandRetainPolicies {}
     P.RiskGatePolicy {}
 
+    onQueryReplacementRequested: function(text) { updateQuery(text); }
     onQueryUpdateRequested: function(text) { searchSession.updateQuery(text); }
     onResetRequested: function() { searchSession.reset(); lastAsyncVisualJson = ""; }
     onResultsClearRequested: function() { navigation.clearResults(); }
@@ -223,6 +224,9 @@ Item {
     function findInChildren(row, key) { return navigation.findInChildren(row, key); }
     function findParentResultByKey(key) { return navigation.findParentResultByKey(key); }
     function loadLazyChildren(key) { navigation.loadLazyChildren(key); }
+    function patchRow(key, patch) { return navigation.patchRow(key, patch); }
+    function findResultByKey(key) { return navigation.findResultByKey(key); }
+    function selectResultByKey(key) { return navigation.selectResultByKey(key); }
 
     // Debug/IPC façade
     function serializeRow(row) { return debugController.serializeRow(row); }
@@ -301,4 +305,18 @@ Item {
     function effectiveInteractionsForTarget(target) { return actions.effectiveInteractionsForTarget(target); }
     function _legacyApplyIntent(result, intent) { return actions._legacyApplyIntent(result, intent); }
     function _handleActivationWithConfirm() { return actions._handleActivationWithConfirm(); }
+    function activateByKey(key, alternate) { return actions.activateByKey(key, alternate); }
+    function adjustByKey(key, delta, coarse) { return actions.adjustByKey(key, delta, coarse); }
+    function setControlByKey(key, value) { return actions.setControlByKey(key, value); }
+    function toggleByKey(key) { return actions.toggleByKey(key); }
+    function dispatchContextKey(keyName, modifiers, qtKey) { return actions.dispatchContextKey(keyName, modifiers, qtKey); }
+    function copySelected(extended) { return actions.copySelected(extended); }
+    function contextualTab(backward) { return actions.contextualTab(backward); }
+    function shortcutHintsFor(target) { return actions.shortcutHintsFor(target); }
+    function shortcutHintsForKey(key) { return actions.shortcutHintsForKey(key); }
+    function resolveInteractionBindings(target) { return actions.resolveInteractionBindings(target); }
+    function openActionMenu(mode) { return actions.openActionMenu(mode); }
+    function closeActionMenu() { return actions.closeActionMenu(); }
+    function toggleActionMenu(mode) { return actions.toggleActionMenu(mode); }
+    function activateMenuItem(id) { return actions.activateMenuItem(id); }
 }
