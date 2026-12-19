@@ -34,6 +34,13 @@ QtObject {
                     },
                     match: { aliases: ["dnd", "do not disturb"] },
                     template: "switch",
+                    interactions: {
+                        settings: {
+                            label: qsTr("Notification Settings"),
+                            recipe: [["run-service", { service: "dashboard", tab: "notifications" }]],
+                            dismiss: "dismiss"
+                        }
+                    },
                     switchState: notifications.checked,
                     switchActions: {
                         toggle: {

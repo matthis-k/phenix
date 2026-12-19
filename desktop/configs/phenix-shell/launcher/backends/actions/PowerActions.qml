@@ -21,6 +21,13 @@ QtObject {
             match: {
                 aliases: ["powermode", "power-mode", "profile", "power", "energy"]
             },
+            interactions: {
+                settings: {
+                    label: qsTr("Power & Display"),
+                    recipe: [["run-service", { service: "dashboard", tab: "energy" }]],
+                    dismiss: "dismiss"
+                }
+            },
             control: {
                 kind: "slider",
                 target: "power-profile",

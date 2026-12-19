@@ -98,7 +98,12 @@ Item {
         controller: controller
         applicationEntries: []
         property var dispatched: []
+        property var copied: []
         function activate(result, action) {
+            if (action && action.id === "copy-launch-command") {
+                copied = copied.concat([action.payload]);
+                return true;
+            }
             dispatched = dispatched.concat([action.payload]);
             return true;
         }
@@ -115,7 +120,9 @@ Item {
         allowDesktopActivation: true // sandbox: launchApplication below is a recorder
         applicationEntries: desktop.applicationEntries
         property var launches: []
+        property var copiedText: []
         launchApplication: (command, id) => nativeActivation.launches = nativeActivation.launches.concat([{ command, id }])
+        copyText: text => nativeActivation.copiedText = nativeActivation.copiedText.concat([text])
     }
     Backends.CalculatorBackend {
         id: calculator
@@ -130,8 +137,86 @@ Item {
         bluetooth: BluetoothService
         notifications: NotificationCenter
         audio: AudioService
-        energy: QtObject { readonly property QtObject brightness: Brightness }
+        energy: QtObject {
+            readonly property var brightness: Brightness
+            readonly property int profile: PowerService.profile
+            readonly property string glyph: "power-profile-balanced-symbolic"
+            function profileLabel(value) { return PowerService.profileLabel(value); }
+            function profileIconName(value) { return PowerService.profileIconName(value); }
+            function profileColor(value) { return PowerService.profileColor(value); }
+            function profileIndex(value) { return PowerService.profileIndex(value); }
+            function profileFromIndex(index) { return PowerService.profileFromIndex(index); }
+            function setProfile(value) { return PowerService.setProfile(value); }
+            function executePayload(payload) { return PowerService.executePayload(payload); }
+        }
         stats: QtObject {}
+    }
+    Backends.TreeBackendBase {
+        id: controlBackend
+        controller: controlController
+        backendId: "control-fixture"
+        name: "Control Fixture"
+        priority: 200
+        prewarmCompositeRootCache: false
+        property var calls: []
+        function activate(result, action) {
+            calls = calls.concat([action ? (action.id || action.actionId || "") : ""]);
+            return true;
+        }
+        treeRoots: [
+            {
+                id: "control-brightness",
+                display: { title: "Fixture Brightness", subtitle: "Screen brightness" },
+                match: { aliases: ["fixture brightness"] },
+                behavior: { selectable: true },
+                control: { kind: "slider", target: "brightness", from: 0, to: 100, step: 5, value: 42 }
+            },
+            {
+                id: "control-power",
+                display: { title: "Fixture Power", subtitle: "Power profile" },
+                match: { aliases: ["fixture power"] },
+                behavior: { selectable: true },
+                control: { kind: "slider", target: "power-profile", from: 0, to: 2, step: 1, value: 1 }
+            },
+            {
+                id: "control-switch",
+                display: { title: "Fixture Switch", subtitle: "Off" },
+                match: { aliases: ["fixture switch"] },
+                template: "switch",
+                switchState: false,
+                switchActions: {
+                    toggle: { id: "toggle", title: "Toggle", state: null, payload: {} },
+                    on: { id: "on", title: "On", state: true, payload: {} },
+                    off: { id: "off", title: "Off", state: false, payload: {} }
+                }
+            },
+            {
+                id: "control-settings",
+                display: { title: "Fixture Settings" },
+                match: { aliases: ["fixture settings"] },
+                action: { actionId: "settings", title: "Settings" }
+            },
+            {
+                id: "control-remove",
+                display: { title: "Fixture Remove" },
+                match: { aliases: ["fixture remove"] },
+                action: { actionId: "remove", title: "Remove" }
+            },
+            {
+                id: "control-related",
+                display: { title: "Fixture Related" },
+                match: { aliases: ["fixture related"] },
+                action: { actionId: "open-folder", title: "Open Folder" }
+            }
+        ]
+        routes: [{ priority: 0, combine: "shared", afterEmpty: "stop" }]
+    }
+    Launcher.LauncherController {
+        id: controlController
+        features: fixtureFeatures
+        sessionCommands: SessionController
+        dashboardCommands: fakeDashboard
+        backends: [controlBackend]
     }
     QtObject {
         id: wifiModel
@@ -250,7 +335,7 @@ Item {
             text: controller.query
             Layout.fillWidth: true
             onTextEdited: controller.updateQuery(text)
-            Keys.onPressed: event => { if (keyRouter.handle(event, length)) event.accepted = true; }
+            Keys.onPressed: event => { if (keyRouter.handle(event, length, (input.selectedText || "").length > 0)) event.accepted = true; }
         }
         State.LauncherKeyRouter {
             id: keyRouter
@@ -258,6 +343,9 @@ Item {
             onClearRequested: controller.reset()
             onCloseRequested: root.close()
             onActivateRequested: alternate => controller.actions.activateSelectedFromInteraction(alternate)
+            onContextInteractionRequested: (key, qtKey, modifiers) => controller.actions.dispatchContextKey(key, modifiers, qtKey)
+            onCopyRequested: extended => controller.actions.copySelected(extended)
+            onActionMenuRequested: controller.actions.toggleActionMenu("actions")
         }
     }
     TestCase {
@@ -996,6 +1084,459 @@ Item {
             compare(controller.resultsCurrent, true);
             compare(controller.loading, false);
             compare(controller.searchError, "provider-failed");
+        }
+    }
+
+    TestCase {
+        name: "LauncherInteractionContract"
+        when: windowShown
+
+        function resetFixtures() {
+            root.includeWeb = false;
+            controller.providerExtensions = [];
+            calculator.clipboardWrites = [];
+            desktop.dispatched = [];
+            desktop.copied = [];
+            nativeActivation.launches = [];
+            nativeActivation.copiedText = [];
+            extensionFixture.calls = [];
+            controlBackend.calls = [];
+            Brightness.percent = 42;
+            Brightness.calls = [];
+            PowerService.profile = 1;
+            PowerService.profileCalls = [];
+            AudioService.volumes = ({ stream: 50, speakers: 64 });
+            AudioService.volumeCalls = [];
+            controller.reset();
+            controlController.reset();
+            wait(20);
+            input.cursorPosition = 0;
+            input.deselect();
+            input.forceActiveFocus();
+            verify(input.activeFocus);
+        }
+
+        function init() {
+            resetFixtures();
+        }
+
+        function searchControl(text) {
+            controlController.updateQuery(text);
+            tryCompare(controlController, "resultsQuery", text);
+            return controlController.results[0] || null;
+        }
+
+        function queryMain(text) {
+            input.deselect();
+            controller.reset();
+            wait(20);
+            if (text.length > 0) {
+                controller.updateQuery(text);
+                tryCompare(controller, "resultsQuery", text);
+            }
+            tryCompare(controller, "loading", false);
+        }
+
+        function test_slider_shared_value_contract_and_indicators() {
+            const row = searchControl("fixture brightness");
+            verify(row);
+            compare(row.control.target, "brightness");
+            const key = controlController.rowKey(row);
+            compare(controlController.activeNodeKey, key);
+
+            const resolution = controlController.actions.resolveInteractionBindings(row);
+            verify(resolution.byId["primary"]);
+            verify(resolution.byId["decrease"]);
+            verify(resolution.byId["increase"]);
+            verify(!resolution.byId["coarse-increase"].indicator);
+            verify(!resolution.byId["set-value:7"].indicator);
+            compare(controlController.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Alt H", "Alt L"]);
+
+            let result = controlController.actions.activateByKey(key, false);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(Brightness.calls, []);
+            compare(controlController.activeNodeKey, key);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(Brightness.calls, [47]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42]);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_L);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42, 62]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_H);
+            verify(result.success);
+            compare(Brightness.calls, [47, 42, 62, 42]);
+
+            result = controlController.actions.dispatchContextKey("7", Qt.AltModifier, Qt.Key_7);
+            verify(result.success);
+            compare(Brightness.calls[4], 70);
+
+            result = controlController.actions.dispatchContextKey("0", Qt.AltModifier, Qt.Key_0);
+            verify(result.success);
+            compare(Brightness.calls[5], 0);
+
+            result = controlController.actions.dispatchContextKey("9", Qt.AltModifier, Qt.Key_9);
+            verify(result.success);
+            compare(Brightness.calls[6], 90);
+
+            result = controlController.actions.dispatchContextKey("j", Qt.AltModifier, Qt.Key_J);
+            compare(result.success, false);
+            compare(result.closeRequested, false);
+            compare(controlController.activeNodeKey, key);
+            verify(controlController.results.length >= 1);
+        }
+
+        function test_power_profile_control_uses_live_service_value() {
+            const row = searchControl("fixture power");
+            verify(row);
+            const key = controlController.rowKey(row);
+            let result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(PowerService.profile, 2);
+            compare(PowerService.profileCalls, [2]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(PowerService.profile, 1);
+            compare(PowerService.profileCalls, [2, 1]);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(PowerService.profile, 0);
+            compare(controlController.activeNodeKey, key);
+        }
+
+        function test_switch_shared_value_contract_and_indicator() {
+            let row = searchControl("fixture switch");
+            verify(row);
+            const key = controlController.rowKey(row);
+            const resolution = controlController.actions.resolveInteractionBindings(row);
+            compare(controlController.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Enter"]);
+            verify(!resolution.byId["decrease"].indicator);
+            verify(!resolution.byId["increase"].indicator);
+            verify(!resolution.byId["coarse-decrease"].indicator);
+            verify(!resolution.byId["coarse-increase"].indicator);
+
+            let result = controlController.actions.activateByKey(key, false);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controlController.results[0].switchState, true);
+            compare(controlController.activeNodeKey, key);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controlController.results[0].switchState, false);
+
+            result = controlController.actions.dispatchContextKey("h", Qt.AltModifier, Qt.Key_H);
+            verify(result.success);
+            compare(controlController.results[0].switchState, false);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier, Qt.Key_L);
+            verify(result.success);
+            compare(controlController.results[0].switchState, true);
+
+            result = controlController.actions.dispatchContextKey("l", Qt.AltModifier | Qt.ShiftModifier, Qt.Key_L);
+            verify(result.success);
+            compare(controlController.results[0].switchState, true);
+
+            result = controlController.actions.dispatchContextKey("0", Qt.AltModifier, Qt.Key_0);
+            compare(result.success, false);
+            compare(controlController.results[0].switchState, true);
+
+            verify(controlController.actions.toggleByKey(key));
+            compare(controlController.results[0].switchState, false);
+            compare(controlController.activeNodeKey, key);
+            compare(controlBackend.calls.join(","), "toggle,off,off,on,on,toggle");
+        }
+
+        function test_calculator_copy_result_extended_copy_and_continue() {
+            queryMain("2+3");
+            let row = controller.results[0];
+            verify(row);
+            compare(row.title, "5");
+            const key = controller.activeNodeKey;
+            verify(key.length > 0);
+
+            const resolution = controller.actions.resolveInteractionBindings(row);
+            verify(resolution.byId["copy"]);
+            verify(resolution.byId["copy-extended"]);
+            verify(!resolution.byId["copy"].indicator === false);
+            verify(!resolution.byId["copy-extended"].indicator);
+            compare(controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Ctrl C"]);
+
+            calculator.clipboardWrites = [];
+            input.forceActiveFocus();
+            input.select(0, 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(calculator.clipboardWrites, ["5"]);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, key);
+            compare(controller.actions.actionMenuOpen, false);
+
+            calculator.clipboardWrites = [];
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(calculator.clipboardWrites, ["2+3 = 5"]);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, key);
+
+            let result = controller.actions.activateByKey(key, true);
+            verify(result.success);
+            compare(result.closeRequested, false);
+            compare(controller.query, "5");
+
+            queryMain("2+3");
+            row = controller.results[0];
+            const primaryKey = controller.activeNodeKey;
+            calculator.clipboardWrites = [];
+            result = controller.actions.activateByKey(primaryKey, false);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(calculator.clipboardWrites, ["5"]);
+
+            queryMain("2+3");
+            const selectionKey = controller.activeNodeKey;
+            calculator.clipboardWrites = [];
+            input.forceActiveFocus();
+            input.select(0, 2);
+            verify(input.selectedText.length > 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier);
+            compare(calculator.clipboardWrites, []);
+            compare(controller.query, "2+3");
+            compare(controller.activeNodeKey, selectionKey);
+        }
+
+        function test_declarative_context_actions_and_dismissal() {
+            let row = searchControl("fixture settings");
+            verify(row);
+            let result = controlController.actions.dispatchContextKey("s", Qt.AltModifier, Qt.Key_S);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings"]);
+
+            result = controlController.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            compare(result.success, false);
+            compare(controlBackend.calls, ["settings"]);
+
+            row = searchControl("fixture remove");
+            verify(row);
+            result = controlController.actions.dispatchContextKey("delete", Qt.AltModifier, Qt.Key_Delete);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings", "remove"]);
+
+            row = searchControl("fixture related");
+            verify(row);
+            result = controlController.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(controlBackend.calls, ["settings", "remove", "open-folder"]);
+        }
+
+        function test_action_menu_and_contextual_shortcuts() {
+            const row = searchControl("fixture brightness");
+            verify(row);
+            verify(controlController.actions.openActionMenu("actions"));
+            compare(controlController.actions.actionMenuMode, "actions");
+            compare(controlController.actions.actionMenuOpen, true);
+            verify(controlController.actions.actionMenuSections.length > 0);
+            verify(controlController.actions.moveActionMenuSelection(1));
+            verify(controlController.actions.actionMenuSelectedId.length > 0);
+            verify(controlController.actions.closeActionMenu());
+            compare(controlController.actions.actionMenuOpen, false);
+
+            let result = controlController.actions.dispatchContextKey("?", Qt.AltModifier, Qt.Key_Question);
+            verify(result.success);
+            compare(controlController.actions.actionMenuOpen, true);
+            compare(controlController.actions.actionMenuMode, "help");
+            const help = JSON.stringify(controlController.actions.actionMenuSections);
+            verify(help.indexOf("Alt+Shift+H") >= 0);
+            verify(help.indexOf("Alt+0–9") >= 0);
+            verify(help.indexOf("Alt+Enter") >= 0);
+            controlController.actions.closeActionMenu();
+
+            queryMain("2+3");
+            input.forceActiveFocus();
+            keyClick(Qt.Key_Return, Qt.AltModifier);
+            compare(controller.actions.actionMenuOpen, true);
+            compare(controller.actions.actionMenuMode, "actions");
+            compare(controller.query, "2+3");
+            keyClick(Qt.Key_Escape);
+            compare(controller.actions.actionMenuOpen, false);
+            compare(controller.query, "2+3");
+            keyClick(Qt.Key_Escape);
+            compare(controller.query, "");
+        }
+
+        function test_application_secondary_copy_and_tab_expansion() {
+            queryMain("firefox");
+            let row = controller.results[0];
+            verify(row);
+            const key = controller.activeNodeKey;
+            verify(key.length > 0);
+            compare(controller.actions.shortcutHintsFor(row).map(hint => hint.shortcut), ["Tab"]);
+
+            desktop.dispatched = [];
+            let result = controller.actions.activateByKey(key, true);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched, [{ entryId: "firefox.desktop", actionId: "new", desktopActionId: "new" }]);
+            compare(controller.query, "firefox");
+
+            desktop.copied = [];
+            input.forceActiveFocus();
+            input.select(0, 0);
+            keyClick(Qt.Key_C, Qt.ControlModifier | Qt.ShiftModifier);
+            compare(desktop.copied.length, 1);
+            compare(desktop.copied[0].entryId, "firefox.desktop");
+            compare(controller.query, "firefox");
+
+            queryMain("firefox");
+            keyClick(Qt.Key_Tab);
+            tryCompare(controller, "resultsQuery", "firefox ");
+            tryCompare(controller, "loading", false);
+            verify(controller.results.length > 0);
+            verify(controller.results[0].children.length >= 2);
+            verify(controller.results[0].children.some(child => child.title === "New"));
+            compare(controller.actions.actionMenuOpen, false);
+
+            queryMain("zeta utility");
+            row = controller.results[0];
+            verify(row);
+            const zetaKey = controller.activeNodeKey;
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("s", Qt.AltModifier, Qt.Key_S);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "settings");
+
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("delete", Qt.AltModifier, Qt.Key_Delete);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "uninstall");
+
+            desktop.dispatched = [];
+            result = controller.actions.dispatchContextKey("o", Qt.AltModifier, Qt.Key_O);
+            verify(result.success);
+            compare(result.closeRequested, true);
+            compare(desktop.dispatched.length, 1);
+            compare(desktop.dispatched[0].desktopActionId, "show-in-folder");
+            compare(controller.activeNodeKey, zetaKey);
+        }
+
+        function test_declarative_primary_secondary_and_actions() {
+            const target = {
+                id: "row:custom",
+                nodeId: "custom",
+                title: "Custom",
+                selectable: true,
+                actions: [],
+                interactions: {
+                    primary: {
+                        label: "Run declared",
+                        recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                        dismiss: "dismiss"
+                    },
+                    secondary: {
+                        label: "Continue declared",
+                        recipe: [["edit-query", { value: "2+3" }]],
+                        dismiss: "keep"
+                    },
+                    actions: [{
+                        id: "copy-custom",
+                        label: "Copy custom",
+                        shortcut: "Ctrl+Shift+C",
+                        recipe: [["backend-action", { actionId: "copy-custom" }]],
+                        dismiss: "keep"
+                    }],
+                    settings: {
+                        label: "Declared settings",
+                        recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                        dismiss: "dismiss",
+                        indicator: true
+                    }
+                }
+            };
+            const resolution = State.InteractionResolver.resolve(target, {});
+            compare(resolution.primary.label, "Run declared");
+            compare(resolution.primary.dismiss, "dismiss");
+            verify(resolution.secondary);
+            compare(resolution.secondary.label, "Continue declared");
+            compare(resolution.secondary.dismiss, "keep");
+            verify(resolution.byId["copy-custom"]);
+            compare(resolution.byId["copy-custom"].shortcut, "Ctrl+Shift+C");
+            compare(resolution.byId["copy-custom"].dismiss, "keep");
+            verify(resolution.byId["settings"]);
+            compare(resolution.byId["settings"].dismiss, "dismiss");
+            verify(!resolution.indicators.some(hint => hint.id === "settings"));
+        }
+
+        function test_immutable_row_patch_and_selection_reordering() {
+            const row = searchControl("fixture switch");
+            verify(row);
+            const key = controlController.rowKey(row);
+            const original = controlController.results[0];
+            compare(original.switchState, false);
+            verify(controlController.actions.toggleByKey(key));
+            compare(controlController.activeNodeKey, key);
+            verify(controlController.results[0] !== original);
+            compare(original.switchState, false);
+            compare(controlController.results[0].switchState, true);
+
+            const patched = Object.assign({}, controlController.results[0]);
+            const other = {
+                id: "row:other-fixture",
+                nodeId: "other-fixture",
+                title: "Other",
+                subtitle: "",
+                actions: [],
+                children: [],
+                selectable: true,
+                ownScore: 1,
+                ownVisible: true,
+                switchState: false
+            };
+            controlController.setResults([other, patched], "fixture switch", controlController.queryRevision);
+            compare(controlController.activeNodeKey, key);
+            compare(controlController.selectedIndex, 1);
+            controlController.setResults([patched, other], "fixture switch", controlController.queryRevision);
+            compare(controlController.activeNodeKey, key);
+            compare(controlController.selectedIndex, 0);
+
+            const child = Object.assign({}, patched, {
+                id: "row:fixture-child",
+                nodeId: "fixture-child",
+                title: "Fixture Child",
+                children: []
+            });
+            const parent = Object.assign({}, patched, {
+                id: "row:fixture-parent",
+                nodeId: "fixture-parent",
+                title: "Fixture Parent",
+                alwaysExpanded: true,
+                children: [child]
+            });
+            controlController.setResults([parent], "fixture tree", controlController.queryRevision);
+            verify(controlController.selectResultByKey("row:fixture-child"));
+            compare(controlController.activeNodeKey, "row:fixture-child");
+            verify(controlController.patchRow("row:fixture-child", { switchState: true }));
+            compare(controlController.activeNodeKey, "row:fixture-child");
+            const patchedChild = controlController.findTreeRowData("row:fixture-child");
+            verify(patchedChild);
+            compare(patchedChild.switchState, true);
+            compare(child.switchState, true);
         }
     }
 }

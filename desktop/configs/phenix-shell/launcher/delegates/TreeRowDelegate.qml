@@ -63,6 +63,42 @@ Rectangle {
     readonly property var effectiveIconColor: inlineControl.tint
 
     readonly property bool active: root.controller && root.controller.activeNodeKey === root.key
+    readonly property bool rowHovered: hoverHandler.hovered
+    readonly property bool shortcutHintsActive: root.active || root.rowHovered
+    readonly property var shortcutHints: {
+        if (!root.controller || !root.controller.actions || typeof root.controller.actions.shortcutHintsForKey !== "function")
+            return [];
+        var revision = root.controller.actions.interactionRevision;
+        return root.controller.actions.shortcutHintsForKey(root.key);
+    }
+    readonly property var inlineShortcutHints: (root.shortcutHints || []).filter(function(hint) {
+        return hint && hint.position !== "slider-leading" && hint.position !== "slider-trailing";
+    })
+    readonly property string sliderDecreaseHint: inlineControl.enabled ? root.shortcutHintForId("decrease") : ""
+    readonly property string sliderIncreaseHint: inlineControl.enabled ? root.shortcutHintForId("increase") : ""
+
+    function shortcutHintForId(id) {
+        var hints = root.shortcutHints || [];
+        for (var i = 0; i < hints.length; i += 1) {
+            if (hints[i] && hints[i].id === id)
+                return hints[i].shortcut || "";
+        }
+        return "";
+    }
+
+    function pointHitsInlineControl(position) {
+        if (root.hasSlider && sliderColumn.visible &&
+                sliderColumn.contains(root.mapToItem(sliderColumn, position.x, position.y)))
+            return true;
+        if (switchControl.visible &&
+                switchControl.contains(root.mapToItem(switchControl, position.x, position.y)))
+            return true;
+        return false;
+    }
+
+    HoverHandler {
+        id: hoverHandler
+    }
     readonly property real revealProgress: root.treeView && typeof root.treeView.rowRevealProgress === "function" ? root.treeView.rowRevealProgress(root.row) : 1
     readonly property real revealSlideOffset: -Config.spacing.sm * (1 - revealProgress)
     readonly property int depthInset: root.depth * root.indentStep
@@ -232,6 +268,24 @@ Rectangle {
                 }
             }
 
+            Row {
+                objectName: "launcherTreeShortcutHints"
+                visible: root.inlineShortcutHints.length > 0
+                spacing: Config.spacing.xxs
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: visible ? implicitWidth : 0
+
+                Repeater {
+                    model: root.inlineShortcutHints
+
+                    ShortcutHint {
+                        required property var modelData
+                        text: modelData.shortcut || ""
+                        active: root.shortcutHintsActive
+                    }
+                }
+            }
+
             SemanticLabel {
                 role: SemanticLabel.Supporting
                 text: root.defaultActionLabel
@@ -251,22 +305,33 @@ Rectangle {
                 id: switchControl
                 visible: root.hasSwitchActions && !root.hasSlider
                 checked: root.liveSwitchState
+                focusPolicy: Qt.NoFocus
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
                 onToggled: {
-                    if (root.controller)
-                        root.controller.activateTreeRowByKey(root.key, "toggle");
+                    if (!root.controller)
+                        return;
+                    root.selectThisRow();
+                    root.controller.actions.toggleByKey(root.key);
                 }
             }
 
             SemanticRow {
                 id: sliderColumn
                 visible: root.hasSlider
-                Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: Math.min(160, Math.round(contentFrame.width * 0.48))
+                Layout.alignment: Qt.AlignCenter
+                Layout.preferredWidth: Math.min(190, Math.round(contentFrame.width * 0.52))
+
+                ShortcutHint {
+                    objectName: "launcherTreeSliderDecreaseHint"
+                    text: root.sliderDecreaseHint
+                    active: root.shortcutHintsActive
+                    Layout.alignment: Qt.AlignVCenter
+                }
 
                 AudioLevelSlider {
                     id: sliderControl
                     visible: !root.control || root.control.target !== "power-profile"
+                    sliderObjectName: "launcherTreeSliderTrack"
                     from: root.control ? root.control.from || 0 : 0
                     to: root.control ? root.control.to || 100 : 100
                     stepSize: root.control ? root.control.step || 1 : 1
@@ -278,15 +343,35 @@ Rectangle {
                     valueTextWidth: 34
                     iconSize: 18
                     enabled: inlineControl.enabled
+                    sliderFocusPolicy: Qt.NoFocus
                     Layout.fillWidth: true
-                    onValueModified: inlineControl.requestValue(value)
+                    onValueModified: function(value) {
+                        if (!root.controller)
+                            return;
+                        root.selectThisRow();
+                        root.controller.actions.setControlByKey(root.key, value);
+                    }
                 }
 
                 PowerProfileSlider {
                     visible: inlineControl.isPower
                     value: root.sliderValue
-                    onValueModified: inlineControl.requestValue(value)
+                    sliderFocusPolicy: Qt.NoFocus
+                    sliderObjectName: "launcherTreePowerTrack"
+                    onValueModified: function(value) {
+                        if (!root.controller)
+                            return;
+                        root.selectThisRow();
+                        root.controller.actions.setControlByKey(root.key, value);
+                    }
                     Layout.fillWidth: true
+                }
+
+                ShortcutHint {
+                    objectName: "launcherTreeSliderIncreaseHint"
+                    text: root.sliderIncreaseHint
+                    active: root.shortcutHintsActive
+                    Layout.alignment: Qt.AlignVCenter
                 }
             }
 
@@ -343,12 +428,18 @@ Rectangle {
 
     TapHandler {
         enabled: root.controller?.navigation.canSelectTreeRow(root.parentResultIndex, root.key) === true
-        onSingleTapped: {
+        onSingleTapped: function(eventPoint) {
+            if (root.pointHitsInlineControl(eventPoint.position))
+                return;
             root.selectThisRow();
         }
-        onDoubleTapped: {
-            if (root.controller)
-                root.controller.activateTreeRowByKey(root.key, null);
+        onDoubleTapped: function(eventPoint) {
+            if (root.pointHitsInlineControl(eventPoint.position))
+                return;
+            if (root.controller) {
+                root.selectThisRow();
+                root.controller.actions.activateByKey(root.key, false);
+            }
         }
     }
 }

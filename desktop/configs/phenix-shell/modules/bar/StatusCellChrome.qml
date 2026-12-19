@@ -19,6 +19,7 @@ Item {
     property color hoverFill
     property color pressFill
     readonly property bool terminal: indicatorStyle === "terminal"
+    readonly property real fillRadius: Math.max(0, Math.min(root.stripRadius, root.width / 2, root.height / 2))
 
     Rectangle {
         objectName: "statusCellFill"
@@ -31,10 +32,10 @@ Item {
                     root.indicatorStyle === "cell" ? 0.30 : 0.12);
             return root.hovered ? root.hoverFill : "transparent";
         }
-        topLeftRadius: root.leadingEdge ? root.stripRadius : 0
-        bottomLeftRadius: root.joinsPanel ? 0 : topLeftRadius
-        topRightRadius: root.trailingEdge ? root.stripRadius : 0
-        bottomRightRadius: root.joinsPanel ? 0 : topRightRadius
+        topLeftRadius: root.leadingEdge ? root.fillRadius : 0
+        bottomLeftRadius: topLeftRadius
+        topRightRadius: root.trailingEdge ? root.fillRadius : 0
+        bottomRightRadius: topRightRadius
     }
 
     Rectangle {

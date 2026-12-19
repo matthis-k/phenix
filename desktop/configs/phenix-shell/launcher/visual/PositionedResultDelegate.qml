@@ -19,6 +19,7 @@ TransitionListRow {
     readonly property Item item: content.item
 
     signal activated(int rank)
+    signal activationRequested(string key)
 
     Loader {
         id: content
@@ -62,9 +63,16 @@ TransitionListRow {
             loaded.controller = Qt.binding(function() { return root.controller; });
 
         if (loaded.activated) {
-            loaded.activated.connect(function() {
-                if (root.phase !== "leaving")
-                    root.activated(root.rank);
+            loaded.activated.connect(function(resultArg) {
+                if (root.phase === "leaving")
+                    return;
+                var key = root.key || "";
+                if (resultArg && root.controller && typeof root.controller.rowKey === "function") {
+                    var argumentKey = root.controller.rowKey(resultArg);
+                    if (argumentKey)
+                        key = argumentKey;
+                }
+                root.activationRequested(key);
             });
         }
 

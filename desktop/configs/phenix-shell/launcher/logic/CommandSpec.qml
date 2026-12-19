@@ -15,6 +15,8 @@ Singleton {
         "adjust-control": true,
         "set-control": true,
         "toggle-control": true,
+        "backend-action": true,
+        "run-service": true,
         "noop": true
     })
 
@@ -67,6 +69,8 @@ Singleton {
         case "adjust-control":
         case "set-control":
         case "toggle-control":
+        case "backend-action":
+        case "run-service":
         case "noop":
             return String(name);
         default:

@@ -45,6 +45,73 @@ UI.Surface {
     readonly property bool liveSwitchState: inlineControl.checked
     readonly property string effectiveIconName: inlineControl.icon
     readonly property var effectiveIconColor: inlineControl.tint
+    readonly property bool rowHovered: hoverHandler.hovered
+    readonly property bool shortcutHintsActive: root.selected || root.rowHovered
+    readonly property var shortcutHints: {
+        if (!root.controller || !root.controller.actions || typeof root.controller.actions.shortcutHintsForKey !== "function")
+            return [];
+        var revision = root.controller.actions.interactionRevision;
+        var key = root.controller.rowKey(root.result) || root.result?.id || root.result?.nodeId || "";
+        return root.controller.actions.shortcutHintsForKey(key);
+    }
+    readonly property var inlineShortcutHints: (root.shortcutHints || []).filter(function(hint) {
+        return hint && hint.position !== "slider-leading" && hint.position !== "slider-trailing";
+    })
+    readonly property string sliderDecreaseHint: inlineControl.enabled ? root.shortcutHintForId("decrease") : ""
+    readonly property string sliderIncreaseHint: inlineControl.enabled ? root.shortcutHintForId("increase") : ""
+
+    function shortcutHintForId(id) {
+        var hints = root.shortcutHints || [];
+        for (var i = 0; i < hints.length; i += 1) {
+            if (hints[i] && hints[i].id === id)
+                return hints[i].shortcut || "";
+        }
+        return "";
+    }
+
+    function selectResultByKey() {
+        if (!root.controller)
+            return;
+        var key = root.controller.rowKey(root.result);
+        if (key && typeof root.controller.selectResultByKey === "function")
+            root.controller.selectResultByKey(key);
+    }
+
+    function setSliderValue(value) {
+        if (!root.controller || !root.controller.actions) {
+            inlineControl.requestValue(value);
+            return;
+        }
+        var key = root.controller.rowKey(root.result);
+        root.selectResultByKey();
+        root.controller.actions.setControlByKey(key, value);
+    }
+
+    function toggleSwitch() {
+        if (!root.controller || !root.controller.actions)
+            return;
+        var key = root.controller.rowKey(root.result);
+        root.selectResultByKey();
+        root.controller.actions.toggleByKey(key);
+    }
+
+    function pointHitsInlineControl(position) {
+        if (root.hasSlider && sliderColumn.visible) {
+            var sliderPoint = headerRow.mapToItem(sliderColumn, position.x, position.y);
+            if (sliderColumn.contains(sliderPoint))
+                return true;
+        }
+        if (switchControl.visible) {
+            var switchPoint = headerRow.mapToItem(switchControl, position.x, position.y);
+            if (switchControl.contains(switchPoint))
+                return true;
+        }
+        return false;
+    }
+
+    HoverHandler {
+        id: hoverHandler
+    }
 
     property string liveIcon: root.result.icon || "application-x-executable"
     property var liveIconColor: root.result.iconColor || undefined
@@ -109,6 +176,12 @@ UI.Surface {
             _expandedOverride = 0;
         syncControllerTreeView();
         reloadTreeModel(!sameTree);
+        if (sameTree && controller && controller.isInTree() && controller.currentTreeKey) {
+            Qt.callLater(function() {
+                if (root.controller && root.controller.isInTree() && root.controller.currentTreeKey)
+                    root.controller.navigation.syncTreeSelection(root.resultIndex, root.controller.currentTreeKey);
+            });
+        }
     }
 
     implicitHeight: Math.max(56, mainLayout.implicitHeight + Config.spacing.rowInset * 2)
@@ -260,6 +333,25 @@ UI.Surface {
 
             }
 
+            Row {
+                id: inlineShortcutHintsRow
+                objectName: "launcherShortcutHints"
+                visible: root.inlineShortcutHints.length > 0
+                spacing: Config.spacing.xxs
+                Layout.alignment: Qt.AlignVCenter
+                Layout.preferredWidth: visible ? implicitWidth : 0
+
+                Repeater {
+                    model: root.inlineShortcutHints
+
+                    ShortcutHint {
+                        required property var modelData
+                        text: modelData.shortcut || ""
+                        active: root.shortcutHintsActive
+                    }
+                }
+            }
+
             Item {
                 // A missing hint must not reserve a second trailing column.
                 visible: root.confirming || (hintLabel.text.length > 0 && !switchControl.visible && !sliderColumn.visible)
@@ -321,22 +413,28 @@ UI.Surface {
                 objectName: "launcherInlineSwitch"
                 visible: root.hasSwitchActions(root.result) && !root.hasSlider && !root.confirming
                 checked: root.liveSwitchState
+                focusPolicy: Qt.NoFocus
                 Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
-                onToggled: {
-                    if (root.controller)
-                        root.controller.activateResultAction(root.result, "toggle");
-                }
+                onToggled: root.toggleSwitch()
             }
 
             SemanticRow {
                 id: sliderColumn
                 visible: root.hasSlider && !root.confirming
-                Layout.alignment: Qt.AlignVCenter
-                Layout.preferredWidth: Math.min(180, Math.round(headerRow.width * 0.48))
+                Layout.alignment: Qt.AlignCenter
+                Layout.preferredWidth: Math.min(210, Math.round(headerRow.width * 0.52))
+
+                ShortcutHint {
+                    objectName: "launcherSliderDecreaseHint"
+                    text: root.sliderDecreaseHint
+                    active: root.shortcutHintsActive
+                    Layout.alignment: Qt.AlignVCenter
+                }
 
                 AudioLevelSlider {
                     id: resultSliderControl
                     visible: !root.result.control || root.result.control.target !== "power-profile"
+                    sliderObjectName: "launcherInlineSliderTrack"
                     from: root.result.control ? root.result.control.from || 0 : 0
                     to: root.result.control ? root.result.control.to || 100 : 100
                     stepSize: root.result.control ? root.result.control.step || 1 : 1
@@ -348,15 +446,25 @@ UI.Surface {
                     valueTextWidth: 34
                     iconSize: 18
                     enabled: inlineControl.enabled
+                    sliderFocusPolicy: Qt.NoFocus
                     Layout.fillWidth: true
-                    onValueModified: inlineControl.requestValue(value)
+                    onValueModified: value => root.setSliderValue(value)
                 }
 
                 PowerProfileSlider {
                     visible: inlineControl.isPower
                     value: root.sliderValue
-                    onValueModified: inlineControl.requestValue(value)
+                    sliderFocusPolicy: Qt.NoFocus
+                    sliderObjectName: "launcherInlinePowerTrack"
+                    onValueModified: value => root.setSliderValue(value)
                     Layout.fillWidth: true
+                }
+
+                ShortcutHint {
+                    objectName: "launcherSliderIncreaseHint"
+                    text: root.sliderIncreaseHint
+                    active: root.shortcutHintsActive
+                    Layout.alignment: Qt.AlignVCenter
                 }
             }
         }
@@ -748,7 +856,12 @@ UI.Surface {
     }
 
     TapHandler {
+        parent: headerRow
         enabled: !root.calculatorPreview && root.controller?.navigation.isRowSelectable(root.result) === true
-        onSingleTapped: root.activated(root.result)
+        onSingleTapped: function(eventPoint) {
+            if (root.pointHitsInlineControl(eventPoint.position))
+                return;
+            root.activated(root.result);
+        }
     }
 }

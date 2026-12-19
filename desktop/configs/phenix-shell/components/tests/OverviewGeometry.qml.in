@@ -169,17 +169,30 @@ ShellRoot {
                 const slider = root.walk(overview, i => i.objectName === "quickSettingsSlider:energy").find(i => i.enabled);
                 if (!root.check(slider, "Brightness slider available")) return;
                 const y = slider.height / 2;
+                let writes = Brightness.previewReleases.length;
                 input.mousePress(slider, slider.width * 0.6, y, Qt.LeftButton, Qt.NoModifier, 5);
                 input.mouseMove(slider, slider.width * 0.75, y, 5, Qt.LeftButton, Qt.NoModifier);
+                const dragged = Brightness.previewReleases.length;
                 input.mouseMove(slider, slider.width * 0.80, y, 5, Qt.LeftButton, Qt.NoModifier);
-                if (!root.check(slider.pressed && Brightness.previewReleases.length === 0, "Drag launched brightness process before release or press missed slider")) return;
-                const dragValue = slider.value;
+                if (!root.check(slider.pressed && dragged > writes
+                        && Brightness.previewReleases.length > dragged,
+                        "Brightness did not follow the drag continuously")) return;
+                const liveWrites = Brightness.previewReleases.length;
+                const dragValue = Brightness.percent;
+                if (!root.check(dragValue === Math.round(Brightness.previewReleases[liveWrites - 1]),
+                        "Brightness display did not follow the drag")) return;
                 input.mouseRelease(slider, slider.width * 0.80, y, Qt.LeftButton, Qt.NoModifier, 5);
-                if (!root.check(Brightness.previewReleases.length === 1 && Brightness.previewReleases[0] === dragValue, "Wrong release brightness value")) return;
+                if (!root.check(Brightness.previewReleases.length === liveWrites
+                        && slider.value === dragValue,
+                        "Release wrote a second brightness value or snapped the slider")) return;
+                writes = liveWrites;
                 slider.forceActiveFocus();
                 input.keyClick(Qt.Key_Left, Qt.NoModifier, 5);
-                if (!root.check(Brightness.previewReleases.length === 2, "Keyboard adjustment not committed immediately")) return;
-                console.log("QUICK_SETTINGS_PASS Brightness drag commits once; unpressed adjustment applies immediately");
+                if (!root.check(Brightness.previewReleases.length === writes + 1
+                        && Brightness.previewReleases[writes] === dragValue - 1,
+                        "Keyboard adjustment did not commit immediately")) return;
+                writes++;
+                console.log("QUICK_SETTINGS_PASS Brightness drag updates live, release is stable; unpressed adjustment applies immediately");
                 const entry = root.walk(overview, i => i.objectName === "quickSettingsValue:energy")[0];
                 if (!root.check(entry && entry.enabled, "Brightness exact-value entry unavailable")) return;
                 input.mouseClick(entry, entry.width / 2, entry.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
@@ -187,8 +200,8 @@ ShellRoot {
                 if (!root.check(entry.editing && editor.activeFocus, "Exact-value field did not open")) return;
                 editor.text = "73";
                 input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
-                if (!root.check(!entry.editing && Brightness.previewReleases.length === 3
-                        && Brightness.previewReleases[2] === 73, "Exact edit did not commit once through the brightness service")) return;
+                if (!root.check(!entry.editing && Brightness.previewReleases.length === writes + 1
+                        && Brightness.previewReleases[writes] === 73, "Exact edit did not commit once through the brightness service")) return;
                 console.log("QUICK_SETTINGS_PASS Exact brightness entry commits once through the existing service");
                 const mute = root.walk(overview, i => i.objectName === "quickSettingsMute")[0];
                 const volumeValue = root.walk(overview, i => i.objectName === "quickSettingsValue:audio")[0];
@@ -229,7 +242,17 @@ ShellRoot {
         onTriggered: {
             const rail = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:rail" && i.visible)[0];
             const entry = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:value" && i.visible)[0];
+            const brightnessControl = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness" && i.visible)[0];
             if (!root.check(rail && entry?.enabled && rail.accentColor === Brightness.iconColor, "Energy brightness differs from Overview")) return;
+            if (!root.check(brightnessControl && rail.width === brightnessControl.width
+                            && brightnessControl.width > Config.controlMetrics.sliderMaximumLength
+                            && Math.abs(entry.mapToItem(brightnessControl, 0, 0).x
+                                + entry.width - brightnessControl.width) <= 1,
+                            "Display brightness leaves unused card width")) return;
+            console.log("QUICK_SETTINGS_PASS Display brightness fills the card content width");
+            if (!root.check(Brightness.percent === 73 && Brightness.observedPercent === 73
+                    && Math.round(rail.value) === 73,
+                    "Final brightness did not match the confirmed hardware reading")) return;
             let writes = Brightness.previewReleases.length;
             const initial = rail.value;
             rail.forceActiveFocus(Qt.TabFocusReason);
@@ -238,10 +261,19 @@ ShellRoot {
                 && Brightness.previewReleases[writes] === initial - 1, "Energy keyboard single-step did not commit")) return;
             writes++;
             input.mousePress(rail, rail.width * 0.52, rail.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
+            const pressedWrites = Brightness.previewReleases.length;
             input.mouseMove(rail, rail.width * 0.63, rail.height / 2, 5, Qt.LeftButton, Qt.NoModifier);
-            if (!root.check(rail.pressed && Brightness.previewReleases.length === writes, "Energy drag committed prematurely")) return;
+            if (!root.check(rail.pressed && Brightness.previewReleases.length > pressedWrites,
+                    "Energy drag did not update brightness live")) return;
+            const liveWrites = Brightness.previewReleases.length;
+            const draggedValue = Brightness.percent;
+            if (!root.check(draggedValue === Math.round(Brightness.previewReleases[liveWrites - 1]),
+                    "Energy brightness display did not follow the drag")) return;
             input.mouseRelease(rail, rail.width * 0.63, rail.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
-            if (!root.check(Brightness.previewReleases.length === ++writes, "Energy drag did not commit exactly once")) return;
+            if (!root.check(Brightness.previewReleases.length === liveWrites
+                    && rail.value === draggedValue,
+                    "Energy release wrote a second value or snapped the slider")) return;
+            writes = liveWrites;
             input.mouseClick(entry, entry.width / 2, entry.height / 2, Qt.LeftButton, Qt.NoModifier, 5);
             const editor = root.walk(entry, i => i.objectName === "exactSliderValue")[0];
             if (!root.check(editor.activeFocus, "Energy exact brightness didn't focus")) return;
@@ -249,7 +281,7 @@ ShellRoot {
             input.keyClick(Qt.Key_Return, Qt.NoModifier, 5);
             if (!root.check(Brightness.previewReleases.length === writes + 1
                 && Brightness.previewReleases[writes] === 57, "Energy exact brightness was not written once")) return;
-            console.log("QUICK_SETTINGS_PASS Energy shares Overview accent, keyboard, exact entry and one-write drag");
+            console.log("QUICK_SETTINGS_PASS Energy shares Overview accent, keyboard, exact entry and live drag");
             if (!root.check(launcherBrightness.enabled && launcherBrightness.value === ShellDomains.energy.brightness.value
                 && launcherBrightness.sliderTint === rail.accentColor, "Launcher and Power & Display use different brightness"))
                 return;

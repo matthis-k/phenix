@@ -87,9 +87,12 @@ python3 components/tests/render-spacing.py /tmp/shell-standard-12 \
 
 ### Status strip
 
-Status cells have no gaps or internal corner rounding. The strip alone paints
-the background, and its rounded end caps are limited to one spacing unit. This
-does not change ordinary buttons, sliders, workspace controls, or tray menus.
+Status cells and the expandable tray share one continuous surface with no gaps
+or internal corner rounding. Only exposed outer corners round, limited to one
+spacing unit; internal joins stay square, and hover or active fills follow the
+same positional corners. Opening the sidebar widens the status bar to match it
+without joining their surfaces or changing corner geometry. This does not
+change ordinary buttons, sliders, workspace controls, or tray menus.
 
 Set `phenix.de.shell.statusIndicatorStyle` in Home Manager:
 

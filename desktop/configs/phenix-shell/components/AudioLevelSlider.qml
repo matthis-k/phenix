@@ -19,6 +19,8 @@ Item {
     property color accentColor: Config.colors.blue
     property real iconSize: 20
     property real valueTextWidth: 42
+    property int sliderFocusPolicy: Qt.TabFocus | Qt.ClickFocus
+    property string sliderObjectName: ""
 
     signal iconClicked
     signal valueModified(real value)
@@ -52,7 +54,9 @@ Item {
 
         LevelSlider {
             id: slider
+            objectName: root.sliderObjectName
             Layout.fillWidth: true
+            focusPolicy: root.sliderFocusPolicy
             enabled: root.enabled
             from: root.from
             to: root.to

@@ -406,7 +406,6 @@ PanelWindow {
                 anchors.fill: parent
                 color: Config.controlTones.backdrop
                 radius: Math.min(Config.spacing.unit, Config.styling.shapeRadius)
-                joinsAbove: true
             }
 
             SwipeView {

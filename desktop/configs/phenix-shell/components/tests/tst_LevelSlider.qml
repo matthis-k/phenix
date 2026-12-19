@@ -55,6 +55,25 @@ Item {
             compare(scene.commits, [staged]);
         }
 
+        function test_continuous_drag_commits_while_pressed() {
+            level.commitOnRelease = false;
+            const y = level.height / 2;
+            mousePress(level, level.width * 0.40, y);
+            const pressed = scene.commits.length;
+            mouseMove(level, level.width * 0.60, y);
+            verify(level.pressed);
+            verify(scene.commits.length > pressed);
+            const first = scene.commits[scene.commits.length - 1];
+            compare(level.value, first);
+            mouseMove(level, level.width * 0.72, y);
+            const moved = scene.commits.length;
+            verify(moved > pressed + 1);
+            const last = scene.commits[moved - 1];
+            mouseRelease(level, level.width * 0.72, y);
+            compare(scene.commits.length, moved);
+            compare(level.value, last);
+        }
+
         function test_retarget_during_drag_data() {
             return [
                 { tag: "release", commitOnRelease: true },
