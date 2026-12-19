@@ -45,6 +45,13 @@ QtObject {
             match: { aliases: ["wifi", "wi-fi"] },
             template: "switch",
             behavior: { requireSwitchSubject: true },
+            interactions: {
+                settings: {
+                    label: qsTr("Wi-Fi Settings"),
+                    recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                    dismiss: "dismiss"
+                }
+            },
             switchState: wifi.wifiEnabled,
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,
@@ -76,6 +83,13 @@ QtObject {
                 evaluationProfile: EvalProfiles.switchProfile()
             },
             template: "switch",
+            interactions: {
+                settings: {
+                    label: qsTr("VPN Settings"),
+                    recipe: [["backend-action", { actionId: "open-vpn-settings", payload: { op: "open-vpn-settings" } }]],
+                    dismiss: "dismiss"
+                }
+            },
             switchState: vpn.requested ?? (vpn.connected || vpn.connecting),
             behavior: {
                 requireSwitchSubject: true,
@@ -119,6 +133,13 @@ QtObject {
             match: { aliases: ["bt", "bluetooth"] },
             template: "switch",
             behavior: { requireSwitchSubject: true },
+            interactions: {
+                settings: {
+                    label: qsTr("Bluetooth Settings"),
+                    recipe: [["run-service", { service: "dashboard", tab: "bluetooth" }]],
+                    dismiss: "dismiss"
+                }
+            },
             switchState: bluetooth.checked,
             switchActions: {
                 toggle: switchAction("toggle", qsTr("Toggle"), null,

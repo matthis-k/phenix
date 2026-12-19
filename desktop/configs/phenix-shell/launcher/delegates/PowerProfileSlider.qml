@@ -11,6 +11,8 @@ SemanticColumn {
     implicitHeight: labelSlot.implicitHeight + sliderRow.implicitHeight + Config.spacing.textPair
 
     property real value: 1
+    property int sliderFocusPolicy: Qt.TabFocus | Qt.ClickFocus
+    property string sliderObjectName: ""
     signal valueModified(real value)
 
     function modeIndex() { return Math.round(root.value); }
@@ -46,12 +48,14 @@ SemanticColumn {
 
     StyledSlider {
         id: sliderRow
+        objectName: root.sliderObjectName
         Layout.fillWidth: true
         from: 0
         to: 2
         stepSize: 1
         snapMode: Slider.SnapAlways
         accentColor: root.modeColor()
+        focusPolicy: root.sliderFocusPolicy
 
         Binding {
             target: sliderRow

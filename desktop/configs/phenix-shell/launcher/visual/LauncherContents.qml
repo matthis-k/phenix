@@ -25,7 +25,7 @@ Components.SemanticColumn {
     readonly property alias inputField: input
     readonly property alias resultsViewport: resultsFrame
     readonly property alias resultItems: resultsList
-    signal inputKey(var event)
+    signal inputKey(var event, bool hasSelection)
     signal queryEdited(string text)
     signal snapshotRequested()
     signal closeRequested()
@@ -42,7 +42,7 @@ Components.SemanticColumn {
         idleBorder: Config.styling.bg4
         cornerOf: root.cornerSurface
         onTextEdited: root.queryEdited(text)
-        Keys.onPressed: event => root.inputKey(event)
+        Keys.onPressed: event => root.inputKey(event, (input.selectedText || "").length > 0)
     }
 
     Launcher.LauncherFeedback {
@@ -52,6 +52,34 @@ Components.SemanticColumn {
         loading: root.controller.loading || (root.controller.query !== "" && !root.controller.resultsCurrent)
         settled: root.controller.resultsCurrent
         resultCount: root.controller.results ? root.controller.results.length : 0
+    }
+
+    UI.ActionList {
+        id: actionMenu
+
+        objectName: "launcherActionMenu"
+        visible: root.controller.actions && root.controller.actions.actionMenuOpen
+        Layout.fillWidth: true
+        Layout.preferredHeight: visible ? Math.min(naturalHeight, root.rowHeight * 4) : 0
+        sections: visible ? root.controller.actions.actionMenuSections : []
+        minimumTarget: Math.min(32, Config.controlMetrics.hitHeight)
+        wrapTab: true
+        paletteAnchor: root
+        onActionRequested: function(actionId) {
+            if (root.controller && root.controller.actions)
+                root.controller.actions.activateMenuItem(actionId);
+            Qt.callLater(function() {
+                if (root && root.inputField && root.controller && root.controller.actions &&
+                        root.controller.actions.actionMenuOpen)
+                    root.inputField.forceActiveFocus();
+            });
+        }
+        Keys.onEscapePressed: function(event) {
+            if (root.controller && root.controller.actions) {
+                root.controller.actions.closeActionMenu();
+                event.accepted = true;
+            }
+        }
     }
 
     Item {

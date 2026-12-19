@@ -53,23 +53,42 @@ TreeBackendBase {
     property QtObject powerActions: Actions.PowerActions { energy: root.features.energy }
     property QtObject notificationActions: Actions.NotificationActions { notifications: root.features.notifications }
 
-    Connections { target: root.features.audio; function onRevisionChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: root.features.network.vpn; ignoreUnknownSignals: true; function onRequestedChanged() { root.invalidateCompositeRootCache(); } function onConnectedChanged() { root.invalidateCompositeRootCache(); } function onConnectingChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: root.features.bluetooth; function onRevisionChanged() { root.invalidateCompositeRootCache(); } }
+    property Timer refreshTimer: Timer {
+        interval: 40
+        repeat: false
+        onTriggered: {
+            if (!root.controller || !root.controller.acceptsActions || !root.controller.query)
+                return;
+            if ((root.controller.backends || []).indexOf(root) < 0)
+                return;
+            root.controller.searchRequested(root.controller.query, root.controller.generation);
+        }
+    }
+
+    function refreshActive() {
+        root.invalidateCompositeRootCache();
+        if (root.controller && root.controller.acceptsActions && root.controller.query
+                && (root.controller.backends || []).indexOf(root) >= 0)
+            root.refreshTimer.restart();
+    }
+
+    Connections { target: root.features.audio; function onRevisionChanged() { root.refreshActive(); } }
+    Connections { target: root.features.network.vpn; ignoreUnknownSignals: true; function onRequestedChanged() { root.refreshActive(); } function onConnectedChanged() { root.refreshActive(); } function onConnectingChanged() { root.refreshActive(); } }
+    Connections { target: root.features.bluetooth; function onRevisionChanged() { root.refreshActive(); } }
 
     function refreshBluetoothResults() {
         const session = root.controller;
         if (!session?.acceptsActions || !(session.backends || []).includes(root)
                 || !bluetoothDevices.isDeviceQuery(session.query))
             return;
-        session.searchRequested(session.query, session.generation);
+        root.refreshActive();
     }
-    Connections { target: root.features.energy; function onProfileChanged() { root.invalidateCompositeRootCache(); } function onGlyphChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: root.features.stats; function onGlyphChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: root.features.notifications; function onCheckedChanged() { root.invalidateCompositeRootCache(); } function onHasCriticalChanged() { root.invalidateCompositeRootCache(); } }
-    Connections { target: root.features.network.wifi; function onCheckedChanged() { root.invalidateCompositeRootCache(); } function onWifiHardwareEnabledChanged() { root.invalidateCompositeRootCache(); } function onConnectedSsidChanged() { root.invalidateCompositeRootCache(); } function onConnectedNetworkChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.energy; function onProfileChanged() { root.refreshActive(); } function onGlyphChanged() { root.refreshActive(); } }
+    Connections { target: root.features.stats; function onGlyphChanged() { root.refreshActive(); } }
+    Connections { target: root.features.notifications; function onCheckedChanged() { root.refreshActive(); } function onHasCriticalChanged() { root.refreshActive(); } }
+    Connections { target: root.features.network.wifi; function onCheckedChanged() { root.refreshActive(); } function onWifiHardwareEnabledChanged() { root.refreshActive(); } function onConnectedSsidChanged() { root.refreshActive(); } function onConnectedNetworkChanged() { root.refreshActive(); } }
 
-    Connections { target: root.features.network.wired; function onConnectedChanged() { root.invalidateCompositeRootCache(); } }
+    Connections { target: root.features.network.wired; function onConnectedChanged() { root.refreshActive(); } }
 
     function scopeRoot(query, context) {
         const vpn = vpnScopeRoot(query, context);

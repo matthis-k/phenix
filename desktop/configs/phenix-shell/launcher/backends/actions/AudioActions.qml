@@ -44,6 +44,13 @@ QtObject {
                     },
                     template: "flat-action-group",
                     behavior: { filterChildren: true },
+                    interactions: {
+                        settings: {
+                            label: qsTr("Audio Settings"),
+                            recipe: [["run-service", { service: "dashboard", tab: "audio" }]],
+                            dismiss: "dismiss"
+                        }
+                    },
                     switchState: entry.muted,
                     control: entry.control,
                     switchActions: muteActions(entry.switchActions, entry.id, entry.name),

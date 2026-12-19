@@ -168,6 +168,7 @@ Model.FeatureSet {
         readonly property color iconColor: available ? Config.styling.bluetooth : Config.styling.critical
         function deviceKey(device) { return device?.address || ""; }
         function displayName(device) { return device?.deviceName || ""; }
+        function launcherOperation(device) { return null; }
         function deviceTypeLabel(device) { return "Headphones"; }
         function batteryLabel(device) { return Math.round((device.battery || 0) * 100) + "%"; }
         function deviceStatusLabel(device) { return device.connected ? "Connected" : "Paired"; }

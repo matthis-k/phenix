@@ -111,6 +111,13 @@ LauncherBackendBase {
             subtitle: network.wifiEnabled ? qsTr("On") : qsTr("Off"),
             icon: network.wifiStatusIconName || root.helpIcon,
             iconColor: network.accent,
+            interactions: {
+                settings: {
+                    label: qsTr("Wi-Fi Settings"),
+                    recipe: [["run-service", { service: "dashboard", tab: "wifi" }]],
+                    dismiss: "dismiss"
+                }
+            },
             switchState: network.wifiEnabled,
             switchActions: actions,
             actionList: [actions.toggle, actions.on, actions.off]
