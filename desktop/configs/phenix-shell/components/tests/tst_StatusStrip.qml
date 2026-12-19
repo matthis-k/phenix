@@ -34,7 +34,7 @@ Rectangle {
                 Bar.StatusCellChrome {
                     anchors.fill: parent
                     indicatorStyle: strip.effectiveStyle
-                    stripRadius: strip.capRadius
+                    stripRadius: strip.radius
                     markerRadius: strip.shapeRadius
                     joinsPanel: strip.joinsPanel
                     leadingEdge: parent.index === 0
@@ -64,7 +64,6 @@ Rectangle {
         height: 100
         color: "#252537"
         radius: strip.radius
-        joinsAbove: strip.joinsPanel
         visible: strip.joinsPanel
     }
 
@@ -81,25 +80,60 @@ Rectangle {
             strip.requestedStyle = "underline";
             strip.shapeRadius = 12;
             strip.joinsPanel = false;
+            strip.joinsLeft = false;
             openIndex = -1;
             hoverIndex = -1;
             hasBattery = true;
         }
 
-        function test_joinedPanelKeepsOnlyExposedCorners() {
-            strip.joinsPanel = true;
+        function test_exposedCornersIgnorePanelState() {
             openIndex = 6;
-            verify(waitForRendering(strip));
-            let pixels = grabImage(strip);
-            for (const x of [0, strip.width - 1]) {
-                compare(pixels.pixel(x, 0), scene.color, "exposed top cap");
-                verify(pixels.pixel(x, strip.height - 1) !== scene.color, "flush bottom join");
+            for (const panelVisible of [true, false]) {
+                strip.joinsPanel = panelVisible;
+                verify(waitForRendering(strip));
+                const pixels = grabImage(strip);
+                for (const x of [0, strip.width - 1]) {
+                    compare(pixels.pixel(x, 0), scene.color, "exposed top cap");
+                    compare(pixels.pixel(x, strip.height - 1), scene.color, "exposed bottom cap");
+                }
+                verify(pixels.pixel(strip.width / 2, 0) !== scene.color, "strip keeps its background");
             }
-            strip.joinsPanel = false;
-            wait(30);
-            pixels = grabImage(strip);
-            for (const x of [0, strip.width - 1])
-                compare(pixels.pixel(x, strip.height - 1), scene.color, "detached bottom cap");
+        }
+
+        function test_joinsLeftRoundsOnlyExposedCorners() {
+            compare(strip.paintRadii, [4, 4, 4, 4]);
+            strip.joinsLeft = true;
+            compare(strip.paintRadii, [0, 4, 4, 0]);
+            strip.joinsLeft = false;
+            compare(strip.paintRadii, [4, 4, 4, 4]);
+        }
+
+        function test_cellChromeFollowsExposedPosition() {
+            const leading = findChild(strip, "cell0");
+            const interior = findChild(strip, "cell2");
+            const trailing = findChild(strip, "cell6");
+            const leadingFill = findChild(leading, "statusCellFill");
+            const interiorFill = findChild(interior, "statusCellFill");
+            const trailingFill = findChild(trailing, "statusCellFill");
+            for (const panelVisible of [true, false]) {
+                strip.joinsPanel = panelVisible;
+                compare(leadingFill.topLeftRadius, strip.radius);
+                compare(leadingFill.bottomLeftRadius, strip.radius);
+                compare(leadingFill.topRightRadius, 0);
+                compare(leadingFill.bottomRightRadius, 0);
+                compare(interiorFill.topLeftRadius, 0);
+                compare(interiorFill.topRightRadius, 0);
+                compare(interiorFill.bottomLeftRadius, 0);
+                compare(interiorFill.bottomRightRadius, 0);
+                compare(trailingFill.topRightRadius, strip.radius);
+                compare(trailingFill.bottomRightRadius, strip.radius);
+                compare(trailingFill.topLeftRadius, 0);
+                compare(trailingFill.bottomLeftRadius, 0);
+            }
+            openIndex = 2;
+            hoverIndex = 2;
+            compare(interiorFill.topLeftRadius, 0);
+            compare(interiorFill.bottomRightRadius, 0);
         }
 
         function test_concentricRadius() {
@@ -111,23 +145,26 @@ Rectangle {
             compare(Styles.nestedRadius(12, 16), 0);
         }
 
-        function test_paneOwnsOnlyBottomCorners() {
+        function test_paneStaysSeparateFromStrip() {
             strip.joinsPanel = true;
-            openIndex = 0;
-            hoverIndex = 6;
             for (const radius of [12, 0]) {
                 strip.shapeRadius = radius;
                 wait(40);
-                tryCompare(pane, "bottomLeftRadius", Math.min(4, radius));
+                const cornerRadius = Math.min(4, radius);
+                tryCompare(pane, "bottomLeftRadius", cornerRadius);
+                tryCompare(pane, "topLeftRadius", cornerRadius);
                 const pixels = grabImage(scene);
                 for (const x of [strip.x, strip.x + strip.width - 1]) {
-                    compare(pixels.pixel(x, strip.y + strip.height), pane.color, "pane top touches tabs");
+                    compare(pixels.pixel(x, strip.y), radius > 0 ? scene.color : strip.color, "strip top follows the theme");
+                    compare(pixels.pixel(x, strip.y + strip.height - 1),
+                        radius > 0 ? scene.color : strip.color, "strip bottom stays exposed");
+                    compare(pixels.pixel(x, pane.y),
+                        radius > 0 ? scene.color : pane.color, "pane top stays exposed");
                     compare(pixels.pixel(x, pane.y + pane.height - 1),
                         radius > 0 ? scene.color : pane.color, "pane bottom follows the theme");
-                    if (radius > 0)
-                        compare(pixels.pixel(x, strip.y), scene.color, "strip top follows the theme");
-                    verify(pixels.pixel(x, strip.y + strip.height - 1) !== scene.color, "no gap at the seam");
                 }
+                compare(pixels.pixel(strip.x + strip.width / 2, strip.y + strip.height - 1), strip.color);
+                compare(pixels.pixel(strip.x + strip.width / 2, pane.y), pane.color);
             }
         }
 

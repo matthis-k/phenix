@@ -18,6 +18,9 @@ Item {
     property var selectedApp: null
     property bool dragInProgress: false
     property real dragDistance: 0
+    property bool joinsLeft: false
+    property bool joinsRight: false
+    readonly property real surfaceRadius: Math.min(Config.spacing.unit, Config.styling.shapeRadius)
 
     // The full compact cell remains interactive; never steal neighboring status hits.
     readonly property int minimumGripWidth: grip.markerExtent
@@ -36,7 +39,7 @@ Item {
 
     objectName: "inlineTray"
     visible: trayItems.length > 0 && availableWidth >= gripWidth
-    implicitWidth: gripWidth + reveal + (reveal > 0 ? dividerWidth : 0)
+    implicitWidth: gripWidth + reveal + dividerWidth
 
     function closeMenu() {
         selectedButton = null;
@@ -81,10 +84,13 @@ Item {
     }
 
     // The tray extends the same bar surface, rather than floating next to it.
-    Rectangle {
+    JoinedSurface {
         objectName: "traySurface"
         anchors.fill: parent
-        color: Config.styling.bg3
+        color: Config.controlTones.control
+        radius: root.surfaceRadius
+        joinsLeft: root.joinsLeft
+        joinsRight: root.joinsRight
     }
 
     Rectangle {
@@ -92,9 +98,9 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         width: root.dividerWidth
-        height: parent.height - Config.spacing.xs * 2
-        color: Config.styling.bg4
-        visible: root.reveal > 0
+        height: grip.markerHeight
+        radius: width / 2
+        color: grip.surfaceColor
     }
 
     Flickable {
