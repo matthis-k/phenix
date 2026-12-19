@@ -33,7 +33,6 @@ DashboardDomain {
         accent: energy.brightnessBackend.iconColor
         available: energy.brightnessBackend.available
         value: energy.brightnessBackend.percent
-        commitOnRelease: true
         onValueModified: value => setPercent(value)
         readonly property real percent: value
         function setPercent(percent) { return energy.brightnessBackend.setPercent(percent); }
