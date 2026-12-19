@@ -242,7 +242,14 @@ ShellRoot {
         onTriggered: {
             const rail = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:rail" && i.visible)[0];
             const entry = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness:value" && i.visible)[0];
+            const brightnessControl = root.walk(dashboard.contentItem, i => i.objectName === "energyBrightness" && i.visible)[0];
             if (!root.check(rail && entry?.enabled && rail.accentColor === Brightness.iconColor, "Energy brightness differs from Overview")) return;
+            if (!root.check(brightnessControl && rail.width === brightnessControl.width
+                            && brightnessControl.width > Config.controlMetrics.sliderMaximumLength
+                            && Math.abs(entry.mapToItem(brightnessControl, 0, 0).x
+                                + entry.width - brightnessControl.width) <= 1,
+                            "Display brightness leaves unused card width")) return;
+            console.log("QUICK_SETTINGS_PASS Display brightness fills the card content width");
             if (!root.check(Brightness.percent === 73 && Brightness.observedPercent === 73
                     && Math.round(rail.value) === 73,
                     "Final brightness did not match the confirmed hardware reading")) return;
