@@ -27,6 +27,18 @@ Item {
         onTriggered: if (expire) expire()
     }
 
+    Timer {
+        id: searchDeadline
+        property var expire: null
+        interval: 10000
+        onTriggered: {
+            var expireCallback = expire;
+            expire = null;
+            if (expireCallback)
+                expireCallback();
+        }
+    }
+
     function stopProviderSearch() {
         providerDeadline.stop();
         providerDeadline.expire = null;
@@ -52,6 +64,7 @@ Item {
     property var routingTree: null
     property int maxResults: 12
     property bool loading: false
+    property string searchError: ""
     property int generation: 0
     property int asyncGeneration: 0
     property int queryRevision: 0
@@ -73,6 +86,41 @@ Item {
         return String(text || "").trim().length > 0;
     }
 
+    function failureRow(message, stage) {
+        var detail = String(message || qsTr("The launcher could not evaluate this query"));
+        return {
+            id: "launcher:search-error",
+            nodeId: "launcher:search-error",
+            source: "launcher",
+            backendId: "launcher",
+            kind: "status",
+            title: qsTr("Search unavailable"),
+            label: qsTr("Search unavailable"),
+            subtitle: detail,
+            icon: "dialog-error-symbolic",
+            iconColor: null,
+            depth: 0,
+            placement: "standalone",
+            score: 0,
+            ownScore: 0,
+            ownVisible: true,
+            visible: true,
+            selectable: false,
+            executable: false,
+            hasAction: false,
+            canExecuteNow: false,
+            expandable: false,
+            alwaysExpanded: false,
+            actions: [],
+            children: [],
+            breadcrumbs: [],
+            breadcrumbText: "",
+            enter: { type: "noop" },
+            shiftEnter: { type: "noop" },
+            metadata: { searchError: true, stage: stage || "" }
+        };
+    }
+
     function cancelPendingAsyncSearches() {
         var states = asyncBackendQueries || {};
         // Detach first. Some backends can finish synchronously during cancel.
@@ -84,14 +132,24 @@ Item {
             var state = states[key];
             if (!state || !state.pending || !state.backend)
                 continue;
-            if (typeof state.backend.cancelAsyncSearch === "function")
-                state.backend.cancelAsyncSearch(state.pending, state.generation || 0);
+            if (typeof state.backend.cancelAsyncSearch === "function") {
+                try {
+                    state.backend.cancelAsyncSearch(state.pending, state.generation || 0);
+                } catch (error) {
+                    tracer.warn("cancelAsyncBackendFailed", function() {
+                        return { key: key, backendId: state.backend.backendId || "", error: String(error) };
+                    });
+                }
+            }
         }
     }
 
     function clearSearchState() {
         searchTimer.stop();
+        searchDeadline.stop();
+        searchDeadline.expire = null;
         providerSnapshot = null;
+        searchError = "";
         cancelPendingAsyncSearches();
         resultsClearRequested();
         if (controller)
@@ -101,7 +159,10 @@ Item {
     function updateQuery(text) {
         tracer.trace("updateQuery", function() { return { textLen: (text || "").length, revision: queryRevision + 1 }; });
         searchTimer.stop();
+        searchDeadline.stop();
+        searchDeadline.expire = null;
         providerSnapshot = null;
+        searchError = "";
         queryRevision += 1;
         generation += 1;
         query = text || "";
@@ -123,6 +184,7 @@ Item {
     function reset() {
         tracer.info("reset", function() { return { wasQuery: query, wasLoading: loading }; });
         query = "";
+        searchError = "";
         generation += 1;
         queryRevision += 1;
         clearSearchState();
@@ -160,11 +222,49 @@ Item {
                 && root.hasUserQuery(root.query);
         }
 
+        function publishFailure(stage, error) {
+            if (!isCurrent())
+                return;
+            searchDeadline.stop();
+            searchDeadline.expire = null;
+            var message = error && error.message ? error.message : String(error || "");
+            tracer.error("searchFailed", function() { return { stage: stage, query: text, error: message }; });
+            root.loading = false;
+            root.searchError = message || "search-failed";
+            var queryInfo = null;
+            try { queryInfo = Tokenize.tokenize(text); }
+            catch (_) { queryInfo = { raw: text, tokens: [], isEmpty: false, lastTokenEmpty: false }; }
+            var output = {
+                rows: [failureRow(message, stage)],
+                query: queryInfo,
+                queryRevision: revision,
+                error: { code: "search-failed", stage: stage, message: message },
+                directive: {
+                    active: false, raw: text, searchRaw: text, prefix: "",
+                    label: "All", tags: [], kinds: [], backendIds: []
+                }
+            };
+            try {
+                root.searchCompleted(text, requestGeneration, revision, output);
+                if (!isCurrent())
+                    return;
+                root.resultsAvailable(text, requestGeneration, revision, output.rows, output);
+            } catch (publishError) {
+                tracer.error("publishFailureFailed", function() { return { error: String(publishError) }; });
+            }
+        }
+
         root.stopProviderSearch();
         root.providerSnapshot = null;
         var backendPorts = BackendContract.adaptAll(root.backends || []);
-        var providerRoute = Contract.matchScope(root.providerExtensions, backendPorts, text, root.reservedProviderScopes);
+        var providerRoute = null;
+        try {
+            providerRoute = Contract.matchScope(root.providerExtensions, backendPorts, text, root.reservedProviderScopes);
+        } catch (error) {
+            tracer.warn("providerScopeFailed", function() { return { error: String(error) }; });
+        }
         if (providerRoute) {
+            try {
             searchStarted(text, requestGeneration, revision);
             if (!isCurrent()) return;
             var queryInfo = Tokenize.tokenize(providerRoute.request.text);
@@ -177,21 +277,34 @@ Item {
                 providerDeadline.expire = null;
                 root.cancelProviderSearch = null;
                 root.loading = false;
-                var snapshot = Contract.search(providerRoute, ++root.providerSerial, response, maxResults);
-                if (!isCurrent()) return;
-                var shownRows = snapshot.rows;
-                if (!shownRows.length) {
-                    var message = snapshot.error ? qsTr("Provider unavailable") : qsTr("No matching results");
-                    shownRows = [{ id: "provider-status", nodeId: "provider-status", kind: "backend-result",
-                        title: message, selectable: false, children: [], actions: [] }];
+                try {
+                    var snapshot = null;
+                    try {
+                        snapshot = Contract.search(providerRoute, ++root.providerSerial, response, maxResults);
+                    } catch (error) {
+                        tracer.warn("providerSearchFailed", function() { return { error: String(error) }; });
+                        snapshot = { rows: [], actions: {}, scope: providerRoute.scope,
+                            nonce: root.providerSerial, registration: providerRoute.registration,
+                            error: "provider-failed", incomplete: false };
+                    }
+                    if (!isCurrent()) return;
+                    root.searchError = snapshot.error || "";
+                    var shownRows = snapshot.rows;
+                    if (!shownRows.length) {
+                        var message = snapshot.error ? qsTr("Provider unavailable") : qsTr("No matching results");
+                        shownRows = [{ id: "provider-status", nodeId: "provider-status", kind: "backend-result",
+                            title: message, selectable: false, children: [], actions: [] }];
+                    }
+                    var output = { rows: shownRows, query: queryInfo, queryRevision: revision, providerError: snapshot.error,
+                        directive: { active: true, prefix: providerRoute.scope, raw: text,
+                            searchRaw: providerRoute.request.text, backendIds: [] } };
+                    root.searchCompleted(text, requestGeneration, revision, output);
+                    if (!isCurrent()) return;
+                    root.providerSnapshot = snapshot;
+                    root.resultsAvailable(text, requestGeneration, revision, shownRows, output);
+                } catch (error) {
+                    publishFailure("providerPublish", error);
                 }
-                var output = { rows: shownRows, query: queryInfo, queryRevision: revision, providerError: snapshot.error,
-                    directive: { active: true, prefix: providerRoute.scope, raw: text,
-                        searchRaw: providerRoute.request.text, backendIds: [] } };
-                root.searchCompleted(text, requestGeneration, revision, output);
-                if (!isCurrent()) return;
-                root.providerSnapshot = snapshot;
-                root.resultsAvailable(text, requestGeneration, revision, shownRows, output);
             }
             var registration = providerRoute.registration;
             if (registration && registration.enabled && typeof registration.provider.searchAsync === "function") {
@@ -218,27 +331,53 @@ Item {
             } else {
                 publish(null);
             }
+            } catch (error) {
+                publishFailure("provider", error);
+            }
             return;
         }
-        triggerAsyncBackends(text, requestGeneration, backendPorts);
-        if (!isCurrent())
-            return;
-        searchStarted(text, requestGeneration, revision);
-        if (!isCurrent())
-            return;
-        Engine.searchAsync(backendPorts, text, stateForSearch(), searchOptions(), isCurrent,
-            function(output) {
-                if (!output || !isCurrent())
-                    return;
-
-                output.queryRevision = revision;
-                root.searchCompleted(text, requestGeneration, revision, output);
-                // A completion listener may synchronously amend the query.
+        try {
+            triggerAsyncBackends(text, requestGeneration, backendPorts);
+            if (!isCurrent())
+                return;
+            searchStarted(text, requestGeneration, revision);
+            if (!isCurrent())
+                return;
+            searchDeadline.expire = function() {
                 if (!isCurrent())
                     return;
-                root.resultsAvailable(text, requestGeneration, revision, output.rows.slice(0, maxResults), output);
-            }
-        );
+                publishFailure("timeout", new Error(qsTr("Search timed out")));
+                root.asyncGeneration += 1;
+                if (hasPendingAsyncBackends()) {
+                    cancelPendingAsyncSearches();
+                    refreshLoading();
+                }
+            };
+            searchDeadline.start();
+            Engine.searchAsync(backendPorts, text, stateForSearch(), searchOptions(), isCurrent,
+                function(output) {
+                    if (!output || !isCurrent())
+                        return;
+                    searchDeadline.stop();
+                    searchDeadline.expire = null;
+                    try {
+                        output.queryRevision = revision;
+                        root.searchError = output.error
+                            ? (output.error.message || output.error.code || "search-failed") : "";
+                        root.searchCompleted(text, requestGeneration, revision, output);
+                        // A completion listener may synchronously amend the query.
+                        if (!isCurrent())
+                            return;
+                        root.resultsAvailable(text, requestGeneration, revision,
+                            output.rows.slice(0, maxResults), output);
+                    } catch (error) {
+                        publishFailure("publishResults", error);
+                    }
+                }
+            );
+        } catch (error) {
+            publishFailure("search", error);
+        }
     }
 
     readonly property var startSearch: prof.fn("startSearch", _startSearch)
@@ -261,8 +400,12 @@ Item {
 
         tracer.trace("triggerAsyncBackends", function() { return { text: text, generation: currentGeneration }; });
         var backendPorts = providedPorts || BackendContract.adaptAll(root.backends || []);
-        if (Contract.matchScope(root.providerExtensions, backendPorts, text, root.reservedProviderScopes))
-            return;
+        try {
+            if (Contract.matchScope(root.providerExtensions, backendPorts, text, root.reservedProviderScopes))
+                return;
+        } catch (error) {
+            tracer.warn("providerScopeFailed", function() { return { error: String(error) }; });
+        }
         var route = RoutingTree.routeQuery(root.routingTree, text);
         var directive = route && route.endpoints && route.endpoints.length > 0
             ? Engine.buildDirectiveFromRoute(text, route, backendPorts)
@@ -273,7 +416,16 @@ Item {
             let backend = backendPorts[i];
             if (!backend.enabled || !backend.asyncCapable)
                 continue;
-            if (!backend.shouldParticipate(text, directive, parsedQuery))
+            let participates = false;
+            try {
+                participates = backend.shouldParticipate(text, directive, parsedQuery);
+            } catch (error) {
+                tracer.warn("asyncBackendParticipationFailed", function() {
+                    return { backendId: backend.backendId || "", error: String(error) };
+                });
+                continue;
+            }
+            if (!participates)
                 continue;
             if (directive.active && directive.backendIds.indexOf(backend.backendId) < 0)
                 continue;
@@ -283,11 +435,15 @@ Item {
             if (state.ready === text || state.pending === text)
                 continue;
 
-            beginAsyncBackendSearch(backend, key, text, currentGeneration);
-
-            backend.searchAsync(text, function(newResults) {
-                receiveAsyncBackendResults(backend, key, text, currentGeneration, newResults || []);
-            });
+            try {
+                if (!beginAsyncBackendSearch(backend, key, text, currentGeneration))
+                    continue;
+                backend.searchAsync(text, function(newResults) {
+                    receiveAsyncBackendResults(backend, key, text, currentGeneration, newResults || []);
+                });
+            } catch (error) {
+                failAsyncBackend(backend, key, text, currentGeneration, error);
+            }
         }
     }
 
@@ -300,8 +456,36 @@ Item {
         state.ready = "";
         state.backend = backend;
         state.generation = requestGeneration ?? root.generation;
+        state.error = "";
         asyncBackendQueries[key] = state;
-        backend.beginAsyncSearch(text);
+        try {
+            backend.beginAsyncSearch(text);
+        } catch (error) {
+            state.pending = "";
+            state.ready = text;
+            state.error = error && error.message ? error.message : String(error);
+            asyncBackendQueries[key] = state;
+            tracer.warn("beginAsyncBackendFailed", function() {
+                return { key: key, backendId: backend.backendId || "", error: state.error };
+            });
+            refreshLoading();
+            return false;
+        }
+        refreshLoading();
+        return true;
+    }
+
+    function failAsyncBackend(backend, key, text, requestGeneration, error) {
+        var state = asyncBackendQueries[key];
+        if (!state || state.backend !== backend || state.generation !== requestGeneration)
+            return;
+        state.pending = "";
+        state.ready = text || "";
+        state.error = error && error.message ? error.message : String(error);
+        asyncBackendQueries[key] = state;
+        tracer.warn("asyncBackendFailed", function() {
+            return { key: key, backendId: backend.backendId || "", error: state.error };
+        });
         refreshLoading();
     }
 
@@ -319,7 +503,15 @@ Item {
         state.backend = backend;
         state.generation = requestGeneration;
         asyncBackendQueries[key] = state;
-        backend.finishAsyncSearch(text, update || []);
+        try {
+            backend.finishAsyncSearch(text, update || []);
+        } catch (error) {
+            state.error = error && error.message ? error.message : String(error);
+            asyncBackendQueries[key] = state;
+            tracer.warn("finishAsyncBackendFailed", function() {
+                return { key: key, backendId: backend.backendId || "", error: state.error };
+            });
+        }
         refreshLoading();
         root.asyncGeneration += 1;
         requestSearch(text, requestGeneration);

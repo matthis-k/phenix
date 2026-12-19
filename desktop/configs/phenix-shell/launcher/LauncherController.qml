@@ -32,6 +32,7 @@ Item {
     property alias selectedIndex: navigation.selectedIndex
     property alias selectedActionIndex: navigation.selectedActionIndex
     property alias loading: searchSession.loading
+    property alias searchError: searchSession.searchError
     property alias generation: searchSession.generation
     property alias _asyncGen: searchSession.asyncGeneration
     property alias queryRevision: searchSession.queryRevision
@@ -172,7 +173,22 @@ Item {
             output.evaluation.queryRevision = revision;
             lastEvaluation = output.evaluation;
         }
-        setResults(rows, text, revision);
+        try {
+            setResults(rows, text, revision);
+        } catch (error) {
+            tracer.error("setResultsFailed", function() { return { query: text, error: String(error) }; });
+            searchError = String(error);
+            try {
+                navigation.setResults([], text);
+                _resultsRevision = revision;
+            } catch (fallbackError) {
+                tracer.error("setResultsFallbackFailed", function() { return { error: String(fallbackError) }; });
+                navigation.results = [];
+                navigation.resultsQuery = text;
+                navigation.resetSelection();
+                _resultsRevision = revision;
+            }
+        }
     }
 
     property alias navigation: navigation

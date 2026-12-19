@@ -12,9 +12,20 @@ Singleton {
     function adaptAll(backends) {
         var result = [];
         for (var i = 0; i < (backends || []).length; i += 1) {
-            var port = adapt(backends[i], i);
-            if (port)
-                result.push(port);
+            try {
+                var port = adapt(backends[i], i);
+                if (port)
+                    result.push(port);
+            } catch (error) {
+                tracer.warn("adaptFailed", function() {
+                    var source = backends[i];
+                    return {
+                        index: i,
+                        backendId: source && (source.backendId || source.id) || "",
+                        error: String(error)
+                    };
+                });
+            }
         }
         return result;
     }
