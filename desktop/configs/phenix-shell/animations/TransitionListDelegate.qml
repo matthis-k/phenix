@@ -21,7 +21,6 @@ Item {
     property real contentOpacity: 1
     property real contentScale: 1
     property bool removing: false
-    property bool delayModelRemove: false
     property real fullHeight: Math.max(content.implicitHeight, root.estimatedRowHeight) + root.spacing
     readonly property Item item: content.item
 
@@ -29,7 +28,7 @@ Item {
         interval: Math.max(1, policy.duration(TransitionPolicy.Kind.ListRemove, root.animationMode) + 80)
         repeat: false
         onTriggered: {
-            root.ListView.delayRemove = false;
+            root.setRemovalDelay(false);
             Qt.callLater(root.settleListView);
         }
     }
@@ -60,10 +59,7 @@ Item {
         } else if (root.phase === "live") {
             if (root.removing) {
                 root.removing = false;
-                root.delayModelRemove = false;
-                root.removeFallbackTimer.stop();
-                if (root.delayModelRemove)
-                    root.ListView.delayRemove = false;
+                root.setRemovalDelay(false);
                 animator.animateIn();
             } else {
                 animator.snapToLive();
@@ -75,7 +71,7 @@ Item {
 
     ListView.onRemove: {
         if (root.phase === "leaving" || root.reveal <= 0.01) {
-            root.ListView.delayRemove = false;
+            root.setRemovalDelay(false);
             Qt.callLater(root.settleListView);
             return;
         }
@@ -107,19 +103,21 @@ Item {
 
     function finishVisualState() {
         root.removing = false;
-        root.delayModelRemove = false;
+        root.setRemovalDelay(false);
         animator.snapToLive();
+    }
+
+    function setRemovalDelay(delayed) {
+        if (delayed)
+            removeFallbackTimer.restart();
+        else
+            removeFallbackTimer.stop();
+        root.ListView.delayRemove = delayed;
     }
 
     function startLeaveAnimation(delayRemove) {
         root.removing = true;
-        root.delayModelRemove = delayRemove;
-        if (delayRemove) {
-            root.ListView.delayRemove = true;
-            removeFallbackTimer.restart();
-        } else {
-            removeFallbackTimer.stop();
-        }
+        root.setRemovalDelay(delayRemove);
 
         const dur = policy.duration(TransitionPolicy.Kind.ListRemove, root.animationMode);
         if (dur <= 0) {
@@ -134,9 +132,7 @@ Item {
         root.reveal = 0;
         root.contentOpacity = 0;
         root.contentScale = 0.96;
-        removeFallbackTimer.stop();
-        if (root.delayModelRemove)
-            root.ListView.delayRemove = false;
+        root.setRemovalDelay(false);
         Qt.callLater(root.settleListView);
     }
 

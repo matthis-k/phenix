@@ -205,6 +205,10 @@
                     bash configs/phenix-shell/tests/run-headless-overview.sh "$profiled_shell"
                   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                     qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
+                      -import configs/phenix-shell/animations/tests/imports \
+                      -input configs/phenix-shell/animations/tests/tst_TransitionListDelegate.qml
+                  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+                    qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
                       -input configs/phenix-shell/components/tests/tst_StatusStrip.qml
                   QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                     qmltestrunner -import ${pkgs.kdePackages.qtdeclarative}/${pkgs.kdePackages.qtbase.qtQmlPrefix} \
