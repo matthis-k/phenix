@@ -18,6 +18,9 @@ Item {
     width: 500; height: 300
     function close() {}
     property bool includeWeb: false
+    property bool includeBroken: false
+    property bool includeBrokenAsync: false
+    property bool includeInvalid: false
     Launcher.LauncherController {
         id: controller
         features: fixtureFeatures
@@ -25,6 +28,12 @@ Item {
         dashboardCommands: fakeDashboard
         backends: {
             const sources = [desktop, calculator, wifiPicker, networking, deferred];
+            if (root.includeBroken)
+                sources.push(brokenBackend);
+            if (root.includeBrokenAsync)
+                sources.push(brokenAsyncBackend);
+            if (root.includeInvalid)
+                sources.push(invalidBackend);
             return root.includeWeb ? sources.concat(web) : sources;
         }
     }
@@ -187,6 +196,51 @@ Item {
             return compositeResults.map(x => root.staleNode(x));
         }
     }
+    QtObject {
+        id: brokenBackend
+        readonly property string backendId: "broken-root-fixture"
+        readonly property string name: "Broken root fixture"
+        readonly property bool enabled: true
+        readonly property int priority: 10
+        readonly property var routes: []
+        function rootNode(query, context) { throw new Error("broken backend rootNode") }
+    }
+    QtObject {
+        id: brokenAsyncBackend
+        readonly property string backendId: "broken-async-fixture"
+        readonly property string name: "Broken async fixture"
+        readonly property bool enabled: true
+        readonly property int priority: 10
+        readonly property var routes: []
+        property bool throwOnResults: false
+        property bool throwOnCancel: false
+        property bool holdFirst: false
+        property int calls: 0
+        property var pendingCallback: null
+        property string pendingCompositeQuery: ""
+        property string compositeQuery: ""
+        function rootNode(query, context) { return null }
+        function resultsAsync(query, callback) {
+            brokenAsyncBackend.calls += 1
+            if (brokenAsyncBackend.throwOnResults)
+                throw new Error("broken async results")
+            if (brokenAsyncBackend.holdFirst && brokenAsyncBackend.calls === 1) {
+                brokenAsyncBackend.pendingCallback = callback
+                return
+            }
+            Qt.callLater(function() { callback({ op: "reset", items: [] }) })
+        }
+        function applyStreamUpdate(update) {}
+        function cancelSearch(query, generation) {
+            if (brokenAsyncBackend.throwOnCancel)
+                throw new Error("broken async cancel")
+        }
+    }
+    QtObject {
+        id: invalidBackend
+        readonly property string backendId: "invalid-fixture"
+        readonly property string name: "Invalid fixture"
+    }
     function staleNode(item) {
         return deferred.node({id:item.id, label:item.title, keywords:[deferred.delayedQuery]})
     }
@@ -211,6 +265,14 @@ Item {
         when: windowShown
         function init() {
             root.includeWeb = false
+            root.includeBroken = false
+            root.includeBrokenAsync = false
+            root.includeInvalid = false
+            brokenAsyncBackend.throwOnResults = false
+            brokenAsyncBackend.throwOnCancel = false
+            brokenAsyncBackend.holdFirst = false
+            brokenAsyncBackend.calls = 0
+            brokenAsyncBackend.pendingCallback = null
             controller.providerExtensions = []
             extensionFixture.calls = []
             calculator.clipboardWrites = []
@@ -830,6 +892,110 @@ Item {
             compare(controller.loading, false);
             verify(deferred.cancelled >= 1);
             compare(controller.results.length, 0, "late backend response not republished");
+        }
+
+        function test_healthy_empty_results_settle() {
+            controller.updateQuery("qqqqzzzz");
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.length, 0);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "");
+        }
+
+        function test_calculator_survives_failing_backend() {
+            root.includeBroken = true;
+            controller.updateQuery("5+0");
+            tryCompare(controller, "resultsQuery", "5+0");
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.results[0].source, "calculator");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            verify(controller.searchError.indexOf("broken backend rootNode") >= 0);
+        }
+
+        function test_failing_backend_without_matches_shows_terminal_error() {
+            root.includeBroken = true;
+            controller.updateQuery("qqqqzzzz");
+            tryCompare(controller, "resultsQuery", "qqqqzzzz");
+            compare(controller.results.map(row => row.title), ["Search unavailable"]);
+            compare(controller.results[0].kind, "status");
+            compare(controller.results[0].executable, false);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            verify(controller.searchError.indexOf("broken backend rootNode") >= 0);
+        }
+
+        function test_missing_root_backend_is_ignored() {
+            root.includeInvalid = true;
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_async_backend_failure_settles_without_blocking_results() {
+            root.includeBrokenAsync = true;
+            brokenAsyncBackend.throwOnResults = true;
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results[0].title, "5");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_async_cancellation_failure_does_not_block_replacement() {
+            root.includeBrokenAsync = true;
+            brokenAsyncBackend.holdFirst = true;
+            brokenAsyncBackend.throwOnCancel = true;
+            controller.updateQuery("first-query");
+            tryCompare(controller, "loading", true);
+            compare(brokenAsyncBackend.calls, 1);
+            controller.updateQuery("5+0");
+            tryCompare(controller, "resultsQuery", "5+0");
+            tryCompare(controller, "loading", false);
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.resultsCurrent, true);
+            verify(brokenAsyncBackend.calls >= 2);
+        }
+
+        function test_rapid_replacement_with_failing_backend_keeps_latest() {
+            root.includeBroken = true;
+            controller.updateQuery("4+6");
+            controller.updateQuery("2+3");
+            tryCompare(controller, "resultsQuery", "2+3");
+            compare(controller.results.map(row => row.title), ["5"]);
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+        }
+
+        function test_sync_provider_failure_settles() {
+            controller.providerExtensions = [{
+                provider: { version: 1, providerId: "failing.sync", scope: "@brokensync",
+                    search: () => { throw new Error("sync provider failure") } },
+                enabled: true, handlers: {}
+            }];
+            controller.updateQuery("@brokensync test");
+            tryCompare(controller, "resultsQuery", "@brokensync test");
+            compare(controller.results[0].title, "Provider unavailable");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "provider-failed");
+        }
+
+        function test_async_provider_failure_settles() {
+            controller.providerExtensions = [{
+                provider: { version: 1, providerId: "failing.async", scope: "@brokenasync",
+                    search: () => [], searchAsync: () => { throw new Error("async provider failure") } },
+                enabled: true, handlers: {}
+            }];
+            controller.updateQuery("@brokenasync test");
+            tryCompare(controller, "resultsQuery", "@brokenasync test");
+            compare(controller.results[0].title, "Provider unavailable");
+            compare(controller.resultsCurrent, true);
+            compare(controller.loading, false);
+            compare(controller.searchError, "provider-failed");
         }
     }
 }
